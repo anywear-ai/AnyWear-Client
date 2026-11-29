@@ -10,6 +10,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ENVIRONMENT_SCOPED, REPOSITORY_SCOPED } from './env-scope-allowlist.mjs';
 import {
   credentialBoundaryJob,
   credentialBoundaryWorkflows,
@@ -1239,13 +1240,48 @@ function guardJobText(text) {
   return text.slice(start, start + marker.length + next + 1);
 }
 
+/**
+ * #369: the gate job's parsed shape, compared across the three entries. Every field
+ * the reader records is included except its line numbers and the raw `body` text, so
+ * a re-indented or re-commented job compares equal while a changed grant, inherited
+ * environment, dependency, condition, reported name or step declaration does not.
+ */
+function gateShape(job, steps) {
+  return {
+    id: job.id,
+    permissions: Object.fromEntries(job.permissions ?? []),
+    env: Object.fromEntries(job.env ?? []),
+    environment: job.environment?.value,
+    needs: job.needs?.jobs,
+    condition: job.condition?.value,
+    name: job.name?.value,
+    steps: steps
+      .filter((step) => step.job === job.id)
+      .map((step) => ({
+        name: step.name,
+        id: step.id,
+        uses: step.uses,
+        with: Object.fromEntries(step.with ?? []),
+        env: Object.fromEntries(step.env ?? []),
+        run: (step.run ?? []).map((line) => line.text),
+        declarations: [...(step.declarations ?? new Map()).keys()],
+      })),
+  };
+}
+
 test('#293: the three entry workflows declare the same gate job', async () => {
   const texts = [];
+  const shapes = [];
   for (const file of credentialBoundaryWorkflows) {
-    texts.push(guardJobText(await readFile(new URL(file, workflowsDirectory), 'utf8')));
+    const text = await readFile(new URL(file, workflowsDirectory), 'utf8');
+    texts.push(guardJobText(text));
+    const { workflow, steps } = parseWorkflow(text, file);
+    const job = workflow.jobs.find((candidate) => candidate.id === credentialBoundaryJob.id);
+    assert.ok(job, `${file} must declare the ${credentialBoundaryJob.id} gate job`);
+    shapes.push(gateShape(job, steps));
   }
-  assert.equal(texts[1], texts[0], `${credentialBoundaryWorkflows[1]} declares the same gate job as ${credentialBoundaryWorkflows[0]}`);
-  assert.equal(texts[2], texts[0], `${credentialBoundaryWorkflows[2]} declares the same gate job as ${credentialBoundaryWorkflows[0]}`);
+  assert.deepEqual(shapes[1], shapes[0], `${credentialBoundaryWorkflows[1]} declares the same gate job as ${credentialBoundaryWorkflows[0]}`);
+  assert.deepEqual(shapes[2], shapes[0], `${credentialBoundaryWorkflows[2]} declares the same gate job as ${credentialBoundaryWorkflows[0]}`);
 
   // The gate holds nothing an attacker could use to skip or widen it, and its three
   // steps are the ones the validator re-reads from `credentialBoundaryJob`.
@@ -1447,15 +1483,13 @@ test('#293: a neutralising key on a step of the gate job is refused in either fo
   ]);
 });
 
-test('#294: the guard signing names match the env-scope allowlist', async () => {
-  // Read as text, not imported: a test that imports its subject verifies nothing,
-  // and the env-scope file is a test file, not a module this suite may execute.
-  const envScopeText = await readFile(new URL('env-scope.node-test.mjs', import.meta.url), 'utf8');
-  const secretsBlock = /^ {2}secrets: \[\n([\s\S]*?)^ {2}\],/m.exec(envScopeText)?.[1];
-  assert.ok(secretsBlock, 'env-scope.node-test.mjs must declare REPOSITORY_SCOPED.secrets as a list');
-  const envScopeSecrets = [...secretsBlock.matchAll(/^ {4}'([A-Z0-9_]+)',$/gm)].map((match) => match[1]);
+test('#294: the guard signing names match the env-scope allowlist', () => {
+  // #369: both suites import the allowlist from one data module, so this comparison
+  // reads the same decision log `env-scope.node-test.mjs` enforces instead of parsing
+  // another test file's source.
+  const envScopeSecrets = REPOSITORY_SCOPED.secrets.filter((name) => name !== 'APP_PRIVATE_KEY').sort();
   const signingNames = [...new Set(Object.values(signingSites).flat())].sort();
-  assert.deepEqual(signingNames, envScopeSecrets.filter((name) => name !== 'APP_PRIVATE_KEY').sort());
+  assert.deepEqual(signingNames, envScopeSecrets);
   assert.equal(signingNames.length, 9, 'still nine distinct signing secret names; the Beta path adds no secret');
   // #322: nine names across four `workflow:job` sites, so the two tables stay in step
   // about which sites admit them.
@@ -1464,5 +1498,5 @@ test('#294: the guard signing names match the env-scope allowlist', async () => 
   for (const sites of signingSecretSites.values()) {
     assert.ok(sites.size >= 1 && sites.size <= 2, 'a signing secret is admitted at one or two named sites, never more');
   }
-  assert.match(envScopeText, /^const ENVIRONMENT_SCOPED = \[\];$/m);
+  assert.deepEqual(ENVIRONMENT_SCOPED, []);
 });

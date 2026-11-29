@@ -138,6 +138,17 @@ function assertNotNamed(name, pattern, message) {
   assert.deepEqual(workflowValues(name).filter((value) => pattern.test(value)), [], message);
 }
 
+/**
+ * A whole-file absence: the subject is the absence of a name from the file, which is
+ * not a position, so re-indenting, re-ordering or re-wording a comment cannot flip it
+ * — only reintroducing the name can. Kept beside the parsed assertion that states the
+ * same claim, because a name surviving only in a YAML comment is invisible to the
+ * parsed document.
+ */
+function assertNameAbsent(name, pattern, message) {
+  assert.doesNotMatch(read(name), pattern, message);
+}
+
 // #268: GitHub's documented path-filter matcher. `path.matchesGlob` would certify the
 // wrong outcome — it excludes dot directories, so `.github/DEPLOYMENT.md` misses
 // `**/*.md` although GitHub's rule matches it — so the rules are written here: `*`
@@ -264,7 +275,9 @@ test('#322: client-beta-apk.yml is the merge-triggered Android publication with 
     'the push trigger keeps `branches: [main]` and excludes exactly the documentation set',
   );
   assert.equal('paths' in triggers.push, false, 'the push trigger excludes with `paths-ignore`, not with an allowlist');
+  assertNameAbsent(mergeAndroidEntry, /^\s*paths:/m, 'the push trigger excludes with `paths-ignore`, not with an allowlist');
   assert.deepEqual(triggers.workflow_dispatch, {}, 'the dispatch takes no typed value');
+  assertNameAbsent(mergeAndroidEntry, /^\s*inputs:/m, 'the dispatch takes no typed value');
 
   // The declared list is the parsed `push` settings, so the skips/starts cases
   // evaluate what the repository declares rather than a copy of it.
@@ -294,6 +307,8 @@ test('#322: client-beta-apk.yml is the merge-triggered Android publication with 
     assert.equal(job.permissions?.get('attestations'), undefined, 'no Beta job holds an attestation write');
     assert.equal(job.environment, undefined, 'no Beta job declares an environment');
   }
+  assertNameAbsent(mergeAndroidEntry, /id-token: write|attestations: write/, 'no Beta job holds an OIDC or attestation write');
+  assertNameAbsent(mergeAndroidEntry, /^\s*environment:/m, 'no Beta job declares an environment');
 
   // The three publication entries compile the same reviewed interface.
   const betaConstants = (name) => ['BETA_API_BASE_URL', 'BETA_COGNITO_USER_POOL_ID', 'BETA_COGNITO_CLIENT_ID']
@@ -353,6 +368,7 @@ test('#322: client-beta-apk.yml is the merge-triggered Android publication with 
   assert.match(stepContent(build), /pnpm exec tauri android build --apk/);
   assert.doesNotMatch(stepContent(build), /--aab/, 'the Beta artifact is an installable APK, never a bundle');
   assertNotNamed(mergeAndroidEntry, /tauri android init/, 'CI never initializes the Android project');
+  assertNameAbsent(mergeAndroidEntry, /tauri android init/, 'CI never initializes the Android project');
 
   const verify = stepNamed(packaging, 'Verify the Beta APK signature');
   assert.match(stepContent(verify), /apksigner verify --print-certs/);
@@ -385,12 +401,14 @@ test('#322: client-beta-apk.yml is the merge-triggered Android publication with 
   assert.match(jobContent(publish), /git\/refs/);
   assert.match(jobContent(publish), /--method POST/);
   assertNotNamed(mergeAndroidEntry, /--force/, 'the tag is created create-only, never forced');
+  assertNameAbsent(mergeAndroidEntry, /--force/, 'the tag is created create-only, never forced');
   assert.match(jobContent(publish), /--verify-tag/);
   assert.match(jobContent(publish), /--draft --prerelease --latest=false/);
   assert.match(jobContent(publish), /--draft=false --prerelease --latest=false/);
   assert.match(jobContent(publish), /sha256sum release-assets\/android\.apk/, 'the published bytes are compared with the verified file');
   assert.match(jobContent(publish), /::error::the uploaded \$\{TAG\} android\.apk/);
   assertNotNamed(mergeAndroidEntry, /client-v[0-9*]/, 'the Beta path names no formal release tag at all');
+  assertNameAbsent(mergeAndroidEntry, /client-v[0-9*]/, 'the Beta path names no formal release tag at all');
 });
 
 test('the publication entry runs on a merge to main as well as on a manual dispatch', () => {
@@ -399,6 +417,7 @@ test('the publication entry runs on a merge to main as well as on a manual dispa
   assert.ok(triggersOf(manualEntry).workflow_dispatch !== undefined);
 
   assert.equal(triggersOf(automaticEntry).workflow_dispatch, undefined, 'the automatic check has no dispatch surface');
+  assertNameAbsent(automaticEntry, /workflow_dispatch/, 'the automatic check has no dispatch surface');
 });
 
 // #268: a merge whose changed files are all Markdown starts no publication, because
@@ -423,6 +442,7 @@ test('a documentation-only merge starts nothing while a mixed merge starts the p
 
   const triggers = triggersOf(manualEntry);
   assert.equal('paths' in triggers.push, false, 'the push trigger excludes with `paths-ignore`, not with an allowlist');
+  assertNameAbsent(manualEntry, /^\s*paths:/m, 'the push trigger excludes with `paths-ignore`, not with an allowlist');
 
   // The list is the parsed `push` settings, so the evaluation covers what the
   // repository actually declares rather than a copy of it.
@@ -500,8 +520,10 @@ test('#344: release.yml holds no environment, no OIDC token and no AWS credentia
     ['AnyWearPlatformStack', 'beta'].join('-'),
   ]) {
     assert.deepEqual(retiredValues.filter((value) => value.includes(retired)), [], `release.yml must not declare the retired \`${retired}\``);
+    assert.equal(read(manualEntry).includes(retired), false, `release.yml must not carry the retired \`${retired}\``);
   }
   assert.equal(workflowValues(manualEntry).some((value) => value.includes('id-token')), false, 'release.yml must not declare an OIDC token at all');
+  assert.equal(read(manualEntry).includes('id-token'), false, 'release.yml must not mention an OIDC token at all');
 
   // The chain order is explicit: build -> verify -> handoff.
   assert.equal(jobs.build.needs, undefined, 'build is the first job of the chain');
@@ -556,6 +578,7 @@ test('the only activation switch in any workflow is ENABLE_BETA_MUTATION', () =>
   assert.match(jobOf(manualEntry, 'build').condition.value, /vars\.ENABLE_BETA_MUTATION/);
   for (const name of workflowFiles.filter((candidate) => candidate !== manualEntry)) {
     assertNotNamed(name, /\bENABLE_[A-Z0-9_]+\b/, `${name} must not declare an activation switch`);
+    assert.doesNotMatch(read(name), /\bENABLE_[A-Z0-9_]+\b/, `${name} must not declare an activation switch`);
   }
 });
 
@@ -610,6 +633,7 @@ test('#344: the Client no longer resolves the Beta stack, its parameters or a pu
     'ApiBaseUrl',
   ]) {
     assert.deepEqual(retiredValues.filter((value) => value.includes(retired)), [], `the Client must not name \`${retired}\` any more`);
+    assert.equal(read(manualEntry).includes(retired), false, `the Client must not name \`${retired}\` any more`);
   }
   // No job declares one of the retired AWS steps by name.
   const retiredSteps = [
@@ -668,6 +692,7 @@ test('#226: the reviewed Beta interface is a workflow constant the build compile
   // The interface is not repository configuration: changing a value is a reviewed
   // change to this workflow, not an owner setting the run cannot see.
   assertNotNamed(manualEntry, /vars\.(?:BETA_|API_BASE_URL|COGNITO_)/, 'the interface must not come from repository configuration');
+  assertNameAbsent(manualEntry, /vars\.(?:BETA_|API_BASE_URL|COGNITO_)/, 'the interface must not come from repository configuration');
 });
 
 // #344: the handoff is the one cross-repository step, and it is a dispatch of
@@ -725,6 +750,7 @@ test('#344: the handoff dispatches mutate.yml on AnyWear-Infra and observes the 
   const values = workflowValues(manualEntry);
   for (const retired of ['beta-qualification.yml', 'AnyWear-E2E', 'deploy-smoke', 'worker_slot_offset', 'expected_service_commit', 'display_title', 'gh api --paginate']) {
     assert.deepEqual(values.filter((value) => value.includes(retired)), [], `release.yml must not declare the retired \`${retired}\``);
+    assert.equal(read(manualEntry).includes(retired), false, `release.yml must not carry the retired \`${retired}\``);
   }
 });
 
@@ -768,6 +794,7 @@ test('#278: client-release.yml is the tag-only binary publication entry', () => 
     !Object.values(triggers).some((settings) => settings['paths-ignore'] !== undefined || settings.paths !== undefined),
     'a tag push declares no path filter',
   );
+  assertNameAbsent(tagEntry, /paths-ignore/, 'GitHub does not evaluate path filters on a tag push, so none may be declared');
   assert.deepEqual(jobIds(tagEntry), [
     'credential-boundary',
     'preflight',
@@ -796,18 +823,24 @@ test('#278: client-release.yml keeps one release write and one attestation site'
   for (const name of names) {
     assert.equal(grants[name]['artifact-metadata'], undefined, 'container-image metadata permission is not part of this boundary');
   }
+  assertNameAbsent(tagEntry, /artifact-metadata/, 'container-image metadata permission is not part of this boundary');
 });
 
 test('#278: client-release.yml holds no AWS credential, environment or switch', () => {
   for (const job of workflowOf(tagEntry).jobs) {
     assert.equal(job.environment, undefined, 'no job declares an environment');
   }
+  assertNameAbsent(tagEntry, /^\s*environment:/m, 'no job declares an environment');
   assertNotNamed(tagEntry, /configure-aws-credentials/, 'no step acquires AWS credentials');
+  assertNameAbsent(tagEntry, /configure-aws-credentials/, 'no step acquires AWS credentials');
   for (const caller of workflowOf(tagEntry).callers) {
     assert.equal(caller.secretsInherit, false, 'no job inherits every secret');
   }
+  assertNameAbsent(tagEntry, /secrets: inherit/, 'no job inherits every secret');
   assertNotNamed(tagEntry, /\baws\b/, 'no step runs the AWS CLI');
+  assertNameAbsent(tagEntry, /\baws\b/, 'no step runs the AWS CLI');
   assertNotNamed(tagEntry, /\bENABLE_[A-Z0-9_]+\b/, 'the binary publication has no activation switch');
+  assertNameAbsent(tagEntry, /\bENABLE_[A-Z0-9_]+\b/, 'the binary publication has no activation switch');
   // `preflight` calculates the declared platform list; it never reads a secret, so
   // missing signing credentials surface in the platform job that needs them.
   assert.deepEqual(jobValues(jobOf(tagEntry, 'preflight')).filter((value) => /secrets\./.test(value)), [], 'preflight must not read a secret');
@@ -828,6 +861,8 @@ test('#278: client-release.yml installs from the lockfile in every installing jo
   for (const run of runs.filter((candidate) => candidate.includes('pnpm install'))) {
     assert.equal(run, 'pnpm install --frozen-lockfile', 'a bare `pnpm install` or a non-locked install is not allowed');
   }
+  assertNameAbsent(tagEntry, /--no-frozen-lockfile/, 'no lockfile bypass');
+  assertNameAbsent(tagEntry, /pnpm install(?! --frozen-lockfile)/, 'a bare `pnpm install` is not allowed');
 });
 
 test('#278: client-release.yml keeps the three platform jobs independent', () => {
@@ -1061,6 +1096,7 @@ test('#278: client-release.yml proves the asset set with one checksum-derived at
     /cp "\$\{\{ steps\.attest\.outputs\.bundle-path \}\}" SHA256SUMS\.sigstore\.json/,
   );
   assertNotNamed(tagEntry, /attest-build-provenance/, 'the deprecated build-provenance wrapper is not used');
+  assertNameAbsent(tagEntry, /attest-build-provenance/, 'the deprecated provenance wrapper is not used');
   // Coreutils text mode, `LC_ALL=C sort`, and never the binary flag.
   assert.match(
     jobContent(assemble),
@@ -1211,8 +1247,10 @@ test('#278: client-release.yml creates a draft, verifies it, flips it and reads 
   const workflowRuns = workflowOf(tagEntry).jobs.flatMap((job) => stepsOf(job).map(runText)).join('\n');
   assert.equal((workflowRuns.match(/gh release edit/g) ?? []).length, 1, 'the flip is the only release edit');
   assert.doesNotMatch(workflowRuns, /--clobber/);
+  assertNameAbsent(tagEntry, /--clobber/, 'no release asset is clobbered');
   assert.equal((workflowRuns.match(/isImmutable == true/g) ?? []).length, 0, 'the pipeline does not assert an administrator-only setting');
   assert.doesNotMatch(workflowRuns, /git tag/, 'no workflow creates a tag');
+  assertNameAbsent(tagEntry, /git tag/, 'no workflow creates a tag');
 
   const publishSteps = stepsOf(publish).map((step) => step.name);
   assert.ok(
@@ -1223,6 +1261,7 @@ test('#278: client-release.yml creates a draft, verifies it, flips it and reads 
   // A release object is never deleted: the only delete path is the draft-only
   // purge of an adopted draft's assets, and it is gated on the `draft` state.
   assert.doesNotMatch(workflowRuns, /gh release delete/, 'no workflow deletes a release');
+  assertNameAbsent(tagEntry, /gh release delete/, 'no workflow deletes a release');
   const deletePaths = [...workflowRuns.matchAll(/gh api\s+(?:-X|--method)[=\s]+DELETE\s+"?([^"\s]+)"?/g)].map((match) => match[1]);
   assert.deepEqual(
     deletePaths,

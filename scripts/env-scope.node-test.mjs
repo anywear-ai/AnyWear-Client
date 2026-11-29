@@ -179,6 +179,7 @@ test('the publication chain holds no environment, no OIDC token and no AWS role'
     assert.deepEqual(jobValues(jobs[name]).filter((value) => /CLIENT_PUBLISH_ROLE_ARN|role-to-assume|arn:aws:/.test(value)), [], `${name} must not name an AWS role or ARN`);
   }
   assert.deepEqual(workflowValues('release.yml').filter((value) => /AWS_ACCOUNT_ID|AWS_REGION/.test(value)), [], 'no job asserts an AWS account or region any more');
+  assert.doesNotMatch(read('release.yml'), /AWS_ACCOUNT_ID|AWS_REGION/, 'no job asserts an AWS account or region any more');
 
   // `handoff` is the one job that reaches another repository, and it holds nothing
   // but the App identity it mints a token with.
@@ -219,6 +220,7 @@ test('the reviewed Beta interface is literal workflow env, not repository config
   // which is what would let the value change between review and run.
   for (const file of workflowFiles) {
     assert.deepEqual(workflowValues(file).filter((value) => /vars\.(?:BETA_|API_BASE_URL|COGNITO_)/.test(value)), [], `${file} must not read the interface from vars`);
+    assert.doesNotMatch(read(file), /vars\.(?:BETA_|API_BASE_URL|COGNITO_)/, `${file} must not read the interface from vars`);
   }
 
   // build and verify read the override or the constant in the same expression, so a
@@ -245,6 +247,7 @@ test('the automatic entry stays automatic and the two named entries are the disp
 
   const check = workflowOf('check.yml');
   assert.equal(check.triggers.workflow_dispatch, undefined);
+  assert.doesNotMatch(read('check.yml'), /workflow_dispatch/, 'the automatic check has no dispatch surface');
   assert.deepEqual(check.triggers.push, { branches: ['main'] });
   assert.deepEqual(check.triggers.pull_request, { branches: ['main'] });
 

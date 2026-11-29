@@ -344,6 +344,7 @@ jobs:
           security set-keychain-settings -lut 21600 "$keychain_path"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain_path"
           existing_keychains="$(security list-keychains -d user | tr -d '"')"
+          # shellcheck disable=SC2086 # `security list-keychains -s` takes the existing keychains as separate arguments, so quoting them into one would change the call.
           security list-keychains -d user -s "$keychain_path" $existing_keychains
           printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/anywear.p12"
           security import "$RUNNER_TEMP/anywear.p12" -k "$keychain_path" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
@@ -519,7 +520,12 @@ jobs:
           apksigner_bin="$(command -v apksigner 2>/dev/null || true)"
           if [ -z "$apksigner_bin" ]; then
             for root in "${sdk_roots[@]}"; do
-              candidate="$(ls -1 "$root"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+              candidates=("$root"/build-tools/*/apksigner)
+              if [ -e "${candidates[0]}" ]; then
+                candidate="$(printf '%s\n' "${candidates[@]}" | sort -V | tail -n 1)"
+              else
+                candidate=""
+              fi
               if [ -n "$candidate" ] && [ -x "$candidate" ]; then
                 apksigner_bin="$candidate"
                 break
@@ -555,7 +561,8 @@ jobs:
             echo "::error::keytool was not found on PATH, under \$JAVA_HOME/bin or beside java, so the signer certificates cannot be read"
             exit 1
           fi
-          export PATH="$(dirname "$apksigner_bin"):$(dirname "$jarsigner_bin"):$(dirname "$keytool_bin"):$PATH"
+          tool_bin_path="$(dirname "$apksigner_bin"):$(dirname "$jarsigner_bin"):$(dirname "$keytool_bin")"
+          export PATH="$tool_bin_path:$PATH"
           # Every artifact the build produced is verified, so an extra unsigned or
           # wrongly signed package fails the step instead of being staged.
           mapfile -t apks < <(find src-tauri/gen/android/app/build/outputs -name '*.apk' -type f)
@@ -883,7 +890,7 @@ jobs:
           # `releases/latest` is computed by GitHub, so a bounded retry absorbs the
           # moment between the flip and the endpoint reflecting it.
           latest_tag=""
-          for attempt in 1 2 3 4 5; do
+          for _ in 1 2 3 4 5; do
             if latest="$(gh api "repos/anywear-ai/AnyWear-Client/releases/latest" 2>/dev/null)"; then
               printf '%s' "$latest" > latest-release.json
               latest_tag="$(node -p "JSON.parse(require('fs').readFileSync('latest-release.json','utf8')).tag_name ?? ''")"

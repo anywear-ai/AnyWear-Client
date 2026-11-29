@@ -256,7 +256,12 @@ jobs:
           apksigner_bin="$(command -v apksigner 2>/dev/null || true)"
           if [ -z "$apksigner_bin" ]; then
             for root in "${sdk_roots[@]}"; do
-              candidate="$(ls -1 "$root"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+              candidates=("$root"/build-tools/*/apksigner)
+              if [ -e "${candidates[0]}" ]; then
+                candidate="$(printf '%s\n' "${candidates[@]}" | sort -V | tail -n 1)"
+              else
+                candidate=""
+              fi
               if [ -n "$candidate" ] && [ -x "$candidate" ]; then
                 apksigner_bin="$candidate"
                 break
@@ -277,7 +282,8 @@ jobs:
           fi
           # Their directories are put first on PATH, so the documented commands below
           # run the binaries just found.
-          export PATH="$(dirname "$apksigner_bin"):$(dirname "$keytool_bin"):$PATH"
+          tool_bin_path="$(dirname "$apksigner_bin"):$(dirname "$keytool_bin")"
+          export PATH="$tool_bin_path:$PATH"
           # A fingerprint is compared as bare lowercase hex: `apksigner` prints the
           # digest without separators, `keytool` prints colon-separated hex.
           sha256_of() {
@@ -326,6 +332,7 @@ jobs:
           ( cd release-assets && sha256sum android.apk > SHA256SUMS )
           apk_file_sha256="$(cut -d' ' -f1 release-assets/SHA256SUMS)"
           signer_sha256="$(cat signer-certificate.txt)"
+          # shellcheck disable=SC2016 # The Markdown code spans below are literal backticks in single-quoted strings; shell expansion is not wanted.
           {
             echo '## Beta Android APK'
             echo ''
@@ -470,6 +477,7 @@ jobs:
         run: |
           export TAG="client-beta.${N}"
           gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" --json isDraft,isPrerelease,tagName,assets > uploaded.json
+          # shellcheck disable=SC2016 # This single-quoted argument is a JavaScript program; `$` and backticks must reach node unexpanded.
           node -e '
             const view = require("./uploaded.json");
             const problems = [];
@@ -505,6 +513,7 @@ jobs:
         run: |
           export TAG="client-beta.${N}"
           gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" --json isDraft,isPrerelease,tagName,assets > published.json
+          # shellcheck disable=SC2016 # This single-quoted argument is a JavaScript program; `$` and backticks must reach node unexpanded.
           node -e '
             const view = require("./published.json");
             const problems = [];

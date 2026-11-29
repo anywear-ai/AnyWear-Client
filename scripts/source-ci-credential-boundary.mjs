@@ -363,8 +363,26 @@ function entriesAt(lines, start, indent) {
     if (!header) {
       const scalar = keyValue(lines[cursor].text);
       if (!scalar) throw new SourceCiCredentialBoundaryError(`Unsupported workflow syntax on line ${lines[cursor].number}: ${lines[cursor].text}`);
-      entries.push({ key: scalar.key, number: lines[cursor].number, value: scalar.value, block: null });
-      cursor += 1;
+      // A plain scalar may continue over several physical lines, each one indented
+      // deeper than the key. Those lines are the same value, folded with a space, so
+      // a five-line `if:` reads as the expression it declares rather than its first
+      // line. A block scalar (`|` or `>`) keeps its lines for `entryLines`, and an
+      // empty scalar has no continuation.
+      let value = scalar.value;
+      let next = cursor + 1;
+      if (value !== '' && !/^[|>]/.test(value)) {
+        while (next < lines.length) {
+          if (isBlank(lines[next]) || isCommentLine(lines[next])) {
+            next += 1;
+            continue;
+          }
+          if (lines[next].indent <= indent) break;
+          value += ` ${lines[next].text}`;
+          next += 1;
+        }
+      }
+      entries.push({ key: scalar.key, number: lines[cursor].number, value, block: null });
+      cursor = next;
       continue;
     }
     // An entry's block starts one level deeper and runs to the next line at or above
@@ -434,6 +452,89 @@ function needsOf(entry) {
       .map((line) => unquote(line.text.replace(/^-\s*/, '').trim()))
       .filter((name) => name !== ''),
   };
+}
+
+/** A flow sequence (`[main, 'client-v[0-9]*']`) as its list of scalar values. */
+function flowSequence(text) {
+  const inner = text.trim().replace(/^\[/, '').replace(/\]$/, '');
+  const items = [];
+  let current = '';
+  let quote = null;
+  for (const character of inner) {
+    if (quote !== null) {
+      current += character;
+      if (character === quote) quote = null;
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      quote = character;
+      current += character;
+      continue;
+    }
+    if (character === ',') {
+      items.push(unquote(current.trim()));
+      current = '';
+      continue;
+    }
+    current += character;
+  }
+  if (current.trim() !== '') items.push(unquote(current.trim()));
+  return items.filter((item) => item !== '');
+}
+
+/** Whether a block is a sequence (`- item`) rather than a nested mapping. */
+function isSequenceBlock(block) {
+  return block.length > 0 && (block[0].text.startsWith('- ') || block[0].text === '-');
+}
+
+/** A block sequence (one `- value` line per item) as its list of scalar values. */
+function blockSequence(block) {
+  return block
+    .filter((line) => line.text.startsWith('-'))
+    .map((line) => unquote(line.text.replace(/^-\s*/, '').trim()))
+    .filter((value) => value !== '');
+}
+
+/**
+ * A mapping's values as a plain object: a scalar keeps its value, a flow list and a
+ * block sequence become lists, an empty key becomes `{}` and a nested mapping
+ * recurses. `workflow_dispatch` settings and their `inputs` menu are read this way.
+ */
+function mappingValues(block) {
+  const values = {};
+  const entries = entriesAt(block, 0, block[0].indent);
+  for (const entry of entries) {
+    if (entry.value !== undefined) {
+      values[entry.key] = entry.value.startsWith('[') ? flowSequence(entry.value) : unquote(entry.value);
+    } else if (entry.block === null) {
+      values[entry.key] = {};
+    } else if (isSequenceBlock(entry.block)) {
+      values[entry.key] = blockSequence(entry.block);
+    } else {
+      values[entry.key] = mappingValues(entry.block);
+    }
+  }
+  return values;
+}
+
+/**
+ * The workflow's `on:` triggers, keyed by trigger name, with the settings each one
+ * declares. A trigger with no settings (`workflow_dispatch:` on its own line) is an
+ * empty object rather than a missing name, so a declared trigger is never confused
+ * with an absent one; `on: push` and `on: [push, pull_request]` are the scalar and
+ * flow-list spellings of the same names.
+ */
+function triggersOf(entry) {
+  if (entry.value !== undefined) {
+    const names = entry.value.startsWith('[') ? flowSequence(entry.value) : [unquote(entry.value)];
+    return Object.fromEntries(names.filter((name) => name !== '').map((name) => [name, {}]));
+  }
+  const block = (entry.block ?? []).filter((line) => !isBlank(line));
+  if (block.length === 0) return {};
+  if (isSequenceBlock(block)) {
+    return Object.fromEntries(blockSequence(block).map((name) => [name, {}]));
+  }
+  return mappingValues(block);
 }
 
 /** Lines of the block belonging to the entry at `start` of `block`. */
@@ -509,15 +610,17 @@ function stepDeclarations(step) {
 }
 
 /**
- * Reads the parts of a workflow file the credential boundary governs: the
- * workflow-level `permissions` block and `env:` values, each job's `needs:`, `if:`,
- * `name:` and `environment:` declarations and its `env:` values, each step's
- * `uses`/`with`/`env`/`run:` body and every key it declares, the secrets a caller job
- * maps into the workflow it calls, and the secrets a `workflow_call` workflow
- * declares. A job that declares neither `steps:` nor a job-level `uses:` raises,
- * because its steps cannot be read. Only the flow-style subset this repository's
- * workflows use is supported; anything else raises, so an unreadable contract fails
- * the check rather than passing silently.
+ * Reads the parts of a workflow file the credential boundary governs: the workflow's
+ * `on:` triggers and settings, its `permissions` block and `env:` values, each job's
+ * `needs:`, `if:`, `name:` and `environment:` declarations, its `env:` and `outputs:`
+ * values, every key it declares, each step's `uses`/`with`/`env`/`run:` body and
+ * every key it declares, the secrets a caller job maps into the workflow it calls,
+ * and the secrets a `workflow_call` workflow declares. A job that declares neither
+ * `steps:` nor a job-level `uses:` raises, because its steps cannot be read. Only the
+ * flow-style subset this repository's workflows use is supported; anything else
+ * raises, so an unreadable contract fails the check rather than passing silently.
+ * Scalars are recorded as written, with a plain scalar's continued lines folded into
+ * one value and a block scalar's lines left to `entryLines`.
  */
 export function parseWorkflow(text, file) {
   const lines = text
@@ -525,7 +628,16 @@ export function parseWorkflow(text, file) {
     .split('\n')
     .map((raw, index) => ({ number: index + 1, indent: lineIndent(raw), text: raw.trim() }));
 
-  const workflow = { file, permissions: null, env: null, envNumber: undefined, jobs: [], calls: [], callers: [] };
+  const workflow = {
+    file,
+    triggers: {},
+    permissions: null,
+    env: null,
+    envNumber: undefined,
+    jobs: [],
+    calls: [],
+    callers: [],
+  };
   const steps = [];
   const knownTopLevelKeys = ['name', 'on', 'run-name', 'permissions', 'concurrency', 'env', 'defaults', 'jobs'];
   const topLevel = entriesAt(lines, 0, 0);
@@ -548,6 +660,10 @@ export function parseWorkflow(text, file) {
     }
 
     if (entry.key === 'on') {
+      // The declared trigger names and their settings: the `workflow_dispatch` input
+      // menu, a `push` trigger's `branches`/`paths-ignore` lists, and the empty object
+      // of a trigger that declares nothing.
+      workflow.triggers = triggersOf(entry);
       // `workflow_call` is a mapping; the other triggers are inline values.
       for (const call of entriesAt(entry.block ?? [], 0, 2).filter((trigger) => trigger.key === 'workflow_call')) {
         for (const secrets of entriesAt(call.block ?? [], 0, 4).filter((section) => section.key === 'secrets')) {
@@ -573,6 +689,10 @@ export function parseWorkflow(text, file) {
       const permissionsEntry = jobEntries.find((jobEntry) => jobEntry.key === 'permissions');
       const jobEnvEntry = jobEntries.find((jobEntry) => jobEntry.key === 'env');
       const environmentEntry = jobEntries.find((jobEntry) => jobEntry.key === 'environment');
+      // A job's `outputs:` values are what a later job reads through
+      // `needs.<job>.outputs.<name>`; the digest `handoff` sends is one of them, so the
+      // map is recorded the same way `env:` is.
+      const outputsEntry = jobEntries.find((jobEntry) => jobEntry.key === 'outputs');
       // #293: the ordering edge and the condition are recorded for the gate rule. A
       // signing site must name the guard job in `needs:`, and the guard job itself may
       // declare neither. `body` keeps every line of the job body, so the gate rule
@@ -599,10 +719,15 @@ export function parseWorkflow(text, file) {
           : undefined,
         env: jobEnvEntry ? entryValues(entriesAt(jobEnvEntry.block ?? [], 0, 6)) : undefined,
         envNumber: jobEnvEntry?.number,
+        outputs: outputsEntry ? entryValues(entriesAt(outputsEntry.block ?? [], 0, 6)) : undefined,
         environment: environmentEntry ? { number: environmentEntry.number, value: environmentEntry.value ?? '' } : undefined,
         needs: needsEntry ? needsOf(needsEntry) : undefined,
         condition: conditionEntry ? { number: conditionEntry.number, value: conditionEntry.value ?? '' } : undefined,
         name: nameEntry ? { number: nameEntry.number, value: nameEntry.value ?? '' } : undefined,
+        // Every key the job declares, scalar or block, so a rule can read the value of
+        // a declaration (`timeout-minutes: 160`) and record the absence of one a job
+        // must not make (`strategy:`).
+        declarations: new Map(jobEntries.map((jobEntry) => [jobEntry.key, { number: jobEntry.number, value: jobEntry.value }])),
         body: job.block ?? [],
       });
       if (usesEntry) {

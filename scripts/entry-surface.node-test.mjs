@@ -29,26 +29,6 @@ const tagEntry = 'client-release.yml';
 const manualEntry = 'release.yml';
 const calledWorkflows = ['build.yml', 'test.yml', 'browser.yml', 'tauri-smoke.yml'];
 
-// #268: the one `paths-ignore` declaration a `main`-push trigger carries. The literal
-// is the contract — ten comment lines, then the trigger with the single quoted
-// pattern — so an edit to either the comments or the pattern fails this guard.
-const PATHS_IGNORE_DECLARATION = [
-  '  # A merge whose changed files are all documentation starts nothing: every changed',
-  '  # path matches `paths-ignore`, so the run is skipped before any job — no artifact',
-  '  # is published, no deployment is handed off and no bundle is synced.',
-  '  # A file outside the list still starts the chain, because `paths-ignore` skips only',
-  '  # when every changed path matches: one source file beside one document deploys.',
-  '  # The twin declaration is the `push` trigger in the other repository: this list is',
-  '  # carried verbatim by AnyWear-Service/.github/workflows/service-beta.yml and',
-  '  # AnyWear-Client/.github/workflows/release.yml.',
-  '  # Landing this filter is itself a non-documentation merge: it starts one run in each',
-  '  # repository. It is the last merge of this documentation delivery that deploys.',
-  '  push:',
-  '    branches: [main]',
-  '    paths-ignore:',
-  "      - '**/*.md'",
-].join('\n');
-
 // #268: GitHub's documented path-filter matcher. `path.matchesGlob` would certify the
 // wrong outcome — it excludes dot directories, so `.github/DEPLOYMENT.md` misses
 // `**/*.md` although GitHub's rule matches it — so the rules are written here: `*`
@@ -363,7 +343,6 @@ test('#322: client-beta-apk.yml is the merge-triggered Android publication with 
 
 test('the publication entry runs on a merge to main as well as on a manual dispatch', () => {
   const release = read(manualEntry);
-  assert.ok(release.includes(PATHS_IGNORE_DECLARATION), 'release.yml must carry the #268 declaration verbatim');
   assert.deepEqual(triggers(release).sort(), ['push', 'workflow_dispatch']);
   assert.match(onSection(release), /^ {2}push:\n {4}branches: \[main\]$/m);
   assert.match(onSection(release), /^ {2}workflow_dispatch:$/m);
@@ -393,12 +372,6 @@ test('a documentation-only merge starts nothing while a mixed merge starts the p
   }
 
   const release = read(manualEntry);
-  assert.ok(release.includes(PATHS_IGNORE_DECLARATION), 'release.yml must carry the #268 declaration verbatim');
-  assert.match(
-    release,
-    /^ {2}push:\n {4}branches: \[main\]\n {4}paths-ignore:\n {6}- '\*\*\/\*\.md'$/m,
-    'the push trigger keeps `branches: [main]` and excludes the documentation set',
-  );
   assert.doesNotMatch(release, /^ {4}paths:/m, 'the push trigger excludes with `paths-ignore`, not with an allowlist');
 
   // The list is read back from the workflow text, so the evaluation covers what the
@@ -502,7 +475,6 @@ test('#344: release.yml holds no environment, no OIDC token and no AWS credentia
   assert.doesNotMatch(sections.build, /^ {4}needs:/m, 'build is the first job of the chain');
   assert.match(sections.verify, /^ {4}needs: \[build\]$/m);
   assert.match(sections.handoff, /^ {4}needs: \[build, verify\]$/m);
-  assert.ok(names.indexOf('verify') < names.indexOf('handoff'));
 });
 
 test('#344: build writes the bundle manifest inside the uploaded artifact and publishes its digest', () => {

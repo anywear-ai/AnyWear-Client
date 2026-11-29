@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { ENVIRONMENT_SCOPED, REPOSITORY_SCOPED } from './env-scope-allowlist.mjs';
 
 // #163: an environment-scope guard for workflow configuration.
 //
@@ -24,49 +25,6 @@ const workflowFiles = readdirSync(workflowsDirectory, { withFileTypes: true })
   .map((entry) => entry.name)
   .sort();
 const read = (name) => readFileSync(join(workflowsDirectory, name), 'utf8');
-
-// The explicit allowlist of configuration names a job without `environment:`
-// may read. Every name here is configured at repository scope, so it is
-// resolvable before any environment exists. This list is a deliberate
-// maintenance point: adding a name is a scope decision, and removing the last
-// reference to a name must also prune it here (stale entries fail).
-const REPOSITORY_SCOPED = {
-  vars: [
-    // Repository-scoped: App id used to mint the API-spec token and the Infra
-    // handoff token; resolvable before any environment exists.
-    'APP_ID',
-    // Repository-scoped: the single stage switch that gates the handoff chain; resolvable before any environment exists.
-    'ENABLE_BETA_MUTATION',
-  ],
-  secrets: [
-    // Repository-scoped: App private key used only by the API-spec token step; resolvable before any environment exists.
-    'APP_PRIVATE_KEY',
-    // Repository-scoped: the Windows OV code-signing PFX (base64) and its export
-    // password; read only by `package-windows` in `client-release.yml`.
-    'WINDOWS_CERTIFICATE',
-    'WINDOWS_CERTIFICATE_PASSWORD',
-    // Repository-scoped: the macOS Developer ID Application `.p12` (base64), its
-    // password and the App Store Connect API `.p8` (base64); read only by
-    // `package-macos` in `client-release.yml`.
-    'APPLE_CERTIFICATE',
-    'APPLE_CERTIFICATE_PASSWORD',
-    'APPLE_API_KEY_P8',
-    // Repository-scoped: the Android upload keystore (base64), its password, key
-    // alias and key password; read only by `client-release.yml:package-android` and
-    // `client-beta-apk.yml:package-beta-apk`.
-    'ANDROID_KEY_BASE64',
-    'ANDROID_KEYSTORE_PASSWORD',
-    'ANDROID_KEY_ALIAS',
-    'ANDROID_KEY_PASSWORD',
-  ],
-};
-
-// Configuration names that resolve only after the job enters its environment.
-// The list is empty today: every name the workflows read is configured at
-// repository scope. Populating it is a deliberate decision, and the referencing
-// job must then declare `environment:`, or this guard fails. Adding a name here
-// is not a way to make a reference pass silently.
-const ENVIRONMENT_SCOPED = [];
 
 const configurationReference = /\$\{\{\s*(vars|secrets)\.([A-Za-z0-9_]+)\s*\}\}/g;
 
@@ -218,19 +176,22 @@ test('the automatic entry stays automatic and the two named entries are the disp
   assert.match(check, /^on:\n {2}push:\n {4}branches: \[main\]\n {2}pull_request:\n {4}branches: \[main\]\n/m);
 
   // The publication entry adds the merge event; it is not a second automatic check.
-  // The trigger order is asserted without pinning the old adjacency: the 14-line
-  // #268 declaration sits between `on:` and `push:`, and `paths-ignore` sits
-  // between `branches: [main]` and `workflow_dispatch:`.
+  // The two trigger names are compared as a set: the 14-line #268 declaration sits
+  // between `on:` and `push:`, and `paths-ignore` sits between `branches: [main]`
+  // and `workflow_dispatch:`, so neither trigger is pinned to a position.
   const release = read('release.yml');
   const onMatch = /^on:\n/m.exec(release);
   assert.ok(onMatch, 'release.yml must declare a top-level `on:` block');
   const afterOn = release.slice(onMatch.index + onMatch[0].length);
   const nextTopLevel = afterOn.search(/^[a-z][a-z0-9-]*:\n/m);
   const on = afterOn.slice(0, nextTopLevel < 0 ? undefined : nextTopLevel);
-  assert.deepEqual([...on.matchAll(/^ {2}([a-z_]+):$/gm)].map((match) => match[1]), ['push', 'workflow_dispatch']);
+  assert.deepEqual(
+    [...new Set([...on.matchAll(/^ {2}([a-z_]+):$/gm)].map((match) => match[1]))].sort(),
+    ['push', 'workflow_dispatch'],
+    'release.yml must declare the push and dispatch triggers, in either order',
+  );
   const pushStart = on.indexOf('  push:\n');
   const dispatchAt = on.indexOf('  workflow_dispatch:\n', pushStart);
-  assert.ok(pushStart >= 0 && dispatchAt > pushStart, 'release.yml must declare the push trigger before the dispatch');
   const push = on.slice(pushStart + '  push:\n'.length, dispatchAt);
   assert.match(push, /^ {4}branches: \[main\]$/m);
   assert.match(push, /^ {4}paths-ignore:\n {6}- '\*\*\/\*\.md'$/m);

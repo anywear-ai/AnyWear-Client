@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ENVIRONMENT_SCOPED, REPOSITORY_SCOPED } from './env-scope-allowlist.mjs';
+import { parseWorkflow } from './source-ci-credential-boundary.mjs';
 
 // #163: an environment-scope guard for workflow configuration.
 //
@@ -15,8 +16,11 @@ import { ENVIRONMENT_SCOPED, REPOSITORY_SCOPED } from './env-scope-allowlist.mjs
 // structure that prevented the defect visible in source, so a regression fails
 // `pnpm run test:run` instead of the next deploy.
 //
-// The text is sliced without a YAML dependency, in the same style as the other
-// repository source guards.
+// #370: every claim is read from `parseWorkflow` — the dependency-free block-YAML
+// reader `scripts/source-ci-credential-boundary.mjs` ships — rather than sliced out
+// of the text. An assertion's subject is a parsed value, a parsed name or an absence
+// from the parsed document, so re-indenting, re-commenting or re-ordering a workflow
+// cannot flip one.
 
 const repositoryRoot = fileURLToPath(new URL('../', import.meta.url));
 const workflowsDirectory = join(repositoryRoot, '.github', 'workflows');
@@ -26,42 +30,97 @@ const workflowFiles = readdirSync(workflowsDirectory, { withFileTypes: true })
   .sort();
 const read = (name) => readFileSync(join(workflowsDirectory, name), 'utf8');
 
+// One parse per workflow file: the reader is pure, so a claim reads the same
+// document its neighbour does.
+const documents = new Map();
+function documentOf(name) {
+  if (!documents.has(name)) documents.set(name, parseWorkflow(read(name), name));
+  return documents.get(name);
+}
+const workflowOf = (name) => documentOf(name).workflow;
+
+/** One job of one workflow, named rather than located. */
+function jobOf(name, id) {
+  const job = workflowOf(name).jobs.find((candidate) => candidate.id === id);
+  assert.ok(job, `${name} must declare the \`${id}\` job`);
+  return job;
+}
+
+/** Every scalar value a parsed step declares: its own fields, `with`, `env` and `run`. */
+function stepValues(step) {
+  const values = [step.name, step.id, step.uses];
+  for (const value of step.with?.values() ?? []) values.push(value);
+  for (const value of step.env?.values() ?? []) values.push(value);
+  for (const line of step.run ?? []) values.push(line.text);
+  for (const declaration of step.declarations?.values() ?? []) {
+    if (declaration.value !== undefined) values.push(declaration.value);
+  }
+  return values.filter((value) => typeof value === 'string' && value !== '');
+}
+
+/**
+ * Every scalar value a parsed job declares, its steps included: the job's `name`,
+ * condition and environment, its permissions, the `env:` and `outputs:` values, each
+ * key it declares, the secrets a reusable-workflow call maps, and every step value.
+ * This is the job's content as the parsed document records it, so a scan over it is
+ * a scan over declarations rather than over source text.
+ */
+function jobValues(job) {
+  const values = [job.name?.value, job.condition?.value, job.environment?.value];
+  const caller = workflowOf(job.workflow).callers.find((candidate) => candidate.job === job.id);
+  if (caller) {
+    values.push(caller.uses);
+    for (const secret of caller.mappedSecrets) values.push(secret.key, secret.value);
+  }
+  for (const [name, grant] of job.permissions ?? []) values.push(name, grant);
+  for (const [name, value] of job.env ?? []) values.push(name, value);
+  for (const [name, value] of job.outputs ?? []) values.push(name, value);
+  for (const [name, declaration] of job.declarations ?? []) {
+    values.push(name);
+    if (declaration.value !== undefined) values.push(declaration.value);
+  }
+  for (const step of documentOf(job.workflow).steps.filter((candidate) => candidate.job === job.id)) {
+    values.push(...stepValues(step));
+  }
+  return values.filter((value) => typeof value === 'string' && value !== '');
+}
+
+/** The values of a whole parsed workflow: its `env:`, its permissions and every job. */
+function workflowValues(name) {
+  const { workflow } = documentOf(name);
+  const values = [];
+  for (const [key, value] of workflow.env ?? []) values.push(key, value);
+  for (const [name, grant] of workflow.permissions?.grants ?? []) values.push(name, grant);
+  for (const job of workflow.jobs) values.push(...jobValues(job));
+  return values;
+}
+
 const configurationReference = /\$\{\{\s*(vars|secrets)\.([A-Za-z0-9_]+)\s*\}\}/g;
 
-/** The `vars.*` / `secrets.*` expressions a block of workflow text contains. */
-function references(text) {
-  return [...text.matchAll(configurationReference)].map((match) => ({ kind: match[1], name: match[2] }));
-}
-
-/** The workflow's jobs, each with the text of its section, in file order. */
-function jobEntries(workflow) {
-  const marker = '\njobs:\n';
-  const start = workflow.indexOf(marker);
-  assert.ok(start >= 0, 'the workflow must declare a top-level `jobs:` block');
-  const body = workflow.slice(start + marker.length);
-  const headers = [...body.matchAll(/^ {2}([a-z][a-z0-9-]*):\n/gm)];
-  assert.ok(headers.length > 0, 'the workflow must declare at least one job');
-  return headers.map((header, index) => ({
-    name: header[1],
-    section: body.slice(header.index, index + 1 < headers.length ? headers[index + 1].index : body.length),
-  }));
-}
-
-/** Whether a job section declares a job-level `environment:`. */
-function declaresEnvironment(section) {
-  return /^ {4}environment:/m.test(section);
+/**
+ * The distinct `vars.*` / `secrets.*` expressions a list of parsed values declares.
+ * The scanner is unchanged; what it reads is now the parsed document.
+ */
+function references(values) {
+  const found = new Map();
+  for (const value of values) {
+    for (const match of value.matchAll(configurationReference)) {
+      found.set(`${match[1]}.${match[2]}`, { kind: match[1], name: match[2] });
+    }
+  }
+  return [...found.values()];
 }
 
 test('every configuration reference declares a repository or environment scope', () => {
   const declared = new Set();
   for (const file of workflowFiles) {
-    for (const job of jobEntries(read(file))) {
-      for (const reference of references(job.section)) {
+    for (const job of workflowOf(file).jobs) {
+      for (const reference of references(jobValues(job))) {
         const key = `${reference.kind}.${reference.name}`;
         declared.add(key);
         assert.ok(
           REPOSITORY_SCOPED[reference.kind].includes(reference.name) || ENVIRONMENT_SCOPED.includes(reference.name),
-          `${file}:${job.name} reads ${key}, which is not in REPOSITORY_SCOPED or ENVIRONMENT_SCOPED; decide and document its scope`,
+          `${file}:${job.id} reads ${key}, which is not in REPOSITORY_SCOPED or ENVIRONMENT_SCOPED; decide and document its scope`,
         );
       }
     }
@@ -80,21 +139,21 @@ test('every configuration reference declares a repository or environment scope',
 test('no job declares an environment, and every job reads repository-scoped configuration', () => {
   let jobsWithoutEnvironment = 0;
   for (const file of workflowFiles) {
-    for (const job of jobEntries(read(file))) {
+    for (const job of workflowOf(file).jobs) {
       // #344: the Client holds no GitHub Environment at all. The web publication's
       // `beta` environment retired with its AWS role, so the environment-scope
       // defect class cannot reach this repository any more; what this guard still
       // proves is that no job reads a name that would resolve empty.
       assert.equal(
-        declaresEnvironment(job.section),
-        false,
-        `${file}:${job.name} declares \`environment:\`; the Client holds no environment`,
+        job.environment,
+        undefined,
+        `${file}:${job.id} declares \`environment:\`; the Client holds no environment`,
       );
       jobsWithoutEnvironment += 1;
-      for (const reference of references(job.section)) {
+      for (const reference of references(jobValues(job))) {
         assert.ok(
           !ENVIRONMENT_SCOPED.includes(reference.name),
-          `${file}:${job.name} reads ${reference.kind}.${reference.name} without declaring \`environment:\`, so the value would resolve empty`,
+          `${file}:${job.id} reads ${reference.kind}.${reference.name} without declaring \`environment:\`, so the value would resolve empty`,
         );
       }
     }
@@ -103,98 +162,100 @@ test('no job declares an environment, and every job reads repository-scoped conf
 });
 
 test('the publication chain holds no environment, no OIDC token and no AWS role', () => {
-  const release = read('release.yml');
-  const jobs = Object.fromEntries(jobEntries(release).map((job) => [job.name, job.section]));
-  assert.deepEqual(Object.keys(jobs), ['build', 'verify', 'handoff']);
+  const release = workflowOf('release.yml');
+  const names = release.jobs.map((job) => job.id);
+  assert.deepEqual(names, ['build', 'verify', 'handoff']);
+  const jobs = Object.fromEntries(release.jobs.map((job) => [job.id, job]));
 
   // #344: the Client builds, verifies and hands off. The AWS write moved into
   // `AnyWear-Infra`'s `publish-client`, so no job here declares an environment, mints
   // an OIDC identity or reads a role. Each of these is a negative pin on the retired
   // `deploy` and `record` jobs.
-  for (const name of Object.keys(jobs)) {
-    assert.doesNotMatch(jobs[name], /^ {4}environment:/m, `${name} must not declare an environment`);
-    assert.doesNotMatch(jobs[name], /^ {6}id-token:/m, `${name} must not declare an OIDC token`);
-    assert.doesNotMatch(jobs[name], /configure-aws-credentials/, `${name} must not acquire AWS credentials`);
-    assert.doesNotMatch(jobs[name], /aws (?:sts|s3|cloudformation|ssm|cloudfront)\b/, `${name} must not run the AWS CLI`);
-    assert.doesNotMatch(jobs[name], /CLIENT_PUBLISH_ROLE_ARN|role-to-assume|arn:aws:/, `${name} must not name an AWS role or ARN`);
+  for (const name of names) {
+    assert.equal(jobs[name].environment, undefined, `${name} must not declare an environment`);
+    assert.equal(jobs[name].permissions?.get('id-token'), undefined, `${name} must not declare an OIDC token`);
+    assert.deepEqual(jobValues(jobs[name]).filter((value) => /configure-aws-credentials/.test(value)), [], `${name} must not acquire AWS credentials`);
+    assert.deepEqual(jobValues(jobs[name]).filter((value) => /aws (?:sts|s3|cloudformation|ssm|cloudfront)\b/.test(value)), [], `${name} must not run the AWS CLI`);
+    assert.deepEqual(jobValues(jobs[name]).filter((value) => /CLIENT_PUBLISH_ROLE_ARN|role-to-assume|arn:aws:/.test(value)), [], `${name} must not name an AWS role or ARN`);
   }
-  assert.doesNotMatch(release, /AWS_ACCOUNT_ID|AWS_REGION/, 'no job asserts an AWS account or region any more');
+  assert.deepEqual(workflowValues('release.yml').filter((value) => /AWS_ACCOUNT_ID|AWS_REGION/.test(value)), [], 'no job asserts an AWS account or region any more');
 
   // `handoff` is the one job that reaches another repository, and it holds nothing
   // but the App identity it mints a token with.
-  assert.deepEqual(references(jobs.handoff).map((reference) => `${reference.kind}.${reference.name}`).sort(), ['secrets.APP_PRIVATE_KEY', 'vars.APP_ID']);
+  assert.deepEqual(references(jobValues(jobs.handoff)).map((reference) => `${reference.kind}.${reference.name}`).sort(), ['secrets.APP_PRIVATE_KEY', 'vars.APP_ID']);
   assert.ok(REPOSITORY_SCOPED.vars.includes('APP_ID'), 'vars.APP_ID is configured at repository scope');
   assert.ok(REPOSITORY_SCOPED.secrets.includes('APP_PRIVATE_KEY'), 'secrets.APP_PRIVATE_KEY is configured at repository scope');
   // The values it needs to reach the receiver are workflow text, not configuration.
   // The REST path is owner-qualified; the token input below names the bare repository.
-  assert.match(jobs.handoff, /^ {6}INFRA_OWNER: \$\{\{ github\.repository_owner \}\}$/m);
-  assert.match(jobs.handoff, /^ {6}INFRA_REPOSITORY: AnyWear-Infra$/m);
-  assert.match(jobs.handoff, /^ {6}INFRA_WORKFLOW: mutate\.yml$/m);
-  assert.match(jobs.handoff, /^ {6}CLIENT_BUNDLE_DIGEST: \$\{\{ needs\.build\.outputs\.client_bundle_digest \}\}$/m);
-  assert.match(jobs.handoff, /^ {10}repositories: AnyWear-Infra$/m);
-  assert.match(jobs.handoff, /^ {10}permission-actions: write$/m);
+  assert.equal(jobs.handoff.env.get('INFRA_OWNER'), '${{ github.repository_owner }}');
+  assert.equal(jobs.handoff.env.get('INFRA_REPOSITORY'), 'AnyWear-Infra');
+  assert.equal(jobs.handoff.env.get('INFRA_WORKFLOW'), 'mutate.yml');
+  assert.equal(jobs.handoff.env.get('CLIENT_BUNDLE_DIGEST'), '${{ needs.build.outputs.client_bundle_digest }}');
+  const token = documentOf('release.yml').steps
+    .filter((step) => step.job === 'handoff' && step.with?.has('repositories'))
+    .at(0);
+  assert.ok(token, 'handoff must declare the token step that names the repository');
+  assert.equal(token.with.get('repositories'), 'AnyWear-Infra');
+  assert.equal(token.with.get('permission-actions'), 'write');
 
-  // The chain order is explicit and survives any edit to the sections above.
-  assert.doesNotMatch(jobs.build, /^ {4}needs:/m, 'build is the first job of the chain');
-  assert.match(jobs.verify, /^ {4}needs: \[build\]$/m);
-  assert.match(jobs.handoff, /^ {4}needs: \[build, verify\]$/m);
+  // The chain order is explicit and survives any edit to the jobs above.
+  assert.equal(jobs.build.needs, undefined, 'build is the first job of the chain');
+  assert.deepEqual(jobs.verify.needs.jobs, ['build']);
+  assert.deepEqual(jobs.handoff.needs.jobs, ['build', 'verify']);
 });
 
 test('the reviewed Beta interface is literal workflow env, not repository configuration', () => {
-  const release = read('release.yml');
-  const constants = /^env:\n((?: {2}[A-Z0-9_]+: .*(?:\n|$))+)/m.exec(release)?.[1];
-  assert.equal(
-    constants,
-    "  BETA_API_BASE_URL: 'https://d1pfqujqt29n11.cloudfront.net'\n"
-    + "  BETA_COGNITO_USER_POOL_ID: 'ap-east-1_XqXt4Kw1L'\n"
-    + "  BETA_COGNITO_CLIENT_ID: '4jp37atfitq59hmjo404342int'\n",
+  assert.deepEqual(
+    Object.fromEntries(workflowOf('release.yml').env),
+    {
+      BETA_API_BASE_URL: 'https://d1pfqujqt29n11.cloudfront.net',
+      BETA_COGNITO_USER_POOL_ID: 'ap-east-1_XqXt4Kw1L',
+      BETA_COGNITO_CLIENT_ID: '4jp37atfitq59hmjo404342int',
+    },
     'the three constants are literal workflow env, reviewed with the workflow',
   );
 
   // No job resolves the interface from repository or environment configuration,
   // which is what would let the value change between review and run.
   for (const file of workflowFiles) {
-    assert.doesNotMatch(read(file), /vars\.(?:BETA_|API_BASE_URL|COGNITO_)/, `${file} must not read the interface from vars`);
+    assert.deepEqual(workflowValues(file).filter((value) => /vars\.(?:BETA_|API_BASE_URL|COGNITO_)/.test(value)), [], `${file} must not read the interface from vars`);
   }
 
   // build and verify read the override or the constant in the same expression, so a
   // push and a dispatch compile and check the same recorded interface.
-  const jobs = Object.fromEntries(jobEntries(release).map((job) => [job.name, job.section]));
   for (const [job, prefix] of [['build', 'VITE'], ['verify', 'DECLARED']]) {
-    assert.match(jobs[job], new RegExp(`^ {10}${prefix}_API_BASE_URL: \\$\\{\\{ inputs\\.api_base_url \\|\\| env\\.BETA_API_BASE_URL \\}\\}$`, 'm'), `${job} must read the API base URL from the input or the constant`);
-    assert.match(jobs[job], new RegExp(`^ {10}${prefix}_COGNITO_USER_POOL_ID: \\$\\{\\{ inputs\\.cognito_user_pool_id \\|\\| env\\.BETA_COGNITO_USER_POOL_ID \\}\\}$`, 'm'), `${job} must read the user pool from the input or the constant`);
-    assert.match(jobs[job], new RegExp(`^ {10}${prefix}_COGNITO_CLIENT_ID: \\$\\{\\{ inputs\\.cognito_client_id \\|\\| env\\.BETA_COGNITO_CLIENT_ID \\}\\}$`, 'm'), `${job} must read the client id from the input or the constant`);
+    const envValues = documentOf('release.yml').steps
+      .filter((step) => step.job === job)
+      .flatMap((step) => [...(step.env ?? [])]);
+    for (const [constant, input] of [
+      ['BETA_API_BASE_URL', 'api_base_url'],
+      ['BETA_COGNITO_USER_POOL_ID', 'cognito_user_pool_id'],
+      ['BETA_COGNITO_CLIENT_ID', 'cognito_client_id'],
+    ]) {
+      const key = `${prefix}_${constant.replace('BETA_', '')}`;
+      const declared = envValues.filter(([name]) => name === key).map(([, value]) => value);
+      assert.deepEqual(declared, ['${{ inputs.' + input + ' || env.' + constant + ' }}'], `${job} must read ${key} from the input or the constant`);
+    }
   }
 });
 
 test('the automatic entry stays automatic and the two named entries are the dispatch surfaces', () => {
-  const dispatchSurfaces = workflowFiles.filter((file) => /^ {2}workflow_dispatch:$/m.test(read(file)));
+  const dispatchSurfaces = workflowFiles.filter((file) => workflowOf(file).triggers.workflow_dispatch !== undefined);
   assert.deepEqual(dispatchSurfaces, ['client-beta-apk.yml', 'release.yml']);
 
-  const check = read('check.yml');
-  assert.doesNotMatch(check, /workflow_dispatch/);
-  assert.match(check, /^on:\n {2}push:\n {4}branches: \[main\]\n {2}pull_request:\n {4}branches: \[main\]\n/m);
+  const check = workflowOf('check.yml');
+  assert.equal(check.triggers.workflow_dispatch, undefined);
+  assert.deepEqual(check.triggers.push, { branches: ['main'] });
+  assert.deepEqual(check.triggers.pull_request, { branches: ['main'] });
 
   // The publication entry adds the merge event; it is not a second automatic check.
   // The two trigger names are compared as a set: the 14-line #268 declaration sits
   // between `on:` and `push:`, and `paths-ignore` sits between `branches: [main]`
   // and `workflow_dispatch:`, so neither trigger is pinned to a position.
-  const release = read('release.yml');
-  const onMatch = /^on:\n/m.exec(release);
-  assert.ok(onMatch, 'release.yml must declare a top-level `on:` block');
-  const afterOn = release.slice(onMatch.index + onMatch[0].length);
-  const nextTopLevel = afterOn.search(/^[a-z][a-z0-9-]*:\n/m);
-  const on = afterOn.slice(0, nextTopLevel < 0 ? undefined : nextTopLevel);
-  assert.deepEqual(
-    [...new Set([...on.matchAll(/^ {2}([a-z_]+):$/gm)].map((match) => match[1]))].sort(),
-    ['push', 'workflow_dispatch'],
-    'release.yml must declare the push and dispatch triggers, in either order',
-  );
-  const pushStart = on.indexOf('  push:\n');
-  const dispatchAt = on.indexOf('  workflow_dispatch:\n', pushStart);
-  const push = on.slice(pushStart + '  push:\n'.length, dispatchAt);
-  assert.match(push, /^ {4}branches: \[main\]$/m);
-  assert.match(push, /^ {4}paths-ignore:\n {6}- '\*\*\/\*\.md'$/m);
+  const release = workflowOf('release.yml');
+  assert.deepEqual(Object.keys(release.triggers).sort(), ['push', 'workflow_dispatch'], 'release.yml must declare the push and dispatch triggers, in either order');
+  assert.deepEqual(release.triggers.push.branches, ['main']);
+  assert.deepEqual(release.triggers.push['paths-ignore'], ['**/*.md']);
 });
 
 // #278/#322: the nine signing secrets are repository-scoped, and each is read by
@@ -217,22 +278,23 @@ const SIGNING_SECRET_SITES = {
 };
 
 test('#278: each signing secret is read only by its designated platform job', () => {
-  const jobs = jobEntries(read('client-release.yml'));
+  const jobs = workflowOf('client-release.yml').jobs;
   const designatedJobs = new Set(Object.values(SIGNING_SECRET_SITES));
   for (const [secret, site] of Object.entries(SIGNING_SECRET_SITES)) {
     assert.ok(REPOSITORY_SCOPED.secrets.includes(secret), `${secret} must be allowlisted as repository-scoped`);
-    const reference = new RegExp(`\\$\\{\\{\\s*secrets\\.${secret}\\s*\\}\\}`);
-    const holders = jobs.filter((job) => reference.test(job.section)).map((job) => job.name);
+    const holders = jobs
+      .filter((job) => references(jobValues(job)).some((reference) => reference.kind === 'secrets' && reference.name === secret))
+      .map((job) => job.id);
     assert.deepEqual(holders, [site], `${secret} may be read only by ${site}`);
   }
 
   // Every job outside the three signing sites is denied every signing name in
   // source; `preflight` in particular never reads a secret, so missing credentials
   // cannot fail it. The `credential-boundary` gate (#293) is denied by the same rule.
-  const denied = jobs.filter((job) => !designatedJobs.has(job.name));
-  assert.deepEqual(denied.map((job) => job.name), ['credential-boundary', 'preflight', 'verify', 'assemble', 'publish']);
+  const denied = jobs.filter((job) => !designatedJobs.has(job.id));
+  assert.deepEqual(denied.map((job) => job.id), ['credential-boundary', 'preflight', 'verify', 'assemble', 'publish']);
   for (const job of denied) {
-    assert.doesNotMatch(job.section, /secrets\./, `${job.name} must not reference any secret`);
+    assert.deepEqual(jobValues(job).filter((value) => /secrets\./.test(value)), [], `${job.id} must not reference any secret`);
   }
 
   // The environment posture is unchanged: no signing secret needs an environment.

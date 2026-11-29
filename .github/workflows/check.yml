@@ -40,6 +40,33 @@ jobs:
       - name: Run the credential-boundary guard
         run: node --test scripts/source-ci-credential-boundary.node-test.mjs
 
+  # #370: the fleet's pinned workflow lint, the step the other three entries already
+  # run. It joins a job of its own because the gate above is a closed contract of
+  # exactly three steps (`scripts/source-ci-credential-boundary.mjs`), and because the
+  # four jobs below are reusable-workflow calls, which cannot also declare `steps:`.
+  # The explicit checkout means the lint never runs over zero files; the job is
+  # unconditional, holds no credential and declares no environment, so it cannot be
+  # skipped and cannot widen the workflow-level read grant.
+  workflow-lint:
+    name: Workflow Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the Client
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Lint the GitHub Actions workflows
+        env:
+          ACTIONLINT_VERSION: '1.7.12'
+          ACTIONLINT_SHA256: '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8'
+        run: |
+          curl -sSfL -o actionlint.tar.gz "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum -c -
+          tar -xzf actionlint.tar.gz actionlint
+          ./actionlint -color
+          rm -f actionlint actionlint.tar.gz
+
   build:
     name: Build
     uses: ./.github/workflows/build.yml

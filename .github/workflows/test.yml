@@ -1,7 +1,7 @@
 name: Unit Tests
 
-# `pnpm run test:run` reads the committed generated client and mocks every
-# remote boundary, so this workflow needs no App token and no submodule.
+# `test:coverage` then `test:scripts` read the committed generated client and mock
+# every remote boundary, so this workflow needs no App token and no submodule.
 on:
   workflow_call:
 
@@ -36,4 +36,18 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run Unit Tests
-        run: pnpm run test:run
+        id: unit
+        run: |
+          pnpm run test:coverage
+          pnpm run test:scripts
+
+      # The coverage report is written by the step above, so the judgement runs even
+      # when the tests fail: `--coverage.reportOnFailure` still produces a report, and
+      # a failing test must not also cost the reader the summary. A failed test run
+      # with no report at all is reported as a warning rather than a second failure.
+      - name: Enforce the coverage floor and write the summary
+        if: always()
+        env:
+          BASE_REVISION: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          TEST_OUTCOME: ${{ steps.unit.outcome }}
+        run: node .github/scripts/coverage-floor.mjs

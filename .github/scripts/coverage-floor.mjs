@@ -4,12 +4,12 @@
 // script against that run's `json-summary` report, so the percentage comes from the
 // tests CI already executed rather than from a second selection. The floor lives in
 // the repository and CI only reads it, and the rule is asymmetric: a measurement
-// below the record is a regression and fails at zero tolerance, a measurement above
-// the record by at most `COVERAGE_FLOOR_TOLERANCE` passes with a notice asking the
-// author to record a real rise in the same pull request, a measurement above that
-// band is an unrecorded increase and fails, and a record below the base revision's
-// was lowered and fails. When neither tree has a record yet the script prints the
-// JSON to commit instead of judging, which is how the first baseline is established.
+// below the record is a regression and fails at zero tolerance; a measurement above
+// the record by at most `COVERAGE_FLOOR_TOLERANCE` passes, and that rise is reported
+// without being recorded; a measurement above that band is an unrecorded increase and
+// fails; and a record below the base revision's was lowered and fails. When neither
+// tree has a record yet the script prints the JSON to commit instead of judging, which
+// is how the first baseline is established.
 //
 // The report is vitest's `json-summary` reporter output: `total.lines.pct` is the
 // measurement, `total.lines.covered` / `total.lines.total` are its basis, and each
@@ -47,8 +47,11 @@ const PROVIDER = '@vitest/coverage-v8';
 // line coverage moves between two modes on one commit — 2003 and 2005 covered of 2262
 // lines, 0.088 percentage points apart — so a rise is judged a real rise only once it
 // exceeds this band, which is 2.2 times that observed noise and still about 4.5 lines
-// on the Client. This is a rule and not data: changing it is a code review, so no
-// record file can widen the band. The downward direction has no tolerance at all.
+// on the Client. A rise inside the band is reported and not recorded: recording a
+// value only one run produces would fail the next low run under the zero downward
+// tolerance, which is the bimodal failure this band exists to prevent. This is a rule
+// and not data: changing it is a code review, so no record file can widen the band.
+// The downward direction has no tolerance at all.
 const COVERAGE_FLOOR_TOLERANCE = 0.20;
 
 const annotations = [];
@@ -445,7 +448,7 @@ function main() {
   }
 
   if (delta > COVERAGE_FLOOR_TOLERANCE) {
-    const message = `行覆盖率上升超出容差：本次 ${measured.toFixed(2)}% > 记录下限 ${floor.toFixed(2)}% + 容差 ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)}（差 ${signed(delta)} 个百分点，统计基数 ${measurement.covered} / ${measurement.total} 行）。取本次提交上可复现的最低值写入 ${RECORD_PATH} 的 lines（例如 pnpm run test:coverage && node .github/scripts/coverage-floor.mjs --record），随本次 PR 提交后重跑。`;
+    const message = `行覆盖率上升超出容差：本次 ${measured.toFixed(2)}% > 记录下限 ${floor.toFixed(2)}% + 容差 ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)}（差 ${signed(delta)} 个百分点，统计基数 ${measurement.covered} / ${measurement.total} 行）。记录值取同一提交上可复现的最低测量：把覆盖率选择在同一提交上再跑一次，比较两份报告，取较低的那份写入 ${RECORD_PATH} 的 lines（例如 node .github/scripts/coverage-floor.mjs --record --report <较低那次运行的报告>），随本次 PR 提交后重跑。`;
     annotate('error', message);
     summary.push(
       summaryHeading(),
@@ -456,13 +459,11 @@ function main() {
       '',
       basisLine,
       '',
-      `The rise is above the ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} percentage-point tolerance. Record the lowest value reproducible on this commit, and push it in this pull request:`,
+      `The rise is above the ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} percentage-point tolerance. Record the lowest of two measurements on this commit, not this run's value: run the coverage selection again on the same commit, compare the two reports, and record the lower one with`,
       '',
-      '```json',
-      recordJson(measured).trimEnd(),
-      '```',
+      '`node .github/scripts/coverage-floor.mjs --record --report <the lower run\'s report>`',
       '',
-      `Or run \`${RECORD_COMMAND}\`.`,
+      'Push that record in this pull request, then rerun.',
       '',
       zeroCoverageList(report.files),
     );
@@ -470,10 +471,10 @@ function main() {
   }
 
   const band = delta > 0
-    ? `The rise is inside the ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} percentage-point tolerance, so this run passes and the record stays at ${floor.toFixed(2)}.`
+    ? `The rise is inside the ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} percentage-point tolerance, so this run passes; it is reported but not recorded, and the floor stays at the reproducible minimum, ${floor.toFixed(2)}.`
     : undefined;
   if (delta > 0) {
-    annotate('notice', `本次 ${measured.toFixed(2)}% 高于记录下限 ${floor.toFixed(2)}%，高出 ${delta.toFixed(2)} 个百分点，在容差 ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} 以内，判定通过。如果这次上升是真实的（在至少两次独立运行里复现），把 ${RECORD_PATH} 的 lines 改为 ${measured.toFixed(2)} 并随本次 PR 提交；重复不出来就保持 ${floor.toFixed(2)}。`);
+    annotate('notice', `本次 ${measured.toFixed(2)}% 高于记录下限 ${floor.toFixed(2)}%，高出 ${delta.toFixed(2)} 个百分点，在容差 ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} 以内，判定通过；这一上升只报告、不记录，下限保持为可复现的最低值 ${floor.toFixed(2)}。理由：把只在一次运行里出现的高值写进记录，会让下一次低值运行在下降方向的零容差下失败，而这正是容差带要避免的双峰失败。`);
   }
 
   summary.push(

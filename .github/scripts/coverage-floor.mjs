@@ -3,12 +3,13 @@
 // The existing unit-test job runs `pnpm run test:coverage` once and then runs this
 // script against that run's `json-summary` report, so the percentage comes from the
 // tests CI already executed rather than from a second selection. The floor lives in
-// the repository and CI only reads it, which is why an increase fails: the author
-// commits the new value in the same pull request. Three comparisons decide the
-// outcome: a measurement below this tree's record is a regression, a measurement
-// above it is an unrecorded increase, and a record below the base revision's was
-// lowered. When neither tree has a record yet the script prints the JSON to commit
-// instead of judging, which is how the first baseline is established.
+// the repository and CI only reads it, and the rule is asymmetric: a measurement
+// below the record is a regression and fails at zero tolerance, a measurement above
+// the record by at most `COVERAGE_FLOOR_TOLERANCE` passes with a notice asking the
+// author to record a real rise in the same pull request, a measurement above that
+// band is an unrecorded increase and fails, and a record below the base revision's
+// was lowered and fails. When neither tree has a record yet the script prints the
+// JSON to commit instead of judging, which is how the first baseline is established.
 //
 // The report is vitest's `json-summary` reporter output: `total.lines.pct` is the
 // measurement, `total.lines.covered` / `total.lines.total` are its basis, and each
@@ -42,6 +43,13 @@ const RECORD_SHAPE = '{"schema_version": 1, "lines": <number from 0 to 100>}';
 const RECORD_COMMAND = 'node .github/scripts/coverage-floor.mjs --record';
 const RUNNER = 'vitest';
 const PROVIDER = '@vitest/coverage-v8';
+// The upward half of the ratchet's rule, in percentage points. The Client's measured
+// line coverage moves between two modes on one commit — 2003 and 2005 covered of 2262
+// lines, 0.088 percentage points apart — so a rise is judged a real rise only once it
+// exceeds this band, which is 2.2 times that observed noise and still about 4.5 lines
+// on the Client. This is a rule and not data: changing it is a code review, so no
+// record file can widen the band. The downward direction has no tolerance at all.
+const COVERAGE_FLOOR_TOLERANCE = 0.20;
 
 const annotations = [];
 const summary = [];
@@ -100,9 +108,19 @@ function measurementTable({ measured, floor, delta, covered, total, files }) {
   return rows.join('\n');
 }
 
-/** The one-line conclusion, first in the block so a reader who stops here has it. */
-function conclusionLine(measured, floor, delta) {
-  return `Line coverage is ${measured.toFixed(2)}%, the recorded floor is ${floor.toFixed(2)}%, the delta is ${signed(delta)} (${direction(delta)}).`;
+/**
+ * The one-line conclusion, first in the block so a reader who stops here has it. A
+ * rise that passed inside the tolerance carries the band note, so a percentage above
+ * the record still reads as a pass and the reader is told why.
+ */
+function conclusionLine(measured, floor, delta, band) {
+  const line = `Line coverage is ${measured.toFixed(2)}%, the recorded floor is ${floor.toFixed(2)}%, the delta is ${signed(delta)} (${direction(delta)}).`;
+  return band === undefined ? line : `${line} ${band}`;
+}
+
+/** A revision in the short form the failure messages name it by. */
+function shortRevision(revision) {
+  return /^[0-9a-f]{40}$/.test(revision) ? revision.slice(0, 7) : revision;
 }
 
 /**
@@ -374,18 +392,18 @@ function main() {
     }
 
     const json = recordJson(measured).trimEnd();
-    const message = `No coverage floor is recorded yet: \`${RECORD_PATH}\` exists neither in this tree nor at the base revision, so this run establishes the first baseline instead of judging.`;
-    annotate('notice', `${message} Commit \`${RECORD_PATH}\` with ${json.replace(/\s+/g, ' ')}; the summary prints it exactly.`);
+    const inline = `{"schema_version": 1, "lines": ${measured.toFixed(2)}}`;
+    annotate('notice', `还没有记录下限。本次 ${measured.toFixed(2)}%。请在同一提交上再跑一次（rerun 即可），取两次观测中较低的值写入 ${RECORD_PATH}：${inline}`);
     summary.push(
       summaryHeading(),
       '',
-      message,
+      `No coverage floor is recorded yet: \`${RECORD_PATH}\` exists neither in this tree nor at the base revision, so this run establishes the first baseline instead of judging. The record is the lowest measurement reproducible on this commit, not this single observation: rerun the same commit once and write the lower of the two.`,
       '',
       `Line coverage is ${measured.toFixed(2)}%; this run is the first baseline, so there is no floor to compare against yet.`,
       '',
       measurementTable(measurement),
       '',
-      `Basis: no record in this tree and none at the base revision${base.read ? ` ${base.revision}` : ''}. Commit this record to set the floor:`,
+      `Basis: no record in this tree and none at the base revision${base.read ? ` ${base.revision}` : ''}. Write the lower of two observations as:`,
       '',
       '```json',
       json,
@@ -413,15 +431,21 @@ function main() {
   const basisLine = basisNote({ floor, base, baseFloor, baseInvalid });
 
   if (delta < 0) {
-    const message = `Coverage regressed: measured ${measured.toFixed(2)}%, floor ${floor.toFixed(2)}%, delta ${signed(delta)}. The floor only rises, so add the tests this change removed or restore the coverage it lowered.`;
+    const message = `行覆盖率回退：本次 ${measured.toFixed(2)}% < 记录下限 ${floor.toFixed(2)}%（差 ${signed(delta)} 个百分点，统计基数 ${measurement.covered} / ${measurement.total} 行）。下限没有向下容差：补上被删掉的测试，或撤回未覆盖的改动。`;
     annotate('error', message);
     summary.push(summaryHeading(), '', conclusionLine(measured, floor, delta), '', table, '', basisLine, '', zeroCoverageList(report.files));
     return conclude(1);
   }
 
-  if (delta > 0) {
-    const json = recordJson(measured).trimEnd();
-    const message = `Coverage is above the recorded floor and the record is stale: measured ${measured.toFixed(2)}%, floor ${floor.toFixed(2)}%, delta ${signed(delta)}. Set \`"lines"\` to ${measured.toFixed(2)} in \`${RECORD_PATH}\` (or run \`${RECORD_COMMAND}\`) and commit it in this pull request.`;
+  if (baseFloor !== undefined && floor < baseFloor) {
+    const message = `记录下限被下调：本次提交记录 ${floor.toFixed(2)} < 基线提交 ${shortRevision(base.revision)} 的记录 ${baseFloor.toFixed(2)}。下限只升不降；请恢复为 ${baseFloor.toFixed(2)} 或更高。`;
+    annotate('error', message);
+    summary.push(summaryHeading(), '', conclusionLine(measured, floor, delta), '', table, '', basisLine, '', zeroCoverageList(report.files));
+    return conclude(1);
+  }
+
+  if (delta > COVERAGE_FLOOR_TOLERANCE) {
+    const message = `行覆盖率上升超出容差：本次 ${measured.toFixed(2)}% > 记录下限 ${floor.toFixed(2)}% + 容差 ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)}（差 ${signed(delta)} 个百分点，统计基数 ${measurement.covered} / ${measurement.total} 行）。取本次提交上可复现的最低值写入 ${RECORD_PATH} 的 lines（例如 pnpm run test:coverage && node .github/scripts/coverage-floor.mjs --record），随本次 PR 提交后重跑。`;
     annotate('error', message);
     summary.push(
       summaryHeading(),
@@ -432,10 +456,10 @@ function main() {
       '',
       basisLine,
       '',
-      'The measured value is not recorded yet. Write this record and commit it in this pull request:',
+      `The rise is above the ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} percentage-point tolerance. Record the lowest value reproducible on this commit, and push it in this pull request:`,
       '',
       '```json',
-      json,
+      recordJson(measured).trimEnd(),
       '```',
       '',
       `Or run \`${RECORD_COMMAND}\`.`,
@@ -445,17 +469,17 @@ function main() {
     return conclude(1);
   }
 
-  if (baseFloor !== undefined && floor < baseFloor) {
-    const message = `The coverage floor was lowered: this tree records ${floor.toFixed(2)}%, the base revision ${base.revision} records ${baseFloor.toFixed(2)}%. The floor only rises, so restore the base value and make the measurement reach it instead of lowering the record.`;
-    annotate('error', message);
-    summary.push(summaryHeading(), '', conclusionLine(measured, floor, delta), '', table, '', basisLine, '', zeroCoverageList(report.files));
-    return conclude(1);
+  const band = delta > 0
+    ? `The rise is inside the ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} percentage-point tolerance, so this run passes and the record stays at ${floor.toFixed(2)}.`
+    : undefined;
+  if (delta > 0) {
+    annotate('notice', `本次 ${measured.toFixed(2)}% 高于记录下限 ${floor.toFixed(2)}%，高出 ${delta.toFixed(2)} 个百分点，在容差 ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} 以内，判定通过。如果这次上升是真实的（在至少两次独立运行里复现），把 ${RECORD_PATH} 的 lines 改为 ${measured.toFixed(2)} 并随本次 PR 提交；重复不出来就保持 ${floor.toFixed(2)}。`);
   }
 
   summary.push(
     summaryHeading(),
     '',
-    conclusionLine(measured, floor, delta),
+    conclusionLine(measured, floor, delta, band),
     '',
     table,
     '',

@@ -394,22 +394,21 @@ function main() {
       return conclude(1);
     }
 
-    const json = recordJson(measured).trimEnd();
-    const inline = `{"schema_version": 1, "lines": ${measured.toFixed(2)}}`;
-    annotate('notice', `还没有记录下限。本次 ${measured.toFixed(2)}%。请在同一提交上再跑一次（rerun 即可），取两次观测中较低的值写入 ${RECORD_PATH}：${inline}`);
+    const placeholder = '{"schema_version": 1, "lines": <两次中较低的那个值>}';
+    annotate('notice', `还没有记录下限。本次测量 ${measured.toFixed(2)}% 只是候选值，不是记录值，本次不写入。请在同一个提交上再跑一次（rerun 即可），取两次观测中较低的那个写入 ${RECORD_PATH}：${placeholder}`);
     summary.push(
       summaryHeading(),
       '',
-      `No coverage floor is recorded yet: \`${RECORD_PATH}\` exists neither in this tree nor at the base revision, so this run establishes the first baseline instead of judging. The record is the lowest measurement reproducible on this commit, not this single observation: rerun the same commit once and write the lower of the two.`,
+      `No coverage floor is recorded yet: \`${RECORD_PATH}\` exists neither in this tree nor at the base revision, so this run establishes the first baseline instead of judging. The ${measured.toFixed(2)}% measured here is a candidate, not a record: nothing is written by this run.`,
       '',
       `Line coverage is ${measured.toFixed(2)}%; this run is the first baseline, so there is no floor to compare against yet.`,
       '',
       measurementTable(measurement),
       '',
-      `Basis: no record in this tree and none at the base revision${base.read ? ` ${base.revision}` : ''}. Write the lower of two observations as:`,
+      `Basis: no record in this tree and none at the base revision${base.read ? ` ${base.revision}` : ''}. Rerun the same commit once and write the lower of the two observations as:`,
       '',
       '```json',
-      json,
+      placeholder,
       '```',
       '',
       zeroCoverageList(report.files),
@@ -448,7 +447,7 @@ function main() {
   }
 
   if (delta > COVERAGE_FLOOR_TOLERANCE) {
-    const message = `行覆盖率上升超出容差：本次 ${measured.toFixed(2)}% > 记录下限 ${floor.toFixed(2)}% + 容差 ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)}（差 ${signed(delta)} 个百分点，统计基数 ${measurement.covered} / ${measurement.total} 行）。记录值取同一提交上可复现的最低测量：把覆盖率选择在同一提交上再跑一次，比较两份报告，取较低的那份写入 ${RECORD_PATH} 的 lines（例如 node .github/scripts/coverage-floor.mjs --record --report <较低那次运行的报告>），随本次 PR 提交后重跑。`;
+    const message = `行覆盖率上升超出容差：本次 ${measured.toFixed(2)}% > 记录下限 ${floor.toFixed(2)}% + 容差 ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)}（差 ${signed(delta)} 个百分点，统计基数 ${measurement.covered} / ${measurement.total} 行）。不要记录本次数值：在同一个提交上再跑一次，取两次运行中较低的那次报告，用那次报告执行 node .github/scripts/coverage-floor.mjs --record（或直接把它写进 lines），随本次 PR 提交后重跑。`;
     annotate('error', message);
     summary.push(
       summaryHeading(),
@@ -459,9 +458,9 @@ function main() {
       '',
       basisLine,
       '',
-      `The rise is above the ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} percentage-point tolerance. Record the lowest of two measurements on this commit, not this run's value: run the coverage selection again on the same commit, compare the two reports, and record the lower one with`,
+      `The rise is above the ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} percentage-point tolerance. Do not record this run's value: run the coverage selection again on the same commit, take the lower of the two runs' reports, and record that one with`,
       '',
-      '`node .github/scripts/coverage-floor.mjs --record --report <the lower run\'s report>`',
+      '`node .github/scripts/coverage-floor.mjs --record`',
       '',
       'Push that record in this pull request, then rerun.',
       '',
@@ -474,7 +473,7 @@ function main() {
     ? `The rise is inside the ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} percentage-point tolerance, so this run passes; it is reported but not recorded, and the floor stays at the reproducible minimum, ${floor.toFixed(2)}.`
     : undefined;
   if (delta > 0) {
-    annotate('notice', `本次 ${measured.toFixed(2)}% 高于记录下限 ${floor.toFixed(2)}%，高出 ${delta.toFixed(2)} 个百分点，在容差 ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} 以内，判定通过；这一上升只报告、不记录，下限保持为可复现的最低值 ${floor.toFixed(2)}。理由：把只在一次运行里出现的高值写进记录，会让下一次低值运行在下降方向的零容差下失败，而这正是容差带要避免的双峰失败。`);
+    annotate('notice', `本次 ${measured.toFixed(2)}% 高于记录下限 ${floor.toFixed(2)}%，高出 ${delta.toFixed(2)} 个百分点，在容差 ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} 以内，判定通过；记录保持不变，仍是 ${floor.toFixed(2)}。容差内的上升不写入记录——记录值是同一提交上可复现的最低测量值，把它抬到本次数值会让下一次 ${floor.toFixed(2)}% 的运行在零容差下被判为回退。`);
   }
 
   summary.push(

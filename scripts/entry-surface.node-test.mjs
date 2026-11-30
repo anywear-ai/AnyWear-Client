@@ -582,7 +582,7 @@ test('the only activation switch in any workflow is ENABLE_BETA_MUTATION', () =>
   }
 });
 
-test('check.yml wires the four called workflows and maps the App secret only on build', () => {
+test('check.yml wires the four called workflows and maps the App secret only on build', async (t) => {
   assert.deepEqual(jobIds(automaticEntry), ['credential-boundary', 'workflow-lint', 'build', 'test', 'tauri-smoke', 'browser']);
 
   const callers = Object.fromEntries(workflowOf(automaticEntry).callers.map((caller) => [caller.job, caller]));
@@ -594,7 +594,11 @@ test('check.yml wires the four called workflows and maps the App secret only on 
   assert.deepEqual(callers.build.mappedSecrets, [{ key: 'APP_PRIVATE_KEY', value: '${{ secrets.APP_PRIVATE_KEY }}' }]);
   assert.equal(callers.build.secretsInherit, false);
 
-  assert.deepEqual(jobOf(automaticEntry, 'test').needs.jobs, ['build']);
+  // #359: the unit tests read only the source tree and the committed generated
+  // client and mock every remote boundary, so they need no build artifact and wait
+  // for nothing. Asserting the absence is the stronger statement: any `needs:` this
+  // job gains later is a dependency its inputs do not justify.
+  assert.equal(jobOf(automaticEntry, 'test').needs, undefined, 'the unit tests read only the source tree, so they must wait for nothing');
   assert.deepEqual(callers.test.mappedSecrets, []);
   assert.equal(callers.test.secretsInherit, false);
 
@@ -602,9 +606,52 @@ test('check.yml wires the four called workflows and maps the App secret only on 
   assert.deepEqual(callers['tauri-smoke'].mappedSecrets, []);
   assert.equal(callers['tauri-smoke'].secretsInherit, false);
 
-  assert.deepEqual(jobOf(automaticEntry, 'browser').needs.jobs, ['test']);
+  // #359: caching must not shrink the smoke's designed bound — the two `cargo
+  // install`s and a cold Tauri release build still have to fit inside it.
+  await t.test('the packaged smoke keeps its designed 45-minute bound', () => {
+    assert.equal(declared(jobOf('tauri-smoke.yml', 'tauri-smoke'), 'timeout-minutes'), '45', 'the packaged smoke keeps its designed 45-minute bound');
+  });
+
+  // #359: the browser integration tests read only the source tree — `browser.yml`
+  // mocks the Service, the image and the identity boundaries — so they wait for
+  // nothing either.
+  assert.equal(jobOf(automaticEntry, 'browser').needs, undefined, 'the browser integration tests read only the source tree, so they must wait for nothing');
   assert.deepEqual(callers.browser.mappedSecrets, []);
   assert.equal(callers.browser.secretsInherit, false);
+
+  // #359: both Rust jobs restore the third-party dependency cache. The position is
+  // part of the contract: the cache key holds the rustc version, so the step follows
+  // `Setup Rust`, and the build is what reuses the cache, so it precedes the build.
+  await t.test('the desktop legs restore the Rust dependency cache before the build', () => {
+    const desktop = jobOf('build.yml', 'tauri-desktop');
+    const cache = stepNamed(desktop, 'Restore Rust dependency cache');
+    assert.deepEqual(
+      [
+        cache.uses,
+        cache.with.get('workspaces'),
+        stepIndex(desktop, 'Setup Rust') < stepIndex(desktop, 'Restore Rust dependency cache'),
+        stepIndex(desktop, 'Restore Rust dependency cache') < stepIndex(desktop, 'Build Desktop Binary'),
+      ],
+      ['Swatinem/rust-cache@v2', 'src-tauri -> target', true, true],
+      'the desktop legs restore the Rust dependency cache between the toolchain install and the build',
+    );
+  });
+
+  // The smoke builds from its own config, so its key must move when either config
+  // does; `--config` merges the smoke file over the base one.
+  await t.test('the packaged smoke restores a Rust dependency cache keyed on the smoke config', () => {
+    const smoke = jobOf('tauri-smoke.yml', 'tauri-smoke');
+    const cache = stepNamed(smoke, 'Restore Rust dependency cache');
+    assert.deepEqual(
+      [
+        cache.uses,
+        cache.with.get('workspaces'),
+        String(cache.with.get('key')).includes('tauri.smoke.conf.json'),
+      ],
+      ['Swatinem/rust-cache@v2', 'src-tauri -> target', true],
+      'the packaged smoke restores its own Rust dependency cache keyed on the smoke config as well as the base one',
+    );
+  });
 });
 
 // #344: #188's live-interface resolution — one `DescribeStacks` read of the Beta

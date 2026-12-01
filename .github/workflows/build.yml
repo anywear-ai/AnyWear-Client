@@ -142,6 +142,26 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      # Only third-party dependency artifacts are cached: `cache-workspace-crates`
+      # stays at its `false` default, so `anywear` and the front-end assets
+      # `tauri::generate_context!` embeds are compiled from this run's source every
+      # time. The key already folds in the hashes of `src-tauri/Cargo.toml`,
+      # `src-tauri/Cargo.lock`, the Rust toolchain and `.cargo/config.toml`; `key:`
+      # adds the Tauri config, which lives outside that default environment hash.
+      # The step comes after `Setup Rust` because the key holds the rustc version, and
+      # `continue-on-error` keeps an unavailable cache from failing a build that would
+      # otherwise pass.
+      - name: Restore Rust dependency cache
+        uses: Swatinem/rust-cache@v2
+        continue-on-error: true
+        with:
+          workspaces: src-tauri -> target
+          shared-key: desktop-${{ matrix.platform }}
+          key: ${{ hashFiles('src-tauri/tauri.conf.json') }}
+          cache-targets: 'true'
+          cache-bin: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:

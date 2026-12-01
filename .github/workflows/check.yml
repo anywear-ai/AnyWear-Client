@@ -77,20 +77,31 @@ jobs:
     secrets:
       APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
 
+  # #359: the unit tests read only the source tree and the committed generated
+  # client, and mock every remote boundary, so this job waits for nothing — no build
+  # artifact, no App token and no submodule. It declares no `needs:` rather than a
+  # different job list because the slowest thing in `build.yml` is the Windows desktop
+  # leg, which no unit test reads.
   test:
     name: Unit Tests
-    needs: [build]
     uses: ./.github/workflows/test.yml
 
-  # The packaged Windows smoke runs after the unit tests, so a configuration
-  # regression fails the fast job before a Windows runner builds and launches the
-  # app. The desktop build itself runs inside `build.yml` on both platforms.
+  # This edge is failure ordering, not an input: the packaged Windows smoke runs
+  # after the unit tests so a configuration regression fails the fast job before a
+  # Windows runner builds and launches the app. It still consumes no unit-test
+  # output. `AnyWear-Meta`'s `pipeline_stages.md` records it — "`check.yml` calls it
+  # after the unit tests" — so removing this `needs:` would falsify a recorded
+  # architecture fact. The desktop build itself runs inside `build.yml` on both
+  # platforms.
   tauri-smoke:
     name: Packaged Desktop Smoke
     needs: [test]
     uses: ./.github/workflows/tauri-smoke.yml
 
+  # #359: the browser integration tests read only the source tree; `browser.yml`
+  # mocks the Service, the image and the identity boundaries, so this job also waits
+  # for nothing. Any `needs:` added here would be a dependency its inputs do not
+  # justify.
   browser:
     name: Browser Integration Tests
-    needs: [test]
     uses: ./.github/workflows/browser.yml

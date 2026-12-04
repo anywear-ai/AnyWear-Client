@@ -19,6 +19,8 @@ import {
   parseIndexGitlink,
   parseWorkflow,
   readSubmoduleRevision,
+  requiredStatusContextOf,
+  requiredStatusContexts,
   signingSecretSites,
   signingSites,
   signingWorkflows,
@@ -1480,6 +1482,106 @@ test('#293: a neutralising key on a step of the gate job is refused in either fo
   );
   assert.deepEqual(validateSourceCiCredentialBoundary(firstLine.workflows), [
     `check.yml:${lineOf(firstLine.text, '      - if: false')} step 3 of job \`credential-boundary\` declares \`if:\`; the gate job's steps hold no \`continue-on-error:\` or \`if:\`, so a failed boundary test cannot leave \`Credential Boundary\` green`,
+  ]);
+});
+
+// #385: the six status contexts ruleset `27530664` requires. Every one is a job
+// `name:`, so a rename changes a required context while every other census assertion
+// stays green; this table is the only guard. The first case states the composition,
+// and the three spliced workflows prove each half — an inline caller, a caller in a
+// reusable call, and the *called* job whose `name:` is the context's second half.
+test('#385: the six required status contexts are composed from ten job names', async () => {
+  const rows = requiredStatusContexts.rows;
+  assert.equal(rows.length, 6, 'the ruleset requires exactly six contexts');
+  assert.deepEqual(rows.map(requiredStatusContextOf), [
+    'Credential Boundary',
+    'Workflow Lint',
+    'Build / Build',
+    'Unit Tests / Unit Tests',
+    'Packaged Desktop Smoke / Packaged Desktop Smoke',
+    'Browser Integration Tests / Client Browser Integration',
+  ]);
+  assert.equal(requiredStatusContexts.ruleset.id, 27530664);
+  assert.equal(requiredStatusContexts.ruleset.name, 'Protect main: no force-push, no deletion');
+  assert.equal(requiredStatusContexts.ruleset.enforcement, 'active');
+  assert.equal(requiredStatusContexts.ruleset.readAt, '2026-12-05', 'the table records the date the live rule was read');
+
+  // Row 1 is the #293 rule's claim, so it follows that constant and carries no second
+  // `name:` check. Exactly one row may delegate, or a rename reports twice.
+  assert.equal(rows[0].callerName, credentialBoundaryJob.name);
+  assert.equal(rows[0].jobId, credentialBoundaryJob.id);
+  assert.ok(rows[0].authoritativeRule);
+  assert.equal(rows.filter((row) => row.authoritativeRule !== undefined).length, 1);
+
+  // Every row half resolves to a job that declares the recorded name: ten sites, five
+  // files. The called half is the called job's `name:`, never the file's top-level
+  // `name:` — `browser.yml` is `Browser Integration Tests` and its job reports
+  // `Client Browser Integration`, which is the disproof a caller-only guard would pass.
+  const { documents } = await repositoryWorkflows();
+  const browserSource = await readFile(new URL('browser.yml', workflowsDirectory), 'utf8');
+  assert.match(browserSource, /^name: Browser Integration Tests$/m, 'the called workflow keeps its own top-level name');
+  assert.equal(rows[5].calleeName, 'Client Browser Integration', 'the context reads the called job name');
+  const sites = rows.flatMap((row) => [
+    [row.workflow, row.jobId, row.callerName],
+    ...(row.calleeWorkflow === null ? [] : [[row.calleeWorkflow, row.calleeJobId, row.calleeName]]),
+  ]);
+  assert.equal(sites.length, 10, 'six caller names and four called-job names compose the six contexts');
+  for (const [file, jobId, name] of sites) {
+    const job = documentOf(documents, file).workflow.jobs.find((candidate) => candidate.id === jobId);
+    assert.ok(job, `expected the ${jobId} job in ${file}`);
+    assert.equal(job.name?.value, name, `${file}:${jobId} must report \`${name}\``);
+  }
+});
+
+test('#385: renaming any job name a required context is built from fails the boundary', async () => {
+  const ruleset = 'ruleset 27530664 (`Protect main: no force-push, no deletion`)';
+  for (const [file, needle, replacement, expected] of [
+    [
+      'check.yml',
+      '    name: Workflow Lint\n',
+      '    name: Workflow Lints\n',
+      (text) => `check.yml:${lineOf(text, '    name: Workflow Lints')} job \`workflow-lint\` declares \`name: Workflow Lints\`; ${ruleset} requires the status context \`Workflow Lint\`, whose first half must be \`Workflow Lint\` (the ruleset was read on 2026-12-05)`,
+    ],
+    [
+      'check.yml',
+      '    name: Build\n',
+      '    name: Build Client\n',
+      (text) => `check.yml:${lineOf(text, '    name: Build Client')} job \`build\` declares \`name: Build Client\`; ${ruleset} requires the status context \`Build / Build\`, whose first half must be \`Build\` (the ruleset was read on 2026-12-05)`,
+    ],
+    [
+      'browser.yml',
+      '    name: Client Browser Integration\n',
+      '    name: Client Browser\n',
+      (text) => `browser.yml:${lineOf(text, '    name: Client Browser')} job \`browser\` declares \`name: Client Browser\`; ${ruleset} requires the status context \`Browser Integration Tests / Client Browser Integration\`, whose second half is the called job's \`name:\` \`Client Browser Integration\` (the ruleset was read on 2026-12-05)`,
+    ],
+  ]) {
+    const spliced = await splicedSigningWorkflow((source) => spliceFirst(source, needle, replacement), file);
+    assert.deepEqual(
+      validateSourceCiCredentialBoundary(spliced.workflows),
+      [expected(spliced.text)],
+      `expected the ${file} rename to produce exactly one message naming the workflow, line, expected string and ruleset`,
+    );
+  }
+});
+
+test('#385: a required-context job that loses its name is reported, and row 1 reports once', async () => {
+  const ruleset = 'ruleset 27530664 (`Protect main: no force-push, no deletion`)';
+
+  const caller = await splicedSigningWorkflow((source) => spliceFirst(source, '    name: Build\n', ''), 'check.yml');
+  assert.deepEqual(validateSourceCiCredentialBoundary(caller.workflows), [
+    `check.yml:${lineOf(caller.text, '  build:\n')} job \`build\` declares no \`name:\`; ${ruleset} requires the status context \`Build / Build\`, so an absent \`name:\` reports the job id and the required context never appears`,
+  ]);
+
+  const callee = await splicedSigningWorkflow((source) => spliceFirst(source, '    name: Client Browser Integration\n', ''), 'browser.yml');
+  assert.deepEqual(validateSourceCiCredentialBoundary(callee.workflows), [
+    `browser.yml:${lineOf(callee.text, '  browser:\n')} job \`browser\` declares no \`name:\`; ${ruleset} requires the status context \`Browser Integration Tests / Client Browser Integration\`, so the called job must report \`Client Browser Integration\``,
+  ]);
+
+  // Row 1 delegates to the #293 rule: the same rename that test already pins produces
+  // that one message and nothing from this table.
+  const renamedGuard = await splicedSigningWorkflow((source) => spliceFirst(source, '    name: Credential Boundary\n', '    name: Credential Gate\n'), 'check.yml');
+  assert.deepEqual(validateSourceCiCredentialBoundary(renamedGuard.workflows), [
+    `check.yml:${lineOf(renamedGuard.text, '    name: Credential Gate')} job \`credential-boundary\` declares \`name: Credential Gate\`; the reported check name must be \`Credential Boundary\`, which is the string a ruleset pins as a required status check`,
   ]);
 });
 

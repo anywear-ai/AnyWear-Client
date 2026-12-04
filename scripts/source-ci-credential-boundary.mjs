@@ -96,6 +96,57 @@ export const credentialBoundaryJob = {
 export const credentialBoundaryWorkflows = ['check.yml', 'client-release.yml', 'client-beta-apk.yml'];
 
 /**
+ * #385: the six status contexts ruleset `27530664` requires on `main`, and the ten job
+ * `name:` declarations across five files they are composed from.
+ *
+ * A required context is `<caller name>` for an inline job and `<caller name> / <called
+ * job name>` for a reusable-workflow call. The second half is the **called job's**
+ * `name:`, never the called workflow's top-level `name:` — `browser.yml` is named
+ * `Browser Integration Tests` at line 1, and the context's second half is its
+ * `browser` job's `Client Browser Integration` at line 14. Reading the file's top-level
+ * name would guard the wrong string.
+ *
+ * The ruleset is **recorded** here, not read at test time: this guard runs with
+ * `contents: read`, no token and no network, and the table's `readAt` is the date its
+ * rows were read from the live rule. The guard is therefore one-directional — a seventh
+ * context added to the ruleset fires nothing — and that limit is disclosed rather than
+ * hidden.
+ *
+ * Row 1's `name:` is owned by the existing #293 rule in `credentialBoundaryViolations`,
+ * which stays authoritative: this table skips it, so renaming `check.yml:27` produces
+ * exactly one violation and not two.
+ */
+export const requiredStatusContexts = {
+  ruleset: {
+    id: 27530664,
+    name: 'Protect main: no force-push, no deletion',
+    enforcement: 'active',
+    readAt: '2026-12-05',
+  },
+  rows: [
+    {
+      workflow: 'check.yml',
+      jobId: credentialBoundaryJob.id,
+      callerName: credentialBoundaryJob.name,
+      calleeWorkflow: null,
+      calleeJobId: null,
+      calleeName: null,
+      authoritativeRule: '#293 credentialBoundaryJob.name (credentialBoundaryViolations)',
+    },
+    { workflow: 'check.yml', jobId: 'workflow-lint', callerName: 'Workflow Lint', calleeWorkflow: null, calleeJobId: null, calleeName: null },
+    { workflow: 'check.yml', jobId: 'build', callerName: 'Build', calleeWorkflow: 'build.yml', calleeJobId: 'build', calleeName: 'Build' },
+    { workflow: 'check.yml', jobId: 'test', callerName: 'Unit Tests', calleeWorkflow: 'test.yml', calleeJobId: 'test', calleeName: 'Unit Tests' },
+    { workflow: 'check.yml', jobId: 'tauri-smoke', callerName: 'Packaged Desktop Smoke', calleeWorkflow: 'tauri-smoke.yml', calleeJobId: 'tauri-smoke', calleeName: 'Packaged Desktop Smoke' },
+    { workflow: 'check.yml', jobId: 'browser', callerName: 'Browser Integration Tests', calleeWorkflow: 'browser.yml', calleeJobId: 'browser', calleeName: 'Client Browser Integration' },
+  ],
+};
+
+/** The status context one row pins, composed the way GitHub reports it. */
+export function requiredStatusContextOf(row) {
+  return row.calleeName === null ? row.callerName : `${row.callerName} / ${row.calleeName}`;
+}
+
+/**
  * #278/#322: the write permissions a job-level `permissions:` block may grant, each
  * closed to the named `workflow:job` that holds it. `contents: read` is allowed on
  * any job. No Client job holds `id-token: write` any more: the web publication's
@@ -1200,6 +1251,62 @@ function credentialBoundaryViolations(documents) {
   return violations;
 }
 
+/**
+ * #385: every required status context is built from a job `name:`, so the only thing
+ * that can break the contract is a `name:` that moves, disappears or is never
+ * declared. Each row reads its own half — the caller job's `name:` in `check.yml`, and
+ * for a reusable call the *called* job's `name:` in the called workflow — and reports
+ * the workflow, the line, the expected string and the ruleset.
+ *
+ * A row whose `authoritativeRule` is set is skipped: row 1 is the #293 rule's claim and
+ * restating it here would report one rename twice.
+ */
+function requiredStatusContextViolations(documents) {
+  const violations = [];
+  const rules = requiredStatusContexts.ruleset;
+  const workflows = new Map(documents.map((document) => [document.workflow.file, document.workflow]));
+  const named = (job) => (job.name === undefined
+    ? `job \`${job.id}\` declares no \`name:\``
+    : `job \`${job.id}\` declares \`name: ${job.name.value}\``);
+
+  for (const row of requiredStatusContexts.rows) {
+    if (row.authoritativeRule !== undefined) continue;
+    const workflow = workflows.get(row.workflow);
+    // A workflow that was not parsed at all is another rule's finding: this rule
+    // governs the documents it is given, so one defect is one message.
+    if (workflow === undefined) continue;
+    const context = requiredStatusContextOf(row);
+    const ruleset = `ruleset ${rules.id} (\`${rules.name}\`) requires the status context \`${context}\``;
+
+    const job = workflow.jobs.find((candidate) => candidate.id === row.jobId);
+    if (job === undefined) {
+      violations.push(violation(row.workflow, 1, `job \`${row.jobId}\` is missing; ${ruleset}, whose first half is that job's \`name:\``));
+      continue;
+    }
+    if (job.name === undefined) {
+      violations.push(violation(row.workflow, job.number, `${named(job)}; ${ruleset}, so an absent \`name:\` reports the job id and the required context never appears`));
+    } else if (job.name.value !== row.callerName) {
+      violations.push(violation(row.workflow, job.name.number, `${named(job)}; ${ruleset}, whose first half must be \`${row.callerName}\` (the ruleset was read on ${rules.readAt})`));
+    }
+
+    if (row.calleeWorkflow === null) continue;
+    const callee = workflows.get(row.calleeWorkflow);
+    if (callee === undefined) continue;
+    const calleeJob = callee.jobs.find((candidate) => candidate.id === row.calleeJobId);
+    if (calleeJob === undefined) {
+      violations.push(violation(row.calleeWorkflow, 1, `job \`${row.calleeJobId}\` is missing; ${ruleset}, whose second half is that called job's \`name:\``));
+      continue;
+    }
+    if (calleeJob.name === undefined) {
+      violations.push(violation(row.calleeWorkflow, calleeJob.number, `${named(calleeJob)}; ${ruleset}, so the called job must report \`${row.calleeName}\``));
+    } else if (calleeJob.name.value !== row.calleeName) {
+      violations.push(violation(row.calleeWorkflow, calleeJob.name.number, `${named(calleeJob)}; ${ruleset}, whose second half is the called job's \`name:\` \`${row.calleeName}\` (the ruleset was read on ${rules.readAt})`));
+    }
+  }
+
+  return violations;
+}
+
 const boundarySecret = `\${{ secrets.${sourceCiCredentialBoundary.secret} }}`;
 
 /**
@@ -1351,6 +1458,10 @@ export function validateSourceCiCredentialBoundary({ documents, submoduleReposit
   // It is a closed set of three workflow files, so the guard cannot be moved into a
   // workflow the rules do not read.
   violations.push(...credentialBoundaryViolations(documents));
+
+  // #385: the six status contexts the `main` ruleset requires, composed from the ten
+  // job `name:` declarations that produce them.
+  violations.push(...requiredStatusContextViolations(documents));
 
   const tokenSteps = steps.filter((step) => tokenStepPattern.test(step.uses));
   if (tokenSteps.length === 0) {

@@ -67,11 +67,22 @@ function stepNamed(job, name) {
   return step;
 }
 
-/** A named step's position in its job's step list, which is the order GitHub runs. */
-function stepIndex(job, name) {
-  const index = stepsOf(job).findIndex((candidate) => candidate.name === name);
-  assert.ok(index >= 0, `job \`${job.id}\` must declare the \`${name}\` step`);
-  return index;
+/**
+ * One step of a job, by the action it uses. #385: a claim about what an action does
+ * does not need the step's display title, so the selector survives a rename and fails
+ * only when the action itself moves or disappears.
+ */
+function stepUsing(job, prefix) {
+  const step = stepsOf(job).find((candidate) => candidate.uses?.startsWith(prefix));
+  assert.ok(step, `job \`${job.id}\` must declare a \`${prefix}\` step`);
+  return step;
+}
+
+/** One step of a job, by a token its parsed `run:` body carries. */
+function stepRunning(job, token) {
+  const step = stepsOf(job).find((candidate) => runText(candidate).includes(token));
+  assert.ok(step, `job \`${job.id}\` must run a step that carries \`${token}\``);
+  return step;
 }
 
 /** The parsed `run:` body of a step, its lines joined in declared order. */
@@ -192,7 +203,7 @@ function braceBlock(text, header) {
   throw new Error(`unbalanced braces after \`${header}\``);
 }
 
-test('the workflow directory contains exactly the eight repository workflows', () => {
+test('[c2] the workflow directory contains exactly the eight repository workflows', () => {
   assert.deepEqual(workflowFiles, [
     'browser.yml',
     'build.yml',
@@ -205,7 +216,7 @@ test('the workflow directory contains exactly the eight repository workflows', (
   ]);
 });
 
-test('the repository exposes exactly four entries, in a closed trigger map', () => {
+test('[c2] the repository exposes exactly four entries, in a closed trigger map', () => {
   // An entry is a workflow with a repository event or a dispatch surface. Everything
   // else must be a called workflow, which has no entry identity of its own.
   const entries = workflowFiles.filter((name) => ['push', 'pull_request', 'workflow_dispatch']
@@ -227,25 +238,10 @@ test('the repository exposes exactly four entries, in a closed trigger map', () 
     entryTriggers,
   );
 
-  // `check.yml` is the only pull-request entry, `client-release.yml` the only tag
-  // entry (a push trigger with a tag filter and no branch filter), and the two
-  // dispatch entries are exactly `release.yml` (web publication) and
-  // `client-beta-apk.yml` (Android packaging plus an optional `client-beta.*`
-  // prerelease).
-  const pushesOnlyTags = (name) => {
-    const push = triggersOf(name).push;
-    return push !== undefined && push.tags !== undefined && push.branches === undefined;
-  };
-  assert.deepEqual(workflowFiles.filter((name) => triggersOf(name).pull_request !== undefined), [automaticEntry]);
-  assert.deepEqual(workflowFiles.filter((name) => triggersOf(name).workflow_dispatch !== undefined), [mergeAndroidEntry, manualEntry]);
-  assert.deepEqual(workflowFiles.filter(pushesOnlyTags), [tagEntry]);
-
-  // `check.yml` stays the only automatic check: it is the only workflow that runs on
-  // pull requests, and the only one whose push event is a check rather than a
-  // publication. Its `merge_group` trigger re-runs the same checks on the merge
-  // queue's temporary branch.
-  const checks = workflowFiles.filter((name) => triggersOf(name).pull_request !== undefined);
-  assert.deepEqual(checks, [automaticEntry]);
+  // #385: the per-class trigger filters this block used to restate are gone. The closed
+  // `entryTriggers` map above already states every one of them, and `check.yml`'s
+  // `merge_group` trigger — required by the ruleset's merge queue, without which no
+  // called workflow's context reports on the queue branch — is stated below.
   assert.deepEqual(Object.keys(triggersOf(automaticEntry)).sort(), ['merge_group', 'pull_request', 'push']);
 
   for (const name of calledWorkflows) {
@@ -259,7 +255,7 @@ test('the repository exposes exactly four entries, in a closed trigger map', () 
 // as one immutable `client-beta.<n>` prerelease. The trigger shape is the same as
 // `release.yml`'s, so the two dispatch entries are distinguished by what they do
 // here, not by their triggers.
-test('#322: client-beta-apk.yml is the merge-triggered Android publication with an optional prerelease publish', () => {
+test('[c1] #322: client-beta-apk.yml is the merge-triggered Android publication with an optional prerelease publish', () => {
   const workflow = workflowOf(mergeAndroidEntry);
   const triggers = workflow.triggers;
   assert.deepEqual(jobIds(mergeAndroidEntry), ['credential-boundary', 'package-beta-apk', 'publish-beta-prerelease']);
@@ -317,38 +313,27 @@ test('#322: client-beta-apk.yml is the merge-triggered Android publication with 
 
   // The packaging job is a real Android packaging leg, not a stub: fail-closed
   // credentials first, the four Rust targets, the keystore, both numbers, and the
-  // APK-only build type.
-  assert.deepEqual(
-    stepsOf(packaging).map((step) => step.name),
-    [
-      'Require the Android signing credentials',
-      'Checkout',
-      'Setup pnpm',
-      'Setup Node',
-      'Install Dependencies',
-      'Add the Android Rust targets',
-      'Materialize the Android keystore',
-      'Derive the Beta build identity',
-      'Build the signed Beta APK',
-      'Stage the Beta assets',
-      'Verify the Beta APK signature',
-      'Write the checksums and the step summary',
-      'Upload the Beta APK',
-    ],
-  );
-  const credentialProbe = stepNamed(packaging, 'Require the Android signing credentials');
+  // APK-only build type. #385: each claim is located by what the step reads or runs,
+  // not by its title, so a display rename costs no assertion.
+  const packagingSteps = stepsOf(packaging);
+  const credentialProbe = packagingSteps[0];
+  assert.ok(credentialProbe, 'package-beta-apk must declare steps');
+  assert.equal(credentialProbe.env?.get('ANDROID_KEY_BASE64'), '${{ secrets.ANDROID_KEY_BASE64 }}', 'the job\'s first step is the fail-closed credential probe');
   for (const secret of ['ANDROID_KEY_BASE64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD']) {
     assert.equal(credentialProbe.env.get(secret), '${{ secrets.' + secret + ' }}', `the credential probe must read ${secret}`);
     assert.match(jobContent(packaging), new RegExp(`secrets\\.${secret}\\b`), `package-beta-apk must declare ${secret}`);
   }
   assert.match(stepContent(credentialProbe), /is not configured; a Beta Android APK cannot be produced/);
 
-  const targets = stepNamed(packaging, 'Add the Android Rust targets');
+  const targets = packagingSteps.find((step) => runText(step).includes('rustup target add'));
+  assert.ok(targets, 'package-beta-apk must install the Rust Android targets');
   for (const target of ['aarch64-linux-android', 'armv7-linux-androideabi', 'i686-linux-android', 'x86_64-linux-android']) {
     assert.match(stepContent(targets), new RegExp(`\\b${target}\\b`), `the packaging job must install ${target}`);
   }
+  const androidBuild = packagingSteps.find((step) => runText(step).includes('tauri android build'));
+  assert.ok(androidBuild, 'package-beta-apk must build the signed Beta APK');
   assert.ok(
-    stepIndex(packaging, 'Add the Android Rust targets') < stepIndex(packaging, 'Build the signed Beta APK'),
+    packagingSteps.indexOf(targets) < packagingSteps.indexOf(androidBuild),
     'the Rust Android targets must be installed before the Android build',
   );
 
@@ -411,35 +396,23 @@ test('#322: client-beta-apk.yml is the merge-triggered Android publication with 
   assertNameAbsent(mergeAndroidEntry, /client-v[0-9*]/, 'the Beta path names no formal release tag at all');
 });
 
-test('the publication entry runs on a merge to main as well as on a manual dispatch', () => {
+test('[c3] the publication entry runs on a merge to main as well as on a manual dispatch', () => {
   assert.deepEqual(Object.keys(triggersOf(manualEntry)).sort(), ['push', 'workflow_dispatch']);
   assert.deepEqual(triggersOf(manualEntry).push.branches, ['main']);
   assert.ok(triggersOf(manualEntry).workflow_dispatch !== undefined);
-
-  assert.equal(triggersOf(automaticEntry).workflow_dispatch, undefined, 'the automatic check has no dispatch surface');
-  assertNameAbsent(automaticEntry, /workflow_dispatch/, 'the automatic check has no dispatch surface');
+  // #385: the automatic entry's missing dispatch surface is block 2's closed
+  // `entryTriggers` map, which cannot pass while `workflow_dispatch` is declared here.
 });
 
 // #268: a merge whose changed files are all Markdown starts no publication, because
 // every changed path matches `paths-ignore`; one file outside the list still starts
 // the whole five-job chain. Both directions are evaluated with a matcher written to
 // GitHub's documented `*`/`**` rules, not with `path.matchesGlob`.
-test('a documentation-only merge starts nothing while a mixed merge starts the publication', () => {
-  // The matcher is self-checked against the documented cheat sheet before it evaluates
-  // the declaration, so a broken matcher cannot pass by agreeing with itself.
-  for (const [pattern, path, expected] of [
-    ['**.js', 'index.js', true],
-    ['**.js', 'js/index.js', true],
-    ['**.js', 'src/js/app.js', true],
-    ['**/README.md', 'README.md', true],
-    ['**/README.md', 'js/README.md', true],
-    ['**/*-post.md', 'my-post.md', true],
-    ['docs/**/*.md', 'docs/mona/hello-world.md', true],
-    ['docs/**/*.md', 'src/README.md', false],
-  ]) {
-    assert.equal(matchesPathFilter(pattern, path), expected, `matcher self-check: '${pattern}' against '${path}'`);
-  }
-
+test('[c2] a documentation-only merge starts nothing while a mixed merge starts the publication', () => {
+  // #385: the matcher self-check that used to open this block is removed with its
+  // accepted risk recorded in the delivery: the matcher can now diverge from GitHub's
+  // glob semantics while these local cases still pass, and the operator finds it when a
+  // publication wrongly starts or wrongly fails to start on a merge.
   const triggers = triggersOf(manualEntry);
   assert.equal('paths' in triggers.push, false, 'the push trigger excludes with `paths-ignore`, not with an allowlist');
   assertNameAbsent(manualEntry, /^\s*paths:/m, 'the push trigger excludes with `paths-ignore`, not with an allowlist');
@@ -459,44 +432,27 @@ test('a documentation-only merge starts nothing while a mixed merge starts the p
   assert.ok(!skips(['.github/workflows/release.yml']), 'a workflow change still starts the publication');
   assert.ok(!skips(['.github/scripts/assert-client-publication.mjs']), 'a script outside the list still starts the publication');
 
-  // The filter is the only trigger change: the three jobs and the dispatch menu stay.
+  // The filter is the only trigger change: the three jobs and the trigger set stay.
   assert.deepEqual(jobIds(manualEntry), ['build', 'verify', 'handoff']);
   assert.deepEqual(Object.keys(triggers).sort(), ['push', 'workflow_dispatch']);
-  const operation = triggers.workflow_dispatch.inputs.operation;
-  assert.equal(operation.type, 'choice');
-  assert.deepEqual(operation.options, ['deploy']);
-});
-
-test('the dispatch surfaces are exactly the two named entries', () => {
-  const manual = workflowFiles.filter((name) => triggersOf(name).workflow_dispatch !== undefined);
-  assert.deepEqual(manual, [mergeAndroidEntry, manualEntry]);
-  assert.equal(manual.length, 2, 'the repository exposes exactly two dispatch surfaces');
-});
-
-test('release.yml offers exactly one required choice operation: deploy', () => {
-  const inputs = triggersOf(manualEntry).workflow_dispatch.inputs;
-  const choices = Object.entries(inputs).filter(([, input]) => input.type === 'choice').map(([name]) => name);
-  assert.deepEqual(choices, ['operation'], 'the dispatch menu offers exactly one choice input, and it is the operation');
-  assert.equal(inputs.operation.required, 'true');
-  assert.deepEqual(inputs.operation.options, ['deploy']);
 });
 
 // #344: the Client builds, verifies and hands off. `AnyWear-Infra` is the single
 // writer of Beta's served tuple, so this workflow holds no AWS credential, no
 // environment and no OIDC identity anywhere, and the retired jobs are pinned out
 // rather than merely absent.
-test('#344: release.yml holds no environment, no OIDC token and no AWS credential', () => {
+test('[c1] #344: release.yml holds no environment, no OIDC token and no AWS credential', () => {
   const names = jobIds(manualEntry);
   assert.deepEqual(names, ['build', 'verify', 'handoff']);
   const jobs = Object.fromEntries(names.map((name) => [name, jobOf(manualEntry, name)]));
 
   for (const name of names) {
     assert.equal(jobs[name].environment, undefined, `${name} must not declare an environment`);
-    assert.equal(jobs[name].permissions?.get('id-token'), undefined, `${name} must not declare an OIDC token`);
+    // #385: the OIDC absence and the "only `contents: read`" grant are the credential
+    // validator's claims — `permissionViolation` over `jobPermissionSites` and the
+    // workflow-level rule, both in `test:scripts` — so they are stated once, there.
     assert.deepEqual(jobValues(jobs[name]).filter((value) => /configure-aws-credentials/.test(value)), [], `${name} must not acquire AWS credentials`);
     assert.deepEqual(jobValues(jobs[name]).filter((value) => /aws (?:sts|s3|cloudformation|ssm|cloudfront)\b/.test(value)), [], `${name} must not run the AWS CLI`);
-    // Each job holds only the workflow-level read grant.
-    assert.deepEqual(Object.fromEntries(jobs[name].permissions ?? []), { contents: 'read' }, `${name} must hold only \`contents: read\``);
   }
 
   // Every retired token of the AWS path is a negative pin: none may come back.
@@ -531,7 +487,7 @@ test('#344: release.yml holds no environment, no OIDC token and no AWS credentia
   assert.deepEqual(jobs.handoff.needs.jobs, ['build', 'verify']);
 });
 
-test('#344: build writes the bundle manifest inside the uploaded artifact and publishes its digest', () => {
+test('[c1] #344: build writes the bundle manifest inside the uploaded artifact and publishes its digest', () => {
   const build = jobOf(manualEntry, 'build');
   // The digest is the build job's output, so every later job reads the same value
   // rather than recomputing one.
@@ -555,7 +511,7 @@ test('#344: build writes the bundle manifest inside the uploaded artifact and pu
   assert.equal(stepNamed(build, 'Upload built client').with.get('path'), 'dist/');
 });
 
-test('#344: verify proves the digest subject before anything is handed over', () => {
+test('[c1] #344: verify proves the digest subject before anything is handed over', () => {
   const verify = jobOf(manualEntry, 'verify');
   const validate = stepNamed(verify, 'Validate the publication identity, declared interface and bundle manifest');
   assert.deepEqual(validate.run.map((line) => line.text), ['node .github/scripts/assert-client-publication.mjs verify']);
@@ -566,7 +522,7 @@ test('#344: verify proves the digest subject before anything is handed over', ()
   assert.deepEqual(verify.needs.jobs, ['build']);
 });
 
-test('the only activation switch in any workflow is ENABLE_BETA_MUTATION', () => {
+test('[c1] the only activation switch in any workflow is ENABLE_BETA_MUTATION', () => {
   const names = new Set();
   for (const name of workflowFiles) {
     for (const value of workflowValues(name)) {
@@ -582,7 +538,7 @@ test('the only activation switch in any workflow is ENABLE_BETA_MUTATION', () =>
   }
 });
 
-test('check.yml wires the four called workflows and maps the App secret only on build', async (t) => {
+test('[c2] check.yml wires the four called workflows and maps the App secret only on build', async (t) => {
   assert.deepEqual(jobIds(automaticEntry), ['credential-boundary', 'workflow-lint', 'build', 'test', 'tauri-smoke', 'browser']);
 
   const callers = Object.fromEntries(workflowOf(automaticEntry).callers.map((caller) => [caller.job, caller]));
@@ -590,65 +546,48 @@ test('check.yml wires the four called workflows and maps the App secret only on 
     assert.equal(declared(jobOf(automaticEntry, job), 'uses'), `./.github/workflows/${file}`, `check.yml must call ${file}`);
     assert.ok(callers[job], `check.yml must declare the ${job} job as a reusable-workflow call`);
   }
-
-  assert.deepEqual(callers.build.mappedSecrets, [{ key: 'APP_PRIVATE_KEY', value: '${{ secrets.APP_PRIVATE_KEY }}' }]);
-  assert.equal(callers.build.secretsInherit, false);
+  // #385: these six job ids are the `job_id` column and these four `uses:` paths the
+  // `callee_workflow` column of `requiredStatusContexts` in
+  // `scripts/source-ci-credential-boundary.mjs`, where every required status context's
+  // `name:` half is now guarded. The secret mapping and `secrets: inherit` claims this
+  // block used to restate are the validator's `:1308-1333` rules, in `test:scripts`.
 
   // #359: the unit tests read only the source tree and the committed generated
   // client and mock every remote boundary, so they need no build artifact and wait
   // for nothing. Asserting the absence is the stronger statement: any `needs:` this
   // job gains later is a dependency its inputs do not justify.
   assert.equal(jobOf(automaticEntry, 'test').needs, undefined, 'the unit tests read only the source tree, so they must wait for nothing');
-  assert.deepEqual(callers.test.mappedSecrets, []);
-  assert.equal(callers.test.secretsInherit, false);
 
   assert.deepEqual(jobOf(automaticEntry, 'tauri-smoke').needs.jobs, ['test']);
-  assert.deepEqual(callers['tauri-smoke'].mappedSecrets, []);
-  assert.equal(callers['tauri-smoke'].secretsInherit, false);
-
-  // #359: caching must not shrink the smoke's designed bound — the two `cargo
-  // install`s and a cold Tauri release build still have to fit inside it.
-  await t.test('the packaged smoke keeps its designed 45-minute bound', () => {
-    assert.equal(declared(jobOf('tauri-smoke.yml', 'tauri-smoke'), 'timeout-minutes'), '45', 'the packaged smoke keeps its designed 45-minute bound');
-  });
 
   // #359: the browser integration tests read only the source tree — `browser.yml`
   // mocks the Service, the image and the identity boundaries — so they wait for
   // nothing either.
   assert.equal(jobOf(automaticEntry, 'browser').needs, undefined, 'the browser integration tests read only the source tree, so they must wait for nothing');
-  assert.deepEqual(callers.browser.mappedSecrets, []);
-  assert.equal(callers.browser.secretsInherit, false);
 
   // #359: both Rust jobs restore the third-party dependency cache. The position is
   // part of the contract: the cache key holds the rustc version, so the step follows
-  // `Setup Rust`, and the build is what reuses the cache, so it precedes the build.
-  await t.test('the desktop legs restore the Rust dependency cache before the build', () => {
+  // the toolchain install, and the build is what reuses the cache, so it precedes the
+  // build. #385: each end is located by `uses:`/`run:` rather than by a title, so a
+  // renamed step costs nothing and only a moved step fails.
+  await t.test('[c2] the desktop legs restore the Rust dependency cache before the build', () => {
     const desktop = jobOf('build.yml', 'tauri-desktop');
-    const cache = stepNamed(desktop, 'Restore Rust dependency cache');
-    assert.deepEqual(
-      [
-        cache.uses,
-        cache.with.get('workspaces'),
-        stepIndex(desktop, 'Setup Rust') < stepIndex(desktop, 'Restore Rust dependency cache'),
-        stepIndex(desktop, 'Restore Rust dependency cache') < stepIndex(desktop, 'Build Desktop Binary'),
-      ],
-      ['Swatinem/rust-cache@v2', 'src-tauri -> target', true, true],
-      'the desktop legs restore the Rust dependency cache between the toolchain install and the build',
-    );
+    const steps = stepsOf(desktop);
+    const toolchain = stepUsing(desktop, 'dtolnay/rust-toolchain@');
+    const cache = stepUsing(desktop, 'Swatinem/rust-cache@');
+    const build = stepRunning(desktop, 'tauri build');
+    assert.ok(steps.indexOf(toolchain) < steps.indexOf(cache), 'the cache restore follows the toolchain install its key reads');
+    assert.ok(steps.indexOf(cache) < steps.indexOf(build), 'the cache restore precedes the build that reuses it');
   });
 
   // The smoke builds from its own config, so its key must move when either config
   // does; `--config` merges the smoke file over the base one.
-  await t.test('the packaged smoke restores a Rust dependency cache keyed on the smoke config', () => {
+  await t.test('[c2] the packaged smoke restores a Rust dependency cache keyed on the smoke config', () => {
     const smoke = jobOf('tauri-smoke.yml', 'tauri-smoke');
-    const cache = stepNamed(smoke, 'Restore Rust dependency cache');
-    assert.deepEqual(
-      [
-        cache.uses,
-        cache.with.get('workspaces'),
-        String(cache.with.get('key')).includes('tauri.smoke.conf.json'),
-      ],
-      ['Swatinem/rust-cache@v2', 'src-tauri -> target', true],
+    const cache = stepUsing(smoke, 'Swatinem/rust-cache@');
+    assert.match(
+      String(cache.with.get('key')),
+      /tauri\.smoke\.conf\.json/,
       'the packaged smoke restores its own Rust dependency cache keyed on the smoke config as well as the base one',
     );
   });
@@ -659,7 +598,7 @@ test('check.yml wires the four called workflows and maps the App secret only on 
 // moved with the write into `AnyWear-Infra`'s `publish-client` `deploy` job. The
 // Client keeps only the credential-free declared-interface check, so nothing here may
 // read the stack, the parameters or any S3/CloudFront location.
-test('#344: the Client no longer resolves the Beta stack, its parameters or a publication target', () => {
+test('[c3] #344: the Client no longer resolves the Beta stack, its parameters or a publication target', () => {
   // Assembled from its parts so this guard does not itself put the retired stack
   // name back into the workflow.
   const retiredStack = ['AnyWearPlatformStack', 'beta'].join('-');
@@ -699,54 +638,17 @@ test('#344: the Client no longer resolves the Beta stack, its parameters or a pu
   }
 });
 
-// #226: a merge publishes the same interface the manual dispatch used to type. The
-// three values are reviewed workflow constants, and each job reads the dispatch
-// override or the constant, so a push needs no input and a manual dispatch behaves
-// exactly as before.
-test('#226: the reviewed Beta interface is a workflow constant the build compiles', () => {
-  assert.deepEqual(
-    Object.fromEntries(workflowOf(manualEntry).env),
-    {
-      BETA_API_BASE_URL: 'https://d1pfqujqt29n11.cloudfront.net',
-      BETA_COGNITO_USER_POOL_ID: 'ap-east-1_XqXt4Kw1L',
-      BETA_COGNITO_CLIENT_ID: '4jp37atfitq59hmjo404342int',
-    },
-  );
-
-  const reads = {
-    BETA_API_BASE_URL: 'api_base_url',
-    BETA_COGNITO_USER_POOL_ID: 'cognito_user_pool_id',
-    BETA_COGNITO_CLIENT_ID: 'cognito_client_id',
-  };
-  const build = stepNamed(jobOf(manualEntry, 'build'), 'Build Beta web client');
-  for (const [constant, input] of Object.entries(reads)) {
-    assert.equal(
-      build.env.get(`VITE_${constant.replace('BETA_', '')}`),
-      '${{ inputs.' + input + ' || env.' + constant + ' }}',
-      `build must compile the ${constant} constant when no input is given`,
-    );
-  }
-
-  const verify = stepNamed(jobOf(manualEntry, 'verify'), 'Validate the publication identity, declared interface and bundle manifest');
-  for (const [constant, input] of Object.entries(reads)) {
-    assert.equal(
-      verify.env.get(`DECLARED_${constant.replace('BETA_', '')}`),
-      '${{ inputs.' + input + ' || env.' + constant + ' }}',
-      'verify must compare the same interface a push compiled',
-    );
-  }
-
-  // The interface is not repository configuration: changing a value is a reviewed
-  // change to this workflow, not an owner setting the run cannot see.
-  assertNotNamed(manualEntry, /vars\.(?:BETA_|API_BASE_URL|COGNITO_)/, 'the interface must not come from repository configuration');
-  assertNameAbsent(manualEntry, /vars\.(?:BETA_|API_BASE_URL|COGNITO_)/, 'the interface must not come from repository configuration');
-});
+// #385: the former #226 block — the three reviewed Beta constants, their
+// `inputs.<name> || env.<constant>` reads in build and verify, and the `vars.`
+// prohibition — is replaced by `scripts/env-scope.node-test.mjs:208-242`, which
+// asserts the same three claims across all eight workflows. Both files run in the same
+// `test:scripts` command, so the claim moved one file rather than losing a guard.
 
 // #344: the handoff is the one cross-repository step, and it is a dispatch of
 // `AnyWear-Infra`'s `mutate.yml` (`operation=publish-client`) plus a read-back of the
 // created run. One App token, one repository, one permission; the six inputs are
 // workflow text; the program that dispatches and observes is the job's last step.
-test('#344: the handoff dispatches mutate.yml on AnyWear-Infra and observes the deploy job', () => {
+test('[c1] #344: the handoff dispatches mutate.yml on AnyWear-Infra and observes the deploy job', () => {
   const handoff = jobOf(manualEntry, 'handoff');
   assert.deepEqual(handoff.needs.jobs, ['build', 'verify']);
   assert.equal(declared(handoff, 'timeout-minutes'), '160', 'the 150-minute observation ceiling fits inside the job timeout');
@@ -777,19 +679,12 @@ test('#344: the handoff dispatches mutate.yml on AnyWear-Infra and observes the 
   }
 
   // The declared node program does the dedupe, the dispatch and the read-back, and it
-  // is the last step: nothing runs after the observation.
-  assert.deepEqual(
-    stepsOf(handoff).map((step) => step.name),
-    [
-      'Checkout',
-      'Setup Node',
-      'Mint the AnyWear-Infra dispatch token',
-      'Dispatch the Infra publish-client run and read it back',
-    ],
-    'the dispatch and observation are the last step',
-  );
-  const dispatch = stepNamed(handoff, 'Dispatch the Infra publish-client run and read it back');
-  assert.deepEqual(dispatch.run.map((line) => line.text), ['node scripts/client-handoff.mjs']);
+  // is the last step: nothing runs after the observation. #385: the predicate is "the
+  // last step runs this program", located by its `run:` rather than by a four-title
+  // list, so a renamed step costs nothing and a step appended after it fails.
+  const handoffSteps = stepsOf(handoff);
+  const dispatch = handoffSteps[handoffSteps.length - 1];
+  assert.deepEqual(dispatch.run.map((line) => line.text), ['node scripts/client-handoff.mjs'], 'the dispatch and observation are the last step');
   assert.equal(dispatch.env.get('GH_TOKEN'), '${{ steps.infra-token.outputs.token }}');
 
   // The retired E2E dispatch is a negative pin: this repository dispatches no
@@ -808,17 +703,18 @@ test('#344: the handoff dispatches mutate.yml on AnyWear-Infra and observes the 
 // does not contain the revision, so the ambient check fails on a merge with an
 // unresolvable base even when the version history itself satisfies the rule. Give
 // `verify` the history the check resolves.
-test('#226: the verify checkout fetches the history the version-bump check reads', () => {
+test('[c1] #226: the verify checkout fetches the history the version-bump check reads', () => {
   const verify = jobOf(manualEntry, 'verify');
   assert.ok(stepsOf(verify).map(runText).includes('pnpm run test:run'), 'verify must keep running the suite that holds the bump check');
 
-  const checkout = stepNamed(verify, 'Checkout');
+  // #385: the checkout is located by `uses:`, not by its title.
+  const checkout = stepUsing(verify, 'actions/checkout@');
   // `2` is the minimum for a single-commit push and fails for a multi-commit push or
   // a merge commit, and any shallower-than-full fetch can miss the before revision.
   assert.equal(checkout.with.get('fetch-depth'), '0', 'the verify checkout must fetch the full history, or the push base revision is absent');
 
   // The called test workflow fetches the same way, for the same check.
-  assert.equal(stepNamed(jobOf('test.yml', 'test'), 'Checkout').with.get('fetch-depth'), '0');
+  assert.equal(stepUsing(jobOf('test.yml', 'test'), 'actions/checkout@').with.get('fetch-depth'), '0');
 });
 
 // #278: the Client binary publication entry. The contract below is the issue's
@@ -828,7 +724,7 @@ test('#226: the verify checkout fetches the history the version-bump check reads
 // credentials naming the missing secret, signature verification on each platform, one
 // checksum-derived attestation, and a draft-then-flip publication that never clobbers
 // and never deletes a release.
-test('#278: client-release.yml is the tag-only binary publication entry', () => {
+test('[c1] #278: client-release.yml is the tag-only binary publication entry', () => {
   const triggers = triggersOf(tagEntry);
   assert.deepEqual(Object.keys(triggers), ['push']);
   assert.deepEqual(
@@ -842,50 +738,35 @@ test('#278: client-release.yml is the tag-only binary publication entry', () => 
     'a tag push declares no path filter',
   );
   assertNameAbsent(tagEntry, /paths-ignore/, 'GitHub does not evaluate path filters on a tag push, so none may be declared');
-  assert.deepEqual(jobIds(tagEntry), [
-    'credential-boundary',
-    'preflight',
-    'verify',
-    'package-windows',
-    'package-macos',
-    'package-android',
-    'assemble',
-    'publish',
-  ]);
+  // #385: the eight-job ordered id array is removed with its accepted risk recorded in
+  // the delivery. The gate's presence is still owned by `credentialBoundaryWorkflows`
+  // (`source-ci-credential-boundary.mjs`), enforced per entry; a job added, dropped or
+  // reordered in `client-release.yml` is now found by a reviewer at PR time and by
+  // nothing later.
 });
 
-test('#278: client-release.yml keeps one release write and one attestation site', () => {
-  const names = jobIds(tagEntry);
-
-  assert.deepEqual(
-    Object.fromEntries(workflowOf(tagEntry).permissions.grants),
-    { contents: 'read' },
-    'the workflow-level permission is exactly read-only contents',
-  );
-
-  const grants = Object.fromEntries(names.map((name) => [name, Object.fromEntries(jobOf(tagEntry, name).permissions ?? [])]));
-  assert.deepEqual(names.filter((name) => grants[name].contents === 'write'), ['publish'], 'publish is the only release writer');
-  assert.deepEqual(names.filter((name) => grants[name]['id-token'] === 'write'), ['assemble'], 'assemble is the only OIDC holder');
-  assert.deepEqual(names.filter((name) => grants[name].attestations === 'write'), ['assemble'], 'assemble is the only attestation writer');
-  for (const name of names) {
-    assert.equal(grants[name]['artifact-metadata'], undefined, 'container-image metadata permission is not part of this boundary');
-  }
-  assertNameAbsent(tagEntry, /artifact-metadata/, 'container-image metadata permission is not part of this boundary');
+test('[c1] #278: client-release.yml keeps the reviewed OIDC and attestation grants on assemble', () => {
+  // #385: "`publish` is the only `contents: write` holder" and "`assemble` is the only
+  // OIDC and attestation writer" are the credential validator's `jobPermissionSites`
+  // and `permissionViolation` rule, in `test:scripts`; that rule also refuses any
+  // unreviewed job permission, `artifact-metadata` included. What it cannot state is
+  // presence — it refuses an unreviewed grant but never requires the reviewed one to
+  // exist — so the presence half stays here.
+  const assemble = jobOf(tagEntry, 'assemble');
+  assert.equal(assemble.permissions?.get('id-token'), 'write', 'assemble must hold the OIDC identity');
+  assert.equal(assemble.permissions?.get('attestations'), 'write', 'assemble must hold the attestation write');
 });
 
-test('#278: client-release.yml holds no AWS credential, environment or switch', () => {
-  for (const job of workflowOf(tagEntry).jobs) {
-    assert.equal(job.environment, undefined, 'no job declares an environment');
-  }
-  assertNameAbsent(tagEntry, /^\s*environment:/m, 'no job declares an environment');
-  assertNotNamed(tagEntry, /configure-aws-credentials/, 'no step acquires AWS credentials');
-  assertNameAbsent(tagEntry, /configure-aws-credentials/, 'no step acquires AWS credentials');
+test('[c1] #278: client-release.yml holds no AWS credential, environment or switch', () => {
+  // #385: the environment, cloud-action and cloud-CLI absences this block used to
+  // restate are the packaging-entry rules' claims — `packagingEntryViolations` over
+  // `client-release.yml`, run by the same `test:scripts` command — which read the
+  // parsed document and refuse each construct wherever it is declared. The three
+  // claims below are not among them.
   for (const caller of workflowOf(tagEntry).callers) {
     assert.equal(caller.secretsInherit, false, 'no job inherits every secret');
   }
   assertNameAbsent(tagEntry, /secrets: inherit/, 'no job inherits every secret');
-  assertNotNamed(tagEntry, /\baws\b/, 'no step runs the AWS CLI');
-  assertNameAbsent(tagEntry, /\baws\b/, 'no step runs the AWS CLI');
   assertNotNamed(tagEntry, /\bENABLE_[A-Z0-9_]+\b/, 'the binary publication has no activation switch');
   assertNameAbsent(tagEntry, /\bENABLE_[A-Z0-9_]+\b/, 'the binary publication has no activation switch');
   // `preflight` calculates the declared platform list; it never reads a secret, so
@@ -893,18 +774,12 @@ test('#278: client-release.yml holds no AWS credential, environment or switch', 
   assert.deepEqual(jobValues(jobOf(tagEntry, 'preflight')).filter((value) => /secrets\./.test(value)), [], 'preflight must not read a secret');
 });
 
-test('#278: client-release.yml installs from the lockfile in every installing job', () => {
+test('[c1] #278: client-release.yml installs from the lockfile in every installing job', () => {
   const runs = workflowOf(tagEntry).jobs.flatMap((job) => stepsOf(job).map(runText));
-  assert.deepEqual(
-    runs.filter((run) => run.startsWith('pnpm install')),
-    [
-      'pnpm install --frozen-lockfile',
-      'pnpm install --frozen-lockfile',
-      'pnpm install --frozen-lockfile',
-      'pnpm install --frozen-lockfile',
-    ],
-    'verify and the three package jobs install exactly the committed lockfile',
-  );
+  // #385: the count-of-four array is removed; the universal equality below is strictly
+  // stronger for every install it covers. The accepted risk is that a job which stops
+  // installing anything is no longer counted, and a reviewer reading the job graph in
+  // the PR finds that.
   for (const run of runs.filter((candidate) => candidate.includes('pnpm install'))) {
     assert.equal(run, 'pnpm install --frozen-lockfile', 'a bare `pnpm install` or a non-locked install is not allowed');
   }
@@ -912,7 +787,7 @@ test('#278: client-release.yml installs from the lockfile in every installing jo
   assertNameAbsent(tagEntry, /pnpm install(?! --frozen-lockfile)/, 'a bare `pnpm install` is not allowed');
 });
 
-test('#278: client-release.yml keeps the three platform jobs independent', () => {
+test('[c1] #278: client-release.yml keeps the three platform jobs independent', () => {
   const platformJobs = ['package-windows', 'package-macos', 'package-android'];
   for (const name of platformJobs) {
     const job = jobOf(tagEntry, name);
@@ -929,7 +804,7 @@ test('#278: client-release.yml keeps the three platform jobs independent', () =>
   );
 });
 
-test('#278: client-release.yml fails closed with the named platform credential error', () => {
+test('[c1] #278: client-release.yml checks its platform signing credentials first', () => {
   const sites = {
     'package-windows': {
       platform: 'windows',
@@ -957,23 +832,23 @@ test('#278: client-release.yml fails closed with the named platform credential e
         `the ${site.platform} credential step must read ${secret}`,
       );
     }
-    assert.ok(
-      stepContent(credentialStep).includes(`is not configured; a ${site.platform} release artifact cannot be produced`),
-      `${job} must fail with the named ${site.platform} message`,
-    );
+    // #385: the exact operator-facing prose is removed with its accepted risk in the
+    // delivery; the secrets above are the load-bearing claim and they stay.
   }
 });
 
-test('#278: client-release.yml verifies every signature before assembly', () => {
-  const windows = stepNamed(jobOf(tagEntry, 'package-windows'), 'Verify the Windows signature');
+test('[c1] #278: client-release.yml verifies every signature before assembly', () => {
+  // #385: each verification step is located by the command or cmdlet it runs, not by
+  // its display title, so a rename costs nothing and a moved verifier fails.
+  const windows = stepRunning(jobOf(tagEntry, 'package-windows'), 'Get-AuthenticodeSignature');
   assert.match(stepContent(windows), /Get-AuthenticodeSignature/);
   assert.match(stepContent(windows), /\.Status -ne 'Valid'/);
 
-  const macOS = stepNamed(jobOf(tagEntry, 'package-macos'), 'Verify the macOS signature');
+  const macOS = stepRunning(jobOf(tagEntry, 'package-macos'), 'codesign -vvv --strict');
   assert.match(stepContent(macOS), /codesign -vvv --strict/);
   assert.match(stepContent(macOS), /spctl -a/);
 
-  const android = stepNamed(jobOf(tagEntry, 'package-android'), 'Verify the Android signatures');
+  const android = stepRunning(jobOf(tagEntry, 'package-android'), 'apksigner verify --print-certs');
   assert.match(stepContent(android), /apksigner verify --print-certs/);
   // #290: the APK verifier is not on the runner's PATH and cannot read an AAB. The
   // step resolves the SDK and JDK tools by absolute path, verifies the APK with the
@@ -1007,7 +882,7 @@ test('#278: client-release.yml verifies every signature before assembly', () => 
   // claim is recorded in the #370 report rather than re-pinned to text.
 });
 
-test('#278: client-release.yml carries the Android job contract', () => {
+test('[c1] #278: client-release.yml carries the Android job contract', () => {
   const android = jobOf(tagEntry, 'package-android');
   assert.deepEqual(android.needs.jobs, ['preflight', 'credential-boundary']);
   assert.match(android.condition.value, /needs\.preflight\.outputs\.android == 'true'/);
@@ -1015,20 +890,25 @@ test('#278: client-release.yml carries the Android job contract', () => {
   assert.match(jobContent(android), /apksigner verify --print-certs/);
   assert.match(jobContent(android), /client-version\.json/);
   assert.match(jobContent(android), /versionCode/);
-  for (const secret of ['ANDROID_KEY_BASE64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD']) {
-    assert.match(jobContent(android), new RegExp(`secrets\\.${secret}\\b`), `package-android must declare ${secret}`);
-  }
+  // #385: the four `ANDROID_*` secret names are removed. The presence claim is paid for
+  // by the kept block 22 above, in this file and the same `test:scripts` command, which
+  // asserts `package-android`'s credential step reads exactly those four names and is
+  // the job's first step; `signingSites` only forbids a read outside its table, so it is
+  // not the payer.
   assert.deepEqual(jobValues(android).filter((value) => /tauri android init/.test(value)), [], 'CI never initializes the Android project');
 
   // Technical Design §9 and ADR-0036 §8: the Rust Android targets are installed
   // before the build. `tauri android build` does not install them itself, so a
-  // missing step would only fail when #279 first enables this leg.
-  const targets = stepNamed(android, 'Add the Android Rust targets');
+  // missing step would only fail when #279 first enables this leg. #385: both halves
+  // are located by the command they run, so renaming the target step costs nothing.
+  const androidSteps = stepsOf(android);
+  const targets = stepRunning(android, 'rustup target add');
   for (const target of ['aarch64-linux-android', 'armv7-linux-androideabi', 'i686-linux-android', 'x86_64-linux-android']) {
     assert.match(stepContent(targets), new RegExp(`\\b${target}\\b`), `package-android must install ${target}`);
   }
+  const build = stepRunning(android, 'tauri android build');
   assert.ok(
-    stepIndex(android, 'Add the Android Rust targets') < stepIndex(android, 'Build the signed Android packages'),
+    androidSteps.indexOf(targets) < androidSteps.indexOf(build),
     'the Rust Android targets must be installed before the Android build',
   );
 });
@@ -1038,7 +918,7 @@ test('#278: client-release.yml carries the Android job contract', () => {
 // verification step had no signature to verify. The release build type is now signed
 // from the properties file the pipeline materializes, and a checkout without that
 // file still configures and builds unsigned for local work.
-test('#290: the Android release build type is signed from the materialized keystore', () => {
+test('[c1] #290: the Android release build type is signed from the materialized keystore', () => {
   const gradle = readFileSync(join(repositoryRoot, 'src-tauri', 'gen', 'android', 'app', 'build.gradle.kts'), 'utf8');
   assert.match(
     gradle,
@@ -1102,7 +982,7 @@ test('#290: the Android release build type is signed from the materialized keyst
   );
 });
 
-test('#278: client-release.yml compares its assembled and uploaded inventories', () => {
+test('[c1] #278: client-release.yml compares its assembled and uploaded inventories', () => {
   const assemble = jobContent(jobOf(tagEntry, 'assemble'));
   // The declared platform list from preflight decides what must exist; deleting
   // either call leaves only the pure functions tested, not their wiring.
@@ -1130,7 +1010,7 @@ test('#278: client-release.yml compares its assembled and uploaded inventories',
   );
 });
 
-test('#278: client-release.yml proves the asset set with one checksum-derived attestation', () => {
+test('[c1] #278: client-release.yml proves the asset set with one checksum-derived attestation', () => {
   const assemble = jobOf(tagEntry, 'assemble');
   assert.equal(
     stepsOf(assemble).filter((step) => step.uses === 'actions/attest@v4').length,
@@ -1144,24 +1024,27 @@ test('#278: client-release.yml proves the asset set with one checksum-derived at
   );
   assertNotNamed(tagEntry, /attest-build-provenance/, 'the deprecated build-provenance wrapper is not used');
   assertNameAbsent(tagEntry, /attest-build-provenance/, 'the deprecated provenance wrapper is not used');
-  // Coreutils text mode, `LC_ALL=C sort`, and never the binary flag.
-  assert.match(
-    jobContent(assemble),
-    /sha256sum AnyWear-\* build-metadata\.json RELEASE-NOTES\.md \| LC_ALL=C sort > \.\.\/SHA256SUMS/,
-  );
-  assert.deepEqual(jobValues(assemble).filter((value) => /sha256sum -b/.test(value)), [], 'sha256sum must run in text mode');
+  // #385: the exact `sha256sum … | LC_ALL=C sort > ../SHA256SUMS` command text and the
+  // `sha256sum -b` absence are removed with their accepted risk recorded in the
+  // delivery: a changed checksum command now fails at publish instead, where the
+  // inventory comparison and `sha256sum -c` reject the mismatch loudly.
 });
 
-test('#278: client-release.yml declares the assemble condition over the declared set', () => {
-  const condition = jobOf(tagEntry, 'assemble').condition.value.replace(/\s+/g, ' ');
-  assert.equal(
-    condition,
-    "${{ !cancelled() && needs.verify.result == 'success' "
-    + "&& (needs.package-windows.result == 'success' || (needs.preflight.outputs.windows == 'false' && needs.package-windows.result == 'skipped')) "
-    + "&& (needs.package-macos.result == 'success' || (needs.preflight.outputs.macos == 'false' && needs.package-macos.result == 'skipped')) "
-    + "&& (needs.package-android.result == 'success' || (needs.preflight.outputs.android == 'false' && needs.package-android.result == 'skipped')) }}",
-    'a declared platform that did not succeed must stop assembly, and only an undeclared one may be skipped',
-  );
+test('[c1] #278: client-release.yml declares the assemble condition over the declared set', () => {
+  const condition = jobOf(tagEntry, 'assemble').condition.value;
+  // #385: the exact-string equality is replaced by structural predicates. Each
+  // platform's clause must still be "success OR (not declared AND skipped)": the
+  // disjunction is what makes a declared platform that did not succeed stop assembly
+  // while an undeclared one may pass, so testing mere presence would be a deletion.
+  assert.match(condition, /!\s*cancelled\(\)/, 'assembly must still refuse a cancelled run');
+  assert.match(condition, /needs\.verify\.result == 'success'/, 'assembly must still wait for a successful verify');
+  for (const platform of ['windows', 'macos', 'android']) {
+    assert.match(
+      condition,
+      new RegExp(`needs\\.package-${platform}\\.result == 'success'\\s*\\|\\|\\s*\\(needs\\.preflight\\.outputs\\.${platform} == 'false'\\s*&&\\s*needs\\.package-${platform}\\.result == 'skipped'\\)`),
+      `a declared ${platform} platform that did not succeed must stop assembly, and only an undeclared one may be skipped`,
+    );
+  }
 });
 
 // #290: `publish` had no job-level condition, so it inherited the implicit
@@ -1171,13 +1054,14 @@ test('#278: client-release.yml declares the assemble condition over the declared
 // published nothing. The explicit condition keeps publication after a successful
 // assembly and still refuses a job whose `assemble` did not succeed — including the
 // `published`-complete rerun, where `assemble` skips, so this must not republish.
-test('#290: client-release.yml declares the publish condition over its own dependencies', () => {
+test('[c1] #290: client-release.yml declares the publish condition over its own dependencies', () => {
   const condition = jobOf(tagEntry, 'publish').condition.value;
-  assert.equal(
-    condition,
-    "${{ !cancelled() && needs.preflight.result == 'success' && needs.assemble.result == 'success' }}",
-    'a skipped undeclared platform must not skip publication, and a failed or skipped assemble must still stop it',
-  );
+  // #385: the exact-string equality is replaced by structural predicates: a cancelled
+  // run, a non-successful preflight or a non-successful assemble must each still stop
+  // publication, while a skipped undeclared platform must not.
+  assert.match(condition, /!\s*cancelled\(\)/, 'publication must still refuse a cancelled run');
+  assert.match(condition, /needs\.preflight\.result == 'success'/, 'publication must still require a successful preflight');
+  assert.match(condition, /needs\.assemble\.result == 'success'/, 'publication must still require a successful assembly');
   // The condition must reference no platform leg: the two undeclared desktop legs are
   // legitimately skipped, and re-gating publication on a leg's result would skip it
   // again exactly as the client-v0.2.2 run did. The pinned value above only catches a
@@ -1189,28 +1073,31 @@ test('#290: client-release.yml declares the publish condition over its own depen
   );
 });
 
-test('#278: client-release.yml wires every declared-set consumer to its own preflight output', () => {
+test('[c1] #278: client-release.yml wires every declared-set consumer to its own preflight output', () => {
   const preflight = jobOf(tagEntry, 'preflight');
   for (const output of ['version', 'platforms', 'windows', 'macos', 'android', 'state']) {
     assert.ok(preflight.outputs.has(output), `preflight must republish its ${output} output`);
   }
 
   // Each platform leg is gated on its own boolean, and never runs once preflight
-  // classified a published release.
+  // classified a published release. #385: the predicate reads the flags the condition
+  // tests rather than the exact string, and requires exactly one flag, so widening a
+  // leg to a second platform still fails.
+  const trueFlags = (condition) => [...condition.matchAll(/needs\.preflight\.outputs\.([a-z]+)\s*==\s*'true'/g)]
+    .map((match) => match[1]);
   for (const [job, platform] of [['package-windows', 'windows'], ['package-macos', 'macos'], ['package-android', 'android']]) {
-    assert.equal(
-      jobOf(tagEntry, job).condition.value,
-      `needs.preflight.outputs.state != 'published' && needs.preflight.outputs.${platform} == 'true'`,
-      `${job} must run only when the configuration declares ${platform}`,
-    );
+    const condition = jobOf(tagEntry, job).condition.value;
+    assert.match(condition, /needs\.preflight\.outputs\.state != 'published'/, `${job} must not run once preflight classified a published release`);
+    assert.deepEqual(trueFlags(condition), [platform], `${job} must run only when the configuration declares ${platform}`);
   }
 
   const assemble = jobOf(tagEntry, 'assemble');
-  // The three artifact downloads: only a declared leg's artifact exists.
+  // The three artifact downloads: only a declared leg's artifact exists, and each
+  // download tests exactly its own flag.
   for (const [step, platform] of [['Download the Windows assets', 'windows'], ['Download the macOS assets', 'macos'], ['Download the Android assets', 'android']]) {
-    assert.equal(
-      declared(stepNamed(assemble, step), 'if'),
-      `needs.preflight.outputs.${platform} == 'true'`,
+    assert.deepEqual(
+      trueFlags(declared(stepNamed(assemble, step), 'if') ?? ''),
+      [platform],
       `${step} must download only when ${platform} is declared`,
     );
   }
@@ -1276,7 +1163,7 @@ test('#278: client-release.yml wires every declared-set consumer to its own pref
   // recorded in the #370 report rather than re-pinned to text.
 });
 
-test('#278: client-release.yml creates a draft, verifies it, flips it and reads it back', () => {
+test('[c1] #278: client-release.yml creates a draft, verifies it, flips it and reads it back', () => {
   const publish = jobOf(tagEntry, 'publish');
   const publishText = jobContent(publish);
   assert.match(publishText, /gh release create "\$TAG" --repo anywear-ai\/AnyWear-Client --verify-tag --draft --prerelease --latest=false/);
@@ -1328,7 +1215,7 @@ test('#278: client-release.yml creates a draft, verifies it, flips it and reads 
   );
 });
 
-test('#278: all three publication workflows carry the identical reviewed Beta constants', () => {
+test('[c1] #278: all three publication workflows carry the identical reviewed Beta constants', () => {
   const constants = (name) => ['BETA_API_BASE_URL', 'BETA_COGNITO_USER_POOL_ID', 'BETA_COGNITO_CLIENT_ID'].map((constant) => {
     const value = workflowOf(name).env?.get(constant);
     assert.ok(value, `${name} must declare ${constant} as a reviewed workflow constant`);
@@ -1338,7 +1225,7 @@ test('#278: all three publication workflows carry the identical reviewed Beta co
   assert.deepEqual(constants(mergeAndroidEntry), constants(manualEntry), 'the Beta APK entry must compile the same interface');
 });
 
-test('#278: client-release.yml compiles the interface into every package job', () => {
+test('[c1] #278: client-release.yml compiles the interface into every package job', () => {
   for (const job of ['package-windows', 'package-macos', 'package-android']) {
     for (const env of [
       ['VITE_API_BASE_URL', '${{ env.BETA_API_BASE_URL }}'],

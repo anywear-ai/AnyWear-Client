@@ -48,6 +48,5 @@ jobs:
       - name: Enforce the coverage floor and write the summary
         if: always()
         env:
-          BASE_REVISION: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           TEST_OUTCOME: ${{ steps.unit.outcome }}
         run: node .github/scripts/coverage-floor.mjs

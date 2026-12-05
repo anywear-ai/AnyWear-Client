@@ -5,6 +5,7 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { GetVtoGenerations200GenerationsItemItemsItem } from './getVtoGenerations200GenerationsItemItemsItem';
+import type { GetVtoGenerations200GenerationsItemUrls } from './getVtoGenerations200GenerationsItemUrls';
 
 export type GetVtoGenerations200GenerationsItem = {
   id: string;
@@ -21,6 +22,11 @@ export type GetVtoGenerations200GenerationsItem = {
      * @nullable
      */
   url: string | null;
+  /**
+     * The signed URL of every stored rendition of the result image, or null for a generation that never produced one. `thumb` and `display` are absent until their derivative exists.
+     * @nullable
+     */
+  urls: GetVtoGenerations200GenerationsItemUrls;
   /**
      * @minimum 0
      * @maximum 5

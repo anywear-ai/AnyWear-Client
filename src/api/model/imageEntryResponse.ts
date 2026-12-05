@@ -4,6 +4,7 @@
  * AnyWear API
  * OpenAPI spec version: 1.0.0
  */
+import type { ImageUrlsResponse } from './imageUrlsResponse';
 
 export interface ImageEntryResponse {
   /** The image record this entry names. It is stable, survives a bucket or prefix change and is what a write body sends back. */
@@ -13,6 +14,7 @@ export interface ImageEntryResponse {
      * @nullable
      */
   url: string | null;
+  urls: ImageUrlsResponse;
   /**
      * The optional angle or view label recorded when the image was attached to the item.
      * @nullable

@@ -3,6 +3,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import { appDataDir, join } from '@tauri-apps/api/path';
 import { exists, mkdir, writeFile } from '@tauri-apps/plugin-fs';
 import { convertFileSrc } from '@tauri-apps/api/core';
+import { cacheFileExtension } from '../lib/imageCache';
 
 interface CachedImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
   src: string;
@@ -26,7 +27,7 @@ export default function CachedImage({ src, cacheKey, ...props }: CachedImageProp
       try {
         const baseDir = await appDataDir();
         const cacheDir = await join(baseDir, 'cache', 'images');
-        const filePath = await join(cacheDir, `${cacheKey}.jpg`);
+        const filePath = await join(cacheDir, `${cacheKey}.${cacheFileExtension(src)}`);
 
         const fileExists = await exists(filePath);
 

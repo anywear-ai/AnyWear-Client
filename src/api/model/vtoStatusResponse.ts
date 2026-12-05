@@ -5,6 +5,7 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { VtoStatusResponseStatus } from './vtoStatusResponseStatus';
+import type { VtoStatusResponseUrls } from './vtoStatusResponseUrls';
 
 export interface VtoStatusResponse {
   generation_id: string;
@@ -21,6 +22,11 @@ export interface VtoStatusResponse {
      * @nullable
      */
   url: string | null;
+  /**
+     * The signed URL of every stored rendition of the result image, or null while the generation has no result image. `thumb` and `display` are absent until their derivative exists and the Client falls back to `original`.
+     * @nullable
+     */
+  urls: VtoStatusResponseUrls;
   /** @nullable */
   error_message?: string | null;
   created_at: string;

@@ -4,8 +4,8 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 vi.mock('../CachedImage', () => ({
-  default: ({ src, alt, className }: { src: string; alt: string; className?: string }) => (
-    <img src={src} alt={alt} className={className} />
+  default: ({ src, cacheKey, alt, className }: { src: string; cacheKey: string; alt: string; className?: string }) => (
+    <img src={src} alt={alt} className={className} data-cache-key={cacheKey} />
   ),
 }));
 
@@ -21,6 +21,7 @@ function status(overrides: Partial<VtoStatusResponse> = {}): VtoStatusResponse {
     state_version: 3,
     imageId: 'image-1',
     url: 'https://example.com/result.jpg',
+    urls: null,
     created_at: '2026-11-07T00:00:00.000Z',
     rating: null,
     ...overrides,
@@ -116,5 +117,24 @@ describe('ResultArea rating', () => {
     expect(screen.getByText('Generate your first try-on above')).toBeInTheDocument();
     expect(screen.queryAllByRole('radiogroup')).toHaveLength(0);
     expect(screen.queryAllByRole('radio')).toHaveLength(0);
+  });
+
+  it('paints the generation display rendition with the display-scoped cache key', () => {
+    const display = 'https://example.com/result-display.webp?X-Amz-Signature=display';
+    renderResult(status({
+      urls: { original: 'https://example.com/result.jpg', display },
+    }));
+
+    const image = screen.getByAltText('Try-on result');
+    expect(image).toHaveAttribute('src', display);
+    expect(image).toHaveAttribute('data-cache-key', 'vto-result-image-1-display');
+  });
+
+  it('falls back to the retained url under the original result key when no display was signed', () => {
+    renderResult(status({ urls: null }));
+
+    const image = screen.getByAltText('Try-on result');
+    expect(image).toHaveAttribute('src', 'https://example.com/result.jpg');
+    expect(image).toHaveAttribute('data-cache-key', 'vto-result-image-1');
   });
 });

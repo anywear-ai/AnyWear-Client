@@ -17,6 +17,7 @@ function row(
     status: 'Pending',
     imageId: null,
     url: null,
+    urls: null,
     rating: null,
     promptUsed: null,
     advancedSettings: null,

@@ -33,6 +33,7 @@ const pendingStatus: VtoStatusResponse = {
   state_version: 1,
   imageId: null,
   url: null,
+  urls: null,
   created_at: '2026-11-07T00:00:00.000Z',
   rating: null,
 };
@@ -66,6 +67,7 @@ function historyRow(
     status: 'Pending',
     imageId: null,
     url: null,
+    urls: null,
     rating: null,
     promptUsed: null,
     advancedSettings: null,

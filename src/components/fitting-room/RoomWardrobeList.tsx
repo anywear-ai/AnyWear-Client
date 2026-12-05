@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useGetWardrobe, useGetWardrobeCategories } from '../../api/endpoints/wardrobe/wardrobe';
 import CachedImage from '../CachedImage';
-import { getPrimaryImageUrl } from '../../lib/image-utils';
+import { getPrimaryImageRendition } from '../../lib/image-utils';
 import type { GetWardrobe200Item } from '../../api/model/getWardrobe200Item';
 import type { GetWardrobeParams } from '../../api/model/getWardrobeParams';
 
@@ -217,9 +217,7 @@ export default function RoomWardrobeList({ onToggle, stagedIds, isMutating = fal
           className="grid max-h-96 grid-cols-2 gap-3 overflow-y-auto sm:grid-cols-3 md:grid-cols-4"
         >
           {visibleItems.map((item) => {
-            const imageUrl = getPrimaryImageUrl(item.images);
-            const primaryImageId = item.images.find((image) => image.isPrimary)?.imageId
-              ?? item.images[0]?.imageId;
+            const tileImage = getPrimaryImageRendition(item.images, 'thumb');
             const itemColor = styleAttribute(item, 'color');
             const itemMaterial = styleAttribute(item, 'material');
             const label = itemLabel(item);
@@ -239,10 +237,10 @@ export default function RoomWardrobeList({ onToggle, stagedIds, isMutating = fal
                 }`}
               >
                 <span className="block aspect-[4/5] bg-gray-100">
-                  {imageUrl && primaryImageId ? (
+                  {tileImage ? (
                     <CachedImage
-                      src={imageUrl}
-                      cacheKey={primaryImageId}
+                      src={tileImage.src}
+                      cacheKey={tileImage.cacheKey}
                       alt=""
                       className="h-full w-full object-cover"
                     />

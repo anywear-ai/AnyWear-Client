@@ -15,5 +15,17 @@ export type PostOutfits201Look = {
      * @nullable
      */
   url: string | null;
+  /**
+     * The signed URL of every stored rendition of the look image, or null when it could not be resolved. `thumb` and `display` are absent until their derivative exists; the outfit card and lookup notice paint `thumb`.
+     * @nullable
+     */
+  urls: {
+  /** @nullable */
+  original: string | null;
+  /** @nullable */
+  thumb?: string | null;
+  /** @nullable */
+  display?: string | null;
+} | null;
   createdAt: string;
 } | null | null;

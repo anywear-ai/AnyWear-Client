@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import CachedImage from '../CachedImage';
 import RatingWidget from './RatingWidget';
+import { getImageRendition } from '../../lib/image-utils';
 import type { VtoStatusResponse } from '../../api/model/vtoStatusResponse';
 
 interface ResultAreaProps {
@@ -19,8 +20,11 @@ export default function ResultArea(props: ResultAreaProps) {
 function ResultAreaContent({ vtoId, result, onRetry, onRate, ratingError, ratingEchoResetToken }: ResultAreaProps) {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const status = result?.status;
-  const imageUrl = result?.url ?? null;
-  const imageId = result?.imageId ?? null;
+  // The result area is detail-sized: the generation's display rendition, or its
+  // retained URL under the original result cache key.
+  const resultImage = result
+    ? getImageRendition(result, `vto-result-${result.imageId ?? vtoId}`, 'display')
+    : null;
   const errorMessage = result?.error_message ?? null;
   // The stored rating comes from the same status read as the image and status.
   // An absent member from an older Service reads as unrated.
@@ -86,12 +90,12 @@ function ResultAreaContent({ vtoId, result, onRetry, onRate, ratingError, rating
     );
   }
 
-  if (status === 'Complete' && imageUrl) {
+  if (status === 'Complete' && resultImage) {
     return (
       <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
         <CachedImage
-          src={imageUrl}
-          cacheKey={`vto-result-${imageId ?? vtoId}`}
+          src={resultImage.src}
+          cacheKey={resultImage.cacheKey}
           alt="Try-on result"
           className="mx-auto max-h-[70vh] w-full object-contain"
         />

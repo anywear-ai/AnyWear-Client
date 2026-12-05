@@ -123,4 +123,117 @@ describe('CachedImage Component', () => {
 
     consoleSpy.mockRestore();
   });
+
+  it('names a derivative cache file by its rendition key and .webp path', async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    // Only the cache directory exists; the derivative's file does not.
+    vi.mocked(exists).mockImplementation(async (path) =>
+      typeof path === 'string' && path.endsWith('cache/images'));
+
+    const mockArrayBuffer = new ArrayBuffer(8);
+    vi.mocked(globalThis.fetch).mockResolvedValue({
+      ok: true,
+      arrayBuffer: async () => mockArrayBuffer,
+    } as Response);
+
+    const derivativeUrl =
+      'https://cdn.example.com/wearable-items/user/reservation-1-thumb.webp?X-Amz-Signature=abc';
+    render(<CachedImage src={derivativeUrl} cacheKey="image-1-thumb" alt="Thumb" />);
+
+    const img = await waitFor(() => screen.getByRole('img'));
+
+    // The extension follows the resolved URL's path, not a hard-coded .jpg.
+    expect(writeFile).toHaveBeenCalledWith(
+      '/mock/appdata/cache/images/image-1-thumb.webp',
+      new Uint8Array(mockArrayBuffer),
+    );
+    expect(convertFileSrc).toHaveBeenCalledWith('/mock/appdata/cache/images/image-1-thumb.webp');
+    expect(img).toHaveAttribute('src', 'http://asset.localhost//mock/appdata/cache/images/image-1-thumb.webp');
+  });
+
+  it('keeps a derivative cache entry and the original cache entry apart', async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    vi.mocked(exists).mockImplementation(async (path) =>
+      typeof path === 'string' && path.endsWith('cache/images'));
+
+    const buffer = new ArrayBuffer(8);
+    vi.mocked(globalThis.fetch).mockResolvedValue({
+      ok: true,
+      arrayBuffer: async () => buffer,
+    } as Response);
+
+    const derivative = render(
+      <CachedImage
+        src="https://cdn.example.com/wearable-items/user/reservation-1-thumb.webp?X-Amz-Signature=abc"
+        cacheKey="image-1-thumb"
+        alt="Thumb"
+      />,
+    );
+    await waitFor(() => screen.getByAltText('Thumb'));
+    derivative.unmount();
+
+    render(
+      <CachedImage
+        src="https://cdn.example.com/wearable-items/user/reservation-1.jpg?X-Amz-Signature=def"
+        cacheKey="image-1"
+        alt="Original"
+      />,
+    );
+    await waitFor(() => screen.getByAltText('Original'));
+
+    // Two cache files, two keys: neither render can serve or overwrite the other.
+    expect(writeFile).toHaveBeenNthCalledWith(
+      1,
+      '/mock/appdata/cache/images/image-1-thumb.webp',
+      new Uint8Array(buffer),
+    );
+    expect(writeFile).toHaveBeenNthCalledWith(
+      2,
+      '/mock/appdata/cache/images/image-1.jpg',
+      new Uint8Array(buffer),
+    );
+    expect(convertFileSrc).toHaveBeenCalledWith('/mock/appdata/cache/images/image-1-thumb.webp');
+    expect(convertFileSrc).toHaveBeenCalledWith('/mock/appdata/cache/images/image-1.jpg');
+  });
+
+  it('paints an absent derivative as the original under the original cache key', async () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    // A derivative cache file from an earlier render already exists.
+    vi.mocked(exists).mockImplementation(async (path) =>
+      typeof path === 'string'
+      && (path.endsWith('cache/images') || path.endsWith('image-1-thumb.webp')));
+
+    const buffer = new ArrayBuffer(8);
+    vi.mocked(globalThis.fetch).mockResolvedValue({
+      ok: true,
+      arrayBuffer: async () => buffer,
+    } as Response);
+
+    // What a call site renders when `urls.thumb` is absent: the retained url and
+    // the original's cache key, never the derivative's.
+    render(
+      <CachedImage
+        src="https://cdn.example.com/wearable-items/user/reservation-1.jpg?X-Amz-Signature=def"
+        cacheKey="image-1"
+        alt="Original"
+      />,
+    );
+
+    const img = await waitFor(() => screen.getByRole('img'));
+
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      'https://cdn.example.com/wearable-items/user/reservation-1.jpg?X-Amz-Signature=def',
+    );
+    expect(writeFile).toHaveBeenCalledWith(
+      '/mock/appdata/cache/images/image-1.jpg',
+      new Uint8Array(buffer),
+    );
+    expect(img).toHaveAttribute('src', 'http://asset.localhost//mock/appdata/cache/images/image-1.jpg');
+    // The fallback neither reads nor writes the derivative's cache entry.
+    expect(convertFileSrc).not.toHaveBeenCalledWith('/mock/appdata/cache/images/image-1-thumb.webp');
+    expect(writeFile).not.toHaveBeenCalledWith(
+      '/mock/appdata/cache/images/image-1-thumb.webp',
+      expect.anything(),
+    );
+  });
 });

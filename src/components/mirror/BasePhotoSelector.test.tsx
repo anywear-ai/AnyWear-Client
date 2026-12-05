@@ -139,6 +139,14 @@ describe('BasePhotoSelector', () => {
     expect(screen.queryByRole('button', { name: 'Take photo' })).toBeNull();
   });
 
+  it('keeps painting the base photo original under its own cache key', () => {
+    renderSelector([ownPhoto]);
+
+    const image = screen.getByTestId('base-photo-media').querySelector('img');
+    expect(image).toHaveAttribute('src', 'https://signed.example.com/own.jpg');
+    expect(image).toHaveAttribute('data-cache-key', 'vto-base-image-own');
+  });
+
   it('narrows the picker and reports the HEIC guidance in an alert before reserving', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const { container } = render(

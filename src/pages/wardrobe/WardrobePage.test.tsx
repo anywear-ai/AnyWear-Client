@@ -10,7 +10,9 @@ import type { GetWardrobe200Item } from '../../api/model/getWardrobe200Item';
 import type { TaggingStatusResponse } from '../../api/model/taggingStatusResponse';
 
 const LOOK_URL = 'https://anywear-beta.s3.amazonaws.com/outfit-generations/user-1/outfit-1/gen-1.png?X-Amz-Signature=signed';
+const LOOK_THUMB_URL = 'https://anywear-beta.s3.amazonaws.com/outfit-generations/user-1/outfit-1/gen-1-thumb.webp?X-Amz-Signature=thumb';
 const ITEM_URL = 'https://anywear-beta.s3.amazonaws.com/wardrobe/coat.jpg?X-Amz-Signature=signed';
+const ITEM_THUMB_URL = 'https://anywear-beta.s3.amazonaws.com/wardrobe/coat-thumb.webp?X-Amz-Signature=thumb';
 const REFRESHED_URL = 'https://anywear-beta.s3.amazonaws.com/wardrobe/coat.jpg?X-Amz-Signature=refreshed';
 
 interface OutfitModalMockProps {
@@ -196,7 +198,13 @@ function wardrobeItem(overrides: Partial<GetWardrobe200Item> = {}): GetWardrobe2
     id: 'item-1',
     ownerId: 'user-1',
     name: 'Coat',
-    images: [{ imageId: 'image-1', url: ITEM_URL, view: null, isPrimary: true }],
+    images: [{
+      imageId: 'image-1',
+      url: ITEM_URL,
+      urls: { original: ITEM_URL },
+      view: null,
+      isPrimary: true,
+    }],
     category: 'Outerwear',
     taggingStatus: 'ready',
     taggingStateVersion: 1,
@@ -221,7 +229,13 @@ function statusFrame(overrides: Partial<TaggingStatusResponse> = {}): TaggingSta
     style_attributes: { color: 'Blue', material: 'Cotton' },
     weather_tags: ['Cold'],
     error_message: null,
-    images: [{ imageId: 'image-1', url: REFRESHED_URL, view: null, isPrimary: true }],
+    images: [{
+      imageId: 'image-1',
+      url: REFRESHED_URL,
+      urls: { original: REFRESHED_URL },
+      view: null,
+      isPrimary: true,
+    }],
     ...overrides,
   };
 }
@@ -358,18 +372,51 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe('WardrobePage image renditions', () => {
+  it('paints the primary image thumb and scopes its cache key to the rendition', () => {
+    renderPage({
+      seed: [wardrobeItem({
+        images: [{
+          imageId: 'image-1',
+          url: ITEM_URL,
+          urls: { original: ITEM_URL, thumb: ITEM_THUMB_URL },
+          view: null,
+          isPrimary: true,
+        }],
+      })],
+    });
+
+    const image = screen.getByAltText('Outerwear');
+    expect(image).toHaveAttribute('src', ITEM_THUMB_URL);
+    expect(image).toHaveAttribute('data-cache-key', 'image-1-thumb');
+  });
+
+  it('falls back to the retained url under the original cache key when the thumb is absent', () => {
+    renderPage({ seed: [wardrobeItem()] });
+
+    const image = screen.getByAltText('Outerwear');
+    expect(image).toHaveAttribute('src', ITEM_URL);
+    expect(image).toHaveAttribute('data-cache-key', 'image-1');
+  });
+});
+
 describe('WardrobePage saved outfit look cards', () => {
-  it('renders the completed look URL with a cache key that names its generation', () => {
+  it('renders the completed look thumb with a cache key that names its generation and rendition', () => {
     mockOutfits(outfitResponse(outfit({
       latestGeneration: { id: 'gen-1', status: 'Complete', errorCode: null, createdAt: '2026-06-01T00:00:00.000Z' },
-      look: { generationId: 'gen-1', url: LOOK_URL, createdAt: '2026-06-01T00:00:00.000Z' },
+      look: {
+        generationId: 'gen-1',
+        url: LOOK_URL,
+        urls: { original: LOOK_URL, thumb: LOOK_THUMB_URL },
+        createdAt: '2026-06-01T00:00:00.000Z',
+      },
     })));
 
     renderPage({ seed: [] });
 
     const image = screen.getByTestId('outfit-thumbnail-outfit-1');
-    expect(image).toHaveAttribute('src', LOOK_URL);
-    expect(image).toHaveAttribute('data-cache-key', 'outfit-look-gen-1');
+    expect(image).toHaveAttribute('src', LOOK_THUMB_URL);
+    expect(image).toHaveAttribute('data-cache-key', 'outfit-look-gen-1-thumb');
     expect(screen.queryByTestId('outfit-look-badge-pending')).toBeNull();
     expect(screen.getByRole('button', { name: 'New look for Rainy Day' })).toBeInTheDocument();
   });
@@ -504,7 +551,10 @@ describe('WardrobePage saved outfit look cards', () => {
     renderPage({ seed: [] });
 
     expect(screen.getByTestId('outfit-look-badge-failed')).toHaveTextContent('Failed');
+    // The older look keeps painting its retained url under the original key
+    // while the newest generation has no derivative.
     expect(screen.getByTestId('outfit-thumbnail-outfit-1')).toHaveAttribute('src', LOOK_URL);
+    expect(screen.getByTestId('outfit-thumbnail-outfit-1')).toHaveAttribute('data-cache-key', 'outfit-look-gen-1');
     expect(screen.getByRole('button', { name: 'Retry for Rainy Day' })).toBeInTheDocument();
   });
 
@@ -801,7 +851,6 @@ describe('WardrobePage aggregate status stream', () => {
       state_version: 2,
       style_attributes: { color: 'Blue', material: 'Cotton' },
       weather_tags: ['Cold'],
-      images: [{ imageId: 'image-1', url: REFRESHED_URL, view: null, isPrimary: true }],
     })));
 
     expect(invalidate.mock.calls.filter(([arg]) => String(arg?.queryKey?.[0] ?? '') === '/wardrobe')).toEqual([]);
@@ -816,7 +865,13 @@ describe('WardrobePage aggregate status stream', () => {
       styleAttributes: { color: 'Blue', material: 'Cotton' },
       weatherTags: ['Cold'],
       taggingErrorMessage: null,
-      images: [{ imageId: 'image-1', url: REFRESHED_URL, view: null, isPrimary: true }],
+      images: [{
+        imageId: 'image-1',
+        url: REFRESHED_URL,
+        urls: { original: REFRESHED_URL },
+        view: null,
+        isPrimary: true,
+      }],
     });
     // Only the frame-owned fields move; the last list read still owns the rest.
     expect(updated.category).toBe('Outerwear');

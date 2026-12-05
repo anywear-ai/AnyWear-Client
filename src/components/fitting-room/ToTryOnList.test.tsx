@@ -17,7 +17,13 @@ function staged(overrides: Partial<GetFittingRoomsFittingRoomId200ItemsItem> = {
     id: 'item-1',
     ownerId: 'user-1',
     name: 'T-Shirt',
-    images: [{ imageId: 'image-1', url: 'https://example.com/tshirt.jpg', view: null, isPrimary: true }],
+    images: [{
+      imageId: 'image-1',
+      url: 'https://example.com/tshirt.jpg',
+      urls: { original: 'https://example.com/tshirt.jpg' },
+      view: null,
+      isPrimary: true,
+    }],
     category: 'Top',
     taggingStatus: 'ready',
     taggingStateVersion: 1,
@@ -69,11 +75,40 @@ describe('ToTryOnList', () => {
     expect(tile).toHaveAttribute('aria-pressed', 'false');
     expect(tile.querySelector('img')).not.toBeNull();
     expect(tile.querySelector('img')).toHaveAttribute('alt', '');
+    // With no thumb signed, the row paints the retained url under the original key.
+    expect(tile.querySelector('img')).toHaveAttribute('src', 'https://example.com/tshirt.jpg');
+    expect(tile.querySelector('img')).toHaveAttribute('data-cache-key', 'image-1');
     expect(tile).toHaveTextContent('T-Shirt');
     expect(within(tile).queryByText('Selected')).toBeNull();
 
     fireEvent.click(tile);
     expect(onToggle).toHaveBeenCalledWith('item-1');
+  });
+
+  it('paints the primary image thumb and scopes the cache key to the rendition', () => {
+    render(
+      <ToTryOnList
+        items={[staged({
+          images: [{
+            imageId: 'image-1',
+            url: 'https://example.com/tshirt.jpg',
+            urls: {
+              original: 'https://example.com/tshirt.jpg',
+              thumb: 'https://example.com/tshirt-thumb.webp?X-Amz-Signature=thumb',
+            },
+            view: null,
+            isPrimary: true,
+          }],
+        })]}
+        selectedIds={[]}
+        onToggle={onToggle}
+        onRemove={onRemove}
+      />,
+    );
+
+    const image = screen.getByRole('button', { name: 'Select T-Shirt' }).querySelector('img');
+    expect(image).toHaveAttribute('src', 'https://example.com/tshirt-thumb.webp?X-Amz-Signature=thumb');
+    expect(image).toHaveAttribute('data-cache-key', 'image-1-thumb');
   });
 
   it('states a chosen tile with aria-pressed, the Selected name and the chip', () => {

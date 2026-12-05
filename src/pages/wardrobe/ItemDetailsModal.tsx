@@ -9,6 +9,7 @@ import { resolveImageContentType, uploadImageWithSignedPost, validateImageFile }
 import { prepareImageForUpload } from '../../lib/imagePreparation';
 import { getErrorMessage } from '../../lib/errors';
 import { describeWardrobeItemLifecycleFailure } from '../../lib/wardrobeItemDeleteFailure';
+import { getImageRendition, type ImageUrls } from '../../lib/image-utils';
 import useAccessibleDialog from '../../hooks/useAccessibleDialog';
 import { isAndroidApp } from '../../lib/platform';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
@@ -35,6 +36,8 @@ interface Props {
 interface EditableImage {
   imageId: string;
   url: string | null;
+  /** The signed rendition URLs the read delivered; a newly confirmed image has none yet. */
+  urls?: ImageUrls | null;
   view: string | null;
   isPrimary: boolean;
 }
@@ -127,6 +130,7 @@ function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted
   const [images, setImages] = useState<EditableImage[]>(() => item.images.map((image) => ({
     imageId: image.imageId,
     url: image.url,
+    urls: image.urls,
     view: image.view,
     isPrimary: image.isPrimary,
   })));
@@ -161,6 +165,12 @@ function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted
   const dialogRef = useAccessibleDialog(requestClose);
 
   const currentImage = images[selectedImageIndex];
+  // Item detail is a detail-sized surface: the display rendition, or the
+  // retained original URL under the original's cache key when the derivative
+  // is absent or failed to sign.
+  const currentImageDisplay = currentImage
+    ? getImageRendition(currentImage, currentImage.imageId, 'display')
+    : null;
 
   const handleUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -357,8 +367,8 @@ function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted
               {/* Image gallery */}
               <div className="mt-4">
                 <div className="flex justify-center">
-                  {currentImage?.url ? (
-                    <CachedImage src={currentImage.url} cacheKey={currentImage.imageId} alt="Item" className="max-h-64 object-contain rounded-md" />
+                  {currentImageDisplay ? (
+                    <CachedImage src={currentImageDisplay.src} cacheKey={currentImageDisplay.cacheKey} alt="Item" className="max-h-64 object-contain rounded-md" />
                   ) : (
                     <div className="flex items-center justify-center h-48 w-full bg-gray-100 text-gray-400 rounded-md">
                       No Image
@@ -395,30 +405,33 @@ function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted
                 {/* Thumbnail row */}
                 {images.length > 0 && (
                   <div className="mt-3 flex gap-2 justify-center">
-                    {images.map((img, idx) => (
-                      <div key={idx} className="relative">
-                        <button
-                          type="button"
-                          aria-label={`Show image ${idx + 1}`}
-                          onClick={() => setSelectedImageIndex(idx)}
-                          className={`w-16 h-16 rounded border-2 overflow-hidden flex-shrink-0 transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 ${idx === selectedImageIndex ? 'border-indigo-500' : 'border-gray-200 hover:border-gray-400'}`}
-                        >
-                          {img.url ? (
-                            <CachedImage src={img.url} cacheKey={img.imageId} alt={`Image ${idx + 1}`} className="w-full h-full object-cover" />
-                          ) : (
-                            <div className="w-full h-full bg-gray-100" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Remove image ${idx + 1}`}
-                          onClick={(e) => { e.stopPropagation(); handleRemoveImage(idx); }}
-                          className="absolute -top-1.5 -right-1.5 bg-red-500 text-white rounded-full w-4 h-4 flex items-center justify-center text-[10px] leading-none hover:bg-red-600 transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ))}
+                    {images.map((img, idx) => {
+                      const thumbImage = getImageRendition(img, img.imageId, 'thumb');
+                      return (
+                        <div key={idx} className="relative">
+                          <button
+                            type="button"
+                            aria-label={`Show image ${idx + 1}`}
+                            onClick={() => setSelectedImageIndex(idx)}
+                            className={`w-16 h-16 rounded border-2 overflow-hidden flex-shrink-0 transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 ${idx === selectedImageIndex ? 'border-indigo-500' : 'border-gray-200 hover:border-gray-400'}`}
+                          >
+                            {thumbImage ? (
+                              <CachedImage src={thumbImage.src} cacheKey={thumbImage.cacheKey} alt={`Image ${idx + 1}`} className="w-full h-full object-cover" />
+                            ) : (
+                              <div className="w-full h-full bg-gray-100" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Remove image ${idx + 1}`}
+                            onClick={(e) => { e.stopPropagation(); handleRemoveImage(idx); }}
+                            className="absolute -top-1.5 -right-1.5 bg-red-500 text-white rounded-full w-4 h-4 flex items-center justify-center text-[10px] leading-none hover:bg-red-600 transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

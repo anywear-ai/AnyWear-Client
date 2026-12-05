@@ -29,6 +29,7 @@ function status(overrides: Partial<VtoStatusResponse> = {}): VtoStatusResponse {
     state_version: 3,
     imageId: 'image-1',
     url: 'https://example.com/result.jpg',
+    urls: null,
     created_at: '2026-11-07T00:00:00.000Z',
     rating: null,
     ...overrides,

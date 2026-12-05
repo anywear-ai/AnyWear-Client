@@ -6,8 +6,8 @@ import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@t
 vi.mock('../../hooks/useVtoHistory', () => ({ default: vi.fn() }));
 
 vi.mock('../CachedImage', () => ({
-  default: ({ src, alt, className }: { src: string; alt: string; className?: string }) => (
-    <img src={src} alt={alt} className={className} />
+  default: ({ src, cacheKey, alt, className }: { src: string; cacheKey: string; alt: string; className?: string }) => (
+    <img src={src} alt={alt} className={className} data-cache-key={cacheKey} />
   ),
 }));
 
@@ -36,6 +36,7 @@ function generation(
     status: 'Failed',
     imageId: 'image-1',
     url: 'https://images.example.com/result.jpg',
+    urls: null,
     rating: null,
     promptUsed: null,
     advancedSettings: null,
@@ -121,6 +122,31 @@ describe('VtoHistorySection action reveal', () => {
     const card = overlay.closest('.group');
     expect(card?.className).toContain('group');
     expect(card?.className).not.toContain('group-focus-within');
+  });
+
+  it('paints the generation thumb with a cache key scoped to the history rendition', () => {
+    rows = [generation({
+      urls: {
+        original: 'https://images.example.com/result.jpg',
+        thumb: 'https://images.example.com/result-thumb.webp?X-Amz-Signature=thumb',
+      },
+    })];
+    mockHistory();
+    renderSection();
+
+    const image = screen.getByTestId('vto-history-media').querySelector('img');
+    expect(image).toHaveAttribute('src', 'https://images.example.com/result-thumb.webp?X-Amz-Signature=thumb');
+    expect(image).toHaveAttribute('data-cache-key', 'vto-hist-image-1-thumb');
+  });
+
+  it('falls back to the retained url under the original history key when no thumb was signed', () => {
+    rows = [generation({ urls: null })];
+    mockHistory();
+    renderSection();
+
+    const image = screen.getByTestId('vto-history-media').querySelector('img');
+    expect(image).toHaveAttribute('src', 'https://images.example.com/result.jpg');
+    expect(image).toHaveAttribute('data-cache-key', 'vto-hist-image-1');
   });
 
   it('keeps the rating control and the failure sentence outside the media wrapper', () => {

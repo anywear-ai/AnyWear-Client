@@ -1,5 +1,5 @@
 import CachedImage from '../CachedImage';
-import { getPrimaryImageUrl } from '../../lib/image-utils';
+import { getPrimaryImageRendition } from '../../lib/image-utils';
 import type { GetFittingRoomsFittingRoomId200ItemsItem } from '../../api/model/getFittingRoomsFittingRoomId200ItemsItem';
 
 /**
@@ -70,9 +70,7 @@ export default function ToTryOnList({
           const label = itemLabel(item);
           const isArchived = (item.archivedAt ?? null) !== null;
           const isSelected = selectedIds.includes(item.id);
-          const imageUrl = getPrimaryImageUrl(item.images);
-          const primaryImageId = item.images.find((image) => image.isPrimary)?.imageId
-            ?? item.images[0]?.imageId;
+          const tileImage = getPrimaryImageRendition(item.images, 'thumb');
           return (
             <li key={item.id} data-testid="to-try-on-row" className="flex flex-wrap items-center gap-3 p-2.5">
               <button
@@ -88,10 +86,10 @@ export default function ToTryOnList({
                 }`}
               >
                 <span className="block h-12 w-12 flex-shrink-0 overflow-hidden rounded-md bg-gray-100">
-                  {imageUrl && primaryImageId ? (
+                  {tileImage ? (
                     <CachedImage
-                      src={imageUrl}
-                      cacheKey={primaryImageId}
+                      src={tileImage.src}
+                      cacheKey={tileImage.cacheKey}
                       alt=""
                       className="h-full w-full object-cover"
                     />

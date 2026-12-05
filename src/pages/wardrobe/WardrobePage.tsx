@@ -15,7 +15,7 @@ import DeleteItemDialog from './DeleteItemDialog';
 import CachedImage from '../../components/CachedImage';
 import OutfitCoverPlaceholder from '../../components/OutfitCoverPlaceholder';
 import OutfitLookBadge from '../../components/OutfitLookBadge';
-import { getOutfitLookImage } from '../../lib/image-utils';
+import { getImageRendition, getOutfitLookImage } from '../../lib/image-utils';
 import { outfitCoverState, coverPlaceholder, outfitActionLabel } from '../../lib/outfitCover';
 import { outfitHasActiveGeneration, outfitLookRefetchInterval, type OutfitLookState } from '../../lib/outfit-look';
 import { getErrorMessage } from '../../lib/errors';
@@ -521,6 +521,12 @@ export default function WardrobePage() {
               const statusBadge = getTagStatusBadge(item.taggingStatus);
               const isProcessing = isInFlightItem(item);
               const primaryImage = item.images.find((image) => image.isPrimary) ?? item.images[0];
+              // The grid is a list-sized surface: the thumb rendition, or the
+              // retained original URL under the original's cache key when the
+              // derivative is absent or failed to sign.
+              const gridImage = primaryImage
+                ? getImageRendition(primaryImage, primaryImage.imageId, 'thumb')
+                : null;
 
               return (
                 <article
@@ -535,10 +541,10 @@ export default function WardrobePage() {
                     className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-600 disabled:cursor-default"
                   >
                     <div className="aspect-[4/5] bg-gray-100">
-                      {primaryImage?.url ? (
+                      {gridImage ? (
                         <CachedImage
-                          src={primaryImage.url}
-                          cacheKey={primaryImage.imageId}
+                          src={gridImage.src}
+                          cacheKey={gridImage.cacheKey}
                           alt={item.category || 'Wardrobe item'}
                           className="h-full w-full object-cover"
                         />

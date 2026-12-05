@@ -17,6 +17,7 @@ function row(
     status: 'Pending',
     imageId: null,
     url: null,
+    urls: null,
     rating: null,
     promptUsed: null,
     advancedSettings: null,
@@ -29,11 +30,18 @@ function page(generations: GetVtoGenerations200GenerationsItem[]): GetVtoGenerat
   return { generations, total: 3, page: 1, limit: 12, nextPage: null };
 }
 
+const SETTLED_URLS = {
+  original: 'https://images.example.com/generation-2.jpg',
+  thumb: 'https://images.example.com/generation-2-thumb.webp',
+  display: null,
+};
+
 const settledComplete: VtoSettledStatus = {
   generation_id: 'generation-2',
   status: 'Complete',
   imageId: 'image-2',
   url: 'https://images.example.com/generation-2.jpg',
+  urls: SETTLED_URLS,
 };
 
 describe('applySettledVtoStatus', () => {
@@ -54,6 +62,7 @@ describe('applySettledVtoStatus', () => {
       status: 'Complete',
       imageId: 'image-2',
       url: 'https://images.example.com/generation-2.jpg',
+      urls: SETTLED_URLS,
     });
     // The rows that were not corrected are the same objects, at the same index.
     expect(derived!.generations[0]).toBe(first);
@@ -73,9 +82,10 @@ describe('applySettledVtoStatus', () => {
       status: 'Failed',
       imageId: null,
       url: null,
+      urls: null,
     });
 
-    expect(derived!.generations[0]).toMatchObject({ status: 'Failed', imageId: null, url: null });
+    expect(derived!.generations[0]).toMatchObject({ status: 'Failed', imageId: null, url: null, urls: null });
   });
 
   it('keeps createdAt, items, rating, promptUsed and advancedSettings from the page row', () => {
@@ -102,6 +112,23 @@ describe('applySettledVtoStatus', () => {
     expect(updated.status).toBe('Complete');
     expect(updated.imageId).toBe('image-2');
     expect(updated.url).toBe('https://images.example.com/generation-2.jpg');
+    expect(updated.urls).toEqual(SETTLED_URLS);
+  });
+
+  it('replaces a stale rendition map with the settled one', () => {
+    const staleUrls = {
+      original: 'https://images.example.com/generation-2-stale.jpg',
+      thumb: 'https://images.example.com/generation-2-stale-thumb.webp',
+    };
+    const fetched = page([row({ id: 'generation-2', urls: staleUrls })]);
+
+    const derived = applySettledVtoStatus(fetched, settledComplete);
+
+    expect(derived!.generations[0].urls).toEqual(SETTLED_URLS);
+    expect(derived!.generations[0].urls).not.toBe(staleUrls);
+    // Only the signed members move; the row's own fields stay put.
+    expect(derived!.generations[0].rating).toBeNull();
+    expect(derived!.generations[0].items).toEqual([item('item-1')]);
   });
 
   it('never inserts a row for a generation the page does not hold', () => {
@@ -123,6 +150,8 @@ describe('applySettledVtoStatus', () => {
       status: 'Complete',
       imageId: 'image-2',
       url: 'https://images.example.com/generation-2.jpg',
+      // Each read deserializes its own map: equal values, a different object.
+      urls: { ...SETTLED_URLS },
     });
     const fetched = page([row({ id: 'generation-1' }), alreadySettled]);
 

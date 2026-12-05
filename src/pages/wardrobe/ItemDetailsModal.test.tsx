@@ -85,7 +85,13 @@ function makeItem(overrides: Partial<GetWardrobe200Item> = {}): GetWardrobe200It
     ownerId: 'user-1',
     name: 'Black Hoodie',
     // The gallery starts populated; the empty-gallery case is its own test.
-    images: [{ imageId: 'image-1', url: 'https://signed.example.com/k.jpg', view: null, isPrimary: true }],
+    images: [{
+      imageId: 'image-1',
+      url: 'https://signed.example.com/k.jpg',
+      urls: { original: 'https://signed.example.com/k.jpg' },
+      view: null,
+      isPrimary: true,
+    }],
     category: 'Top',
     taggingStatus: 'complete',
     taggingStateVersion: 1,
@@ -147,6 +153,39 @@ describe('ItemDetailsModal', () => {
     document.body.style.overflow = '';
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('paints the display rendition in the gallery and the thumb rendition in the strip', () => {
+    const display = 'https://signed.example.com/k-display.webp?X-Amz-Signature=display';
+    const thumb = 'https://signed.example.com/k-thumb.webp?X-Amz-Signature=thumb';
+    renderModal(makeItem({
+      images: [{
+        imageId: 'image-1',
+        url: 'https://signed.example.com/k.jpg',
+        urls: { original: 'https://signed.example.com/k.jpg', thumb, display },
+        view: null,
+        isPrimary: true,
+      }],
+    }));
+
+    const gallery = screen.getByAltText('Item');
+    expect(gallery).toHaveAttribute('src', display);
+    expect(gallery).toHaveAttribute('data-cache-key', 'image-1-display');
+
+    const strip = screen.getByAltText('Image 1');
+    expect(strip).toHaveAttribute('src', thumb);
+    expect(strip).toHaveAttribute('data-cache-key', 'image-1-thumb');
+  });
+
+  it('falls back to the retained url under the original key on both detail surfaces', () => {
+    renderModal(makeItem());
+
+    // No derivative members: both surfaces paint the original URL, and neither
+    // can collide with a derivative cache entry.
+    expect(screen.getByAltText('Item')).toHaveAttribute('src', 'https://signed.example.com/k.jpg');
+    expect(screen.getByAltText('Item')).toHaveAttribute('data-cache-key', 'image-1');
+    expect(screen.getByAltText('Image 1')).toHaveAttribute('src', 'https://signed.example.com/k.jpg');
+    expect(screen.getByAltText('Image 1')).toHaveAttribute('data-cache-key', 'image-1');
   });
 
   it('offers one Add image tile and one narrow file input, with no camera entry', () => {

@@ -71,7 +71,28 @@ describe('OutfitLookupNotice', () => {
     expect(screen.getByTestId('outfit-lookup-hit')).toHaveTextContent('0 try-on records');
   });
 
-  it('shows the latest completed look with a cache key naming its generation', () => {
+  it('shows the latest completed look thumb with a cache key naming its generation and rendition', () => {
+    const lookThumb = 'https://signed.example.com/look-thumb.webp?X-Amz-Signature=thumb';
+    render(
+      <OutfitLookupNotice
+        outfit={matchedOutfit({
+          look: {
+            generationId: 'generation-1',
+            url: 'https://signed.example.com/look.png',
+            urls: { original: 'https://signed.example.com/look.png', thumb: lookThumb },
+            createdAt: '2026-06-02T00:00:00.000Z',
+          },
+        })}
+        isLoading={false}
+      />,
+    );
+
+    const image = screen.getByRole('img', { name: /Latest look for Weekend Casual/ });
+    expect(image).toHaveAttribute('src', lookThumb);
+    expect(image).toHaveAttribute('data-cache-key', 'outfit-look-generation-1-thumb');
+  });
+
+  it('falls back to the retained look url under the original cache key when no thumb was signed', () => {
     render(<OutfitLookupNotice outfit={matchedOutfit()} isLoading={false} />);
 
     const image = screen.getByRole('img', { name: /Latest look for Weekend Casual/ });

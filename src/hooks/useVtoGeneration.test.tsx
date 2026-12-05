@@ -18,6 +18,7 @@ const pendingStatus: VtoStatusResponse = {
   state_version: 1,
   imageId: null,
   url: null,
+  urls: null,
   created_at: '2026-10-03T00:00:00.000Z',
   rating: null,
 };
@@ -32,6 +33,7 @@ const historyPage: GetVtoGenerations200 = {
       status: 'Pending',
       imageId: null,
       url: null,
+      urls: null,
       rating: null,
       promptUsed: null,
       advancedSettings: null,

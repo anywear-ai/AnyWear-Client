@@ -4,6 +4,7 @@ import useAccessibleDialog from '../../hooks/useAccessibleDialog';
 import CachedImage from '../CachedImage';
 import RatingWidget from './RatingWidget';
 import { getErrorMessage } from '../../lib/errors';
+import { getImageRendition } from '../../lib/image-utils';
 import type { GetVtoGenerationsStatus } from '../../api/model/getVtoGenerationsStatus';
 import type { GetVtoGenerations200GenerationsItem } from '../../api/model/getVtoGenerations200GenerationsItem';
 import type { PostVtoGenerationsBody } from '../../api/model/postVtoGenerationsBody';
@@ -219,15 +220,19 @@ export default function VtoHistorySection({
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
             {generations.map((gen: GetVtoGenerations200GenerationsItem) => {
               const wearableItemIds = gen.items?.map((item) => item.id) ?? [];
+              // The history grid is list-sized: the generation's thumb rendition,
+              // or its retained URL under the original history cache key.
+              const historyImage = getImageRendition(gen, `vto-hist-${gen.imageId}`, 'thumb');
+              // View Full is a zoom surface: it always opens the original, never
+              // the list-sized derivative the card paints.
               const imageUrl = gen.url;
-              const imageId = gen.imageId;
               return (
                 <div key={gen.id} className="relative group bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
                   <div data-testid="vto-history-media" className="relative aspect-[3/4] bg-gray-200 overflow-hidden">
-                    {imageUrl ? (
+                    {historyImage ? (
                       <CachedImage
-                        src={imageUrl}
-                        cacheKey={`vto-hist-${imageId}`}
+                        src={historyImage.src}
+                        cacheKey={historyImage.cacheKey}
                         alt="Try-on history"
                         className="w-full h-full object-cover"
                       />

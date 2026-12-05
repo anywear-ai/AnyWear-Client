@@ -27,7 +27,13 @@ function wardrobeItem(overrides: Partial<GetWardrobe200Item> = {}): GetWardrobe2
     id: 'item-1',
     ownerId: 'user-1',
     name: 'T-Shirt',
-    images: [{ imageId: 'image-1', url: 'https://example.com/tshirt.jpg', view: null, isPrimary: true }],
+    images: [{
+      imageId: 'image-1',
+      url: 'https://example.com/tshirt.jpg',
+      urls: { original: 'https://example.com/tshirt.jpg' },
+      view: null,
+      isPrimary: true,
+    }],
     category: 'Top',
     taggingStatus: 'ready',
     taggingStateVersion: 1,
@@ -117,11 +123,38 @@ describe('RoomWardrobeList', () => {
     expect(tile).toHaveAttribute('aria-pressed', 'false');
     // The image, the name and the tag line are inside the control, not beside it.
     expect(tile.querySelector('img')).not.toBeNull();
+    // With no thumb signed, the tile paints the retained url under the original key.
+    expect(tile.querySelector('img')).toHaveAttribute('src', 'https://example.com/tshirt.jpg');
+    expect(tile.querySelector('img')).toHaveAttribute('data-cache-key', 'image-1');
     expect(tile).toHaveTextContent('T-Shirt');
     expect(tile).toHaveTextContent('Top • Blue • Cotton');
     // The accessible name already carries the label, so the image is decoration.
     expect(tile.querySelector('img')).toHaveAttribute('alt', '');
     expect(screen.queryByText('Selected')).toBeNull();
+  });
+
+  it('paints the primary image thumb and scopes the cache key to the rendition', () => {
+    vi.mocked(useGetWardrobe).mockReturnValue({
+      data: [wardrobeItem({
+        images: [{
+          imageId: 'image-1',
+          url: 'https://example.com/tshirt.jpg',
+          urls: {
+            original: 'https://example.com/tshirt.jpg',
+            thumb: 'https://example.com/tshirt-thumb.webp?X-Amz-Signature=thumb',
+          },
+          view: null,
+          isPrimary: true,
+        }],
+      })],
+      isLoading: false,
+    } as never);
+
+    render(<RoomWardrobeList onToggle={onToggle} stagedIds={[]} />);
+
+    const image = screen.getByRole('button', { name: 'Add T-Shirt to try on' }).querySelector('img');
+    expect(image).toHaveAttribute('src', 'https://example.com/tshirt-thumb.webp?X-Amz-Signature=thumb');
+    expect(image).toHaveAttribute('data-cache-key', 'image-1-thumb');
   });
 
   it('states a staged card with aria-pressed, the Remove name and a visible Selected chip', () => {

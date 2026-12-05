@@ -57,8 +57,8 @@ function assertWorkflowIdentity(env) {
   requireCondition(env.GITHUB_REPOSITORY_ID === '1176104200'
     && env.GITHUB_REF === 'refs/heads/main', 'Publication requires the Client repository id 1176104200 and main ref');
   // The one publication entry has two events: a merge to `main` publishes, and a
-  // manual dispatch keeps its `deploy` operation. Both are this workflow on `main`
-  // in the run's own repository; no other event is a publication.
+  // manual dispatch supplies the three interface values. Both are this workflow on
+  // `main` in the run's own repository; no other event is a publication.
   requireCondition((env.GITHUB_EVENT_NAME === 'workflow_dispatch' || env.GITHUB_EVENT_NAME === 'push')
     && env.GITHUB_WORKFLOW_REF === `${env.GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main`, 'Publication requires the main deploy workflow dispatch or a push to main');
   requireCondition(/^[a-f0-9]{40}$/.test(env.GITHUB_SHA ?? '')

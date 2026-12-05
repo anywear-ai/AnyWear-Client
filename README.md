@@ -59,8 +59,8 @@ Client exposes four workflow entries, two of which — `release.yml` and
 `client-beta-apk.yml` — carry a manual dispatch surface, so the entries are not one
 per trigger class. `check.yml` is the automatic check: it runs on push and pull
 request to `main`. `release.yml` is the Beta web handoff entry — it runs on a merge
-to `main` and on a manual dispatch, offering the single `operation: deploy` and
-three optional interface overrides; it builds and verifies the bundle and hands it
+to `main` and on a manual dispatch, which supplies the three required
+interface values; it builds and verifies the bundle and hands it
 to `AnyWear-Infra`'s `publish-client`, which performs the publication.
 `client-release.yml` is the tagged client
 binary publication entry: only a lightweight `client-vX.Y.Z` tag starts it, and it
@@ -74,7 +74,7 @@ implementations, not entries.
 | Entry | Trigger | Manual | Purpose |
 | --- | --- | --- | --- |
 | [`check.yml`](.github/workflows/check.yml) | push / pull request to `main` | no | Build, unit tests, mocked browser integration |
-| [`release.yml`](.github/workflows/release.yml) | push to `main`; `workflow_dispatch` (`operation: deploy`) | yes | Build, verify and hand the Beta web bundle to `AnyWear-Infra`, which publishes it |
+| [`release.yml`](.github/workflows/release.yml) | push to `main`; `workflow_dispatch` (three required interface values) | yes | Build, verify and hand the Beta web bundle to `AnyWear-Infra`, which publishes it |
 | [`client-release.yml`](.github/workflows/client-release.yml) | push of a lightweight `client-vX.Y.Z` tag | no | Build, sign and verify the Windows/macOS/Android binaries, assemble `SHA256SUMS` with one attestation, and publish the formal `client-vX.Y.Z` release as an immutable non-pre-release that holds Latest |
 | [`client-beta-apk.yml`](.github/workflows/client-beta-apk.yml) | push to `main`; `workflow_dispatch` (no inputs) | yes | Build, sign and verify a Beta APK as the run's own 30-day artifact; a dispatch may publish that run's bytes as one `client-beta.<n>` prerelease, never a `client-v*` tag or a formal release |
 

@@ -12,7 +12,7 @@ implementations of `check.yml`. They are not entries and have no dispatch surfac
 | Entry | Trigger | Manual | Purpose |
 | --- | --- | --- | --- |
 | `check.yml` | push / pull request to `main` | no | Build, unit tests, mocked browser integration |
-| `release.yml` | push to `main`; `workflow_dispatch` (`operation: deploy`) | yes | Build, verify and hand the Beta web bundle to `AnyWear-Infra`, which publishes it |
+| `release.yml` | push to `main`; `workflow_dispatch` (three required interface values) | yes | Build, verify and hand the Beta web bundle to `AnyWear-Infra`, which publishes it |
 
 ## What a green Client run means
 
@@ -172,8 +172,8 @@ Infra run rather than re-running the Client chain.
 
 A merge to `main` is the ordinary entry: the chain starts from the pushed commit,
 compiles the reviewed constants, and needs no operator action. To hand a revision
-over by hand, dispatch `release.yml` from `main` with `operation: deploy` and,
-optionally, the three interface overrides.
+over by hand, dispatch `release.yml` from `main` with the three required interface
+values: `api_base_url`, `cognito_user_pool_id` and `cognito_client_id`.
 
 1. `build` produces the assets, the metadata and the manifest from that exact SHA,
    and publishes the manifest digest.

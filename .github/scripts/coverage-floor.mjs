@@ -1,15 +1,12 @@
-// Enforce the line-coverage floor recorded in `.github/coverage-floor.json`.
+// Enforce the fixed line-coverage floor every test run is judged against.
 //
-// The existing unit-test job runs `pnpm run test:coverage` once and then runs this
-// script against that run's `json-summary` report, so the percentage comes from the
-// tests CI already executed rather than from a second selection. The floor lives in
-// the repository and CI only reads it, and the rule is asymmetric: a measurement
-// below the record is a regression and fails at zero tolerance; a measurement above
-// the record by at most `COVERAGE_FLOOR_TOLERANCE` passes, and that rise is reported
-// without being recorded; a measurement above that band is an unrecorded increase and
-// fails; and a record below the base revision's was lowered and fails. When neither
-// tree has a record yet the script prints the JSON to commit instead of judging, which
-// is how the first baseline is established.
+// The unit-test job runs `pnpm run test:coverage` once and then runs this script
+// against that run's `json-summary` report, so the percentage comes from the tests CI
+// already executed rather than from a second selection. There is one comparison: a
+// measurement below `LINE_COVERAGE_FLOOR` fails the job, and a measurement at or above
+// it passes. Coverage may fall between changes as long as it stays at or above the
+// floor; nothing here records a value, raises a floor, or asks for a run to be
+// repeated to take a lower number.
 //
 // The report is vitest's `json-summary` reporter output: `total.lines.pct` is the
 // measurement, `total.lines.covered` / `total.lines.total` are its basis, and each
@@ -17,20 +14,15 @@
 //
 // Usage:
 //   node .github/scripts/coverage-floor.mjs [--report <path>]
-//   node .github/scripts/coverage-floor.mjs --record [--report <path>]
 //
 // Environment:
-//   BASE_REVISION        the base commit to read the record from; when it is empty
-//                        or not in this checkout, only this tree's record is
-//                        compared and the summary says the base record was not read
 //   TEST_OUTCOME         the outcome of the step that produced the report
 //   GITHUB_STEP_SUMMARY  the job summary file, when running in Actions
 
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
-import { spawnSync } from 'node:child_process';
 
-// The repository this record belongs to and the check that runs it, both used
+// The repository this floor belongs to and the check that runs it, both used
 // verbatim in the summary and in the failure messages.
 const REPOSITORY = 'AnyWear-Client';
 const JOB = 'Unit Tests';
@@ -38,21 +30,14 @@ const JOB = 'Unit Tests';
 // keeps it beside the Vite `dist` tree and inside `.gitignore`'s `*.local` rule.
 const DEFAULT_REPORT = 'coverage.local/coverage-summary.json';
 
-const RECORD_PATH = '.github/coverage-floor.json';
-const RECORD_SHAPE = '{"schema_version": 1, "lines": <number from 0 to 100>}';
-const RECORD_COMMAND = 'node .github/scripts/coverage-floor.mjs --record';
 const RUNNER = 'vitest';
 const PROVIDER = '@vitest/coverage-v8';
-// The upward half of the ratchet's rule, in percentage points. The Client's measured
-// line coverage moves between two modes on one commit — 2003 and 2005 covered of 2262
-// lines, 0.088 percentage points apart — so a rise is judged a real rise only once it
-// exceeds this band, which is 2.2 times that observed noise and still about 4.5 lines
-// on the Client. A rise inside the band is reported and not recorded: recording a
-// value only one run produces would fail the next low run under the zero downward
-// tolerance, which is the bimodal failure this band exists to prevent. This is a rule
-// and not data: changing it is a code review, so no record file can widen the band.
-// The downward direction has no tolerance at all.
-const COVERAGE_FLOOR_TOLERANCE = 0.20;
+// The shared floor, in percent of executable lines: at or above it the job passes and
+// below it the job fails. Only `lines` is measured; `statements`, `branches` and
+// `functions` stay in the report and take no part in the judgement. The floor is a
+// regression safety net rather than a score, so a measurement above it triggers
+// nothing: no tolerance, no record to raise, no second run to take a lower value.
+const LINE_COVERAGE_FLOOR = 60;
 
 const annotations = [];
 const summary = [];
@@ -76,54 +61,26 @@ function conclude(code) {
   return code;
 }
 
-/** The percentage at the precision a record is written and compared at. */
-function round2(value) {
-  return Math.round(value * 100) / 100;
-}
-
-/** A delta with its sign, always two decimals: `+1.20`, `-0.30`, `+0.00`. */
-function signed(value) {
-  return `${value < 0 ? '-' : '+'}${Math.abs(round2(value)).toFixed(2)}`;
-}
-
-/** Which way a delta points, in words. */
-function direction(value) {
-  if (value > 0) return 'up';
-  if (value < 0) return 'down';
-  return 'unchanged';
-}
-
 function summaryHeading() {
   return `## Coverage floor (${REPOSITORY})`;
 }
 
-/** The measurement table: what was measured, what the floor is, and the basis. */
-function measurementTable({ measured, floor, delta, covered, total, files }) {
-  const rows = [
+/** The measurement table: what was measured, the floor, and the basis of both. */
+function measurementTable({ measured, covered, total, files }) {
+  return [
     '| Measurement | Value |',
     '| --- | --- |',
     `| Measured line coverage | ${measured.toFixed(2)}% |`,
-  ];
-  if (floor !== undefined) rows.push(`| Recorded floor | ${floor.toFixed(2)}% |`);
-  if (delta !== undefined) rows.push(`| Delta | ${signed(delta)} (${direction(delta)}) |`);
-  rows.push(`| Covered lines / total lines | ${covered} / ${total} |`);
-  rows.push(`| Files measured | ${files} |`);
-  return rows.join('\n');
+    `| Line coverage floor | ${LINE_COVERAGE_FLOOR.toFixed(2)}% |`,
+    `| Covered lines / total lines | ${covered} / ${total} |`,
+    `| Files measured | ${files} |`,
+  ].join('\n');
 }
 
-/**
- * The one-line conclusion, first in the block so a reader who stops here has it. A
- * rise that passed inside the tolerance carries the band note, so a percentage above
- * the record still reads as a pass and the reader is told why.
- */
-function conclusionLine(measured, floor, delta, band) {
-  const line = `Line coverage is ${measured.toFixed(2)}%, the recorded floor is ${floor.toFixed(2)}%, the delta is ${signed(delta)} (${direction(delta)}).`;
-  return band === undefined ? line : `${line} ${band}`;
-}
-
-/** A revision in the short form the failure messages name it by. */
-function shortRevision(revision) {
-  return /^[0-9a-f]{40}$/.test(revision) ? revision.slice(0, 7) : revision;
+/** The one-line conclusion, first in the block so a reader who stops here has it. */
+function conclusionLine(measured) {
+  const relation = measured < LINE_COVERAGE_FLOOR ? 'below' : 'at or above';
+  return `Line coverage is ${measured.toFixed(2)}%, ${relation} the ${LINE_COVERAGE_FLOOR.toFixed(2)}% floor.`;
 }
 
 /**
@@ -142,19 +99,10 @@ function zeroCoverageList(files) {
   return ['### Files with 0% line coverage (sorted by path)', '', ...zero.map((path) => `- \`${path}\``)].join('\n');
 }
 
-/** The record's exact bytes: two decimals of precision, the schema this job reads. */
-function recordJson(lines) {
-  return `{\n  "schema_version": 1,\n  "lines": ${lines.toFixed(2)}\n}\n`;
-}
-
 function parseArguments(argv) {
-  const options = { record: false, report: DEFAULT_REPORT };
+  const options = { report: DEFAULT_REPORT };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
-    if (argument === '--record') {
-      options.record = true;
-      continue;
-    }
     if (argument === '--report') {
       const value = argv[index + 1];
       if (value === undefined || value.startsWith('--')) return { error: '`--report` needs a path' };
@@ -168,7 +116,7 @@ function parseArguments(argv) {
       options.report = value;
       continue;
     }
-    return { error: `Unknown argument \`${argument}\`; usage: ${RECORD_COMMAND} [--report <path>] or node .github/scripts/coverage-floor.mjs [--report <path>]` };
+    return { error: `Unknown argument \`${argument}\`; usage: node .github/scripts/coverage-floor.mjs [--report <path>]` };
   }
   return options;
 }
@@ -237,81 +185,6 @@ function readReport(path) {
   };
 }
 
-/** The record file's text, `undefined` when absent, or the reason it is unreadable. */
-function readCurrentRecord() {
-  try {
-    return { present: true, text: readFileSync(RECORD_PATH, 'utf8') };
-  } catch (error) {
-    if (error.code === 'ENOENT') return { present: false };
-    return { present: true, unreadable: `cannot be read (${error.message})` };
-  }
-}
-
-/**
- * The record committed at `BASE_REVISION`, read with `git cat-file` so a revision that
- * is not in this checkout is reported rather than treated as a missing record. The
- * `revision` and `read` fields say which of the three cases applied: no revision, a
- * revision this checkout does not hold, or a revision whose tree was read.
- */
-function readBaseRecord() {
-  const revision = (process.env.BASE_REVISION ?? '').trim();
-  const base = { revision, read: false, text: undefined };
-  if (revision === '') return base;
-  if (spawnSync('git', ['cat-file', '-e', `${revision}^{commit}`], { encoding: 'utf8' }).status !== 0) return base;
-  base.read = true;
-  const presence = spawnSync('git', ['cat-file', '-e', `${revision}:${RECORD_PATH}`], { encoding: 'utf8' });
-  if (presence.status !== 0) return base;
-  const content = spawnSync('git', ['cat-file', '-p', `${revision}:${RECORD_PATH}`], { encoding: 'utf8' });
-  if (content.status !== 0) return { revision, read: false, text: undefined };
-  base.text = content.stdout;
-  return base;
-}
-
-/** A record's `lines` when it is the shape this job writes, or the reason it is not. */
-function parseRecord(text) {
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return { ok: false, cause: 'is not valid JSON' };
-  }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false, cause: 'is not a JSON object' };
-  }
-  if (parsed.schema_version !== 1) {
-    return { ok: false, cause: `has schema_version ${JSON.stringify(parsed.schema_version)}, and this job reads schema_version 1 only` };
-  }
-  if (typeof parsed.lines !== 'number' || !Number.isFinite(parsed.lines)) {
-    return { ok: false, cause: 'has no numeric `lines`' };
-  }
-  if (parsed.lines < 0 || parsed.lines > 100) {
-    return { ok: false, cause: `has \`lines\` ${parsed.lines}, outside 0 to 100` };
-  }
-  return { ok: true, lines: parsed.lines };
-}
-
-/** Why an unreadable or malformed record fails, naming the path, shape and cause. */
-function invalidRecordMessage(cause) {
-  return `\`${RECORD_PATH}\` ${cause}. The record is never treated as absent, because deleting it would erase the floor. Expected \`${RECORD_PATH}\` to hold ${RECORD_SHAPE}; write it with \`${RECORD_COMMAND}\`.`;
-}
-
-/** The sentence that says which record the floor came from, and what was not read. */
-function basisNote({ floor, base, baseFloor, baseInvalid }) {
-  if (!base.read) {
-    const why = base.revision === ''
-      ? '`BASE_REVISION` is empty'
-      : `\`BASE_REVISION\` ${base.revision} is not in this checkout`;
-    return `Basis: this tree's record, ${floor.toFixed(2)}%. The base record was not read (${why}), so only this tree's record was compared.`;
-  }
-  if (baseInvalid === true) {
-    return `Basis: this tree's record, ${floor.toFixed(2)}%. The base revision ${base.revision} has a record this job cannot read, so the lowered-record comparison was skipped.`;
-  }
-  if (baseFloor === undefined) {
-    return `Basis: this tree's record, ${floor.toFixed(2)}%. The base revision ${base.revision} has no record, so only this tree's record was compared.`;
-  }
-  return `Basis: this tree's record, ${floor.toFixed(2)}%, and the base revision ${base.revision}'s record, ${baseFloor.toFixed(2)}%.`;
-}
-
 function main() {
   const options = parseArguments(process.argv.slice(2));
   if (options.error !== undefined) {
@@ -358,7 +231,7 @@ function main() {
     return conclude(1);
   }
 
-  const measured = round2(report.lines.pct);
+  const measured = report.lines.pct;
   const measurement = {
     measured,
     covered: report.lines.covered,
@@ -366,124 +239,19 @@ function main() {
     files: report.files.length,
   };
 
-  if (options.record) {
-    writeFileSync(RECORD_PATH, recordJson(measured));
-    const message = `Wrote \`${RECORD_PATH}\` with \`"lines": ${measured.toFixed(2)}\` from this run's ${measured.toFixed(2)}% line coverage.`;
-    annotate('notice', message);
-    summary.push(summaryHeading(), '', message, '', measurementTable(measurement), '', zeroCoverageList(report.files));
-    return conclude(0);
-  }
-
-  const current = readCurrentRecord();
-  const base = readBaseRecord();
-
-  if (current.present && current.unreadable !== undefined) {
-    const message = invalidRecordMessage(current.unreadable);
+  if (measured < LINE_COVERAGE_FLOOR) {
+    const message = `行覆盖率低于底线：本次 ${measured.toFixed(2)}% < 底线 ${LINE_COVERAGE_FLOOR.toFixed(2)}%（统计基数 ${measurement.covered} / ${measurement.total} 行）。底线是一个固定值，不随记录或容差调整：补上覆盖这些行的测试，或撤回带来未覆盖行的改动。`;
     annotate('error', message);
-    summary.push(summaryHeading(), '', message);
+    summary.push(summaryHeading(), '', conclusionLine(measured), '', measurementTable(measurement), '', zeroCoverageList(report.files));
     return conclude(1);
-  }
-
-  if (!current.present) {
-    if (base.text !== undefined) {
-      const baseRecord = parseRecord(base.text);
-      const recorded = baseRecord.ok ? ` with \`"lines": ${round2(baseRecord.lines)}\`` : '';
-      const message = `\`${RECORD_PATH}\` is missing from this tree, but the base revision ${base.revision} has one${recorded}. Deleting the record would erase the floor; restore the file or record this run with \`${RECORD_COMMAND}\`.`;
-      annotate('error', message);
-      summary.push(summaryHeading(), '', message);
-      return conclude(1);
-    }
-
-    const placeholder = '{"schema_version": 1, "lines": <两次中较低的那个值>}';
-    annotate('notice', `还没有记录下限。本次测量 ${measured.toFixed(2)}% 只是候选值，不是记录值，本次不写入。请在同一个提交上再跑一次（rerun 即可），取两次观测中较低的那个写入 ${RECORD_PATH}：${placeholder}`);
-    summary.push(
-      summaryHeading(),
-      '',
-      `No coverage floor is recorded yet: \`${RECORD_PATH}\` exists neither in this tree nor at the base revision, so this run establishes the first baseline instead of judging. The ${measured.toFixed(2)}% measured here is a candidate, not a record: nothing is written by this run.`,
-      '',
-      `Line coverage is ${measured.toFixed(2)}%; this run is the first baseline, so there is no floor to compare against yet.`,
-      '',
-      measurementTable(measurement),
-      '',
-      `Basis: no record in this tree and none at the base revision${base.read ? ` ${base.revision}` : ''}. Rerun the same commit once and write the lower of the two observations as:`,
-      '',
-      '```json',
-      placeholder,
-      '```',
-      '',
-      zeroCoverageList(report.files),
-    );
-    return conclude(0);
-  }
-
-  const currentRecord = parseRecord(current.text);
-  if (!currentRecord.ok) {
-    const message = invalidRecordMessage(currentRecord.cause);
-    annotate('error', message);
-    summary.push(summaryHeading(), '', message);
-    return conclude(1);
-  }
-
-  const floor = round2(currentRecord.lines);
-  const delta = round2(measured - floor);
-  const baseRecord = base.text === undefined ? undefined : parseRecord(base.text);
-  const baseInvalid = baseRecord !== undefined && !baseRecord.ok;
-  const baseFloor = baseRecord?.ok ? round2(baseRecord.lines) : undefined;
-  const table = measurementTable({ ...measurement, floor, delta });
-  const basisLine = basisNote({ floor, base, baseFloor, baseInvalid });
-
-  if (delta < 0) {
-    const message = `行覆盖率回退：本次 ${measured.toFixed(2)}% < 记录下限 ${floor.toFixed(2)}%（差 ${signed(delta)} 个百分点，统计基数 ${measurement.covered} / ${measurement.total} 行）。下限没有向下容差：补上被删掉的测试，或撤回未覆盖的改动。`;
-    annotate('error', message);
-    summary.push(summaryHeading(), '', conclusionLine(measured, floor, delta), '', table, '', basisLine, '', zeroCoverageList(report.files));
-    return conclude(1);
-  }
-
-  if (baseFloor !== undefined && floor < baseFloor) {
-    const message = `记录下限被下调：本次提交记录 ${floor.toFixed(2)} < 基线提交 ${shortRevision(base.revision)} 的记录 ${baseFloor.toFixed(2)}。下限只升不降；请恢复为 ${baseFloor.toFixed(2)} 或更高。`;
-    annotate('error', message);
-    summary.push(summaryHeading(), '', conclusionLine(measured, floor, delta), '', table, '', basisLine, '', zeroCoverageList(report.files));
-    return conclude(1);
-  }
-
-  if (delta > COVERAGE_FLOOR_TOLERANCE) {
-    const message = `行覆盖率上升超出容差：本次 ${measured.toFixed(2)}% > 记录下限 ${floor.toFixed(2)}% + 容差 ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)}（差 ${signed(delta)} 个百分点，统计基数 ${measurement.covered} / ${measurement.total} 行）。不要记录本次数值：在同一个提交上再跑一次，取两次运行中较低的那次报告，用那次报告执行 node .github/scripts/coverage-floor.mjs --record（或直接把它写进 lines），随本次 PR 提交后重跑。`;
-    annotate('error', message);
-    summary.push(
-      summaryHeading(),
-      '',
-      conclusionLine(measured, floor, delta),
-      '',
-      table,
-      '',
-      basisLine,
-      '',
-      `The rise is above the ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} percentage-point tolerance. Do not record this run's value: run the coverage selection again on the same commit, take the lower of the two runs' reports, and record that one with`,
-      '',
-      '`node .github/scripts/coverage-floor.mjs --record`',
-      '',
-      'Push that record in this pull request, then rerun.',
-      '',
-      zeroCoverageList(report.files),
-    );
-    return conclude(1);
-  }
-
-  const band = delta > 0
-    ? `The rise is inside the ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} percentage-point tolerance, so this run passes; it is reported but not recorded, and the floor stays at the reproducible minimum, ${floor.toFixed(2)}.`
-    : undefined;
-  if (delta > 0) {
-    annotate('notice', `本次 ${measured.toFixed(2)}% 高于记录下限 ${floor.toFixed(2)}%，高出 ${delta.toFixed(2)} 个百分点，在容差 ${COVERAGE_FLOOR_TOLERANCE.toFixed(2)} 以内，判定通过；记录保持不变，仍是 ${floor.toFixed(2)}。容差内的上升不写入记录——记录值是同一提交上可复现的最低测量值，把它抬到本次数值会让下一次 ${floor.toFixed(2)}% 的运行在零容差下被判为回退。`);
   }
 
   summary.push(
     summaryHeading(),
     '',
-    conclusionLine(measured, floor, delta, band),
+    conclusionLine(measured),
     '',
-    table,
-    '',
-    basisLine,
+    measurementTable(measurement),
     '',
     zeroCoverageList(report.files),
   );

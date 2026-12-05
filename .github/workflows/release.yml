@@ -1,8 +1,8 @@
 name: Deploy Beta Web Client
 
 # The one publication entry for this repository, on two events: a merge to `main`
-# publishes the reviewed revision with no typed values, and a manual
-# `operation: deploy` dispatch keeps the three interface overrides. Either event
+# publishes the reviewed revision with no typed values, and a manual dispatch
+# supplies the three required interface values. Either event
 # builds the revision and verifies it without credentials; `handoff` then hands the
 # built bundle to `AnyWear-Infra`, which performs the publication. This repository
 # holds no AWS credential at all: under the single-writer model (ADR 0033 §9)
@@ -24,12 +24,6 @@ on:
       - '**/*.md'
   workflow_dispatch:
     inputs:
-      operation:
-        description: Deploy operation
-        type: choice
-        required: true
-        options: [deploy]
-
       # Manual-only overrides for the three reviewed constants below. A push has no
       # inputs and compiles the constants; a dispatch may replace any of them.
       # build-metadata.json records exactly the values Vite compiled, and `verify`
@@ -77,10 +71,11 @@ permissions:
 jobs:
   build:
     name: Build the reviewed Beta web client
-    # The stage switch and the main ref gate the chain, and the event decides which
-    # entry this is: a push is the publication request, and a dispatch needs
-    # `deploy`. `build` and `verify` hold no credential; `handoff` waits for both.
-    if: vars.ENABLE_BETA_MUTATION == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.operation == 'deploy')
+    # The stage switch and the main ref gate the chain, for both accepted events: a
+    # push is the publication request and a manual dispatch supplies the three
+    # required interface values. `build` and `verify` hold no credential; `handoff`
+    # waits for both.
+    if: vars.ENABLE_BETA_MUTATION == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read

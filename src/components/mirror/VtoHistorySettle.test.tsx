@@ -26,6 +26,9 @@ import type { GetVtoGenerations200GenerationsItem } from '../../api/model/getVto
 import type { GetVtoGenerations200GenerationsItemItemsItem } from '../../api/model/getVtoGenerations200GenerationsItemItemsItem';
 
 const SETTLED_URL = 'https://images.example.com/generation-1.jpg';
+const SETTLED_THUMB = 'https://images.example.com/generation-1-thumb.webp?X-Amz-Signature=settled';
+const STALE_URL = 'https://images.example.com/generation-1-stale.jpg';
+const STALE_THUMB = 'https://images.example.com/generation-1-stale-thumb.webp?X-Amz-Signature=stale';
 
 const pendingStatus: VtoStatusResponse = {
   generation_id: 'generation-1',
@@ -44,6 +47,7 @@ const completeFrame: VtoStatusResponse = {
   state_version: 2,
   imageId: 'image-1',
   url: SETTLED_URL,
+  urls: { original: SETTLED_URL, thumb: SETTLED_THUMB },
 };
 
 const failedFrame: VtoStatusResponse = {
@@ -101,6 +105,9 @@ function historyPage(): GetVtoGenerations200 {
         createdAt: new Date(now - 2 * 3_600_000).toISOString(),
         items: [item('item-c'), item('item-d'), item('item-e')],
         rating: 4,
+        // The page read predates the settle, so its rendition map is stale: the
+        // settled thumb must replace this one, not be shadowed by the row spread.
+        urls: { original: STALE_URL, thumb: STALE_THUMB },
       }),
       historyRow({
         id: 'generation-2',
@@ -256,7 +263,7 @@ describe('VtoHistorySettle', () => {
 
     // Step 4 and the card state the same thing in the render the page arrived.
     expect(screen.getByAltText('Try-on result')).toHaveAttribute('src', SETTLED_URL);
-    expect(within(secondCard).getByAltText('Try-on history')).toHaveAttribute('src', SETTLED_URL);
+    expect(within(secondCard).getByAltText('Try-on history')).toHaveAttribute('src', SETTLED_THUMB);
     expect(within(secondCard).getByText('Complete')).toBeInTheDocument();
     expect(within(secondCard).queryByText('Pending')).toBeNull();
     expect(within(secondCard).queryByText('Processing')).toBeNull();
@@ -289,7 +296,7 @@ describe('VtoHistorySettle', () => {
     // The settle's one read is unresolved; the card does not wait for it.
     await waitFor(() => expect(listRequests).toHaveLength(3));
     const secondCard = historyCards()[1];
-    expect(within(secondCard).getByAltText('Try-on history')).toHaveAttribute('src', SETTLED_URL);
+    expect(within(secondCard).getByAltText('Try-on history')).toHaveAttribute('src', SETTLED_THUMB);
     expect(within(secondCard).getByText('Complete')).toBeInTheDocument();
     expect(within(secondCard).queryByText('Pending')).toBeNull();
     expect(within(secondCard).queryByText('Processing')).toBeNull();
@@ -302,7 +309,7 @@ describe('VtoHistorySettle', () => {
     await flush();
 
     const lateSecondCard = historyCards()[1];
-    expect(within(lateSecondCard).getByAltText('Try-on history')).toHaveAttribute('src', SETTLED_URL);
+    expect(within(lateSecondCard).getByAltText('Try-on history')).toHaveAttribute('src', SETTLED_THUMB);
     expect(within(lateSecondCard).getByText('Complete')).toBeInTheDocument();
     expect(within(lateSecondCard).queryByText('Pending')).toBeNull();
     expect(within(lateSecondCard).queryByText('Processing')).toBeNull();

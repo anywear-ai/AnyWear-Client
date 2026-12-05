@@ -268,7 +268,8 @@ describe('CachedImage Component', () => {
       '/mock/appdata/cache/images/image-1.jpg',
       new Uint8Array(buffer),
     );
-    expect(writeFile.mock.calls.map(([path]) => path)).not.toContain('/mock/appdata/cache/images/image-1-thumb.jpg');
+    expect(vi.mocked(writeFile).mock.calls.map(([path]) => path))
+      .not.toContain('/mock/appdata/cache/images/image-1-thumb.jpg');
     fallbackRender.unmount();
 
     // The same requested rendition, now produced: the source is the derivative,

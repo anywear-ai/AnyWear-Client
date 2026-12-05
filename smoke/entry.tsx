@@ -271,7 +271,9 @@ async function run(): Promise<void> {
   try {
     const appData = await appDataDir();
     cacheDirectory = await join(appData, 'cache', 'images');
-    const cachePath = await join(cacheDirectory, `${CACHE_KEY}.jpg`);
+    // `FIXTURE_URL`'s path ends in `.png`, and `CachedImage` names the cache
+    // file after the resolved URL's path rather than a hard-coded `.jpg`.
+    const cachePath = await join(cacheDirectory, `${CACHE_KEY}.png`);
 
     // Phase 1 — cold mount: the fixture is downloaded and written through the capability.
     await mountImage(1);

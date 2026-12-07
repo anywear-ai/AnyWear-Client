@@ -38,6 +38,7 @@ import type {
   PostVtoBasePhotosUploadUrl200,
   PostVtoBasePhotosUploadUrlBody,
   PostVtoGenerations202,
+  PostVtoGenerations503,
   PostVtoGenerationsBody,
   VtoStatusResponse
 } from '../../model';
@@ -65,7 +66,7 @@ export const postVtoGenerations = (
 
 
 
-export const getPostVtoGenerationsMutationOptions = <TError = void,
+export const getPostVtoGenerationsMutationOptions = <TError = void | PostVtoGenerations503,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postVtoGenerations>>, TError,{data: PostVtoGenerationsBody}, TContext>, request?: SecondParameter<typeof customInstance>}
 ): UseMutationOptions<Awaited<ReturnType<typeof postVtoGenerations>>, TError,{data: PostVtoGenerationsBody}, TContext> => {
 
@@ -94,9 +95,9 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type PostVtoGenerationsMutationResult = NonNullable<Awaited<ReturnType<typeof postVtoGenerations>>>
     export type PostVtoGenerationsMutationBody = PostVtoGenerationsBody
-    export type PostVtoGenerationsMutationError = void
+    export type PostVtoGenerationsMutationError = void | PostVtoGenerations503
 
-    export const usePostVtoGenerations = <TError = void,
+    export const usePostVtoGenerations = <TError = void | PostVtoGenerations503,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postVtoGenerations>>, TError,{data: PostVtoGenerationsBody}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof postVtoGenerations>>,

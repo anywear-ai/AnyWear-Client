@@ -18,7 +18,10 @@ const LoginPage = lazy(() => import('./pages/auth/LoginPage'));
 const WardrobePage = lazy(() => import('./pages/wardrobe/WardrobePage'));
 const FittingRoomPage = lazy(() => import('./pages/fitting-room/FittingRoomPage'));
 const DashboardPage = lazy(() => import('./pages/dashboard/DashboardPage'));
-const SettingsPage = lazy(() => import('./pages/settings/SettingsPage'));
+const SettingsHubPage = lazy(() => import('./pages/settings/SettingsHubPage'));
+const AccountInformationPage = lazy(() => import('./pages/settings/AccountInformationPage'));
+const LocationSettingsPage = lazy(() => import('./pages/settings/LocationSettingsPage'));
+const DeviceSettingsPage = lazy(() => import('./pages/settings/DeviceSettingsPage'));
 
 /**
  * The authentication decision only. The profile read no longer gates the shell:
@@ -97,7 +100,13 @@ function App() {
                       lands on the one surface that composes an outfit. */}
                   <Route path="/fitting-room" element={<FittingRoomPage />} />
                   <Route path="/mirror" element={<Navigate to="/fitting-room" replace />} />
-                  <Route path="/settings" element={<SettingsPage />} />
+                  {/* Issue 27 — `/settings` is the hub; the content it used to hold
+                      is reachable at its own route. `Location` and `Device` are the
+                      two panels that moved, and `Account information` is the new page. */}
+                  <Route path="/settings" element={<SettingsHubPage />} />
+                  <Route path="/settings/account" element={<AccountInformationPage />} />
+                  <Route path="/settings/location" element={<LocationSettingsPage />} />
+                  <Route path="/settings/device" element={<DeviceSettingsPage />} />
                 </Route>
                 </Routes>
               </Suspense>

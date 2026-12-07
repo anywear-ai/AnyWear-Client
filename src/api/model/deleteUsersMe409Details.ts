@@ -5,15 +5,18 @@
  * OpenAPI spec version: 1.0.0
  */
 
+/**
+ * The two populations the refusal counted, each a non-negative integer. The refusal exists only while at least one of them is non-zero, so at most one is `0` and the body is still valid.
+ */
 export type DeleteUsersMe409Details = {
   /**
      * Owned async_tasks rows that are not terminal.
-     * @minimum 1
+     * @minimum 0
      */
   active_task_count: number;
   /**
      * Owned outfit_generations rows in Pending or Processing.
-     * @minimum 1
+     * @minimum 0
      */
   generation_count: number;
 };

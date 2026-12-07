@@ -6,6 +6,10 @@
  */
 
 export type PutUsersProfileBody = {
+  /**
+     * @minLength 1
+     * @maxLength 40
+     */
   displayName?: string;
   stylePreferences?: unknown | null;
   /** User latitude for GeoAPI resolution */
@@ -17,4 +21,11 @@ export type PutUsersProfileBody = {
   /** Human-readable location name */
   locationName?: string;
   dailyRecommendationTime?: string;
+  /**
+     * Optional contact phone. The value is trimmed and stored exactly as typed inside the 4–32 character bound; `null` clears it, an omitted member leaves it unchanged, and an empty string is refused because absence is stored as `null`.
+     * @minLength 4
+     * @maxLength 32
+     * @nullable
+     */
+  phoneNumber?: string | null;
 };

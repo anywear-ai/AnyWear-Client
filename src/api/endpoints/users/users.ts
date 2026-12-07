@@ -24,6 +24,8 @@ import type {
 } from '@tanstack/react-query';
 
 import type {
+  DeleteUsersMe409,
+  DeleteUsersMe502,
   GetUsersMe200,
   GetUsersMe404,
   PutUsersProfile200,
@@ -122,7 +124,62 @@ export function useGetUsersMe<TData = Awaited<ReturnType<typeof getUsersMe>>, TE
 
 
 
-export const putUsersProfile = (
+export const deleteUsersMe = (
+
+ options?: SecondParameter<typeof customInstance>,signal?: AbortSignal
+) => {
+
+
+      return customInstance<void>(
+      {url: `/users/me`, method: 'DELETE', signal
+    },
+      options);
+    }
+
+
+
+export const getDeleteUsersMeMutationOptions = <TError = DeleteUsersMe409 | DeleteUsersMe502,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteUsersMe>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteUsersMe>>, TError,void, TContext> => {
+
+const mutationKey = ['deleteUsersMe'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteUsersMe>>, void> = () => {
+
+
+          return  deleteUsersMe(requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteUsersMeMutationResult = NonNullable<Awaited<ReturnType<typeof deleteUsersMe>>>
+
+    export type DeleteUsersMeMutationError = DeleteUsersMe409 | DeleteUsersMe502
+
+    export const useDeleteUsersMe = <TError = DeleteUsersMe409 | DeleteUsersMe502,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteUsersMe>>, TError,void, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof deleteUsersMe>>,
+        TError,
+        void,
+        TContext
+      > => {
+      return useMutation(getDeleteUsersMeMutationOptions(options), queryClient);
+    }
+    export const putUsersProfile = (
     putUsersProfileBody: PutUsersProfileBody,
  options?: SecondParameter<typeof customInstance>,signal?: AbortSignal
 ) => {

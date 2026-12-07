@@ -26,4 +26,6 @@ export type GetUsersMe200 = {
   /** @nullable */
   lastCreditRecharge: string | null;
   createdAt: string;
+  /** @nullable */
+  phoneNumber: string | null;
 };

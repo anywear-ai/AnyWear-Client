@@ -124,11 +124,11 @@ function historyPage(): GetVtoGenerations200 {
 }
 
 /**
- * The two surfaces as `MirrorPage` wires them: `ResultArea` and the real
+ * The two surfaces as `FittingRoomPage` wires them: `ResultArea` and the real
  * `VtoHistorySection` share this provider and the one `useVtoGeneration` state,
  * so `settledStatus` is the same terminal status Step 4 renders.
  */
-function MirrorSurfaces() {
+function FittingRoomSurfaces() {
   const { generate, result, isTerminal, vtoId, isStarting, isPolling } = useVtoGeneration();
 
   return (
@@ -220,7 +220,7 @@ describe('VtoHistorySettle', () => {
     clients.push(queryClient);
     return render(
       <QueryClientProvider client={queryClient}>
-        <MirrorSurfaces />
+        <FittingRoomSurfaces />
       </QueryClientProvider>,
     );
   }

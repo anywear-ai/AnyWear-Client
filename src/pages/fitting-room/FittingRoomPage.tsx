@@ -1,12 +1,12 @@
 import { useState, useCallback, useMemo, useLayoutEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import MirrorErrorBoundary from '../../components/mirror/MirrorErrorBoundary';
-import CreditDisplay from '../../components/mirror/CreditDisplay';
-import BasePhotoSelector from '../../components/mirror/BasePhotoSelector';
-import StylePromptInput from '../../components/mirror/StylePromptInput';
-import ResultArea from '../../components/mirror/ResultArea';
-import OutfitLookupNotice from '../../components/mirror/OutfitLookupNotice';
-import VtoHistorySection from '../../components/mirror/VtoHistorySection';
+import FittingRoomErrorBoundary from '../../components/fitting-room/FittingRoomErrorBoundary';
+import CreditDisplay from '../../components/fitting-room/CreditDisplay';
+import BasePhotoSelector from '../../components/fitting-room/BasePhotoSelector';
+import StylePromptInput from '../../components/fitting-room/StylePromptInput';
+import ResultArea from '../../components/fitting-room/ResultArea';
+import OutfitLookupNotice from '../../components/fitting-room/OutfitLookupNotice';
+import VtoHistorySection from '../../components/fitting-room/VtoHistorySection';
 import RoomSwitcher from '../../components/fitting-room/RoomSwitcher';
 import RoomWardrobeList from '../../components/fitting-room/RoomWardrobeList';
 import ToTryOnList, { MAX_TICKED_ITEMS } from '../../components/fitting-room/ToTryOnList';
@@ -397,7 +397,7 @@ export default function FittingRoomPage() {
   const canCompose = hasTicks && !isBusy && !isLookupInFlight && (tryItOnNow ? !!selectedBasePhotoId : true);
 
   return (
-    <MirrorErrorBoundary>
+    <FittingRoomErrorBoundary>
       <div className="space-y-6 sm:space-y-8">
         <div>
           <p className="text-sm font-medium text-indigo-700">Your fitting room</p>
@@ -566,6 +566,6 @@ export default function FittingRoomPage() {
           onConfirm={() => { void confirmDeleteRoom(); }}
         />
       </div>
-    </MirrorErrorBoundary>
+    </FittingRoomErrorBoundary>
   );
 }

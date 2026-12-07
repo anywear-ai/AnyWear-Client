@@ -24,7 +24,6 @@ import {
   reconcileForgottenImages,
   resetImageCacheForTests,
   resolveImage,
-  retryPendingImageForgets,
 } from './imageCache';
 import { setImageCacheStoreForTests } from './imageCacheStore';
 import type { ImageCacheStore, ImageCacheStoreEntry } from './imageCacheStore';
@@ -661,17 +660,30 @@ describe('a delete whose outcome is unknown', () => {
     expect(store.files.has('vto-hist-image-b')).toBe(false);
   });
 
-  it('retries the pending cleanup when the surface returns to the foreground', async () => {
+  /**
+   * The trigger is the listener `installLifecycleHooks()` registers on
+   * `document` for `visibilitychange` — not the `window.focus` listener beside
+   * it, and not the start-up pass inside readiness. Nothing awaits that
+   * listener, so the test waits on the effect only it can produce: the file
+   * survives the fence's own failed retry and is gone after the event.
+   */
+  it('retries the pending cleanup when visibilitychange reports the surface visible again', async () => {
     await ready();
     await resolveImage('https://s3.example/a.webp', 'vto-hist-image-3');
+
+    // The removal fails, so the fence's own retry leaves the file and its name
+    // in the ledger for the listener's retry to use.
     store.failRemove = new Error('permission denied');
     await fenceForgottenImages(['vto-hist-image-3']);
     store.failRemove = null;
 
-    document.dispatchEvent(new Event('visibilitychange'));
-    await retryPendingImageForgets();
+    expect(store.files.has('vto-hist-image-3')).toBe(true);
+    // jsdom reports `visible`; a `hidden` surface flushes the ledger instead.
+    expect(document.visibilityState).toBe('visible');
 
-    expect(store.files.has('vto-hist-image-3')).toBe(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    await vi.waitFor(() => expect(store.files.has('vto-hist-image-3')).toBe(false));
   });
 });
 

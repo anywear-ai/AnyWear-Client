@@ -443,10 +443,13 @@ export default function WardrobePage() {
 
   /**
    * Issue 366 - re-reads the outfits and reconciles the fenced image deletes.
-   * The read is the server's answer; a failed one reconciles nothing.
+   * The read is the server's answer: `refetch()` resolves normally with
+   * `isError` set when the request failed, and a failed read proves nothing, so
+   * it reconciles nothing.
    */
   const refreshOutfits = useCallback(async () => {
-    await outfitsQuery.refetch();
+    const fresh = await outfitsQuery.refetch();
+    if (fresh.isError) return;
     await reconcileAfterServerRead();
   }, [outfitsQuery]);
 

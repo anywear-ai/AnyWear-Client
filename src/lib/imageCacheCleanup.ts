@@ -117,6 +117,15 @@ export function reconcileAfterServerRead(): Promise<void> {
 }
 
 /**
+ * Reconciles the fenced keys one successful DELETE proved gone - and only
+ * those. A delete of one base photo says nothing about another resource's
+ * fence, so this never clears the whole pending set.
+ */
+export function reconcileDeletedResource(baseKeys: readonly string[]): Promise<void> {
+  return reconcileForgottenImages(baseKeys);
+}
+
+/**
  * The orphan sweep: after a deleted wardrobe item took its outfits with it, the
  * cache forgets every `outfit-look-*` whose generation id is absent from a
  * fresh read of the live outfits.

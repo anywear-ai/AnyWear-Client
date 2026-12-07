@@ -636,6 +636,31 @@ describe('a delete whose outcome is unknown', () => {
     expect(JSON.parse(localStorage.getItem(LEDGER_KEY) ?? '{}').pendingForgets).toEqual([]);
   });
 
+  /**
+   * A proof about one resource is not proof about another: the scoped form
+   * lifts only the fences it was given, and leaves the rest of the pending set
+   * persisted and enforced.
+   */
+  it('reconciles only the keys it was given proof for', async () => {
+    await ready();
+    await resolveImage('https://s3.example/a.webp', 'vto-base-image-a');
+    await resolveImage('https://s3.example/b.webp', 'vto-hist-image-b');
+    await fenceForgottenImages(['vto-base-image-a', 'vto-hist-image-b']);
+
+    await reconcileForgottenImages(['vto-base-image-a']);
+
+    expect(JSON.parse(localStorage.getItem(LEDGER_KEY) ?? '{}').pendingForgets)
+      .toEqual(['vto-hist-image-b']);
+
+    const reconciled = await resolveImage('https://s3.example/c.webp', 'vto-base-image-a');
+    expect(reconciled.outcome).toBe('network');
+    expect(store.files.has('vto-base-image-a')).toBe(true);
+
+    const stillFenced = await resolveImage('https://s3.example/d.webp', 'vto-hist-image-b');
+    expect(stillFenced.reason).toBe('forgotten');
+    expect(store.files.has('vto-hist-image-b')).toBe(false);
+  });
+
   it('retries the pending cleanup when the surface returns to the foreground', async () => {
     await ready();
     await resolveImage('https://s3.example/a.webp', 'vto-hist-image-3');

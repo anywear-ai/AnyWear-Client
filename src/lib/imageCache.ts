@@ -963,18 +963,29 @@ async function retryPendingForgets(store: ImageCacheStore): Promise<void> {
 }
 
 /**
- * Reconciles the fenced deletes after a successful server read: the rows are
- * gone, so the fence can come down. A 409 or a 500 is a refusal or a fault and
- * never proof, so it never reaches this function.
+ * Reconciles the fenced deletes over the proof one server answer produced: the
+ * rows are gone, so the fence can come down. A 409 or a 500 is a refusal or a
+ * fault and never proof, so it never reaches this function.
+ *
+ * With no keys it reconciles every pending fence - a successful read of a
+ * complete list is the answer the whole set waits for, which is the reviewed
+ * shape of the fence. With keys it reconciles only those, so a proof about one
+ * resource can never lift another resource's fence.
  */
-export async function reconcileForgottenImages(): Promise<void> {
+export async function reconcileForgottenImages(baseKeys?: readonly string[]): Promise<void> {
   await ensureReady();
   if (pendingForgets.size === 0) return;
-  for (const baseKey of pendingForgets) {
+
+  const scope = baseKeys === undefined
+    ? [...pendingForgets]
+    : baseKeys.filter((baseKey) => pendingForgets.has(baseKey));
+  if (scope.length === 0) return;
+
+  for (const baseKey of scope) {
+    pendingForgets.delete(baseKey);
     for (const cacheKey of variantsOf(baseKey)) if (!inFlight.has(cacheKey)) racingFences.delete(cacheKey);
   }
-  pendingForgets.clear();
-  if (ledger !== null) ledger.pendingForgets = [];
+  if (ledger !== null) ledger.pendingForgets = [...pendingForgets].sort();
   writeLedger();
 }
 

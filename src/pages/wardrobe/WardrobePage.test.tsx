@@ -9,6 +9,7 @@ import { getGetWardrobeQueryKey } from '../../api/endpoints/wardrobe/wardrobe';
 import type { GetWardrobe200Item } from '../../api/model/getWardrobe200Item';
 import type { TaggingStatusResponse } from '../../api/model/taggingStatusResponse';
 import { resetImageCacheForTests, resolveImage } from '../../lib/imageCache';
+import { fenceUnknownDelete } from '../../lib/imageCacheCleanup';
 import { setImageCacheStoreForTests } from '../../lib/imageCacheStore';
 import { createWebImageCacheStore } from '../../lib/imageCacheStore.web';
 import type { ImageCacheStore } from '../../lib/imageCacheStore';
@@ -279,6 +280,23 @@ async function seedCachedImage(cacheKey: string): Promise<void> {
   })) as unknown as typeof fetch;
   try {
     await resolveImage(`https://s3.example/${cacheKey}.webp`, cacheKey);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+/**
+ * Resolves one key with a download that would succeed, so a key still refusing
+ * to be fetched or stored is refusing to be revived rather than failing.
+ */
+async function resolveWithStubbedFetch(src: string, cacheKey: string) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = vi.fn(async () => ({
+    ok: true,
+    arrayBuffer: async () => new ArrayBuffer(8),
+  })) as unknown as typeof fetch;
+  try {
+    return await resolveImage(src, cacheKey);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -749,6 +767,13 @@ describe('WardrobePage outfit creation entry', () => {
 });
 
 describe('WardrobePage outfit cleanup notice', () => {
+  /** Opens the mocked outfit dialog, which is what records the page's props. */
+  async function openOutfitDialog() {
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Rainy Day' }));
+    await waitFor(() => expect(outfitModal.props).not.toBeNull());
+    return outfitModal.props!;
+  }
+
   /**
    * Issue 334 — a completed outfit delete no longer produces a "still cleaning up"
    * notice, because the route deletes no object: only the outfit row goes, and its
@@ -757,14 +782,63 @@ describe('WardrobePage outfit cleanup notice', () => {
    */
   it('refreshes the outfits list when the dialog reports a completed delete', async () => {
     renderPage({ seed: [] });
+    const dialog = await openOutfitDialog();
 
     await act(async () => {
-      await outfitModal.props?.onSuccess?.();
+      await dialog.onSuccess?.();
     });
 
-    // The page invalidates the outfits query; the list read it triggers is the
-    // observable effect, and no cleanup notice is painted.
+    // The page re-reads the outfits; the list read it triggers is the observable
+    // effect, and no cleanup notice is painted.
+    await waitFor(() => expect(outfitsRefetch).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+  });
+
+  /**
+   * Issue 366, B1 - a re-read that fails proves nothing. `refetch()` resolves
+   * with `isError` set rather than rejecting, so the fence must only come down
+   * when the read was answered: a failed one leaves the keys fenced, a late
+   * download cannot revive them, and no counter is invented.
+   */
+  it('keeps a fenced delete fenced when the outfits re-read fails', async () => {
+    const fencedKey = 'vto-base-image-fenced';
+    await seedCachedImage(fencedKey);
+    await fenceUnknownDelete([fencedKey]);
+    expect(await cacheStore.read(fencedKey)).toBeNull();
+
+    outfitsRefetchFails = true;
+    renderPage({ seed: [] });
+    const dialog = await openOutfitDialog();
+    await act(async () => {
+      dialog.onSuccess?.();
+    });
+    await waitFor(() => expect(outfitsRefetch).toHaveBeenCalled());
+    await flush();
+
+    // The read was refused, so the key is still refused: a download is not even
+    // attempted, and nothing is stored.
+    const revived = await resolveWithStubbedFetch('https://s3.example/revived.webp', fencedKey);
+    expect(revived.reason).toBe('forgotten');
+    expect(await cacheStore.read(fencedKey)).toBeNull();
+  });
+
+  it('reconciles a fenced delete when the outfits re-read succeeds', async () => {
+    const fencedKey = 'vto-base-image-reconciled';
+    await seedCachedImage(fencedKey);
+    await fenceUnknownDelete([fencedKey]);
+
+    renderPage({ seed: [] });
+    const dialog = await openOutfitDialog();
+    await act(async () => {
+      dialog.onSuccess?.();
+    });
+    await waitFor(() => expect(outfitsRefetch).toHaveBeenCalled());
+    await flush();
+
+    // A read the Service answered is the proof the fence waited for.
+    const revived = await resolveWithStubbedFetch('https://s3.example/revived.webp', fencedKey);
+    expect(revived.outcome).toBe('network');
+    expect(await cacheStore.read(fencedKey)).not.toBeNull();
   });
 
   it('paints no "still cleaning up" notice, because nothing is deleted but the row', () => {

@@ -28,11 +28,29 @@ vi.mock('../../components/CachedImage', () => ({
 }));
 
 import BasePhotoSelector from './BasePhotoSelector';
-import { resetImageCacheForTests } from '../../lib/imageCache';
+import { resetImageCacheForTests, resolveImage } from '../../lib/imageCache';
+import { fenceUnknownDelete } from '../../lib/imageCacheCleanup';
 import { setImageCacheStoreForTests } from '../../lib/imageCacheStore';
 import { createWebImageCacheStore } from '../../lib/imageCacheStore.web';
 import { seedCachedImage, stubObjectUrls } from '../../lib/imageCacheTestSupport';
 import type { ImageCacheStore } from '../../lib/imageCacheStore';
+
+/**
+ * Resolves one key with a download that would succeed, so a key that still
+ * refuses to store is refusing to be revived rather than failing.
+ */
+async function resolveWithStubbedFetch(src: string, cacheKey: string) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = vi.fn(async () => ({
+    ok: true,
+    arrayBuffer: async () => new ArrayBuffer(8),
+  })) as unknown as typeof fetch;
+  try {
+    return await resolveImage(src, cacheKey);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
 import { HEIC_UNSUPPORTED_MESSAGE, uploadImageWithSignedPost } from '../../lib/imageUpload';
 import { prepareImageForUpload } from '../../lib/imagePreparation';
 import {
@@ -333,6 +351,33 @@ describe('BasePhotoSelector', () => {
 
       await waitFor(async () => expect(await cacheStore.read('vto-base-image-own')).toBeNull());
       expect(await cacheStore.read('vto-base-image-system')).not.toBeNull();
+    });
+
+    /**
+     * Issue 366, B1 - a successful DELETE proves this photo is gone and nothing
+     * else, so it reconciles only this photo's fence. Another resource's fence,
+     * planted here for a wardrobe item, must survive it.
+     */
+    it('reconciles only its own fence, never another resource fence', async () => {
+      await seedCachedImage('vto-base-image-own');
+      await fenceUnknownDelete(['vto-base-image-own', 'image-1']);
+      renderSelector([ownPhoto]);
+
+      confirmDelete(0);
+      resolveDelete();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      // Its own key is reconciled: the next resolve stores it again.
+      const own = await resolveWithStubbedFetch('https://s3.example/own.webp', 'vto-base-image-own');
+      expect(own.outcome).toBe('network');
+      expect(await cacheStore.read('vto-base-image-own')).not.toBeNull();
+
+      // The other resource's fence stands: the key is refused, not revived.
+      const other = await resolveWithStubbedFetch('https://s3.example/other.webp', 'image-1');
+      expect(other.reason).toBe('forgotten');
+      expect(await cacheStore.read('image-1')).toBeNull();
     });
 
     it('asks in the card instead of in a browser dialog and sends nothing before Yes, Delete', () => {      const confirm = vi.spyOn(window, 'confirm');

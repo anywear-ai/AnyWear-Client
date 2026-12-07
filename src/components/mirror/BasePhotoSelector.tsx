@@ -16,7 +16,7 @@ import {
   fenceUnknownDelete,
   forgetBasePhotoImage,
   imageDeleteOutcome,
-  reconcileAfterServerRead,
+  reconcileDeletedResource,
 } from '../../lib/imageCacheCleanup';
 import { isAndroidApp } from '../../lib/platform';
 import type { GetVtoBasePhotos200Item } from '../../api/model/getVtoBasePhotos200Item';
@@ -182,7 +182,9 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
       onSuccess: () => {
         void forgetBasePhotoImage(imageId);
         removeDeletedRow(id);
-        void reconcileAfterServerRead();
+        // A successful DELETE is proof about this photo only, so only this
+        // photo's fenced keys are reconciled; another resource's fence stays.
+        void reconcileDeletedResource(basePhotoCacheKeys(imageId));
       },
       onError: (error) => {
         const failure = describeBasePhotoDeleteFailure(error);

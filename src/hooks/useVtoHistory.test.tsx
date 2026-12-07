@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 
 vi.mock('../api/endpoints/vto/vto', () => ({
   useGetVtoGenerations: vi.fn(),
@@ -13,6 +13,11 @@ vi.mock('./useVtoRating', () => ({ default: vi.fn() }));
 import { useGetVtoGenerations, useDeleteVtoGenerationsGenerationId } from '../api/endpoints/vto/vto';
 import useVtoRating from './useVtoRating';
 import useVtoHistory from './useVtoHistory';
+import { resetImageCacheForTests } from '../lib/imageCache';
+import { setImageCacheStoreForTests } from '../lib/imageCacheStore';
+import { createWebImageCacheStore } from '../lib/imageCacheStore.web';
+import { seedCachedImage, stubObjectUrls } from '../lib/imageCacheTestSupport';
+import type { ImageCacheStore } from '../lib/imageCacheStore';
 
 interface MutationOptions {
   onSuccess?: () => void;
@@ -21,6 +26,8 @@ interface MutationOptions {
 
 const mutate = vi.fn<(variables: { generationId: string }, options: MutationOptions) => void>();
 const refetch = vi.fn();
+/** The session cache the delete cleanup removes entries from. */
+let cacheStore: ImageCacheStore;
 
 /** An Axios rejection: the status and the body live on `error.response`. */
 function rejection(status: number, data?: unknown) {
@@ -59,6 +66,10 @@ describe('useVtoHistory generation delete', () => {
       failures: {},
       echoResetTokens: {},
     });
+    stubObjectUrls();
+    resetImageCacheForTests();
+    cacheStore = createWebImageCacheStore();
+    setImageCacheStoreForTests(cacheStore);
   });
 
   afterEach(() => {
@@ -134,5 +145,76 @@ describe('useVtoHistory generation delete', () => {
 
     expect(result.current.deleteRetainedKeyCount).toBeNull();
     expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * Issue 366 - a deleted generation takes its history, result and outfit-look
+   * entries with it, including the generation-id alias the result area and the
+   * outfit card paint. The row's `imageId` comes from the page the hook holds,
+   * because the delete response names no image.
+   */
+  it('removes every cache entry the deleted generation owns', async () => {
+    vi.mocked(useGetVtoGenerations).mockReturnValue({
+      data: {
+        generations: [{
+          id: 'gen-1',
+          createdAt: '2026-06-01T00:00:00.000Z',
+          status: 'Complete',
+          imageId: 'image-9',
+          url: 'https://s3.example/result.png?X-Amz-Signature=a',
+          urls: { original: 'https://s3.example/result.png?X-Amz-Signature=a' },
+          rating: null,
+          promptUsed: null,
+          items: [],
+        }],
+        total: 1,
+        nextPage: null,
+      },
+      isLoading: false,
+      refetch,
+    } as unknown as ReturnType<typeof useGetVtoGenerations>);
+    for (const key of ['vto-hist-image-9', 'vto-result-image-9', 'outfit-look-gen-1', 'vto-result-gen-1']) {
+      await seedCachedImage(key);
+    }
+
+    const { result } = renderHook(() => useVtoHistory());
+    act(() => result.current.deleteGeneration('gen-1'));
+    act(() => lastOptions().onSuccess?.());
+
+    await waitFor(async () => expect(await cacheStore.read('vto-hist-image-9')).toBeNull());
+    expect(await cacheStore.read('vto-result-image-9')).toBeNull();
+    expect(await cacheStore.read('outfit-look-gen-1')).toBeNull();
+    expect(await cacheStore.read('vto-result-gen-1')).toBeNull();
+  });
+
+  it('forgets nothing for an image id the row does not carry', async () => {
+    vi.mocked(useGetVtoGenerations).mockReturnValue({
+      data: {
+        generations: [{
+          id: 'gen-1',
+          createdAt: '2026-06-01T00:00:00.000Z',
+          status: 'Failed',
+          imageId: null,
+          url: null,
+          urls: null,
+          rating: null,
+          promptUsed: null,
+          items: [],
+        }],
+        total: 1,
+        nextPage: null,
+      },
+      isLoading: false,
+      refetch,
+    } as unknown as ReturnType<typeof useGetVtoGenerations>);
+    await seedCachedImage('outfit-look-gen-1');
+
+    const { result } = renderHook(() => useVtoHistory());
+    act(() => result.current.deleteGeneration('gen-1'));
+    act(() => lastOptions().onSuccess?.());
+
+    await waitFor(async () => expect(await cacheStore.read('outfit-look-gen-1')).toBeNull());
+    // No `vto-hist-null` key is ever built or removed.
+    expect(await cacheStore.read('vto-hist-null')).toBeNull();
   });
 });

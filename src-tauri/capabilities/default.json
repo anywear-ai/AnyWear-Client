@@ -23,6 +23,18 @@
     {
       "identifier": "fs:allow-write-file",
       "allow": [{ "path": "$APPDATA/cache/images/**" }]
+    },
+    {
+      "identifier": "fs:allow-read-dir",
+      "allow": [{ "path": "$APPDATA/cache/images" }]
+    },
+    {
+      "identifier": "fs:allow-stat",
+      "allow": [{ "path": "$APPDATA/cache/images/**" }]
+    },
+    {
+      "identifier": "fs:allow-remove",
+      "allow": [{ "path": "$APPDATA/cache/images/**" }]
     }
   ]
 }

@@ -450,7 +450,10 @@ test.describe('AC-6 EXIF orientation through a photo upload entry', () => {
     // upright by a second EXIF application because the served bytes carry none.
     expect(state.served.get(WARDROBE.artifactUrl)?.equals(posted.bytes)).toBe(true);
     const image = card.locator('img');
-    await expect(image).toHaveAttribute('src', WARDROBE.artifactUrl);
+    // Issue 366 - the web build paints the artifact from the session cache, so
+    // the source is a local object URL; the dimensions below are the proof that
+    // the painted pixels are the served artifact.
+    await expect(image).toHaveAttribute('src', /^blob:/);
     await expect
       .poll(() => image.evaluate((element: HTMLImageElement) => ({
         width: element.naturalWidth, height: element.naturalHeight,
@@ -484,7 +487,8 @@ test.describe('AC-6 EXIF orientation through a photo upload entry', () => {
 
     expect(state.served.get(BASE_PHOTO.artifactUrl)?.equals(posted.bytes)).toBe(true);
     const image = card.locator('img');
-    await expect(image).toHaveAttribute('src', BASE_PHOTO.artifactUrl);
+    // Issue 366 - painted from the session cache, so a local object URL.
+    await expect(image).toHaveAttribute('src', /^blob:/);
     await expect
       .poll(() => image.evaluate((element: HTMLImageElement) => ({
         width: element.naturalWidth, height: element.naturalHeight,

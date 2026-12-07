@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { useAuthStore } from './store/authStore';
+import { releaseImageSession } from './lib/imageCache';
 import { useClientVersionRefusalStore } from './store/clientVersionRefusalStore';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from './lib/queryClient';
@@ -43,6 +44,9 @@ export function AuthListener() {
     const unsubscribe = Hub.listen('auth', ({ payload }) => {
       if (payload.event === 'signedOut' || payload.event === 'tokenRefresh_failure') {
         clearLocalAuth();
+        // Issue 366 - the cache holds object URLs for the images of the account
+        // that just ended. They are revoked so no surface keeps painting them.
+        releaseImageSession();
       }
     });
 

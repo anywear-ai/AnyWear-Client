@@ -55,13 +55,13 @@ vi.mock('../../hooks/useVtoGeneration', () => ({ default: vi.fn() }));
 // wiring can be driven without rendering the whole history grid.
 const sectionProps = vi.hoisted(() => ({ latest: null as Record<string, any> | null }));
 
-vi.mock('../../components/mirror/VtoHistorySection', () => ({
+vi.mock('../../components/fitting-room/VtoHistorySection', () => ({
   default: (props: Record<string, any>) => {
     sectionProps.latest = props;
     return null;
   },
 }));
-vi.mock('../../components/mirror/CreditDisplay', () => ({ default: () => <span>5/10 today</span> }));
+vi.mock('../../components/fitting-room/CreditDisplay', () => ({ default: () => <span>5/10 today</span> }));
 
 vi.mock('../../lib/imageUpload', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../lib/imageUpload')>();

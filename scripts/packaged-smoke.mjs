@@ -77,7 +77,7 @@ const RESULT_FILE_NAME = 'smoke-result.json';
 const SMOKE_CHANNEL = (process.env.SMOKE_CHANNEL ?? '').toLowerCase();
 
 // The profile the app reads at startup. It carries a location and a balance so
-// the dashboard and the Mirror shell have data; nothing here is a real identity.
+// the dashboard and the fitting room shell have data; nothing here is a real identity.
 const FIXTURE_USER = {
   id: 'test-user-id',
   email: 'test@anywear.local',

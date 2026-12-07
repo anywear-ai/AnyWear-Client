@@ -95,11 +95,7 @@ function App() {
                   <Route path="/" element={<Navigate to="/dashboard" replace />} />
                   <Route path="/dashboard" element={<DashboardPage />} />
                   <Route path="/wardrobe" element={<WardrobePage />} />
-                  {/* Issue 313 — the tab is the Fitting Room. The retired path
-                      keeps working for an existing bookmark or history entry and
-                      lands on the one surface that composes an outfit. */}
                   <Route path="/fitting-room" element={<FittingRoomPage />} />
-                  <Route path="/mirror" element={<Navigate to="/fitting-room" replace />} />
                   {/* Issue 27 — `/settings` is the hub; the content it used to hold
                       is reachable at its own route. `Location` and `Device` are the
                       two panels that moved, and `Account information` is the new page. */}

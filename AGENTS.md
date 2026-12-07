@@ -173,7 +173,7 @@ The following CLI subcommands are available for interacting with the app:
 | `/register` | Registration page |
 | `/dashboard` | Main dashboard (requires auth) |
 | `/wardrobe` | Wardrobe management (requires auth) |
-| `/mirror` | Virtual Try-On mirror (requires auth) |
+| `/fitting-room` | Fitting Room — compose an outfit and start a virtual try-on (requires auth) |
 | `/settings` | User settings (requires auth) |
 
 ### Authentication for Testing

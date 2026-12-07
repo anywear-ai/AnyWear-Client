@@ -1,20 +1,20 @@
 import React from 'react';
 
-interface MirrorErrorBoundaryState {
+interface FittingRoomErrorBoundaryState {
   hasError: boolean;
   error: Error | null;
 }
 
-export default class MirrorErrorBoundary extends React.Component<
+export default class FittingRoomErrorBoundary extends React.Component<
   { children: React.ReactNode },
-  MirrorErrorBoundaryState
+  FittingRoomErrorBoundaryState
 > {
   constructor(props: { children: React.ReactNode }) {
     super(props);
     this.state = { hasError: false, error: null };
   }
 
-  static getDerivedStateFromError(error: Error): MirrorErrorBoundaryState {
+  static getDerivedStateFromError(error: Error): FittingRoomErrorBoundaryState {
     return { hasError: true, error };
   }
 

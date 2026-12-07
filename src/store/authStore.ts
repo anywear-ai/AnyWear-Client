@@ -13,6 +13,7 @@ interface AuthState {
   logoutError: string | null;
   setAuthenticated: (isAuthenticated: boolean) => void;
   clearLocalAuth: () => void;
+  endDeletedSession: () => void;
   logout: () => Promise<void>;
 }
 
@@ -49,6 +50,16 @@ export const useAuthStore = create<AuthState>((set) => ({
   },
   clearLocalAuth: () => {
     set({ isAuthenticated: false });
+  },
+  /**
+   * The session behind a completed account deletion. The identity is already gone
+   * on the Cognito side, so `signOut()` would fail against it and its rejection
+   * would be the only trace of a successful deletion. The persisted keys are
+   * removed directly instead, which is the same durable boundary `logout()` uses.
+   */
+  endDeletedSession: () => {
+    clearPersistedAuthStorage();
+    set({ isAuthenticated: false, isSigningOut: false, logoutError: null });
   },
   logout: async () => {
     // Pending sign-out is still a store change, so a slower startup lookup stays invalidated while

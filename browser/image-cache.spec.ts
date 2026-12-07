@@ -100,5 +100,13 @@ test('the web build fetches a wardrobe image once per page session', async ({ pa
 
   expect(imageRequests.filter((path) => path === '/wardrobe-coat.jpg')).toHaveLength(1);
   expect(imageRequests.filter((path) => path === '/wardrobe-jeans.jpg')).toHaveLength(1);
+
+  // Issue 27 — the cache's read-out and its two controls now live on the Device
+  // page. Opening that page paints the same panel, and it asks for no image.
+  await page.goto('/settings/device');
+  await expect(page.getByRole('heading', { name: 'Device settings' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Image cache' })).toBeVisible();
+  expect(imageRequests.filter((path) => path === '/wardrobe-coat.jpg')).toHaveLength(1);
+
   expectOnlyMockedCalls(page);
 });

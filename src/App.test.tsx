@@ -59,7 +59,7 @@ vi.mock('./pages/wardrobe/WardrobePage', () => ({
   },
 }));
 
-vi.mock('./pages/settings/SettingsPage', () => ({
+vi.mock('./pages/settings/SettingsHubPage', () => ({
   default: function SettingsStub() {
     return <div>settings stub</div>;
   },

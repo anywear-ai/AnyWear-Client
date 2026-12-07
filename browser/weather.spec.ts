@@ -44,7 +44,7 @@ test.describe('Weather Integration', () => {
     });
 
     // 2. Go to settings and search
-    await page.goto('/settings');
+    await page.goto('/settings/location');
     await page.getByPlaceholder('Search for a city...').fill('shanghai');
     await page.getByRole('button', { name: 'Search' }).click();
     
@@ -81,7 +81,7 @@ test.describe('Weather Integration', () => {
     });
 
     // 2. Go to settings and click a chip
-    await page.goto('/settings');
+    await page.goto('/settings/location');
     await page.getByRole('button', { name: 'Beijing' }).click();
 
     // 3. Verify update
@@ -111,7 +111,7 @@ test.describe('Weather Integration', () => {
     });
 
     // 3. Go to settings and click auto-detect
-    await page.goto('/settings');
+    await page.goto('/settings/location');
     await page.getByRole('button', { name: 'Auto-Detect My Location' }).click();
 
     // 4. Verify update
@@ -165,7 +165,7 @@ test.describe('Weather Integration', () => {
 
     await page.goto('/dashboard');
     await expect(page.getByText('Old City, Old Region')).toBeVisible();
-    await page.getByRole('link', { name: 'Settings' }).first().click();
+    await page.goto('/settings/location');
     await page.getByRole('button', { name: 'Auto-Detect My Location' }).click();
     await expect(page.getByText('Location updated successfully')).toBeVisible();
     await page.getByRole('link', { name: 'Dashboard' }).first().click();
@@ -186,7 +186,7 @@ test.describe('Weather Integration', () => {
       });
     });
 
-    await page.goto('/settings');
+    await page.goto('/settings/location');
     await page.getByRole('button', { name: 'Auto-Detect My Location' }).click();
 
     await expect(page.getByText(/server could not resolve your location/i)).toBeVisible();
@@ -204,7 +204,7 @@ test.describe('Weather Integration', () => {
       });
     });
 
-    await page.goto('/settings');
+    await page.goto('/settings/location');
     await page.getByRole('button', { name: 'Auto-Detect My Location' }).click();
 
     await expect(page.getByText('Failed to update location on server.')).toBeVisible();
@@ -227,7 +227,7 @@ test.describe('Weather Integration', () => {
     });
 
     // 2. Click auto-detect
-    await page.goto('/settings');
+    await page.goto('/settings/location');
     await page.getByRole('button', { name: 'Auto-Detect My Location' }).click();
 
     // 3. Verify error message
@@ -249,7 +249,7 @@ test.describe('Weather Integration', () => {
     });
 
     // 2. Click auto-detect
-    await page.goto('/settings');
+    await page.goto('/settings/location');
     await page.getByRole('button', { name: 'Auto-Detect My Location' }).click();
 
     // 3. Verify error message

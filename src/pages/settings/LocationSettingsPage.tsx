@@ -4,9 +4,13 @@ import { useGetWeatherCityLookup, useGetWeatherTopCities } from '../../api/endpo
 import { useQueryClient } from '@tanstack/react-query';
 import { getGetWeatherCurrentQueryKey } from '../../api/endpoints/weather/weather';
 import type { GetWeatherCityLookup200LocationsItem } from '../../api/model';
-import ImageCacheSettings from './ImageCacheSettings';
 
-export default function SettingsPage() {
+/**
+ * The location settings the hub's `Location` entry opens. This is the content the
+ * single `/settings` page carried before the hub: the current location, device
+ * geolocation, the popular-city chips and the city search.
+ */
+export default function LocationSettingsPage() {
   const { data: user } = useGetUsersMe();
   const updateProfile = usePutUsersProfile();
   const queryClient = useQueryClient();
@@ -119,9 +123,16 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="max-w-lg mx-auto space-y-8">
+    <div className="mx-auto max-w-lg space-y-8">
+      <div>
+        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-gray-900">Location settings</h1>
+        <p className="mt-1 text-sm text-gray-500">
+          The city the weather and the daily recommendation are read for.
+        </p>
+      </div>
+
       <div className="bg-white shadow rounded-lg p-6">
-        <h2 className="text-lg font-semibold text-gray-900 mb-4">Location Settings</h2>
+        <h2 className="text-lg font-semibold text-gray-900 mb-4">Current location</h2>
 
         {/* Current location display */}
         {user?.locationName && (
@@ -227,9 +238,6 @@ export default function SettingsPage() {
           <p className="text-sm text-gray-400">No cities found. Try a different search.</p>
         )}
       </div>
-
-      {/* Issue 366 - the local cache's read-out and its two controls. */}
-      <ImageCacheSettings />
     </div>
   );
 }

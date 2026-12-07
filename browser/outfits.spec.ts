@@ -661,7 +661,13 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     await page.goto('/wardrobe');
     const saved = outfitCard(page, 'Weekend Casual');
     await expect(saved.getByText('2 items', { exact: true })).toBeVisible();
-    await expect(saved.getByRole('img', { name: 'Weekend Casual' })).toHaveAttribute('src', LOOK_IMAGE);
+    // Issue 366 - the web build tries the session cache first. This suite's image
+    // fixtures are SVG, which a blob URL cannot decode without a MIME type, so the
+    // component's image-error path discards that copy and repaints the signed URL;
+    // either source is the look, and `image-cache.spec.ts` pins the cache itself
+    // with real image bytes.
+    await expect(saved.getByRole('img', { name: 'Weekend Casual' }))
+      .toHaveAttribute('src', /^(blob:|https:\/\/example\.com\/outfit-look\.png)/);
     const empty = outfitCard(page, 'Untitled Outfit');
     await expect(empty.getByText('0 items', { exact: true })).toBeVisible();
     await expect(empty.getByText('No look yet', { exact: true })).toBeVisible();
@@ -712,7 +718,10 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     await page.goto('/wardrobe');
 
     const look = outfitArticle(page, 'Look Outfit');
-    await expect(look.getByRole('img', { name: 'Look Outfit' })).toHaveAttribute('src', LOOK_IMAGE);
+    // Issue 366 - the cache is tried first; the SVG fixture cannot decode from a
+    // blob URL, so the error path repaints the signed URL. Both sources are the look.
+    await expect(look.getByRole('img', { name: 'Look Outfit' }))
+      .toHaveAttribute('src', /^(blob:|https:\/\/example\.com\/outfit-look\.png)/);
     await expect(look.getByRole('button', { name: 'New look for Look Outfit', exact: true })).toBeVisible();
 
     const running = outfitArticle(page, 'Running Outfit');

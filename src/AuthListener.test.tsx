@@ -16,6 +16,13 @@ vi.mock('./store/authStore', () => ({
   useAuthStore: vi.fn(),
 }));
 
+// The cache's session release: the listener revokes the ended account's images.
+vi.mock('./lib/imageCache', () => ({
+  releaseImageSession: vi.fn(),
+}));
+
+import { releaseImageSession } from './lib/imageCache';
+
 describe('AuthListener', () => {
   let mockClearLocalAuth: ReturnType<typeof vi.fn>;
   
@@ -101,5 +108,31 @@ describe('AuthListener', () => {
     });
 
     expect(mockClearLocalAuth).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Issue 366 - the cache holds object URLs and ledger entries for the ended
+   * account's images, so a signed-out surface cannot keep painting them.
+   */
+  it('releases the image cache session when authentication ends', () => {
+    let capturedCallback: any;
+    (Hub.listen as ReturnType<typeof vi.fn>).mockImplementation((channel, callback) => {
+      if (channel === 'auth') {
+        capturedCallback = callback;
+      }
+      return vi.fn();
+    });
+
+    render(<AuthListener />);
+
+    capturedCallback({ payload: { event: 'signedOut' } });
+    expect(releaseImageSession).toHaveBeenCalledTimes(1);
+
+    capturedCallback({ payload: { event: 'tokenRefresh_failure' } });
+    expect(releaseImageSession).toHaveBeenCalledTimes(2);
+
+    // A sign-in is not an ending, and it releases nothing.
+    capturedCallback({ payload: { event: 'signedIn' } });
+    expect(releaseImageSession).toHaveBeenCalledTimes(2);
   });
 });

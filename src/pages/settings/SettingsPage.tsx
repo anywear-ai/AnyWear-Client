@@ -4,6 +4,7 @@ import { useGetWeatherCityLookup, useGetWeatherTopCities } from '../../api/endpo
 import { useQueryClient } from '@tanstack/react-query';
 import { getGetWeatherCurrentQueryKey } from '../../api/endpoints/weather/weather';
 import type { GetWeatherCityLookup200LocationsItem } from '../../api/model';
+import ImageCacheSettings from './ImageCacheSettings';
 
 export default function SettingsPage() {
   const { data: user } = useGetUsersMe();
@@ -226,6 +227,9 @@ export default function SettingsPage() {
           <p className="text-sm text-gray-400">No cities found. Try a different search.</p>
         )}
       </div>
+
+      {/* Issue 366 - the local cache's read-out and its two controls. */}
+      <ImageCacheSettings />
     </div>
   );
 }

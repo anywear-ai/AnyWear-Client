@@ -3,6 +3,11 @@ import { vi, describe, it, expect, beforeEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import OutfitModal from '../../pages/wardrobe/OutfitModal';
+import { resetImageCacheForTests, resolveImage } from '../../lib/imageCache';
+import { setImageCacheStoreForTests } from '../../lib/imageCacheStore';
+import { createWebImageCacheStore } from '../../lib/imageCacheStore.web';
+import { seedCachedImage, stubObjectUrls } from '../../lib/imageCacheTestSupport';
+import type { ImageCacheStore } from '../../lib/imageCacheStore';
 
 vi.mock('../../api/endpoints/outfits/outfits', () => ({
   usePatchOutfitsId: vi.fn(),
@@ -15,6 +20,8 @@ const defaultProps = { isOpen: true, onClose: vi.fn(), onSuccess: vi.fn() };
 
 let updateOutfit: ReturnType<typeof vi.fn>;
 let deleteOutfit: ReturnType<typeof vi.fn>;
+/** The session cache the delete cleanup removes entries from. */
+let cacheStore: ImageCacheStore;
 
 function makeOutfit(overrides: Record<string, unknown> = {}) {
   return {
@@ -39,6 +46,10 @@ beforeEach(() => {
   deleteOutfit = vi.fn();
   vi.mocked(usePatchOutfitsId).mockReturnValue({ mutate: updateOutfit, isPending: false } as never);
   vi.mocked(useDeleteOutfitsId).mockReturnValue({ mutate: deleteOutfit, isPending: false } as never);
+  stubObjectUrls();
+  resetImageCacheForTests();
+  cacheStore = createWebImageCacheStore();
+  setImageCacheStoreForTests(cacheStore);
 });
 
 /**
@@ -278,5 +289,54 @@ describe('delete confirmation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete Outfit' }));
 
     expect(deleteOutfit).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Issue 366 - the look's cached image is keyed by the generation that produced
+ * it, and the deleted outfit is the last thing that names the key.
+ */
+describe('the deleted look leaves the image cache', () => {
+  const lookOutfit = () => makeOutfit({
+    look: {
+      generationId: 'gen-1',
+      url: 'https://s3.example/look.png?X-Amz-Signature=a',
+      urls: { original: 'https://s3.example/look.png?X-Amz-Signature=a' },
+      createdAt: '2026-06-01T00:00:00.000Z',
+    },
+  });
+
+  it('removes the look entry and keeps the surviving generation', async () => {
+    await seedCachedImage('outfit-look-gen-1');
+    await seedCachedImage('outfit-look-gen-1-thumb');
+    await seedCachedImage('vto-hist-image-9');
+    deleteOutfit.mockImplementation((_body: unknown, options: { onSuccess?: () => void }) => {
+      options.onSuccess?.();
+    });
+
+    render(<OutfitModal {...defaultProps} outfit={lookOutfit()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Outfit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+
+    await waitFor(async () => expect(await cacheStore.read('outfit-look-gen-1')).toBeNull());
+    expect(await cacheStore.read('outfit-look-gen-1-thumb')).toBeNull();
+    expect(await cacheStore.read('vto-hist-image-9')).not.toBeNull();
+  });
+
+  it('fences the look entry when the delete gets no response, so it cannot be revived', async () => {
+    await seedCachedImage('outfit-look-gen-1');
+    deleteOutfit.mockImplementation((_body: unknown, options: { onError?: (error: unknown) => void }) => {
+      options.onError?.(new Error('timeout of 10000ms exceeded'));
+    });
+
+    render(<OutfitModal {...defaultProps} outfit={lookOutfit()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Outfit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/Delete failed/));
+    // The bytes are gone and a later resolve cannot store them again.
+    await waitFor(async () => expect(await cacheStore.read('outfit-look-gen-1')).toBeNull());
+    await resolveImage('https://s3.example/look.png?X-Amz-Signature=b', 'outfit-look-gen-1');
+    expect(await cacheStore.read('outfit-look-gen-1')).toBeNull();
   });
 });

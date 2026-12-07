@@ -8,6 +8,11 @@ import { customInstance } from '../../api/custom-instance';
 import { getGetWardrobeQueryKey } from '../../api/endpoints/wardrobe/wardrobe';
 import type { GetWardrobe200Item } from '../../api/model/getWardrobe200Item';
 import type { TaggingStatusResponse } from '../../api/model/taggingStatusResponse';
+import { resetImageCacheForTests, resolveImage } from '../../lib/imageCache';
+import { fenceUnknownDelete } from '../../lib/imageCacheCleanup';
+import { setImageCacheStoreForTests } from '../../lib/imageCacheStore';
+import { createWebImageCacheStore } from '../../lib/imageCacheStore.web';
+import type { ImageCacheStore } from '../../lib/imageCacheStore';
 
 const LOOK_URL = 'https://anywear-beta.s3.amazonaws.com/outfit-generations/user-1/outfit-1/gen-1.png?X-Amz-Signature=signed';
 const LOOK_THUMB_URL = 'https://anywear-beta.s3.amazonaws.com/outfit-generations/user-1/outfit-1/gen-1-thumb.webp?X-Amz-Signature=thumb';
@@ -173,6 +178,10 @@ let wardrobeHandler: ((items: GetWardrobe200Item[]) => Promise<GetWardrobe200Ite
 /** The mocked `DELETE /wardrobe/items/{id}`; a test replaces it with its own outcome. */
 let deleteHandler: (config: Record<string, any>) => Promise<unknown> = () => Promise.resolve({});
 let defaultCategories: string[] = [];
+/** The outfits re-read the page issues after a delete. */
+let outfitsRefetch: ReturnType<typeof vi.fn> = vi.fn(async () => ({ data: undefined, isError: false }));
+/** When true, the re-read answers as a failed request, so the sweep must forget nothing. */
+let outfitsRefetchFails = false;
 
 function outfit(overrides: Record<string, unknown> = {}) {
   return {
@@ -259,6 +268,54 @@ function wardrobeCache(): GetWardrobe200Item[] | undefined {
 
 const queryClients: QueryClient[] = [];
 
+/** The session cache the page's delete cleanup removes entries from. */
+let cacheStore: ImageCacheStore;
+
+/** Puts one entry in the session cache, as one painted image would. */
+async function seedCachedImage(cacheKey: string): Promise<void> {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = vi.fn(async () => ({
+    ok: true,
+    arrayBuffer: async () => new ArrayBuffer(8),
+  })) as unknown as typeof fetch;
+  try {
+    await resolveImage(`https://s3.example/${cacheKey}.webp`, cacheKey);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+/**
+ * Resolves one key with a download that would succeed, so a key still refusing
+ * to be fetched or stored is refusing to be revived rather than failing.
+ */
+async function resolveWithStubbedFetch(src: string, cacheKey: string) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = vi.fn(async () => ({
+    ok: true,
+    arrayBuffer: async () => new ArrayBuffer(8),
+  })) as unknown as typeof fetch;
+  try {
+    return await resolveImage(src, cacheKey);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+/** Defines the object URL functions jsdom does not implement. */
+function stubObjectUrls(): void {
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    writable: true,
+    value: () => `blob:wardrobe-${Math.random().toString(16).slice(2)}`,
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    writable: true,
+    value: () => {},
+  });
+}
+
 function renderPage(options: { seed?: GetWardrobe200Item[]; categories?: string[]; retry?: number } = {}) {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -288,7 +345,11 @@ function renderPage(options: { seed?: GetWardrobe200Item[]; categories?: string[
 }
 
 function mockOutfits(data: ReturnType<typeof outfitResponse> | undefined) {
-  vi.mocked(useGetOutfits).mockReturnValue({ data, isLoading: false } as any);
+  // The page re-reads the outfits after a delete - the fresh read the orphan
+  // sweep needs - so the query mock answers `refetch` as well as its data.
+  outfitsRefetch = vi.fn(async () =>
+    outfitsRefetchFails ? { data: undefined, isError: true } : { data, isError: false });
+  vi.mocked(useGetOutfits).mockReturnValue({ data, isLoading: false, refetch: outfitsRefetch } as any);
 }
 
 /** Opens the mocked Add Item dialog so its page wiring can be invoked. */
@@ -343,6 +404,11 @@ beforeEach(() => {
   defaultCategories = [];
   generateLook.mockReset();
   generateLook.mockResolvedValue({ generation_id: 'gen-2', outfit_id: 'outfit-1' });
+  outfitsRefetchFails = false;
+  stubObjectUrls();
+  resetImageCacheForTests();
+  cacheStore = createWebImageCacheStore();
+  setImageCacheStoreForTests(cacheStore);
 
   customInstanceMock.mockReset();
   customInstanceMock.mockImplementation(((config: Record<string, any>) => {
@@ -701,6 +767,13 @@ describe('WardrobePage outfit creation entry', () => {
 });
 
 describe('WardrobePage outfit cleanup notice', () => {
+  /** Opens the mocked outfit dialog, which is what records the page's props. */
+  async function openOutfitDialog() {
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Rainy Day' }));
+    await waitFor(() => expect(outfitModal.props).not.toBeNull());
+    return outfitModal.props!;
+  }
+
   /**
    * Issue 334 — a completed outfit delete no longer produces a "still cleaning up"
    * notice, because the route deletes no object: only the outfit row goes, and its
@@ -709,14 +782,63 @@ describe('WardrobePage outfit cleanup notice', () => {
    */
   it('refreshes the outfits list when the dialog reports a completed delete', async () => {
     renderPage({ seed: [] });
+    const dialog = await openOutfitDialog();
 
     await act(async () => {
-      await outfitModal.props?.onSuccess?.();
+      await dialog.onSuccess?.();
     });
 
-    // The page invalidates the outfits query; the list read it triggers is the
-    // observable effect, and no cleanup notice is painted.
+    // The page re-reads the outfits; the list read it triggers is the observable
+    // effect, and no cleanup notice is painted.
+    await waitFor(() => expect(outfitsRefetch).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+  });
+
+  /**
+   * Issue 366, B1 - a re-read that fails proves nothing. `refetch()` resolves
+   * with `isError` set rather than rejecting, so the fence must only come down
+   * when the read was answered: a failed one leaves the keys fenced, a late
+   * download cannot revive them, and no counter is invented.
+   */
+  it('keeps a fenced delete fenced when the outfits re-read fails', async () => {
+    const fencedKey = 'vto-base-image-fenced';
+    await seedCachedImage(fencedKey);
+    await fenceUnknownDelete([fencedKey]);
+    expect(await cacheStore.read(fencedKey)).toBeNull();
+
+    outfitsRefetchFails = true;
+    renderPage({ seed: [] });
+    const dialog = await openOutfitDialog();
+    await act(async () => {
+      dialog.onSuccess?.();
+    });
+    await waitFor(() => expect(outfitsRefetch).toHaveBeenCalled());
+    await flush();
+
+    // The read was refused, so the key is still refused: a download is not even
+    // attempted, and nothing is stored.
+    const revived = await resolveWithStubbedFetch('https://s3.example/revived.webp', fencedKey);
+    expect(revived.reason).toBe('forgotten');
+    expect(await cacheStore.read(fencedKey)).toBeNull();
+  });
+
+  it('reconciles a fenced delete when the outfits re-read succeeds', async () => {
+    const fencedKey = 'vto-base-image-reconciled';
+    await seedCachedImage(fencedKey);
+    await fenceUnknownDelete([fencedKey]);
+
+    renderPage({ seed: [] });
+    const dialog = await openOutfitDialog();
+    await act(async () => {
+      dialog.onSuccess?.();
+    });
+    await waitFor(() => expect(outfitsRefetch).toHaveBeenCalled());
+    await flush();
+
+    // A read the Service answered is the proof the fence waited for.
+    const revived = await resolveWithStubbedFetch('https://s3.example/revived.webp', fencedKey);
+    expect(revived.outcome).toBe('network');
+    expect(await cacheStore.read(fencedKey)).not.toBeNull();
   });
 
   it('paints no "still cleaning up" notice, because nothing is deleted but the row', () => {
@@ -1751,7 +1873,80 @@ describe('WardrobePage Storage Box lifecycle', () => {
       (config as Record<string, any>).method === 'POST'
       && String((config as Record<string, any>).url).endsWith('/restore'))).toBe(true));
   });
-});describe('WardrobePage outcomes of the item details dialog', () => {
+
+  /**
+   * Issue 366 - the delete takes the item's cached images with it, and the
+   * outfits the cascade removed are found by their absence from a fresh
+   * `/outfits` read rather than by a list the delete response cannot carry.
+   */
+  it('removes the deleted item images and the orphaned look entries', async () => {
+    mockOutfits(outfitResponse(outfit({
+      look: { generationId: 'gen-live', url: LOOK_URL, urls: { original: LOOK_URL }, createdAt: '2026-06-01T00:00:00.000Z' },
+    })));
+    for (const key of ['image-1', 'image-1-thumb', 'outfit-look-gen-live', 'outfit-look-gen-gone']) {
+      await seedCachedImage(key);
+    }
+    await openStorageBox([archivedItem()]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Coat permanently' }));
+    const panel = await screen.findByRole('dialog', { name: 'Delete this item permanently?' });
+    await waitFor(() => expect(within(panel).getByRole('button', { name: 'Delete permanently' })).toBeEnabled());
+    fireEvent.click(within(panel).getByRole('button', { name: 'Delete permanently' }));
+
+    // Both gallery entries and the unowned look are gone from the store.
+    await waitFor(async () => {
+      expect(await cacheStore.read('image-1')).toBeNull();
+      expect(await cacheStore.read('image-1-thumb')).toBeNull();
+      expect(await cacheStore.read('outfit-look-gen-gone')).toBeNull();
+    });
+    // The outfit that still exists keeps its look.
+    expect(await cacheStore.read('outfit-look-gen-live')).not.toBeNull();
+  });
+
+  it('forgets no look entry when the fresh outfits read fails', async () => {
+    outfitsRefetchFails = true;
+    for (const key of ['image-1', 'outfit-look-gen-gone']) {
+      await seedCachedImage(key);
+    }
+    await openStorageBox([archivedItem()]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Coat permanently' }));
+    const panel = await screen.findByRole('dialog', { name: 'Delete this item permanently?' });
+    await waitFor(() => expect(within(panel).getByRole('button', { name: 'Delete permanently' })).toBeEnabled());
+    fireEvent.click(within(panel).getByRole('button', { name: 'Delete permanently' }));
+
+    // The item's own entries still go, and the failed read forgets nothing.
+    await waitFor(async () => expect(await cacheStore.read('image-1')).toBeNull());
+    expect(await cacheStore.read('outfit-look-gen-gone')).not.toBeNull();
+  });
+
+  /** Archive and restore are lifecycle moves, not deletions: no cache cleanup. */
+  it('forgets nothing when an item is archived', async () => {
+    await seedCachedImage('image-1');
+    renderPage({ seed: [wardrobeItem()] });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Coat' }));
+    await waitFor(() => expect(customInstanceMock.mock.calls.some(([config]) =>
+      (config as Record<string, any>).method === 'POST'
+      && String((config as Record<string, any>).url).endsWith('/archive'))).toBe(true));
+
+    expect(await cacheStore.read('image-1')).not.toBeNull();
+  });
+
+  it('forgets nothing when an item is restored', async () => {
+    await seedCachedImage('image-1');
+    await openStorageBox([archivedItem()]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restore Coat' }));
+    await waitFor(() => expect(customInstanceMock.mock.calls.some(([config]) =>
+      (config as Record<string, any>).method === 'POST'
+      && String((config as Record<string, any>).url).endsWith('/restore'))).toBe(true));
+
+    expect(await cacheStore.read('image-1')).not.toBeNull();
+  });
+});
+
+describe('WardrobePage outcomes of the item details dialog', () => {
   const S5 = 'This item is no longer in your wardrobe, so it was removed from this list.';
 
   beforeEach(() => {

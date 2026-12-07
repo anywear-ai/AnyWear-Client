@@ -28,6 +28,29 @@ vi.mock('../../components/CachedImage', () => ({
 }));
 
 import BasePhotoSelector from './BasePhotoSelector';
+import { resetImageCacheForTests, resolveImage } from '../../lib/imageCache';
+import { fenceUnknownDelete } from '../../lib/imageCacheCleanup';
+import { setImageCacheStoreForTests } from '../../lib/imageCacheStore';
+import { createWebImageCacheStore } from '../../lib/imageCacheStore.web';
+import { seedCachedImage, stubObjectUrls } from '../../lib/imageCacheTestSupport';
+import type { ImageCacheStore } from '../../lib/imageCacheStore';
+
+/**
+ * Resolves one key with a download that would succeed, so a key that still
+ * refuses to store is refusing to be revived rather than failing.
+ */
+async function resolveWithStubbedFetch(src: string, cacheKey: string) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = vi.fn(async () => ({
+    ok: true,
+    arrayBuffer: async () => new ArrayBuffer(8),
+  })) as unknown as typeof fetch;
+  try {
+    return await resolveImage(src, cacheKey);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
 import { HEIC_UNSUPPORTED_MESSAGE, uploadImageWithSignedPost } from '../../lib/imageUpload';
 import { prepareImageForUpload } from '../../lib/imagePreparation';
 import {
@@ -43,10 +66,16 @@ describe('BasePhotoSelector', () => {
   const confirmPhotoUpload = vi.fn();
   const setDefault = vi.fn();
   const deletePhoto = vi.fn();
+  /** The session cache the delete cleanup removes entries from. */
+  let cacheStore: ImageCacheStore;
 
   beforeEach(() => {
     vi.clearAllMocks();
     cleanup();
+    stubObjectUrls();
+    resetImageCacheForTests();
+    cacheStore = createWebImageCacheStore();
+    setImageCacheStoreForTests(cacheStore);
     vi.mocked(useGetVtoBasePhotos).mockReturnValue({ data: [], isLoading: false } as any);
     vi.mocked(usePostVtoBasePhotosUploadUrl).mockReturnValue({ mutateAsync: reservePhotoUpload } as any);
     vi.mocked(usePostVtoBasePhotosUpload).mockReturnValue({ mutateAsync: confirmPhotoUpload } as any);
@@ -308,8 +337,50 @@ describe('BasePhotoSelector', () => {
       return alert;
     }
 
-    it('asks in the card instead of in a browser dialog and sends nothing before Yes, Delete', () => {
-      const confirm = vi.spyOn(window, 'confirm');
+    /**
+     * Issue 366 - the deleted photo's cached image leaves the store. The row's
+     * `imageId` is the only name the card paints it under.
+     */
+    it('removes the deleted base photo from the image cache', async () => {
+      await seedCachedImage('vto-base-image-own');
+      await seedCachedImage('vto-base-image-system');
+      renderSelector([ownPhoto, systemPhoto]);
+
+      confirmDelete(0);
+      resolveDelete();
+
+      await waitFor(async () => expect(await cacheStore.read('vto-base-image-own')).toBeNull());
+      expect(await cacheStore.read('vto-base-image-system')).not.toBeNull();
+    });
+
+    /**
+     * Issue 366, B1 - a successful DELETE proves this photo is gone and nothing
+     * else, so it reconciles only this photo's fence. Another resource's fence,
+     * planted here for a wardrobe item, must survive it.
+     */
+    it('reconciles only its own fence, never another resource fence', async () => {
+      await seedCachedImage('vto-base-image-own');
+      await fenceUnknownDelete(['vto-base-image-own', 'image-1']);
+      renderSelector([ownPhoto]);
+
+      confirmDelete(0);
+      resolveDelete();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      // Its own key is reconciled: the next resolve stores it again.
+      const own = await resolveWithStubbedFetch('https://s3.example/own.webp', 'vto-base-image-own');
+      expect(own.outcome).toBe('network');
+      expect(await cacheStore.read('vto-base-image-own')).not.toBeNull();
+
+      // The other resource's fence stands: the key is refused, not revived.
+      const other = await resolveWithStubbedFetch('https://s3.example/other.webp', 'image-1');
+      expect(other.reason).toBe('forgotten');
+      expect(await cacheStore.read('image-1')).toBeNull();
+    });
+
+    it('asks in the card instead of in a browser dialog and sends nothing before Yes, Delete', () => {      const confirm = vi.spyOn(window, 'confirm');
       renderSelector([ownPhoto, systemPhoto]);
 
       fireEvent.click(screen.getByRole('button', { name: 'Delete this base photo' }));

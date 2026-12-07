@@ -20,6 +20,14 @@ import { outfitCoverState, coverPlaceholder, outfitActionLabel } from '../../lib
 import { outfitHasActiveGeneration, outfitLookRefetchInterval, type OutfitLookState } from '../../lib/outfit-look';
 import { getErrorMessage } from '../../lib/errors';
 import {
+  fenceUnknownDelete,
+  forgetWardrobeItemImages,
+  imageDeleteOutcome,
+  reconcileAfterServerRead,
+  sweepOrphanedOutfitLooks,
+  wardrobeItemCacheKeys,
+} from '../../lib/imageCacheCleanup';
+import {
   describeWardrobeItemDeleteFailure,
   describeWardrobeItemLifecycleFailure,
   ITEM_ALREADY_GONE_MESSAGE,
@@ -103,6 +111,12 @@ interface DeleteTarget {
   id: string;
   name?: string | null;
   category?: string | null;
+  /**
+   * The `imageId` of every gallery image, read from the row before the request
+   * is sent: the delete response does not name them, and after the row is gone
+   * nothing else does either.
+   */
+  imageIds: string[];
 }
 
 /**
@@ -173,7 +187,7 @@ export default function WardrobePage() {
   // so the hook sweeps the paged endpoint to the Service's exact `total`; nothing
   // renders until that sweep resolves, and reopening the panel re-reads it.
   const deletePreview = useDependentOutfitPreview(deleteTarget?.id);
-  const { data: outfitsResponse } = useGetOutfits({
+  const outfitsQuery = useGetOutfits({
     query: {
       // Poll only while an outfit has a Pending or Processing generation; the
       // terminal statuses (and a page with no generations) return false.
@@ -182,6 +196,7 @@ export default function WardrobePage() {
       ),
     },
   });
+  const outfitsResponse = outfitsQuery.data;
   const { mutateAsync: generateLook, isPending: isGeneratingLook } = usePostVtoGenerations();
 
   const categories = categoriesResponse?.categories ?? [];
@@ -285,7 +300,14 @@ export default function WardrobePage() {
     // differs between the shells.
     event.currentTarget.focus();
     setDeleteFailure(null);
-    setDeleteTarget({ id: item.id, name: item.name, category: item.category });
+    setDeleteTarget({
+      id: item.id,
+      name: item.name,
+      category: item.category,
+      // The row is still in hand here; the DELETE response carries only a count
+      // of the outfits it cascaded, never the gallery ids.
+      imageIds: item.images.map((image) => image.imageId).filter((id) => typeof id === 'string' && id.length > 0),
+    });
   };
 
   const cancelDeleteConfirmation = () => {
@@ -293,9 +315,31 @@ export default function WardrobePage() {
     setDeleteFailure(null);
   };
 
+  /**
+   * Issue 366 - the local cleanup one removed item owes.
+   *
+   * Its gallery entries are forgotten at once. The outfits the cascade removed
+   * cannot be named by the delete response, so the cache closes that gap with
+   * the orphan sweep: the look entries of generation ids absent from a fresh
+   * `/outfits` read are forgotten, and a failed read forgets nothing.
+   */
+  const runItemDeleteCleanup = async (imageIds: readonly string[]) => {
+    await forgetWardrobeItemImages(imageIds);
+    await sweepOrphanedOutfitLooks(async () => {
+      const fresh = await outfitsQuery.refetch();
+      if (fresh.isError) return null;
+      // A read the Service answered is also what lets a fenced delete
+      // reconcile: only a successful read proves the rows are gone.
+      await reconcileAfterServerRead();
+      return (fresh.data?.outfits ?? [])
+        .map((saved) => saved.look?.generationId)
+        .filter((generationId): generationId is string => typeof generationId === 'string' && generationId.length > 0);
+    });
+  };
+
   const confirmDeleteItem = async () => {
     if (!deleteTarget || isDeleting) return;
-    const { id } = deleteTarget;
+    const { id, imageIds } = deleteTarget;
     setDeleteFailure(null);
 
     try {
@@ -306,6 +350,12 @@ export default function WardrobePage() {
       if (isClientVersionRefused()) return;
       const failure = describeWardrobeItemDeleteFailure(error);
       if (!failure.gone && !failure.cleanupPending) {
+        // A delete with no response at all is not a refusal: it may have
+        // committed, so the keys are fenced against reuse and a late commit
+        // instead of being cleaned up as deleted.
+        if (imageDeleteOutcome(error) === 'unknown') {
+          void fenceUnknownDelete(wardrobeItemCacheKeys(imageIds));
+        }
         // The item stays and its own sentence sits beside the control that sent
         // the request, so the person can retry or cancel.
         setDeleteFailure(failure.message);
@@ -316,6 +366,7 @@ export default function WardrobePage() {
       // 502 means every row went and only background object cleanup is owed, so
       // the delete completed from the user's point of view.
       removeItemFromLists(id);
+      void runItemDeleteCleanup(imageIds);
       if (failure.cleanupPending) {
         settleDeletedItem(id, { kind: 'item-cleanup-pending' });
       } else {
@@ -326,6 +377,7 @@ export default function WardrobePage() {
     }
 
     removeItemFromLists(id);
+    void runItemDeleteCleanup(imageIds);
     settleDeletedItem(id);
     void refetch();
   };
@@ -388,6 +440,18 @@ export default function WardrobePage() {
     setIsOutfitModalOpen(false);
     setSelectedOutfit(null);
   };
+
+  /**
+   * Issue 366 - re-reads the outfits and reconciles the fenced image deletes.
+   * The read is the server's answer: `refetch()` resolves normally with
+   * `isError` set when the request failed, and a failed read proves nothing, so
+   * it reconciles nothing.
+   */
+  const refreshOutfits = useCallback(async () => {
+    const fresh = await outfitsQuery.refetch();
+    if (fresh.isError) return;
+    await reconcileAfterServerRead();
+  }, [outfitsQuery]);
 
   const openGenerateLook = (outfit: { id: string; name?: string | null }) => {
     setLookError(null);
@@ -731,9 +795,9 @@ export default function WardrobePage() {
         <OutfitModal
           isOpen={isOutfitModalOpen}
           onClose={handleOutfitModalClose}
-          onSuccess={() => queryClient.invalidateQueries({ queryKey: ['/outfits'] })}
+          onSuccess={() => { void refreshOutfits(); }}
           onSaved={openGenerateLook}
-          onNotice={() => queryClient.invalidateQueries({ queryKey: ['/outfits'] })}
+          onNotice={() => { void refreshOutfits(); }}
           outfit={selectedOutfit ?? undefined}
         />
       )}

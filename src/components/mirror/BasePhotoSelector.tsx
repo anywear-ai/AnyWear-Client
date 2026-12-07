@@ -11,6 +11,13 @@ import { useQueryClient } from '@tanstack/react-query';
 import { resolveImageContentType, uploadImageWithSignedPost, validateImageFile } from '../../lib/imageUpload';
 import { prepareImageForUpload } from '../../lib/imagePreparation';
 import { describeBasePhotoDeleteFailure } from '../../lib/basePhotoDeleteFailure';
+import {
+  basePhotoCacheKeys,
+  fenceUnknownDelete,
+  forgetBasePhotoImage,
+  imageDeleteOutcome,
+  reconcileAfterServerRead,
+} from '../../lib/imageCacheCleanup';
 import { isAndroidApp } from '../../lib/platform';
 import type { GetVtoBasePhotos200Item } from '../../api/model/getVtoBasePhotos200Item';
 
@@ -169,15 +176,27 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
     if (deletingId) return;
     setDeleteFailure(null);
     setDeletingId(id);
+    // The row names the image the card paints; the delete response does not.
+    const imageId = (Array.isArray(photos) ? photos : []).find((photo) => photo.id === id)?.imageId ?? null;
     deletePhoto({ id }, {
-      onSuccess: () => removeDeletedRow(id),
+      onSuccess: () => {
+        void forgetBasePhotoImage(imageId);
+        removeDeletedRow(id);
+        void reconcileAfterServerRead();
+      },
       onError: (error) => {
         const failure = describeBasePhotoDeleteFailure(error);
         if (failure.refresh) {
           // A 404 is the row already being gone: the requested end state holds,
           // so the card leaves with the refreshed list and shows no sentence.
+          void forgetBasePhotoImage(imageId);
           removeDeletedRow(id);
           return;
+        }
+        // No response at all may still have committed: fence the photo's key
+        // instead of leaving a copy a late download could revive.
+        if (imageDeleteOutcome(error) === 'unknown') {
+          void fenceUnknownDelete(basePhotoCacheKeys(imageId));
         }
         if (failure.message) setDeleteFailure({ photoId: id, message: failure.message });
         restoreDeleteFocusId.current = id;

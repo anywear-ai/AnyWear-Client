@@ -3,11 +3,14 @@
 // `src-tauri/capabilities/default.json` names the filesystem commands the webview
 // may call and the per-command allow lists those commands match;
 // `src-tauri/tauri.conf.json` names the directory the asset protocol may serve
-// back to the webview. The capability is deliberately five entries — two
-// non-filesystem permissions plus the three commands `src/components/CachedImage.tsx`
-// calls — and every filesystem scope is confined to `$APPDATA/cache`. A later edit
-// that widens a scope, re-adds a global `fs:scope` or drops a load-bearing command
-// must fail here rather than at runtime under a packaged build.
+// back to the webview. The capability is deliberately eight entries — two
+// non-filesystem permissions plus the six commands the image cache calls
+// (`exists`, `mkdir`, `write-file`, and the enumeration, sizing and deletion
+// ADR-0003 §6 adds: `read-dir`, `stat`, `remove`) — and every filesystem scope is
+// confined to `$APPDATA/cache`. A later edit
+// that widens a scope, re-adds a global `fs:scope`, adds a file read or a rename,
+// or drops a load-bearing command must fail here rather than at runtime under a
+// packaged build.
 //
 // The scope patterns are compared as unresolved strings: `$APPDATA` is never
 // expanded to a directory, so Linux CI and Windows agree and no application
@@ -36,14 +39,21 @@ export const CAPABILITIES_DIRECTORY = 'src-tauri/capabilities';
 // `log:default` is the console bridge in `src/main.tsx`.
 const PLAIN_PERMISSIONS = ['core:default', 'log:default'];
 
-// The three filesystem commands `src/components/CachedImage.tsx` calls, each with
-// exactly the allow list its call site needs. `exists` probes the cache directory
-// and the file, never the bare `$APPDATA/cache`; `mkdir` may validate the ancestor
-// directory, so it keeps the bare cache entry; `write-file` only writes descendants.
+// The six filesystem commands the image cache calls, each with exactly the allow
+// list its call site needs. `exists` probes the cache directory and the file,
+// never the bare `$APPDATA/cache`; `mkdir` may validate the ancestor directory, so
+// it keeps the bare cache entry; `write-file` only writes descendants;
+// `read-dir` enumerates the cache directory itself and nothing below it; `stat`
+// sizes a stored file; `remove` deletes one. No file read and no rename: the
+// store never reads bytes back through the plugin and commits each image with a
+// single write.
 export const COMMAND_PERMISSIONS = {
   'fs:allow-exists': [CACHE_DIRECTORY, CACHE_DESCENDANTS],
   'fs:allow-mkdir': [CACHE_ROOT, CACHE_DIRECTORY],
   'fs:allow-write-file': [CACHE_DESCENDANTS],
+  'fs:allow-read-dir': [CACHE_DIRECTORY],
+  'fs:allow-stat': [CACHE_DESCENDANTS],
+  'fs:allow-remove': [CACHE_DESCENDANTS],
 };
 
 // Why each command permission is load-bearing, so a missing one fails with the
@@ -52,7 +62,13 @@ const COMMAND_PURPOSE = {
   'fs:allow-exists': 'without it `exists()` rejects at the IPC layer and the cache silently stops being read',
   'fs:allow-mkdir': 'without it `mkdir()` rejects and the cache directory is never created',
   'fs:allow-write-file': 'without it `writeFile()` rejects at the IPC layer and the cache silently stops being written',
+  'fs:allow-read-dir': 'without it `readDir()` rejects and the ledger can never be rebuilt from the files it should account for',
+  'fs:allow-stat': 'without it `stat()` rejects and a stored file has no byte size, so the budget cannot be enforced',
+  'fs:allow-remove': 'without it `remove()` rejects and eviction and delete cleanup leave files nothing can name again',
 };
+
+/** The reviewed permission count: the two plain entries plus every command. */
+const REVIEWED_PERMISSION_COUNT = PLAIN_PERMISSIONS.length + Object.keys(COMMAND_PERMISSIONS).length;
 
 const repositoryRoot = fileURLToPath(new URL('../', import.meta.url));
 const capabilitiesDirectory = join(repositoryRoot, CAPABILITIES_DIRECTORY);
@@ -178,7 +194,7 @@ function validateCommandScope({ identifier, patterns, file, label }) {
   return violations;
 }
 
-/** Every way the parsed capability departs from the reviewed five-entry shape. */
+/** Every way the parsed capability departs from the reviewed eight-entry shape. */
 export function validateCapability(capability) {
   const violations = [];
   const permissions = capability?.permissions;
@@ -186,9 +202,9 @@ export function validateCapability(capability) {
     return [`${CAPABILITY_FILE}: the capability must declare a \`permissions\` array`];
   }
 
-  if (permissions.length !== 5) {
+  if (permissions.length !== REVIEWED_PERMISSION_COUNT) {
     violations.push(
-      `${CAPABILITY_FILE}: the capability must declare exactly the five reviewed permissions (\`${PLAIN_PERMISSIONS.join('`, `')}\` plus \`${Object.keys(COMMAND_PERMISSIONS).join('`, `')}\`), found ${permissions.length} entries`,
+      `${CAPABILITY_FILE}: the capability must declare exactly the eight reviewed permissions (\`${PLAIN_PERMISSIONS.join('`, `')}\` plus \`${Object.keys(COMMAND_PERMISSIONS).join('`, `')}\`), found ${permissions.length} entries`,
     );
   }
 
@@ -207,7 +223,7 @@ export function validateCapability(capability) {
         return;
       }
       violations.push(
-        `${CAPABILITY_FILE}: permissions[${index}] declares \`${entry}\`, which is outside the reviewed five (\`${[...PLAIN_PERMISSIONS, ...Object.keys(COMMAND_PERMISSIONS)].join('`, `')}\`)`,
+        `${CAPABILITY_FILE}: permissions[${index}] declares \`${entry}\`, which is outside the reviewed eight (\`${[...PLAIN_PERMISSIONS, ...Object.keys(COMMAND_PERMISSIONS)].join('`, `')}\`)`,
       );
       return;
     }
@@ -325,7 +341,7 @@ export function validateAssetScope(config) {
 
 /**
  * Every way the two parsed documents depart from the reviewed boundary: exactly one
- * capability file, the five reviewed permissions with `$APPDATA/cache`-confined
+ * capability file, the eight reviewed permissions with `$APPDATA/cache`-confined
  * per-command scopes, and an asset protocol whose scope is the single image-cache
  * descendant entry.
  */
@@ -371,6 +387,18 @@ function validCapability() {
         identifier: 'fs:allow-write-file',
         allow: [{ path: CACHE_DESCENDANTS }],
       },
+      {
+        identifier: 'fs:allow-read-dir',
+        allow: [{ path: CACHE_DIRECTORY }],
+      },
+      {
+        identifier: 'fs:allow-stat',
+        allow: [{ path: CACHE_DESCENDANTS }],
+      },
+      {
+        identifier: 'fs:allow-remove',
+        allow: [{ path: CACHE_DESCENDANTS }],
+      },
     ],
   };
 }
@@ -408,7 +436,7 @@ function violationsAfter(mutate) {
   return validateTauriFsScope({ capability, config, capabilityFiles: ['default.json'] });
 }
 
-test('the checked-in capability grants the five reviewed permissions inside the image cache', () => {
+test('the checked-in capability grants the eight reviewed permissions inside the image cache', () => {
   assert.deepEqual(validateTauriFsScope(checkedInConfiguration()), []);
 });
 
@@ -500,7 +528,7 @@ test('rejects a base-directory variable other than $APPDATA', () => {
   }
 });
 
-test('rejects any permission outside the reviewed five', () => {
+test('rejects any permission outside the reviewed eight', () => {
   for (const identifier of [
     'opener:default',
     'fs:allow-read',
@@ -514,7 +542,7 @@ test('rejects any permission outside the reviewed five', () => {
     });
     assert.ok(violations.some((violation) => violation.includes(`\`${identifier}\``)), `the violation must name \`${identifier}\``);
     assert.ok(
-      violations.some((violation) => violation.includes(`\`${identifier}\``) && /outside the reviewed five|bare string/.test(violation)),
+      violations.some((violation) => violation.includes(`\`${identifier}\``) && /outside the reviewed eight|bare string/.test(violation)),
       `\`${identifier}\` must be rejected, not silently accepted: ${JSON.stringify(violations)}`,
     );
   }
@@ -532,7 +560,7 @@ test('rejects a global fs:scope, including one that duplicates the reviewed path
   }
 });
 
-test('rejects dropping any of the three filesystem commands or the two plain permissions', () => {
+test('rejects dropping any of the six filesystem commands or the two plain permissions', () => {
   for (const identifier of Object.keys(COMMAND_PERMISSIONS)) {
     const violations = violationsAfter(({ capability }) => {
       capability.permissions = capability.permissions.filter(

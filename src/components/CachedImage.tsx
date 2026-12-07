@@ -1,83 +1,87 @@
-import { useState, useEffect } from 'react';
-import { isTauri } from '@tauri-apps/api/core';
-import { appDataDir, join } from '@tauri-apps/api/path';
-import { exists, mkdir, writeFile } from '@tauri-apps/plugin-fs';
-import { convertFileSrc } from '@tauri-apps/api/core';
-import { cacheFileExtension } from '../lib/imageCache';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { peekImage, holdImage, resolveImage, forgetImageEntry } from '../lib/imageCache';
 
 interface CachedImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
   src: string;
   cacheKey: string;
 }
 
-const activeDownloads = new Map<string, Promise<string>>();
+/**
+ * One image, painted from the local cache when the cache has it and from the
+ * network otherwise.
+ *
+ * The component holds no cache logic. The first frame is seeded from the
+ * synchronous `peekImage` during render, so a second entrance into the same
+ * surface paints with no placeholder; `resolveImage` is asked only when that
+ * returns nothing, and the lease either path takes is released on unmount so an
+ * entry a mounted component is painting is never evicted. An `<img>` error
+ * forgets that one entry and repaints from `src`, because a byte store that
+ * says "present" can still hand back bytes no decoder accepts.
+ */
+export default function CachedImage({ src, cacheKey, onError, ...props }: CachedImageProps) {
+  const [resolvedSrc, setResolvedSrc] = useState<string | null>(null);
+  const releaseRef = useRef<(() => void) | null>(null);
 
-export default function CachedImage({ src, cacheKey, ...props }: CachedImageProps) {
-  const [imgSrc, setImgSrc] = useState<string | null>(null);
+  // Read during render on purpose: it is a synchronous lookup of an entry this
+  // page session already holds, and it is what removes the placeholder flash on
+  // a second entrance.
+  const peekedSrc = peekImage(cacheKey);
+  const imgSrc = resolvedSrc ?? peekedSrc;
 
   useEffect(() => {
-    let isMounted = true;
+    let active = true;
+    releaseRef.current?.();
+    releaseRef.current = null;
 
-    async function loadCachedImage() {
-      if (!isTauri()) {
-        if (isMounted) setImgSrc(src);
-        return;
-      }
+    const take = (release: (() => void) | null): void => {
+      if (release === null) return;
+      if (active) releaseRef.current = release;
+      else release();
+    };
 
-      try {
-        const baseDir = await appDataDir();
-        const cacheDir = await join(baseDir, 'cache', 'images');
-        const filePath = await join(cacheDir, `${cacheKey}.${cacheFileExtension(src)}`);
-
-        const fileExists = await exists(filePath);
-
-        if (fileExists) {
-          if (isMounted) setImgSrc(convertFileSrc(filePath));
-          return;
-        }
-
-        if (activeDownloads.has(cacheKey)) {
-          const path = await activeDownloads.get(cacheKey);
-          if (path && isMounted) setImgSrc(convertFileSrc(path));
-          return;
-        }
-
-        const downloadPromise = (async () => {
-          const dirExists = await exists(cacheDir);
-          if (!dirExists) {
-            await mkdir(cacheDir, { recursive: true });
-          }
-
-          const response = await fetch(src);
-          if (!response.ok) throw new Error('Network response was not ok');
-          const buffer = await response.arrayBuffer();
-          await writeFile(filePath, new Uint8Array(buffer));
-          
-          return filePath;
-        })();
-
-        activeDownloads.set(cacheKey, downloadPromise);
-        const downloadedPath = await downloadPromise;
-        activeDownloads.delete(cacheKey);
-
-        if (isMounted) {
-          setImgSrc(convertFileSrc(downloadedPath));
-        }
-      } catch (error) {
-        console.error('Failed to load cached image:', error);
-        if (isMounted) setImgSrc(src); // Fallback to network on error
-        activeDownloads.delete(cacheKey);
+    // A second entrance into the same surface: the session already holds the
+    // bytes, so the entry is leased for this component's paint and no request
+    // is made.
+    if (peekImage(cacheKey) !== null) {
+      const held = holdImage(cacheKey);
+      if (held !== null) {
+        take(held);
+        return () => {
+          active = false;
+          releaseRef.current?.();
+          releaseRef.current = null;
+        };
       }
     }
 
-    loadCachedImage();
+    void resolveImage(src, cacheKey)
+      .then((resolved) => {
+        take(resolved.release);
+        if (active) setResolvedSrc(resolved.url);
+      })
+      .catch(() => {
+        if (active) setResolvedSrc(src);
+      });
 
     return () => {
-      isMounted = false;
+      active = false;
+      releaseRef.current?.();
+      releaseRef.current = null;
     };
   }, [src, cacheKey]);
 
+  const handleError = useCallback(
+    (event: React.SyntheticEvent<HTMLImageElement, Event>) => {
+      // The stored bytes cannot be painted: drop this entry so the next render
+      // downloads them again, and paint the network URL this time.
+      void forgetImageEntry(cacheKey);
+      setResolvedSrc(src);
+      onError?.(event);
+    },
+    [cacheKey, src, onError],
+  );
+
   if (!imgSrc) return <div className={`animate-pulse bg-gray-200 ${props.className || ''}`}></div>;
 
-  return <img src={imgSrc} {...props} />;
+  return <img src={imgSrc} {...props} onError={handleError} />;
 }

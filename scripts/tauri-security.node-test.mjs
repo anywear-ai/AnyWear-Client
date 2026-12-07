@@ -11,7 +11,7 @@
 //   AWS/CloudFront entries, `script-src`/`style-src` exactly `'self'`
 // - `app.security.devCsp`: distinct development policy that admits the Vite server,
 //   its HMR socket and the local API fallback
-// - capabilities: exactly the five reviewed permissions; every `fs` allow scope
+// - capabilities: exactly the eight reviewed permissions; every `fs` allow scope
 //   stays inside `$APPDATA/cache`; no global `fs:scope` and no `opener:*`
 // - asset protocol: exactly `$APPDATA/cache/images/**`
 // - the removed scaffold `greet` command and opener plugin stay removed
@@ -39,7 +39,14 @@ export const REVIEWED_HOST_WILDCARDS = [
 ];
 
 export const REVIEWED_PLAIN_PERMISSIONS = ['core:default', 'log:default'];
-export const REVIEWED_COMMAND_PERMISSIONS = ['fs:allow-exists', 'fs:allow-mkdir', 'fs:allow-write-file'];
+export const REVIEWED_COMMAND_PERMISSIONS = [
+  'fs:allow-exists',
+  'fs:allow-mkdir',
+  'fs:allow-write-file',
+  'fs:allow-read-dir',
+  'fs:allow-stat',
+  'fs:allow-remove',
+];
 export const REVIEWED_PERMISSIONS = [...REVIEWED_PLAIN_PERMISSIONS, ...REVIEWED_COMMAND_PERMISSIONS];
 
 export const PACKAGE_FILE = 'package.json';
@@ -307,7 +314,7 @@ export function devCspViolations(devCsp, productionCsp) {
   return violations;
 }
 
-/** The capability carries exactly the five reviewed permissions, each fs scope inside the cache. */
+/** The capability carries exactly the eight reviewed permissions, each fs scope inside the cache. */
 export function capabilityViolations(capability) {
   const permissions = capability?.permissions;
   if (!Array.isArray(permissions)) {
@@ -315,9 +322,9 @@ export function capabilityViolations(capability) {
   }
 
   const violations = [];
-  if (permissions.length !== 5) {
+  if (permissions.length !== REVIEWED_PERMISSIONS.length) {
     violations.push(
-      `${CAPABILITY_FILE}: the capability must declare exactly the five reviewed permissions (\`${REVIEWED_PERMISSIONS.join('`, `')}\`), found ${permissions.length} entries`,
+      `${CAPABILITY_FILE}: the capability must declare exactly the eight reviewed permissions (\`${REVIEWED_PERMISSIONS.join('`, `')}\`), found ${permissions.length} entries`,
     );
   }
 
@@ -326,7 +333,7 @@ export function capabilityViolations(capability) {
     if (typeof entry === 'string') {
       if (!REVIEWED_PLAIN_PERMISSIONS.includes(entry)) {
         violations.push(
-          `${CAPABILITY_FILE}: permissions[${index}] declares \`${entry}\`, which is outside the reviewed five; no plugin permission other than \`core:default\` and \`log:default\` is a plain string`,
+          `${CAPABILITY_FILE}: permissions[${index}] declares \`${entry}\`, which is outside the reviewed eight; no plugin permission other than \`core:default\` and \`log:default\` is a plain string`,
         );
         return;
       }
@@ -347,7 +354,7 @@ export function capabilityViolations(capability) {
     }
     if (!REVIEWED_COMMAND_PERMISSIONS.includes(entry.identifier)) {
       violations.push(
-        `${CAPABILITY_FILE}: permissions[${index}] declares \`${entry.identifier}\`, which is outside the reviewed five; \`opener:*\` and every other plugin permission must stay absent`,
+        `${CAPABILITY_FILE}: permissions[${index}] declares \`${entry.identifier}\`, which is outside the reviewed eight; \`opener:*\` and every other plugin permission must stay absent`,
       );
       return;
     }
@@ -611,6 +618,9 @@ export function validSecurityState() {
         { identifier: 'fs:allow-exists', allow: [{ path: CACHE_DIRECTORY }, { path: CACHE_DESCENDANTS }] },
         { identifier: 'fs:allow-mkdir', allow: [{ path: CACHE_ROOT }, { path: CACHE_DIRECTORY }] },
         { identifier: 'fs:allow-write-file', allow: [{ path: CACHE_DESCENDANTS }] },
+        { identifier: 'fs:allow-read-dir', allow: [{ path: CACHE_DIRECTORY }] },
+        { identifier: 'fs:allow-stat', allow: [{ path: CACHE_DESCENDANTS }] },
+        { identifier: 'fs:allow-remove', allow: [{ path: CACHE_DESCENDANTS }] },
       ],
     },
     html: '<title>AnyWear</title>',
@@ -713,7 +723,7 @@ test('rejects capabilities that widen permissions, drop commands or reintroduce 
       state.capability.permissions.push(permission);
     });
     assert.ok(
-      violations.some((violation) => violation.includes(`\`${permission}\``) && /outside the reviewed five|bare string/.test(violation)),
+      violations.some((violation) => violation.includes(`\`${permission}\``) && /outside the reviewed eight|bare string/.test(violation)),
       JSON.stringify(violations),
     );
   }

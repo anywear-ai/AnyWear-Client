@@ -28,6 +28,11 @@ vi.mock('../../components/CachedImage', () => ({
 }));
 
 import BasePhotoSelector from './BasePhotoSelector';
+import { resetImageCacheForTests } from '../../lib/imageCache';
+import { setImageCacheStoreForTests } from '../../lib/imageCacheStore';
+import { createWebImageCacheStore } from '../../lib/imageCacheStore.web';
+import { seedCachedImage, stubObjectUrls } from '../../lib/imageCacheTestSupport';
+import type { ImageCacheStore } from '../../lib/imageCacheStore';
 import { HEIC_UNSUPPORTED_MESSAGE, uploadImageWithSignedPost } from '../../lib/imageUpload';
 import { prepareImageForUpload } from '../../lib/imagePreparation';
 import {
@@ -43,10 +48,16 @@ describe('BasePhotoSelector', () => {
   const confirmPhotoUpload = vi.fn();
   const setDefault = vi.fn();
   const deletePhoto = vi.fn();
+  /** The session cache the delete cleanup removes entries from. */
+  let cacheStore: ImageCacheStore;
 
   beforeEach(() => {
     vi.clearAllMocks();
     cleanup();
+    stubObjectUrls();
+    resetImageCacheForTests();
+    cacheStore = createWebImageCacheStore();
+    setImageCacheStoreForTests(cacheStore);
     vi.mocked(useGetVtoBasePhotos).mockReturnValue({ data: [], isLoading: false } as any);
     vi.mocked(usePostVtoBasePhotosUploadUrl).mockReturnValue({ mutateAsync: reservePhotoUpload } as any);
     vi.mocked(usePostVtoBasePhotosUpload).mockReturnValue({ mutateAsync: confirmPhotoUpload } as any);
@@ -308,8 +319,23 @@ describe('BasePhotoSelector', () => {
       return alert;
     }
 
-    it('asks in the card instead of in a browser dialog and sends nothing before Yes, Delete', () => {
-      const confirm = vi.spyOn(window, 'confirm');
+    /**
+     * Issue 366 - the deleted photo's cached image leaves the store. The row's
+     * `imageId` is the only name the card paints it under.
+     */
+    it('removes the deleted base photo from the image cache', async () => {
+      await seedCachedImage('vto-base-image-own');
+      await seedCachedImage('vto-base-image-system');
+      renderSelector([ownPhoto, systemPhoto]);
+
+      confirmDelete(0);
+      resolveDelete();
+
+      await waitFor(async () => expect(await cacheStore.read('vto-base-image-own')).toBeNull());
+      expect(await cacheStore.read('vto-base-image-system')).not.toBeNull();
+    });
+
+    it('asks in the card instead of in a browser dialog and sends nothing before Yes, Delete', () => {      const confirm = vi.spyOn(window, 'confirm');
       renderSelector([ownPhoto, systemPhoto]);
 
       fireEvent.click(screen.getByRole('button', { name: 'Delete this base photo' }));

@@ -5,6 +5,13 @@ import { keepPreviousData } from '@tanstack/react-query';
 import { applySettledVtoStatus } from '../lib/vtoHistoryStatus';
 import type { VtoSettledStatus } from '../lib/vtoHistoryStatus';
 import { retainedKeyCountFromGenerationDelete } from '../lib/vtoGenerationDeleteFailure';
+import {
+  fenceUnknownDelete,
+  forgetVtoGenerationImages,
+  imageDeleteOutcome,
+  reconcileAfterServerRead,
+  vtoGenerationCacheKeys,
+} from '../lib/imageCacheCleanup';
 import useVtoRating from './useVtoRating';
 
 const DEFAULT_LIMIT = 12;
@@ -59,30 +66,60 @@ export default function useVtoHistory(settledStatus: VtoSettledStatus | null = n
     saveRating(generationId, rating);
   }, [saveRating]);
 
+  // The list read that follows a delete attempt is the successful server read
+  // that lets a fenced delete reconcile. A failed read reconciles nothing.
+  const refetchAndReconcile = useCallback(() => {
+    const pending = refetch() as unknown;
+    if (pending !== null && typeof pending === 'object' && typeof (pending as { then?: unknown }).then === 'function') {
+      void (pending as Promise<{ isError?: boolean }>)
+        .then((result) => {
+          if (result?.isError === false) return reconcileAfterServerRead();
+          return undefined;
+        })
+        .catch(() => undefined);
+    }
+  }, [refetch]);
+
   const deleteGeneration = useCallback((generationId: string) => {
     // A new attempt supersedes the previous report, so a later delete can never
     // show a count that belonged to an earlier one.
     setDeleteRetainedKeyCount(null);
+    // The row that is about to disappear is the only place the result image's
+    // id is named; the list is re-read after the request, not before it.
+    const imageId = generations.find((generation) => generation.id === generationId)?.imageId ?? null;
+    /** The local cleanup the delete owes once the outcome is known. */
+    const forget = () => forgetVtoGenerationImages(generationId, imageId);
     deleteMutation.mutate(
       { generationId },
       {
         onSuccess: () => {
-          refetch();
+          void forget();
+          refetchAndReconcile();
         },
         onError: (error: unknown) => {
           const retainedKeyCount = retainedKeyCountFromGenerationDelete(error);
+          // A generation whose rows are committed as deleted still owes its
+          // cached image; only the object cleanup is unfinished.
+          if (retainedKeyCount !== null) void forget();
           // Only the incomplete delete is a state the list has to show. Its
           // rows are committed as deleted, so the cached row is stale and the
           // list is re-read; the objects are owed by the worker's manifest and
           // the count says how many. Every other rejection keeps the previous
           // behaviour: nothing is shown and nothing is re-read.
-          if (retainedKeyCount === null) return;
-          refetch();
+          if (retainedKeyCount === null) {
+            // A delete with no response may have committed: the cached rows are
+            // fenced rather than reused, and the cleanup is retried later.
+            if (imageDeleteOutcome(error) === 'unknown') {
+              void fenceUnknownDelete(vtoGenerationCacheKeys(generationId, imageId));
+            }
+            return;
+          }
+          refetchAndReconcile();
           setDeleteRetainedKeyCount(retainedKeyCount);
         },
       }
     );
-  }, [deleteMutation, refetch]);
+  }, [deleteMutation, generations, refetchAndReconcile]);
 
   return {
     generations,

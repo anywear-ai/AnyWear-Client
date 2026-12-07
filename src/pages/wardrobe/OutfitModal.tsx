@@ -3,6 +3,12 @@ import { usePatchOutfitsId, useDeleteOutfitsId } from '../../api/endpoints/outfi
 import type { GetOutfits200OutfitsItem } from '../../api/model/getOutfits200OutfitsItem';
 import useAccessibleDialog from '../../hooks/useAccessibleDialog';
 import { getHttpStatus } from '../../lib/errors';
+import {
+  fenceUnknownDelete,
+  forgetOutfitLookImage,
+  imageDeleteOutcome,
+  outfitLookCacheKeys,
+} from '../../lib/imageCacheCleanup';
 import { outfitHasActiveGeneration } from '../../lib/outfit-look';
 import {
   generationInProgressRefusal,
@@ -121,10 +127,14 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
   const handleDelete = () => {
     if (!outfit) return;
     setDeleteFailure(null);
+    // The look's cache entry is keyed by the generation that produced it, and
+    // the deleted outfit is the only thing that names that key.
+    const lookGenerationId = outfit.look?.generationId ?? null;
     deleteOutfit(
       { id: outfit.id },
       {
         onSuccess: () => {
+          void forgetOutfitLookImage(lookGenerationId);
           onNotice?.({ deletedOutfit: true });
           onSuccess();
           onClose();
@@ -133,10 +143,16 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
           const status = getHttpStatus(error);
           // A 404 is already deleted; that is a removal, not a failure.
           if (status === 404) {
+            void forgetOutfitLookImage(lookGenerationId);
             onNotice?.({ deletedOutfit: true });
             onSuccess();
             onClose();
             return;
+          }
+          // No response at all may still have committed: fence the look's key
+          // rather than leaving a copy a late download could revive.
+          if (imageDeleteOutcome(error) === 'unknown') {
+            void fenceUnknownDelete(outfitLookCacheKeys(lookGenerationId));
           }
           setDeleteFailure(describeOutfitDeleteFailure(error));
         },

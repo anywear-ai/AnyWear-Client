@@ -134,6 +134,8 @@ export * from './postVtoBasePhotosUploadUrl200Upload';
 export * from './postVtoBasePhotosUploadUrl200UploadFields';
 export * from './postVtoBasePhotosUploadUrlBody';
 export * from './postVtoGenerations202';
+export * from './postVtoGenerations503';
+export * from './postVtoGenerations503Error';
 export * from './postVtoGenerationsBody';
 export * from './postVtoGenerationsBodyAdvancedSettings';
 export * from './postWardrobeItemsIdUpload200';

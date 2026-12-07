@@ -10,5 +10,6 @@ import type { DeleteUsersMe409Error } from './deleteUsersMe409Error';
 export type DeleteUsersMe409 = {
   error: DeleteUsersMe409Error;
   message: string;
+  /** The two populations the refusal counted, each a non-negative integer. The refusal exists only while at least one of them is non-zero, so at most one is `0` and the body is still valid. */
   details: DeleteUsersMe409Details;
 };

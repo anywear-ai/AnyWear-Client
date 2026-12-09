@@ -653,7 +653,7 @@ describe('useAgentChat — failures', () => {
 });
 
 describe('useAgentChat — a parked grant', () => {
-  it('continues with the same request id and never reads the events page', async () => {
+  it('answers the notice with no request, then wakes the run with the same id', async () => {
     const requests: Array<{ id: string; conversationId: string }> = [];
     mockFetch({
       chat: (body) => {
@@ -681,17 +681,24 @@ describe('useAgentChat — a parked grant', () => {
       status: 'awaiting_approval',
       reason: 'grant',
     }));
-
-    const fetchBefore = requests.length;
-    expect(fetchBefore).toBe(1);
+    expect(requests).toHaveLength(1);
 
     await act(async () => {
       result.current.continueWithGrant();
     });
-    await waitFor(() => expect(result.current.state.status).toBe('idle'));
+    // The notice is answered, not sent: the run is still parked, and nothing left.
+    expect(result.current.grantReady).toBe(true);
+    expect(result.current.state).toEqual({ status: 'awaiting_approval', reason: 'grant' });
+    expect(requests).toHaveLength(1);
 
+    // The next turn is the wake request: the parked id and conversation again.
+    await act(async () => {
+      await result.current.send('carry on');
+    });
+    await waitFor(() => expect(result.current.state.status).toBe('idle'));
     expect(requests).toHaveLength(2);
-    expect(requests[1]).toEqual(requests[0]);
+    expect(requests[1].id).toBe(requests[0].id);
+    expect(requests[1].conversationId).toBe(requests[0].conversationId);
 
     const eventReads = vi.mocked(fetch).mock.calls
       .filter((call) => String(call[0]).includes('/chat/runs/'));

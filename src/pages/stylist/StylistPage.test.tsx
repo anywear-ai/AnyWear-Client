@@ -61,7 +61,7 @@ function json(status: number, body: unknown): Response {
 }
 
 interface Routes {
-  chat?: () => Response;
+  chat?: (body: { id: string; conversationId: string }) => Response;
   events?: (url: string, init?: RequestInit) => Response;
   approvals?: () => Response;
   decide?: (url: string) => Response;
@@ -71,7 +71,9 @@ function mockFetch(routes: Routes) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? 'GET';
-    if (method === 'POST' && url.endsWith('/chat')) return routes.chat?.() ?? sse(DONE);
+    if (method === 'POST' && url.endsWith('/chat')) {
+      return routes.chat?.(JSON.parse(String(init?.body))) ?? sse(DONE);
+    }
     if (method === 'POST' && url.includes('/chat/approvals/')) return routes.decide?.(url) ?? json(202, {});
     if (method === 'GET' && url.includes('/chat/runs/')) return routes.events?.(url, init) ?? sse(DONE);
     if (method === 'GET' && url.endsWith('/chat/approvals')) return routes.approvals?.() ?? json(200, { approvals: [] });
@@ -434,5 +436,104 @@ describe('StylistPage', () => {
     const send = screen.getByRole('button', { name: 'Send' });
     expect(send).toHaveClass('h-11');
     expect(send.className).toContain('focus-visible:ring-2');
+  });
+
+  it('names the specialist waiting on a child-run approval card', async () => {
+    mockFetch({
+      chat: () => sse(
+        frame(1, START),
+        frame(2, { type: 'data-subagent', data: { specialist: 'wardrobe_scout', namespace: 'wardrobe_scout', state: 'started' } }),
+        frame(3, { type: 'tool-input-start', toolCallId: 'call-child', toolName: 'query_wardrobe' }),
+        frame(4, { type: 'tool-input-available', toolCallId: 'call-child', toolName: 'query_wardrobe', input: { query: 'rain coat' } }),
+        frame(5, { type: 'tool-approval-request', approvalId: 'approval-child', toolCallId: 'call-child' }),
+        frame(6, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'waiting_approval' } }),
+        DONE,
+      ),
+    });
+
+    render(<StylistPage />);
+    sendTurn('what should I wear');
+
+    await waitFor(() => expect(document.querySelector('[data-approval-id="approval-child"]')).toBeInTheDocument());
+    const card = document.querySelector('[data-approval-id="approval-child"]') as HTMLElement;
+    expect(card).toHaveTextContent('Waiting on wardrobe_scout.');
+    // The attribution also reaches the tool part it belongs to.
+    expect(document.querySelector('[data-tool-call-id="call-child"]')).toHaveTextContent('From wardrobe_scout.');
+    expect(document.querySelector('[data-subagent-namespace="wardrobe_scout"]')).toHaveTextContent('wardrobe_scout');
+  });
+
+  it('offers Continue this conversation for a parked grant and sends nothing until the next turn', async () => {
+    const bodies: Array<{ id: string; conversationId: string }> = [];
+    let reads = 0;
+    const fetchMock = mockFetch({
+      chat: (body) => {
+        bodies.push(body);
+        reads += 1;
+        if (reads === 1) {
+          return sse(
+            frame(1, { ...START, messageMetadata: { runId: 'run-1', conversationId: 'conv-1', attempt: 0, status: 'awaiting_grant' } }),
+            frame(2, { type: 'data-grant-required', data: { reason: 'authorization_required', tool: 'generate_vto' } }),
+            frame(3, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'awaiting_grant' } }),
+            DONE,
+          );
+        }
+        return sse(
+          frame(1, START),
+          frame(3, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
+          DONE,
+        );
+      },
+    });
+
+    render(<StylistPage />);
+    sendTurn('try that on');
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Continue this conversation' })).toBeInTheDocument());
+    expect(screen.getByText('This conversation is waiting for you to sign in again.')).toBeInTheDocument();
+    expect(bodies).toHaveLength(1);
+
+    // The action answers the notice; it sends nothing on its own.
+    fireEvent.click(screen.getByRole('button', { name: 'Continue this conversation' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fetchMock.mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST')).toHaveLength(1);
+    await waitFor(() => expect(screen.getByText('Send a message and this conversation will continue.')).toBeInTheDocument());
+
+    // The next turn is the wake request: the parked id and conversation, unchanged.
+    sendTurn('carry on');
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1].id).toBe(bodies[0].id);
+    expect(bodies[1].conversationId).toBe(bodies[0].conversationId);
+  });
+
+  it('states a 503 as retryable, creates no answer, and resends once', async () => {
+    let reads = 0;
+    const fetchMock = mockFetch({
+      chat: () => {
+        reads += 1;
+        return reads === 1
+          ? json(503, { error: 'model_not_configured' })
+          : sse(
+            frame(1, START),
+            frame(2, { type: 'text-delta', id: 'run-1:0', delta: 'here is your outfit' }),
+            frame(3, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
+            DONE,
+          );
+      },
+    });
+
+    render(<StylistPage />);
+    sendTurn('hello');
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The stylist is not available right now.'));
+    expect(screen.queryByRole('article')).toBeNull();
+    const retry = screen.getByRole('button', { name: 'Retry' });
+
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByText('here is your outfit')).toBeInTheDocument());
+
+    const posts = fetchMock.mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST');
+    expect(posts).toHaveLength(2);
   });
 });

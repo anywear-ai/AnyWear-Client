@@ -25,7 +25,6 @@ function bannerFor(
   state: RunState,
   degraded: boolean,
   conflictRunId: string | null,
-  grantReady: boolean,
 ): BannerContent | null {
   if (state.status === 'attaching_active_run' && conflictRunId !== null) {
     return {
@@ -73,14 +72,6 @@ function bannerFor(
     }
     case 'awaiting_approval':
       if (state.reason === 'grant') {
-        // The notice is answered, not sent: the next turn is the wake request.
-        if (grantReady) {
-          return {
-            tone: 'info',
-            message: 'Send a message and this conversation will continue.',
-            action: null,
-          };
-        }
         return {
           tone: 'warning',
           message: 'This conversation is waiting for you to sign in again.',
@@ -112,8 +103,6 @@ interface ChatErrorBannerProps {
   degraded: boolean;
   /** The run a 409 named, while the surface is reattaching to it. */
   conflictRunId: string | null;
-  /** Whether the `awaiting_grant` notice has been answered. */
-  grantReady: boolean;
   onReconnect: () => void;
   onReattach: () => void;
   onRetry: () => void;
@@ -131,14 +120,13 @@ export default function ChatErrorBanner({
   state,
   degraded,
   conflictRunId,
-  grantReady,
   onReconnect,
   onReattach,
   onRetry,
   onContinueGrant,
   onReload,
 }: ChatErrorBannerProps) {
-  const content = bannerFor(state, degraded, conflictRunId, grantReady);
+  const content = bannerFor(state, degraded, conflictRunId);
   if (content === null) return null;
 
   const handlers: Record<NonNullable<BannerContent['action']>, () => void> = {

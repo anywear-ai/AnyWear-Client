@@ -462,14 +462,12 @@ describe('StylistPage', () => {
     expect(document.querySelector('[data-subagent-namespace="wardrobe_scout"]')).toHaveTextContent('wardrobe_scout');
   });
 
-  it('offers Continue this conversation for a parked grant and sends nothing until the next turn', async () => {
+  it('wakes a parked grant by re-posting the same id and conversation', async () => {
     const bodies: Array<{ id: string; conversationId: string }> = [];
-    let reads = 0;
     const fetchMock = mockFetch({
       chat: (body) => {
         bodies.push(body);
-        reads += 1;
-        if (reads === 1) {
+        if (bodies.length === 1) {
           return sse(
             frame(1, { ...START, messageMetadata: { runId: 'run-1', conversationId: 'conv-1', attempt: 0, status: 'awaiting_grant' } }),
             frame(2, { type: 'data-grant-required', data: { reason: 'authorization_required', tool: 'generate_vto' } }),
@@ -479,7 +477,8 @@ describe('StylistPage', () => {
         }
         return sse(
           frame(1, START),
-          frame(3, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
+          frame(4, { type: 'text-delta', id: 'run-1:0', delta: 'resumed answer' }),
+          frame(5, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
           DONE,
         );
       },
@@ -492,19 +491,17 @@ describe('StylistPage', () => {
     expect(screen.getByText('This conversation is waiting for you to sign in again.')).toBeInTheDocument();
     expect(bodies).toHaveLength(1);
 
-    // The action answers the notice; it sends nothing on its own.
     fireEvent.click(screen.getByRole('button', { name: 'Continue this conversation' }));
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(fetchMock.mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST')).toHaveLength(1);
-    await waitFor(() => expect(screen.getByText('Send a message and this conversation will continue.')).toBeInTheDocument());
 
-    // The next turn is the wake request: the parked id and conversation, unchanged.
-    sendTurn('carry on');
-    await waitFor(() => expect(bodies).toHaveLength(2));
+    await waitFor(() => expect(screen.getByText('resumed answer')).toBeInTheDocument());
+    // One wake request, carrying the parked identity, and no events read.
+    expect(bodies).toHaveLength(2);
     expect(bodies[1].id).toBe(bodies[0].id);
     expect(bodies[1].conversationId).toBe(bodies[0].conversationId);
+    const eventReads = fetchMock.mock.calls
+      .map((call) => String(call[0]))
+      .filter((url) => url.includes('/chat/runs/'));
+    expect(eventReads).toEqual([]);
   });
 
   it('states a 503 as retryable, creates no answer, and resends once', async () => {

@@ -33,7 +33,6 @@ export default function StylistPage() {
         state={chat.state}
         degraded={degraded}
         conflictRunId={chat.conflictRunId}
-        grantReady={chat.grantReady}
         onReconnect={chat.reconnect}
         onReattach={chat.reattach}
         onRetry={() => { void chat.retry(); }}

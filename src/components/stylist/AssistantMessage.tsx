@@ -1,6 +1,7 @@
 import type { ApprovalDecision } from '../../lib/chat-approvals';
 import type { ChatAssistantMessage, ApprovalOutcome } from '../../hooks/useAgentChat';
 import ApprovalCard from './ApprovalCard';
+import ChatMarkdown from './ChatMarkdown';
 import ThinkingBlock from './ThinkingBlock';
 import ToolCallCard from './ToolCallCard';
 
@@ -101,7 +102,7 @@ export default function AssistantMessage({
       })}
 
       {text === '' ? null : (
-        <p className="mt-1 whitespace-pre-wrap text-sm text-gray-900">{text}</p>
+        <ChatMarkdown text={text} className="mt-1 text-sm text-gray-900" />
       )}
 
       {message.partial ? (

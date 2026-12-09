@@ -653,7 +653,7 @@ describe('useAgentChat — failures', () => {
 });
 
 describe('useAgentChat — a parked grant', () => {
-  it('answers the notice with no request, then wakes the run with the same id', async () => {
+  it('wakes the run by re-posting the same id and conversation, with no events read', async () => {
     const requests: Array<{ id: string; conversationId: string }> = [];
     mockFetch({
       chat: (body) => {
@@ -667,7 +667,8 @@ describe('useAgentChat — a parked grant', () => {
         }
         return sse(
           frame(1, START),
-          frame(3, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
+          frame(3, { type: 'text-delta', id: 'run-1:0', delta: 'resumed' }),
+          frame(4, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
           DONE,
         );
       },
@@ -686,23 +687,21 @@ describe('useAgentChat — a parked grant', () => {
     await act(async () => {
       result.current.continueWithGrant();
     });
-    // The notice is answered, not sent: the run is still parked, and nothing left.
-    expect(result.current.grantReady).toBe(true);
-    expect(result.current.state).toEqual({ status: 'awaiting_approval', reason: 'grant' });
-    expect(requests).toHaveLength(1);
-
-    // The next turn is the wake request: the parked id and conversation again.
-    await act(async () => {
-      await result.current.send('carry on');
-    });
     await waitFor(() => expect(result.current.state.status).toBe('idle'));
+
+    // The wake is one request with the parked identity: the same request id and
+    // the same conversation, which is the only POST that wakes the park.
     expect(requests).toHaveLength(2);
     expect(requests[1].id).toBe(requests[0].id);
     expect(requests[1].conversationId).toBe(requests[0].conversationId);
 
+    // Its response is the resumed stream; no separate events read follows it.
     const eventReads = vi.mocked(fetch).mock.calls
       .filter((call) => String(call[0]).includes('/chat/runs/'));
     expect(eventReads).toHaveLength(0);
+    expect(assistantOf(result.current.messages)?.parts).toEqual([
+      { kind: 'text', id: 'run-1:0', text: 'resumed', open: false },
+    ]);
   });
 });
 

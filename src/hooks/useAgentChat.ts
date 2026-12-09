@@ -91,8 +91,7 @@ export interface AgentChat {
   readonly approvalInFlight: string[];
   /** The run a 409 named, while the surface is reattaching to it. */
   readonly conflictRunId: string | null;
-  /** Whether the `awaiting_grant` notice has been answered and the next send wakes the run. */
-  readonly grantReady: boolean;
+
   send(text: string): Promise<SendResult>;
   retry(): Promise<SendResult>;
   approve(approvalId: string, decision: ApprovalDecision): Promise<void>;
@@ -116,8 +115,7 @@ interface EngineCallbacks {
   onApprovalOutcomes: (outcomes: Record<string, ApprovalOutcome>) => void;
   onApprovalInFlight: (ids: string[]) => void;
   onConflict: (runId: string | null) => void;
-  /** Whether the `awaiting_grant` notice has been answered. */
-  onGrantReady: (ready: boolean) => void;
+
 }
 
 interface AgentChatEngine {
@@ -131,7 +129,6 @@ interface AgentChatEngine {
   approvalOutcomes(): Record<string, ApprovalOutcome>;
   approvalInFlight(): string[];
   conflictRunId(): string | null;
-  grantReady(): boolean;
   send(text: string): Promise<SendResult>;
   retry(): Promise<SendResult>;
   approve(approvalId: string, decision: ApprovalDecision): Promise<void>;
@@ -173,7 +170,6 @@ const NO_CALLBACKS: EngineCallbacks = {
   onApprovalOutcomes: () => undefined,
   onApprovalInFlight: () => undefined,
   onConflict: () => undefined,
-  onGrantReady: () => undefined,
 };
 
 /**
@@ -201,12 +197,7 @@ function createChatEngine(): AgentChatEngine {
    * the design's reconnect is `GET /chat/runs/{id}/events?after_seq=`.
    */
   let turnRunStarted = false;
-  /**
-   * Whether the person answered the `awaiting_grant` notice. The action itself
-   * sends nothing: the run wakes on the next turn, which re-posts the parked
-   * `requestId`, because a repeated id is the only request that wakes the park.
-   */
-  let grantContinuePending = false;
+
   let reconnectScheduled = false;
   let conflictRunId: string | null = null;
   let disposed = false;
@@ -481,22 +472,6 @@ function createChatEngine(): AgentChatEngine {
       return Promise.resolve({ ok: false, reason: 'invalid' });
     }
     const chat = store();
-
-    // After the `awaiting_grant` notice is answered, the next send is the wake
-    // request: it keeps the parked idempotency key and conversation, because a
-    // different id is refused with `409 run_active`. The action itself sends
-    // nothing, so a person who never sends never posts.
-    if (grantContinuePending && state.status === 'awaiting_approval' && state.reason === 'grant'
-      && pendingTurn !== null) {
-      grantContinuePending = false;
-      callbacks.onGrantReady(false);
-      chat.setRequestId(pendingTurn.requestId);
-      return runTurn(
-        { text: trimmed, requestId: pendingTurn.requestId, conversationId: pendingTurn.conversationId },
-        { type: 'continue-grant' },
-      );
-    }
-
     const conversationId = chat.ensureConversationId();
     const requestId = crypto.randomUUID();
     chat.setRequestId(requestId);
@@ -525,14 +500,20 @@ function createChatEngine(): AgentChatEngine {
 
   const continueWithGrant = (): void => {
     if (disposed) return;
-    if (state.status !== 'awaiting_approval' || state.reason !== 'grant') return;
-    if (pendingTurn === null) return;
-    // No request here on purpose: the notice records the answer, and the wake is
-    // the next turn, which re-posts the parked id (see `send`). A click that
-    // posted on its own could re-authenticate nothing while the person is not
-    // looking, and the acceptance contract says the action sends nothing.
-    grantContinuePending = true;
-    callbacks.onGrantReady(true);
+    const turn = pendingTurn;
+    if (turn === null) return;
+    const next = transition(state, { type: 'continue-grant' });
+    if (next.status !== 'sending') return;
+
+    // The one request that wakes a run parked on a grant: the same id and the
+    // same conversation, with a fresh access token minted inside `chatFetch`.
+    // The response is the resumed stream — the agent replays the run from
+    // sequence zero and the fold drops the overlap — so no events read follows.
+    // Not resetting the fold is deliberate: the replay repaints the same answer,
+    // and resetting would discard the parts that are already on screen.
+    closeConnection();
+    setState(next);
+    startTurnStream(turn, false);
   };
 
   const approve = async (approvalId: string, decision: ApprovalDecision): Promise<void> => {
@@ -610,9 +591,7 @@ function createChatEngine(): AgentChatEngine {
     inFlight.clear();
     pendingTurn = null;
     conflictRunId = null;
-    grantContinuePending = false;
     callbacks.onConflict(null);
-    callbacks.onGrantReady(false);
     runId = null;
     sendResolver = null;
     callbacks.onUserMessages(userMessages);
@@ -670,7 +649,6 @@ function createChatEngine(): AgentChatEngine {
     approvalOutcomes: () => approvalOutcomes,
     approvalInFlight: () => [...inFlight],
     conflictRunId: () => conflictRunId,
-    grantReady: () => grantContinuePending,
     send,
     retry,
     approve,
@@ -717,7 +695,6 @@ export function useAgentChat(): AgentChat {
   );
   const [approvalInFlight, setApprovalInFlight] = useState<string[]>(() => engine.approvalInFlight());
   const [conflictRunId, setConflictRunId] = useState<string | null>(() => engine.conflictRunId());
-  const [grantReady, setGrantReady] = useState<boolean>(() => engine.grantReady());
 
   const thinkingVisible = useChatStore((state) => state.thinkingVisible);
   const pendingApprovals = useChatStore((state) => state.pendingApprovalIds);
@@ -730,7 +707,6 @@ export function useAgentChat(): AgentChat {
       onApprovalOutcomes: setApprovalOutcomes,
       onApprovalInFlight: setApprovalInFlight,
       onConflict: setConflictRunId,
-      onGrantReady: setGrantReady,
     });
     engine.bootstrap();
     return () => {
@@ -763,7 +739,6 @@ export function useAgentChat(): AgentChat {
     approvalOutcomes,
     approvalInFlight,
     conflictRunId,
-    grantReady,
     send,
     retry,
     approve,

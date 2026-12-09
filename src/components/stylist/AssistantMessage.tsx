@@ -105,6 +105,15 @@ export default function AssistantMessage({
         <ChatMarkdown text={text} className="mt-1 text-sm text-gray-900" />
       )}
 
+      {streaming && message.parts.some((part) => part.kind === 'text' && part.open) ? (
+        // §4.2's blinking cursor at the end of the streaming reply.
+        <span
+          aria-hidden="true"
+          data-chat-cursor="true"
+          className="ml-0.5 inline-block h-4 w-0.5 animate-pulse bg-gray-500 align-middle"
+        />
+      ) : null}
+
       {message.partial ? (
         <p className="mt-2 text-xs text-amber-700">
           This reply finished with tool errors. Some results may be missing.

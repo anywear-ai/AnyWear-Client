@@ -49,7 +49,7 @@ export default function StylistPage() {
         onReload={chat.reload}
         onPickExample={(text) => { void chat.send(text); }}
       />
-      <ChatInput disabled={busy} onSend={chat.send} />
+      <ChatInput disabled={busy} streaming={chat.state.status === 'streaming'} onSend={chat.send} />
     </div>
   );
 }

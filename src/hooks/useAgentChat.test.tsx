@@ -196,9 +196,11 @@ describe('useAgentChat — one full turn', () => {
     const error = result.current.state.status === 'error' ? result.current.state.error : null;
     expect(error?.kind).toBe('failed');
 
-    const eventsCall = fetchMock.mock.calls.find((call) => String(call[0]).endsWith('/chat/runs/run-1/events'));
+    const eventsCall = fetchMock.mock.calls.find((call) => String(call[0]).includes('/chat/runs/run-1/events'));
     expect(eventsCall).toBeTruthy();
-    expect(String(eventsCall?.[0])).not.toContain('after_seq');
+    // The terminal read names the cursor the fold holds, not the whole log.
+    expect(String(eventsCall?.[0])).toBe('http://localhost:3000/chat/runs/run-1/events?after_seq=3');
+    expect(String(eventsCall?.[0])).not.toContain('null');
   });
 
   it('leaves the run idle when [DONE] without finish reads a terminal success', async () => {
@@ -653,6 +655,64 @@ describe('useAgentChat — failures', () => {
 });
 
 describe('useAgentChat — a parked grant', () => {
+  it('wakes a parked run from the persisted pointer alone, after a reload', async () => {
+    // A reload leaves the pointer and nothing else: no turn, no parts.
+    useChatStore.setState({
+      runId: 'run-1',
+      requestId: 'request-1',
+      conversationId: 'conv-1',
+      lastAppliedSeq: 2,
+      pendingApprovalIds: [],
+    });
+
+    const requests: Array<{ id: string; conversationId: string; messages: unknown[] }> = [];
+    const fetchMock = mockFetch({
+      events: () => sse(
+        frame(1, START),
+        frame(2, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'awaiting_grant' } }),
+        DONE,
+      ),
+      chat: (body) => {
+        requests.push(body as unknown as { id: string; conversationId: string; messages: unknown[] });
+        return sse(
+          frame(1, START),
+          frame(6, { type: 'text-delta', id: 'run-1:0', delta: 'resumed after reload' }),
+          frame(7, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
+          DONE,
+        );
+      },
+    });
+
+    const { result } = renderHook(() => useAgentChat());
+    await waitFor(() => expect(result.current.state).toEqual({
+      status: 'awaiting_approval',
+      reason: 'grant',
+    }));
+
+    const readsBefore = fetchMock.mock.calls.filter((call) => String(call[0]).includes('/chat/runs/')).length;
+
+    await act(async () => {
+      result.current.continueWithGrant();
+    });
+    await waitFor(() => expect(result.current.state.status).toBe('idle'));
+
+    // One wake request, built from the persisted pointer.
+    expect(requests).toHaveLength(1);
+    expect(requests[0].id).toBe('request-1');
+    expect(requests[0].conversationId).toBe('conv-1');
+    expect(requests[0].messages).toHaveLength(1);
+
+    // The wake response is the resumed stream: no events read follows it, and no
+    // URL was built with a null identifier.
+    const readsAfter = fetchMock.mock.calls.filter((call) => String(call[0]).includes('/chat/runs/'));
+    expect(readsAfter).toHaveLength(readsBefore);
+    expect(readsAfter.map((call) => String(call[0])).filter((url) => url.includes('null'))).toEqual([]);
+
+    expect(assistantOf(result.current.messages)?.parts).toEqual([
+      { kind: 'text', id: 'run-1:0', text: 'resumed after reload', open: false },
+    ]);
+  });
+
   it('wakes the run by re-posting the same id and conversation, with no events read', async () => {
     const requests: Array<{ id: string; conversationId: string }> = [];
     mockFetch({
@@ -759,5 +819,41 @@ describe('useAgentChat — tool parts', () => {
     const assistant = assistantOf(result.current.messages);
     const tool = toolsOf(assistant)[0];
     expect(tool).toMatchObject({ specialist: 'stylist', namespace: 'stylist:0' });
+  });
+});
+
+describe('useAgentChat — a replay that never parses', () => {
+  it('stops with a bounded number of re-reads and reports the failure', async () => {
+    vi.useFakeTimers();
+    try {
+      useChatStore.setState({ runId: 'run-1', requestId: 'request-1', conversationId: 'conv-1' });
+      let reads = 0;
+      mockFetch({
+        events: () => {
+          reads += 1;
+          return sse(
+            frame(1, START),
+            'id: 2\ndata: not-json\n\n',
+            'id: 3\ndata: {oops\n\n',
+            'id: 4\ndata: nope\n\n',
+          );
+        },
+      });
+
+      const { result } = renderHook(() => useAgentChat());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+
+      // Bounded: the storm spends its restarts and lands on a failure instead of
+      // re-reading the same broken bytes forever.
+      expect(result.current.state.status).toBe('error');
+      const state = result.current.state;
+      expect(state.status === 'error' && state.error.kind).toBe('transport');
+      expect(reads).toBeGreaterThan(1);
+      expect(reads).toBeLessThanOrEqual(15);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

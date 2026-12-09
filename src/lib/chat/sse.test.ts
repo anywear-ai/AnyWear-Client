@@ -313,19 +313,19 @@ describe('readRunEventsPage', () => {
     }), { status: 200, headers: { 'content-type': 'application/json' } }));
     vi.stubGlobal('fetch', fetchMock);
 
-    const page = await readRunEventsPage('run-7');
+    const page = await readRunEventsPage('run-7', 30);
 
     expect(page).toEqual({ runId: 'run-7', status: 'failed', terminal: true, lastSeq: 31 });
     expect(JSON.stringify(page)).not.toContain('run_status');
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('http://localhost:3000/chat/runs/run-7/events');
+    expect(url).toBe('http://localhost:3000/chat/runs/run-7/events?after_seq=30');
     expect((init.headers as Headers).get('Accept')).toBe('application/json');
   });
 
   it('fails closed on a body that is not a run page', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('not json', { status: 200 })));
 
-    await expect(readRunEventsPage('run-7')).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(readRunEventsPage('run-7', 0)).rejects.toMatchObject({ code: 'invalid_response' });
   });
 
   it('treats a configuration 503 as terminal and a gateway 502 as retryable', () => {

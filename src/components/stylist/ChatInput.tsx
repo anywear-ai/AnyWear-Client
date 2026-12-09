@@ -1,11 +1,16 @@
-import { type KeyboardEvent, useState } from 'react';
+import { type ChangeEvent, type KeyboardEvent, useRef, useState } from 'react';
 import type { SendResult } from '../../hooks/useAgentChat';
 import { MAX_CHAT_MESSAGE_LENGTH } from '../../hooks/useAgentChat';
 
 const COUNTER_THRESHOLD = 800;
+/** §4.2: the field grows to four lines and then scrolls. */
+const MAX_INPUT_HEIGHT_PX = 96;
+const MIN_INPUT_HEIGHT_PX = 44;
 
 interface ChatInputProps {
   disabled: boolean;
+  /** Whether a reply is streaming: the send control shows its spinner. */
+  streaming: boolean;
   onSend: (text: string) => Promise<SendResult>;
 }
 
@@ -15,10 +20,23 @@ interface ChatInputProps {
  * Enter sends and Shift+Enter starts a new line, which is the keyboard contract
  * the design states. The text is kept when the send reports a refusal, so a
  * `422` costs an edit rather than a retype; only a sent turn clears the field.
+ *
+ * §4.2's field details: the textarea auto-resizes up to four lines, the send
+ * control is an arrow icon with the accessible name `Send`, and it shows a
+ * spinner while a reply streams.
  */
-export default function ChatInput({ disabled, onSend }: ChatInputProps) {
+export default function ChatInput({ disabled, streaming, onSend }: ChatInputProps) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
+  const fieldRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const resize = (): void => {
+    const field = fieldRef.current;
+    if (field === null) return;
+    field.style.height = 'auto';
+    const height = Math.min(Math.max(field.scrollHeight, MIN_INPUT_HEIGHT_PX), MAX_INPUT_HEIGHT_PX);
+    field.style.height = `${height}px`;
+  };
 
   const submit = async (): Promise<void> => {
     const value = text.trim();
@@ -26,10 +44,19 @@ export default function ChatInput({ disabled, onSend }: ChatInputProps) {
     setSending(true);
     try {
       const result = await onSend(value);
-      if (result.ok) setText('');
+      if (result.ok) {
+        setText('');
+        const field = fieldRef.current;
+        if (field !== null) field.style.height = '';
+      }
     } finally {
       setSending(false);
     }
+  };
+
+  const handleChange = (event: ChangeEvent<HTMLTextAreaElement>): void => {
+    setText(event.target.value);
+    resize();
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -39,14 +66,15 @@ export default function ChatInput({ disabled, onSend }: ChatInputProps) {
   };
 
   return (
-    <div className="flex items-end gap-2 border-t border-gray-200 bg-white px-2 py-2">
+    <div className="flex items-end gap-2 border-t border-gray-200 bg-white px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2">
       <div className="flex-1">
         <textarea
+          ref={fieldRef}
           aria-label="Chat message"
           value={text}
           rows={1}
           maxLength={MAX_CHAT_MESSAGE_LENGTH}
-          onChange={(event) => setText(event.target.value)}
+          onChange={handleChange}
           onKeyDown={handleKeyDown}
           className="min-h-11 w-full resize-none rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
         />
@@ -58,11 +86,30 @@ export default function ChatInput({ disabled, onSend }: ChatInputProps) {
       </div>
       <button
         type="button"
+        aria-label="Send"
+        aria-busy={streaming}
         disabled={disabled}
         onClick={() => { void submit(); }}
-        className="inline-flex h-11 items-center rounded-lg bg-indigo-600 px-4 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+        className="inline-flex h-11 w-11 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        Send
+        {streaming ? (
+          <span
+            aria-hidden="true"
+            data-chat-send-spinner="true"
+            className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white"
+          />
+        ) : (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.5}
+            className="h-5 w-5"
+          >
+            <path d="M5 12h14M13 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        )}
       </button>
     </div>
   );

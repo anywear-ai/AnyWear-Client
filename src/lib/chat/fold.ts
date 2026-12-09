@@ -187,6 +187,15 @@ export class ChatFold {
   }
 
   /**
+   * Clears the malformed-frame signal after a chunk parsed and applied, so a
+   * later storm can arm the reconnect again. The streak resets itself on the
+   * same event; this clears the sticky part.
+   */
+  clearReconnectSignal(): void {
+    this.#shouldReconnect = false;
+  }
+
+  /**
    * Empties the fold and resets the cursor to zero, for a rebuild that starts
    * from the run's own replay. The cursor and the parts are cleared together:
    * a cursor without its parts has nothing to append to.

@@ -46,6 +46,23 @@ import { useChatStore } from '../store/chatStore';
 /** The composer's cap, in characters. */
 export const MAX_CHAT_MESSAGE_LENGTH = 1000;
 
+/** How many malformed-frame restarts the surface spends before it gives up. */
+const MALFORMED_RESTART_LIMIT = 5;
+/** The first malformed-frame restart delay, in milliseconds. */
+const MALFORMED_RESTART_INITIAL_MS = 250;
+/** The malformed-frame restart ceiling, in milliseconds. */
+const MALFORMED_RESTART_MAX_MS = 30_000;
+
+/**
+ * The turn a grant wake posts when no turn is in memory.
+ *
+ * A reload leaves only the persisted pointer, and the endpoint's request gate
+ * needs a non-empty `messages` array even on the same-`id` wake branch. The wake
+ * resumes the parked run from its interrupt, so this text is a placeholder and
+ * never a new turn; it is not persisted anywhere.
+ */
+const WAKE_PLACEHOLDER_TEXT = 'Continue this conversation.';
+
 export interface ChatUserMessage {
   readonly role: 'user';
   readonly id: string;
@@ -198,7 +215,9 @@ function createChatEngine(): AgentChatEngine {
    */
   let turnRunStarted = false;
 
-  let reconnectScheduled = false;
+  /** Malformed-frame restarts spent so far, and the pending backoff timer. */
+  let malformedRestarts = 0;
+  let malformedTimer: ReturnType<typeof setTimeout> | null = null;
   let conflictRunId: string | null = null;
   let disposed = false;
 
@@ -233,6 +252,54 @@ function createChatEngine(): AgentChatEngine {
     active?.close();
   };
 
+  const cancelMalformedRestart = (): void => {
+    if (malformedTimer !== null) clearTimeout(malformedTimer);
+    malformedTimer = null;
+  };
+
+  /**
+   * A chunk parsed and applied, so the replay is healthy: the storm counter and
+   * the fold's sticky reconnect signal both clear, and a later storm can arm the
+   * restart again.
+   */
+  const noteHealthyChunk = (): void => {
+    malformedRestarts = 0;
+    cancelMalformedRestart();
+    fold.clearReconnectSignal();
+  };
+
+  /**
+   * Re-reads a replay that keeps arriving malformed, through one bounded
+   * exponential backoff that ends in `error` rather than an endless reopen. The
+   * budget counts restarts, not opens: a stream that opens and then delivers
+   * broken bytes must not look like a fresh connection.
+   */
+  const scheduleMalformedRestart = (): void => {
+    if (malformedTimer !== null) return;
+    const target = runId ?? store().runId;
+    if (target === null || malformedRestarts >= MALFORMED_RESTART_LIMIT) {
+      // No run to read, or the replay is broken past the budget: stop and say so.
+      cancelMalformedRestart();
+      dispatch({ type: 'retries-exhausted' });
+      closeConnection();
+      return;
+    }
+
+    const exponentialDelay = Math.min(
+      MALFORMED_RESTART_INITIAL_MS * (2 ** malformedRestarts),
+      MALFORMED_RESTART_MAX_MS,
+    );
+    const jitteredDelay = Math.round(exponentialDelay * (0.8 + Math.random() * 0.4));
+    malformedRestarts += 1;
+    dispatch({ type: 'stream-break' });
+
+    malformedTimer = setTimeout(() => {
+      malformedTimer = null;
+      closeConnection();
+      startEventsStream(target);
+    }, jitteredDelay);
+  };
+
   /** Writes the pointer the fold now holds, in the same step as the parts. */
   const persistFoldPointers = (snapshot: ChatFoldSnapshot): void => {
     const chat = store();
@@ -261,7 +328,7 @@ function createChatEngine(): AgentChatEngine {
     }
 
     if (outcome.applied) {
-      reconnectScheduled = false;
+      noteHealthyChunk();
       if (outcome.type === 'start') turnRunStarted = true;
       dispatch({ type: 'frame-admitted' });
       if (outcome.type === 'finish') {
@@ -278,28 +345,26 @@ function createChatEngine(): AgentChatEngine {
       return;
     }
 
-    if (outcome.reason === 'malformed' && fold.shouldReconnect && !reconnectScheduled) {
+    if (outcome.reason === 'malformed' && fold.shouldReconnect) {
       // Three malformed frames in a row: the committed replay is the authority,
-      // so re-read it from the cursor rather than guess at the missing part.
-      reconnectScheduled = true;
-      dispatch({ type: 'stream-break' });
-      const target = runId ?? store().runId;
-      if (target !== null) {
-        closeConnection();
-        startEventsStream(target);
-      }
+      // so it is re-read from the cursor under one bounded backoff. The reopen is
+      // deferred by `scheduleMalformedRestart`, never immediate.
+      scheduleMalformedRestart();
     }
   };
 
   /**
    * The run's own event page, read only when the stream ended in `[DONE]`
    * without a `finish` chunk — the shape a run the sweeper expired leaves.
+   *
+   * The read names the cursor the fold already holds, so it asks for the state
+   * after the same sequence the surface applied rather than for the whole log.
    */
   const settleFromEventsPage = async (): Promise<void> => {
     const target = runId ?? store().runId;
     if (target === null) return;
     try {
-      const page = await readRunEventsPage(target);
+      const page = await readRunEventsPage(target, cursor);
       if (disposed) return;
       dispatch({ type: 'events-terminal', status: page.status, terminal: page.terminal });
       if (!page.terminal) {
@@ -384,7 +449,6 @@ function createChatEngine(): AgentChatEngine {
    */
   const startEventsStream = (target: string): void => {
     resetOnOpen = false;
-    reconnectScheduled = false;
     runId = target;
     connection = connectChatStream(
       (signal) => runEventsRequest(target, cursor)(signal),
@@ -395,7 +459,6 @@ function createChatEngine(): AgentChatEngine {
 
   const startTurnStream = (turn: PendingTurn, resetOnOpenFlag: boolean): void => {
     resetOnOpen = resetOnOpenFlag;
-    reconnectScheduled = false;
     turnRunStarted = false;
     connection = connectChatStream(
       (signal) => (turnRunStarted && runId !== null
@@ -498,9 +561,29 @@ function createChatEngine(): AgentChatEngine {
     return runTurn(turn, { type: 'retry' });
   };
 
+  /**
+   * The parked turn, from memory or from the persisted pointer.
+   *
+   * A reload keeps the pointer and drops the in-memory turn, so the wake must be
+   * reconstructable from `chatStore` alone: `requestId` is the parked idempotency
+   * key, `conversationId` the conversation, and the placeholder text satisfies
+   * the endpoint's non-empty `messages` gate without persisting any message text.
+   * Re-posting the same `id` resumes the run from its interrupt.
+   */
+  const parkedTurn = (): PendingTurn | null => {
+    if (pendingTurn !== null) return pendingTurn;
+    const chat = store();
+    if (chat.requestId === null || chat.conversationId === null) return null;
+    return {
+      text: WAKE_PLACEHOLDER_TEXT,
+      requestId: chat.requestId,
+      conversationId: chat.conversationId,
+    };
+  };
+
   const continueWithGrant = (): void => {
     if (disposed) return;
-    const turn = pendingTurn;
+    const turn = parkedTurn();
     if (turn === null) return;
     const next = transition(state, { type: 'continue-grant' });
     if (next.status !== 'sending') return;
@@ -555,7 +638,7 @@ function createChatEngine(): AgentChatEngine {
   const reconnect = (): void => {
     if (disposed) return;
     const target = runId ?? store().runId;
-    if (target === null) {
+    if (target === null || malformedRestarts >= MALFORMED_RESTART_LIMIT) {
       dispatch({ type: 'retries-exhausted' });
       return;
     }
@@ -584,6 +667,8 @@ function createChatEngine(): AgentChatEngine {
 
   const reset = (): void => {
     closeConnection();
+    cancelMalformedRestart();
+    malformedRestarts = 0;
     fold.resetForRebuild();
     cursor = 0;
     userMessages = [];
@@ -633,6 +718,7 @@ function createChatEngine(): AgentChatEngine {
 
   const dispose = (): void => {
     disposed = true;
+    cancelMalformedRestart();
     closeConnection();
     settleSend({ ok: false, reason: 'transport' });
   };

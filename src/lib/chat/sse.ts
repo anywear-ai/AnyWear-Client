@@ -220,12 +220,14 @@ export interface RunEventsPage {
 /**
  * The JSON form of the same event path, read only for the terminal state.
  *
- * Its `events` array also carries the audit kinds (`run_status`, `run_recovered`,
- * …) that must never reach the renderer, so exactly four fields are parsed and
- * the array is never returned.
+ * `afterSeq` is the cursor the fold already holds, so the read asks for the
+ * state after the sequence that was applied. Its `events` array also carries the
+ * audit kinds (`run_status`, `run_recovered`, …) that must never reach the
+ * renderer, so exactly four fields are parsed and the array is never returned.
  */
-export async function readRunEventsPage(runId: string): Promise<RunEventsPage> {
-  const response = await chatFetch(`/chat/runs/${runId}/events`, {
+export async function readRunEventsPage(runId: string, afterSeq: number): Promise<RunEventsPage> {
+  const safeAfterSeq = Number.isSafeInteger(afterSeq) && afterSeq >= 0 ? afterSeq : 0;
+  const response = await chatFetch(`/chat/runs/${runId}/events?after_seq=${safeAfterSeq}`, {
     headers: { Accept: 'application/json' },
   });
   const body = await readJsonBody(response);

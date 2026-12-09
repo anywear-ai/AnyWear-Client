@@ -171,6 +171,31 @@ describe('StylistPage', () => {
     expect(live).toHaveTextContent('New reply: Wear the coat.');
   });
 
+  it('shows the streaming cursor at the end of an open text part and removes it when the part ends', async () => {
+    const stream = controllableStream();
+    mockFetch({ chat: () => stream.response });
+
+    render(<StylistPage />);
+    sendTurn('a rainy date');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled());
+
+    await act(async () => {
+      stream.push(frame(1, START));
+      stream.push(frame(2, { type: 'text-start', id: 'run-1:0' }));
+      stream.push(frame(3, { type: 'text-delta', id: 'run-1:0', delta: 'Wear the' }));
+    });
+    await waitFor(() => expect(document.querySelector('[data-chat-cursor]')).not.toBeNull());
+    expect(document.querySelector('[data-chat-cursor]')).toHaveAttribute('aria-hidden', 'true');
+
+    await act(async () => {
+      stream.push(frame(4, { type: 'text-end', id: 'run-1:0' }));
+      stream.push(frame(5, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }));
+      stream.push(DONE);
+      stream.close();
+    });
+    await waitFor(() => expect(document.querySelector('[data-chat-cursor]')).toBeNull());
+  });
+
   it('shows the degraded marker and reloads the answer from zero', async () => {
     const fetchMock = mockFetch({
       chat: () => sse(

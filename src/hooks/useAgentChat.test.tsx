@@ -368,6 +368,80 @@ describe('useAgentChat — replay and reconnection', () => {
 
     expect(useChatStore.getState().lastAppliedSeq).toBe(12);
   });
+
+  it('retries a broken turn by reading the run, never by posting it again', async () => {
+    const fetchMock = mockFetch({
+      chat: () => sse(
+        frame(1, START),
+        frame(2, { type: 'text-start', id: 'run-1:0' }),
+        frame(3, { type: 'text-delta', id: 'run-1:0', delta: 'Hello' }),
+      ),
+      events: () => sse(
+        frame(4, { type: 'text-delta', id: 'run-1:0', delta: ' world' }),
+        frame(5, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
+        DONE,
+      ),
+    });
+
+    const { result } = renderHook(() => useAgentChat());
+    await act(async () => {
+      await result.current.send('hello');
+    });
+    await waitFor(() => expect(result.current.state.status).toBe('reconnecting'));
+
+    // The reader's own backoff retry must read the committed events at the
+    // cursor; a second turn request would open nothing, but it is not the
+    // reconnect the design specifies.
+    await waitFor(
+      () => expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/chat/runs/run-1/events')))
+        .toBe(true),
+      { timeout: 5_000 },
+    );
+    await waitFor(() => expect(result.current.state.status).toBe('idle'), { timeout: 5_000 });
+
+    const posts = fetchMock.mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST');
+    expect(posts).toHaveLength(1);
+    const eventUrls = fetchMock.mock.calls
+      .map((call) => String(call[0]))
+      .filter((url) => url.includes('/chat/runs/'));
+    expect(eventUrls).toEqual(['http://localhost:3000/chat/runs/run-1/events?after_seq=3']);
+    expect(assistantOf(result.current.messages)?.parts).toEqual([
+      { kind: 'text', id: 'run-1:0', text: 'Hello world', open: false },
+    ]);
+  });
+
+  it('retries a terminally failed run as a new turn with its own request id', async () => {
+    const bodies: { id: string; conversationId: string }[] = [];
+    mockFetch({
+      chat: (body) => {
+        bodies.push(body);
+        return sse(
+          frame(1, START),
+          frame(2, { type: 'text-delta', id: 'run-1:0', delta: 'partial' }),
+          frame(3, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'failed' } }),
+          DONE,
+        );
+      },
+    });
+
+    const { result } = renderHook(() => useAgentChat());
+    await act(async () => {
+      await result.current.send('hello');
+    });
+    await waitFor(() => expect(result.current.state.status).toBe('error'));
+    const failed = result.current.state;
+    expect(failed.status === 'error' && failed.error.kind).toBe('failed');
+
+    await act(async () => {
+      await result.current.retry();
+    });
+    await waitFor(() => expect(bodies).toHaveLength(2));
+
+    // The agent answers a repeated `id` with the run it already has, so a retry
+    // after a terminal failure must be a new turn: same conversation, new id.
+    expect(bodies[1].conversationId).toBe(bodies[0].conversationId);
+    expect(bodies[1].id).not.toBe(bodies[0].id);
+  });
 });
 
 describe('useAgentChat — approvals', () => {

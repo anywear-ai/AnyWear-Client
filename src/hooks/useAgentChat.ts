@@ -188,6 +188,13 @@ function createChatEngine(): AgentChatEngine {
   let pendingTurn: PendingTurn | null = null;
   let sendResolver: ((result: SendResult) => void) | null = null;
   let resetOnOpen = false;
+  /**
+   * Whether the current turn's run has started. Until a `start` chunk is
+   * applied there is no run to read, so a retry re-posts the same idempotent
+   * turn; afterwards a retry reads the run's committed events instead, because
+   * the design's reconnect is `GET /chat/runs/{id}/events?after_seq=`.
+   */
+  let turnRunStarted = false;
   let reconnectScheduled = false;
   let conflictRunId: string | null = null;
   let disposed = false;
@@ -252,6 +259,7 @@ function createChatEngine(): AgentChatEngine {
 
     if (outcome.applied) {
       reconnectScheduled = false;
+      if (outcome.type === 'start') turnRunStarted = true;
       dispatch({ type: 'frame-admitted' });
       if (outcome.type === 'finish') {
         const status = snapshot.finishStatus;
@@ -275,7 +283,7 @@ function createChatEngine(): AgentChatEngine {
       const target = runId ?? store().runId;
       if (target !== null) {
         closeConnection();
-        startEventsStream(target, cursor);
+        startEventsStream(target);
       }
     }
   };
@@ -294,7 +302,7 @@ function createChatEngine(): AgentChatEngine {
       if (!page.terminal) {
         // Still alive: tail it. The frames carry the rest.
         closeConnection();
-        startEventsStream(target, cursor);
+        startEventsStream(target);
       }
     } catch (error) {
       if (disposed) return;
@@ -363,12 +371,20 @@ function createChatEngine(): AgentChatEngine {
     dispatch({ type: 'http-error', error: runError });
   };
 
-  const startEventsStream = (target: string, afterSeq: number): void => {
+  /**
+   * Tails a run's committed events from the cursor the fold now holds.
+   *
+   * The request is rebuilt per attempt, and it reads `cursor` at that moment
+   * rather than the value captured when the stream opened: a retry after a break
+   * resumes past everything the fold applied in the meantime, so the overlapping
+   * replay window never grows and `after_seq` stays the true watermark.
+   */
+  const startEventsStream = (target: string): void => {
     resetOnOpen = false;
     reconnectScheduled = false;
     runId = target;
     connection = connectChatStream(
-      runEventsRequest(target, afterSeq),
+      (signal) => runEventsRequest(target, cursor)(signal),
       handleStreamEvent,
       { initialRetryMs: 1_000, maxRetryMs: 30_000, idleTimeoutMs: 45_000, maxAttempts: 6 },
     );
@@ -377,12 +393,17 @@ function createChatEngine(): AgentChatEngine {
   const startTurnStream = (turn: PendingTurn): void => {
     resetOnOpen = true;
     reconnectScheduled = false;
+    turnRunStarted = false;
     connection = connectChatStream(
-      chatTurnRequest({
-        messages: uiTurns(turn),
-        id: turn.requestId,
-        conversationId: turn.conversationId,
-      }),
+      (signal) => (turnRunStarted && runId !== null
+        // The run exists: the committed replay is the authority, so a retry is
+        // the events read and never a second `POST /chat`.
+        ? runEventsRequest(runId, cursor)(signal)
+        : chatTurnRequest({
+          messages: uiTurns(turn),
+          id: turn.requestId,
+          conversationId: turn.conversationId,
+        })(signal)),
       handleStreamEvent,
       { initialRetryMs: 1_000, maxRetryMs: 30_000, idleTimeoutMs: 45_000, maxAttempts: 6 },
     );
@@ -396,14 +417,14 @@ function createChatEngine(): AgentChatEngine {
     store().setLastAppliedSeq(0);
     dispatch({ type: 'attach', cause: 'cold' });
     closeConnection();
-    startEventsStream(target, 0);
+    startEventsStream(target);
   };
 
   /** Tails a run from the cursor the fold holds. */
   const attachHot = (target: string): void => {
     dispatch({ type: 'attach', cause: 'approval' });
     closeConnection();
-    startEventsStream(target, cursor);
+    startEventsStream(target);
   };
 
   const appendUserMessage = (turn: PendingTurn): void => {
@@ -454,6 +475,20 @@ function createChatEngine(): AgentChatEngine {
   const retry = (): Promise<SendResult> => {
     const turn = pendingTurn;
     if (turn === null) return Promise.resolve({ ok: false, reason: 'busy' });
+
+    if (state.status === 'error' && state.error.kind === 'failed') {
+      // A new turn, not the same request. The agent answers a repeated `id` with
+      // the run it already has, so re-posting a terminally failed turn would only
+      // replay the failure: `Retry` after `failed` sends a fresh idempotency key
+      // in the same conversation.
+      const requestId = crypto.randomUUID();
+      store().setRequestId(requestId);
+      return runTurn({ text: turn.text, requestId, conversationId: turn.conversationId }, { type: 'retry' });
+    }
+
+    // A turn no run was created for (an unconfigured deployment, a request that
+    // never reached the agent) is re-sent with its own id, which is exactly the
+    // replay the agent answers with the same turn.
     return runTurn(turn, { type: 'retry' });
   };
 

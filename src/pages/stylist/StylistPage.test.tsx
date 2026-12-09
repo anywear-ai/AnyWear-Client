@@ -1,0 +1,438 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import '@testing-library/jest-dom/vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fetchAuthSession, signOut } from 'aws-amplify/auth';
+
+import StylistPage from './StylistPage';
+import { useChatStore } from '../../store/chatStore';
+import { useAuthStore } from '../../store/authStore';
+import { useClientVersionRefusalStore } from '../../store/clientVersionRefusalStore';
+
+vi.mock('aws-amplify/auth', () => ({
+  fetchAuthSession: vi.fn(),
+  signOut: vi.fn(),
+}));
+
+const encoder = new TextEncoder();
+
+const START = {
+  type: 'start',
+  messageId: 'run-1',
+  messageMetadata: { runId: 'run-1', conversationId: 'conv-1', attempt: 0 },
+};
+
+function frame(seq: number, chunk: unknown): string {
+  return `id: ${seq}\ndata: ${JSON.stringify(chunk)}\n\n`;
+}
+
+const DONE = 'data: [DONE]\n\n';
+const HEARTBEAT = 'event: heartbeat\ndata: {"type":"data-heartbeat","data":{},"transient":true}\n\n';
+
+function sse(...frames: string[]): Response {
+  return new Response(new ReadableStream({
+    start(controller) {
+      frames.forEach((value) => controller.enqueue(encoder.encode(value)));
+      controller.close();
+    },
+  }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+/** A stream the test feeds frame by frame, so a streaming state is observable. */
+function controllableStream() {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const response = new Response(new ReadableStream({
+    start(next) {
+      controller = next;
+    },
+  }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  return {
+    response,
+    push: (value: string) => controller.enqueue(encoder.encode(value)),
+    close: () => controller.close(),
+  };
+}
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+interface Routes {
+  chat?: () => Response;
+  events?: (url: string, init?: RequestInit) => Response;
+  approvals?: () => Response;
+  decide?: (url: string) => Response;
+}
+
+function mockFetch(routes: Routes) {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (method === 'POST' && url.endsWith('/chat')) return routes.chat?.() ?? sse(DONE);
+    if (method === 'POST' && url.includes('/chat/approvals/')) return routes.decide?.(url) ?? json(202, {});
+    if (method === 'GET' && url.includes('/chat/runs/')) return routes.events?.(url, init) ?? sse(DONE);
+    if (method === 'GET' && url.endsWith('/chat/approvals')) return routes.approvals?.() ?? json(200, { approvals: [] });
+    throw new Error(`unexpected chat request: ${method} ${url}`);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+function resetStores() {
+  localStorage.clear();
+  useChatStore.setState({
+    thinkingVisible: true,
+    conversationId: null,
+    runId: null,
+    requestId: null,
+    lastAppliedSeq: 0,
+    pendingApprovalIds: [],
+  });
+  useClientVersionRefusalStore.setState({ refusal: null });
+  useAuthStore.setState({ isAuthenticated: true, isSigningOut: false, logoutError: null });
+}
+
+/** Types a turn and sends it with Enter, as a person would. */
+function sendTurn(text: string) {
+  const composer = screen.getByRole('textbox', { name: 'Chat message' });
+  fireEvent.change(composer, { target: { value: text } });
+  fireEvent.keyDown(composer, { key: 'Enter' });
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+  resetStores();
+  vi.mocked(fetchAuthSession).mockResolvedValue({
+    tokens: { accessToken: { toString: () => 'access-token' } },
+  } as Awaited<ReturnType<typeof fetchAuthSession>>);
+  vi.mocked(signOut).mockResolvedValue(undefined);
+});
+
+afterEach(cleanup);
+
+describe('StylistPage', () => {
+  it('renders the empty surface without sending anything', () => {
+    const fetchMock = mockFetch({});
+
+    render(<StylistPage />);
+
+    expect(screen.getByRole('heading', { name: 'Stylist' })).toBeInTheDocument();
+    expect(screen.getByText('Ask your AI stylist for an outfit...')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Chat message' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends a turn with Enter, streams the reply, and unlocks the composer on [DONE]', async () => {
+    const stream = controllableStream();
+    mockFetch({ chat: () => stream.response });
+
+    render(<StylistPage />);
+    sendTurn('a rainy date');
+
+    await act(async () => {
+      await waitFor(() => expect(screen.getByText('a rainy date', { selector: 'p' })).toBeInTheDocument());
+    });
+    const send = screen.getByRole('button', { name: 'Send' });
+    await waitFor(() => expect(send).toBeDisabled());
+
+    await act(async () => {
+      stream.push(frame(1, START));
+      stream.push(HEARTBEAT);
+      stream.push(frame(2, { type: 'reasoning-start', id: 'run-1:1' }));
+      stream.push(frame(3, { type: 'reasoning-delta', id: 'run-1:1', delta: 'It is raining.' }));
+      stream.push(frame(4, { type: 'reasoning-end', id: 'run-1:1' }));
+      stream.push(frame(5, { type: 'text-start', id: 'run-1:0' }));
+      stream.push(frame(6, { type: 'text-delta', id: 'run-1:0', delta: 'Wear the coat.' }));
+      stream.push(frame(7, { type: 'text-end', id: 'run-1:0' }));
+      stream.push(frame(8, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }));
+      stream.push(DONE);
+      stream.close();
+    });
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+    expect(screen.getByText('Wear the coat.')).toBeInTheDocument();
+    // The reasoning is received and rendered, because the preference defaults to visible.
+    expect(screen.getByText('It is raining.')).toBeInTheDocument();
+    expect(screen.getByText('💭 Reasoning')).toBeInTheDocument();
+    // The heartbeat frame never became visible content.
+    expect(screen.queryByText(/data-heartbeat/)).toBeNull();
+
+    const assistant = document.querySelector('[data-run-id]');
+    expect(assistant).toHaveAttribute('data-run-id', 'run-1');
+    const live = within(assistant as HTMLElement).getByRole('status');
+    expect(live).toHaveTextContent('New reply: Wear the coat.');
+  });
+
+  it('shows the degraded marker and reloads the answer from zero', async () => {
+    const fetchMock = mockFetch({
+      chat: () => sse(
+        frame(1, START),
+        frame(2, { type: 'data-heartbeat', data: {}, transient: true }),
+        frame(3, { type: 'data-heartbeat', data: {}, transient: true }),
+        frame(4, { type: 'data-heartbeat', data: {}, transient: true }),
+        frame(5, { type: 'text-start', id: 'run-1:0' }),
+        frame(6, { type: 'text-delta', id: 'run-1:0', delta: 'partial' }),
+        frame(7, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
+        DONE,
+      ),
+      events: () => sse(
+        frame(1, START),
+        frame(2, { type: 'text-start', id: 'run-1:0' }),
+        frame(3, { type: 'text-delta', id: 'run-1:0', delta: 'rebuilt' }),
+        frame(4, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
+        DONE,
+      ),
+    });
+
+    render(<StylistPage />);
+    sendTurn('hello');
+
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Reload this answer' }).length).toBeGreaterThan(0));
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Reload this answer' })[0]);
+    await waitFor(() => expect(screen.getByText('rebuilt')).toBeInTheDocument());
+
+    const reloadCall = fetchMock.mock.calls.find((call) => String(call[0]).includes('after_seq=0'));
+    expect(reloadCall).toBeTruthy();
+    expect((reloadCall?.[1] as RequestInit).headers as Headers).toBeTruthy();
+    expect(((reloadCall?.[1] as RequestInit).headers as Headers).get('Accept')).toBe('text/event-stream');
+  });
+
+  const replyWith = (status: string) => mockFetch({
+    chat: () => sse(
+      frame(1, START),
+      frame(2, { type: 'text-start', id: 'run-1:0' }),
+      frame(3, { type: 'text-delta', id: 'run-1:0', delta: 'answer' }),
+      frame(4, { type: 'finish', finishReason: 'stop', messageMetadata: { status } }),
+      DONE,
+    ),
+  });
+
+  it('presents a succeeded answer with no failure marker', async () => {
+    replyWith('succeeded');
+    render(<StylistPage />);
+    sendTurn('one');
+
+    await waitFor(() => expect(screen.getByText('answer')).toBeInTheDocument());
+    expect(screen.queryByText(/This reply finished with tool errors/)).toBeNull();
+    expect(screen.queryByText(/This reply failed/)).toBeNull();
+  });
+
+  it('presents a partial answer as done with tool errors', async () => {
+    replyWith('succeeded_with_tool_errors');
+    render(<StylistPage />);
+    sendTurn('two');
+
+    await waitFor(() => expect(screen.getByText(
+      'This reply finished with tool errors. Some results may be missing.',
+    )).toBeInTheDocument());
+    expect(screen.queryByText(/This reply failed/)).toBeNull();
+  });
+
+  it('presents a failed run as a failure with a new-turn Retry', async () => {
+    mockFetch({
+      chat: () => sse(
+        frame(1, START),
+        frame(2, { type: 'error', errorText: 'the model fell over' }),
+        frame(3, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'failed' } }),
+        DONE,
+      ),
+    });
+    render(<StylistPage />);
+    sendTurn('three');
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('The reply failed.'));
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.getByText('This reply failed: the model fell over')).toBeInTheDocument();
+  });
+  it('renders one card per tool call with success, failure and unknown states', async () => {
+    mockFetch({
+      chat: () => sse(
+        frame(1, START),
+        frame(2, { type: 'data-subagent', data: { specialist: 'stylist', namespace: 'stylist:0', state: 'started' } }),
+        frame(3, { type: 'tool-input-start', toolCallId: 'call-ok', toolName: 'query_wardrobe' }),
+        frame(4, { type: 'tool-input-available', toolCallId: 'call-ok', toolName: 'query_wardrobe', input: { color: 'red' } }),
+        frame(5, { type: 'tool-output-available', toolCallId: 'call-ok', output: { items: 1 } }),
+        frame(6, { type: 'tool-input-start', toolCallId: 'call-fail', toolName: 'get_weather' }),
+        frame(7, { type: 'tool-output-error', toolCallId: 'call-fail', errorText: 'no weather' }),
+        frame(8, { type: 'tool-input-start', toolCallId: 'call-unknown', toolName: 'generate_vto' }),
+        frame(9, { type: 'tool-approval-request', approvalId: 'approval-1', toolCallId: 'call-unknown' }),
+        frame(10, { type: 'tool-output-error', toolCallId: 'call-unknown', errorText: 'provider failed' }),
+        frame(11, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded_with_tool_errors' } }),
+        DONE,
+      ),
+    });
+
+    render(<StylistPage />);
+    sendTurn('a look');
+
+    await waitFor(() => expect(screen.getByText('Result unknown — check before acting')).toBeInTheDocument());
+
+    expect(document.querySelectorAll('[data-tool-call-id]')).toHaveLength(3);
+    expect(screen.getByText('Done')).toBeInTheDocument();
+    expect(screen.getByText('Failed: no weather')).toBeInTheDocument();
+    expect(screen.getByText('generate_vto')).toBeInTheDocument();
+    expect(screen.getByText(/"color": "red"/)).toBeInTheDocument();
+    expect(document.querySelector('[data-subagent-namespace="stylist:0"]')).toBeInTheDocument();
+  });
+
+  it('asks for one decision, settles the card, and announces the change', async () => {
+    const fetchMock = mockFetch({
+      chat: () => sse(
+        frame(1, START),
+        frame(2, { type: 'tool-input-start', toolCallId: 'call-1', toolName: 'generate_vto' }),
+        frame(3, { type: 'tool-input-available', toolCallId: 'call-1', toolName: 'generate_vto', input: { item: 'coat' } }),
+        frame(4, { type: 'tool-approval-request', approvalId: 'approval-1', toolCallId: 'call-1' }),
+        frame(5, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'waiting_approval' } }),
+        DONE,
+      ),
+      decide: () => json(202, { status: 'accepted' }),
+      events: () => sse(
+        frame(1, START),
+        frame(6, { type: 'tool-output-available', toolCallId: 'call-1', output: {} }),
+        frame(7, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
+        DONE,
+      ),
+    });
+
+    render(<StylistPage />);
+    sendTurn('make it');
+
+    await waitFor(() => expect(document.querySelector('[data-approval-id]')).toBeInTheDocument());
+    expect(document.querySelectorAll('[data-approval-id]')).toHaveLength(1);
+
+    const approve = screen.getByRole('button', { name: 'Approve' });
+    const deny = screen.getByRole('button', { name: 'Deny' });
+    for (const action of [approve, deny]) {
+      expect(action).toHaveClass('h-11');
+      expect(action.className).toContain('focus-visible:ring-2');
+      expect(action.className).toContain('focus-visible:ring-indigo-600');
+      action.focus();
+      expect(action).toHaveFocus();
+    }
+
+    fireEvent.click(approve);
+
+    await waitFor(() => expect(screen.getByText('Approved, waiting for the result')).toBeInTheDocument());
+    const card = document.querySelector('[data-approval-id]') as HTMLElement;
+    expect(within(card).getByRole('status')).toHaveTextContent(
+      'Approval approved for generate_vto. Waiting for the result.',
+    );
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+
+    const decisions = fetchMock.mock.calls.filter((call) => String(call[0]).includes('/chat/approvals/'));
+    expect(decisions).toHaveLength(1);
+  });
+
+  it('sends one request while a decision is in flight and keeps both actions disabled', async () => {
+    let resolveDecision!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      resolveDecision = resolve;
+    });
+    const fetchMock = mockFetch({
+      chat: () => sse(
+        frame(1, START),
+        frame(2, { type: 'tool-input-start', toolCallId: 'call-1', toolName: 'generate_vto' }),
+        frame(3, { type: 'tool-approval-request', approvalId: 'approval-1', toolCallId: 'call-1' }),
+        frame(4, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'waiting_approval' } }),
+        DONE,
+      ),
+      decide: () => pending as unknown as Response,
+      events: (_url, init) => {
+        if ((init?.headers as Headers).get('Accept') === 'application/json') {
+          return json(200, { run_id: 'run-1', status: 'succeeded', terminal: true, last_seq: 6 });
+        }
+        return sse(
+          frame(1, START),
+          frame(5, { type: 'tool-output-available', toolCallId: 'call-1', output: {} }),
+          frame(6, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
+          DONE,
+        );
+      },
+    });
+
+    render(<StylistPage />);
+    sendTurn('make it');
+    await waitFor(() => expect(document.querySelector('[data-approval-id]')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Deny' })).toBeDisabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+
+    expect(fetchMock.mock.calls.filter((call) => String(call[0]).includes('/chat/approvals/'))).toHaveLength(1);
+
+    await act(async () => {
+      resolveDecision(json(202, { status: 'accepted' }));
+      await pending;
+    });
+  });
+
+  it('states a refusal with no retry action', async () => {
+    mockFetch({
+      chat: () => json(400, {
+        error: 'CLIENT_VERSION_UNSUPPORTED',
+        minimum_client_version: 15,
+        received_client_version: 13,
+      }),
+    });
+
+    render(<StylistPage />);
+    sendTurn('hello');
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(
+      'This version of the app can no longer use the stylist.',
+    ));
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(useClientVersionRefusalStore.getState().refusal).toMatchObject({
+      minimumClientVersion: 15,
+      receivedClientVersion: 13,
+    });
+  });
+
+  it('states a run conflict and reattaches to the run it names', async () => {
+    const fetchMock = mockFetch({
+      chat: () => json(409, { error: 'run_active', run_id: 'run-2', status: 'running' }),
+      events: () => sse(
+        frame(1, { ...START, messageId: 'run-2', messageMetadata: { runId: 'run-2', conversationId: 'conv-1' } }),
+        frame(2, { type: 'text-start', id: 'run-2:0' }),
+        frame(3, { type: 'text-delta', id: 'run-2:0', delta: 'existing answer' }),
+        frame(4, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
+        DONE,
+      ),
+    });
+
+    render(<StylistPage />);
+    sendTurn('hello');
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reattach' })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Reattach' }));
+
+    await waitFor(() => expect(screen.getByText('existing answer')).toBeInTheDocument());
+    const eventReads = fetchMock.mock.calls
+      .map((call) => String(call[0]))
+      .filter((url) => url.includes('/chat/runs/'));
+    expect(eventReads).toEqual(['http://localhost:3000/chat/runs/run-2/events?after_seq=0']);
+  });
+
+  it('keeps the composer keyboard reachable and carries the shared focus ring', () => {
+    mockFetch({});
+    render(<StylistPage />);
+
+    const composer = screen.getByRole('textbox', { name: 'Chat message' });
+    composer.focus();
+    expect(composer).toHaveFocus();
+    expect(composer.className).toContain('focus-visible:ring-2');
+    expect(composer.className).toContain('focus-visible:ring-indigo-600');
+
+    const send = screen.getByRole('button', { name: 'Send' });
+    expect(send).toHaveClass('h-11');
+    expect(send.className).toContain('focus-visible:ring-2');
+  });
+});

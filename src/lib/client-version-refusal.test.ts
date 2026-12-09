@@ -68,6 +68,51 @@ describe('parseClientVersionRefusal', () => {
     });
   });
 
+  it('reads the agent’s flat refusal body', () => {
+    // The exact body AnyWear-Agent emits (`chat-routes.ts` checkClientVersion).
+    expect(parseClientVersionRefusal(400, {
+      error: CLIENT_VERSION_UNSUPPORTED,
+      minimum_client_version: 15,
+      received_client_version: 13,
+    })).toEqual({
+      minimumClientVersion: 15,
+      receivedClientVersion: 13,
+      detailsReported: true,
+    });
+  });
+
+  it('keeps the flat placement’s null received version representable', () => {
+    expect(parseClientVersionRefusal(400, {
+      error: CLIENT_VERSION_UNSUPPORTED,
+      minimum_client_version: 15,
+      received_client_version: null,
+    })).toEqual({
+      minimumClientVersion: 15,
+      receivedClientVersion: null,
+      detailsReported: true,
+    });
+  });
+
+  it('reads each version from whichever placement named a number', () => {
+    expect(parseClientVersionRefusal(400, {
+      error: CLIENT_VERSION_UNSUPPORTED,
+      minimum_client_version: 15,
+      details: { received_client_version: 13 },
+    })).toEqual({
+      minimumClientVersion: 15,
+      receivedClientVersion: 13,
+      detailsReported: true,
+    });
+  });
+
+  it('does not let a non-numeric flat value override a nested number', () => {
+    expect(parseClientVersionRefusal(400, {
+      error: CLIENT_VERSION_UNSUPPORTED,
+      minimum_client_version: 'fifteen',
+      details: { minimum_client_version: 15 },
+    })).toMatchObject({ minimumClientVersion: 15, detailsReported: true });
+  });
+
   it('does not treat another 400 body code as a refusal', () => {
     expect(parseClientVersionRefusal(400, refusalBody(
       { minimum_client_version: 9 },

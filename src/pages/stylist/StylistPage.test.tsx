@@ -29,6 +29,15 @@ function frame(seq: number, chunk: unknown): string {
 const DONE = 'data: [DONE]\n\n';
 const HEARTBEAT = 'event: heartbeat\ndata: {"type":"data-heartbeat","data":{},"transient":true}\n\n';
 
+/** The five frames of a run parked on `approval-1`; the fold's cursor lands on 5. */
+const PARKED_APPROVAL = [
+  frame(1, START),
+  frame(2, { type: 'tool-input-start', toolCallId: 'call-1', toolName: 'generate_vto' }),
+  frame(3, { type: 'tool-input-available', toolCallId: 'call-1', toolName: 'generate_vto', input: { item: 'coat' } }),
+  frame(4, { type: 'tool-approval-request', approvalId: 'approval-1', toolCallId: 'call-1' }),
+  frame(5, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'waiting_approval' } }),
+];
+
 function sse(...frames: string[]): Response {
   return new Response(new ReadableStream({
     start(controller) {
@@ -92,6 +101,7 @@ function resetStores() {
     requestId: null,
     lastAppliedSeq: 0,
     pendingApprovalIds: [],
+    decidedApprovals: {},
   });
   useClientVersionRefusalStore.setState({ refusal: null });
   useAuthStore.setState({ isAuthenticated: true, isSigningOut: false, logoutError: null });
@@ -557,5 +567,147 @@ describe('StylistPage', () => {
 
     const posts = fetchMock.mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST');
     expect(posts).toHaveLength(2);
+  });
+
+  it('a rebuilt surface does not re-offer a decided approval', async () => {
+    // A reload keeps the run pointer and the replay carries the request and the
+    // tool's own result, so the fold can settle the card without any memory of
+    // the decision.
+    useChatStore.setState({
+      runId: 'run-1',
+      requestId: 'request-1',
+      conversationId: 'conv-1',
+      lastAppliedSeq: 0,
+      pendingApprovalIds: [],
+    });
+    const fetchMock = mockFetch({
+      events: () => sse(
+        ...PARKED_APPROVAL,
+        frame(6, { type: 'tool-output-available', toolCallId: 'call-1', output: { image: 'vto.png' } }),
+        frame(7, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
+        DONE,
+      ),
+    });
+
+    render(<StylistPage />);
+
+    await waitFor(() => expect(document.querySelector('[data-approval-id]')).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    expect(screen.getByText('No longer available')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter((call) => String(call[0]).includes('/chat/approvals/'))).toHaveLength(0);
+  });
+
+  it('a reload after a decision keeps the card settled', async () => {
+    const fetchMock = mockFetch({
+      chat: () => sse(...PARKED_APPROVAL, DONE),
+      decide: () => json(202, { status: 'accepted' }),
+      // Both the post-decision tail and the reload's cold replay read this route.
+      events: () => sse(...PARKED_APPROVAL, DONE),
+    });
+
+    const first = render(<StylistPage />);
+    sendTurn('make it');
+
+    await waitFor(() => expect(document.querySelector('[data-approval-id]')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(screen.getByText('Approved, waiting for the result')).toBeInTheDocument());
+
+    // The record is written by the decision itself — nothing is hand-seeded.
+    expect(useChatStore.getState().decidedApprovals).toEqual({ 'approval-1': 'approved' });
+
+    first.unmount();
+    render(<StylistPage />);
+
+    await waitFor(() => expect(document.querySelector('[data-approval-id]')).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    expect(screen.getByText('Approved, waiting for the result')).toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter((call) => String(call[0]).includes('/chat/approvals/'))).toHaveLength(1);
+  });
+
+  it('a genuinely pending approval is still actionable after a reload', async () => {
+    useChatStore.setState({
+      runId: 'run-1',
+      requestId: 'request-1',
+      conversationId: 'conv-1',
+      lastAppliedSeq: 0,
+      pendingApprovalIds: [],
+    });
+    let decisions = 0;
+    const fetchMock = mockFetch({
+      events: () => sse(...PARKED_APPROVAL, DONE),
+      decide: () => {
+        decisions += 1;
+        return json(202, { status: 'accepted' });
+      },
+    });
+
+    render(<StylistPage />);
+
+    await waitFor(() => expect(document.querySelector('[data-approval-id]')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(screen.getByText('Approved, waiting for the result')).toBeInTheDocument());
+
+    expect(decisions).toBe(1);
+    expect(fetchMock.mock.calls.filter((call) => String(call[0]).includes('/chat/approvals/'))).toHaveLength(1);
+  });
+
+  it('a rebuilt card with no stored outcome and no tool result is offered once more', async () => {
+    useChatStore.setState({
+      runId: 'run-1',
+      requestId: 'request-1',
+      conversationId: 'conv-1',
+      lastAppliedSeq: 0,
+      pendingApprovalIds: [],
+    });
+    let decisions = 0;
+    const fetchMock = mockFetch({
+      events: (url, init) => {
+        if ((init?.headers as Headers).get('Accept') === 'application/json') {
+          return json(200, {
+            run_id: 'run-1',
+            status: 'running',
+            terminal: false,
+            last_seq: 8,
+          });
+        }
+        if (String(url).includes('after_seq=0')) {
+          // The reload's cold replay: the request only, no decision and no output.
+          return sse(...PARKED_APPROVAL, DONE);
+        }
+        expect(String(url)).toContain('/chat/runs/run-1/events?after_seq=5');
+        return sse(
+          frame(6, { type: 'tool-output-available', toolCallId: 'call-1', output: { image: 'vto.png' } }),
+          frame(7, { type: 'text-start', id: 'run-1:1' }),
+          frame(8, { type: 'text-delta', id: 'run-1:1', delta: 'Here is the look you approved.' }),
+          frame(9, { type: 'text-end', id: 'run-1:1' }),
+          frame(10, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
+          DONE,
+        );
+      },
+      decide: () => {
+        decisions += 1;
+        return json(409, { error: 'approval_already_decided' });
+      },
+    });
+
+    render(<StylistPage />);
+
+    await waitFor(() => expect(document.querySelector('[data-approval-id]')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+
+    // One press, one request; the decision the server already held still reaches
+    // the settled card and the reply it released, and the composer comes back.
+    await waitFor(() => expect(screen.getByText('Here is the look you approved.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+    expect(decisions).toBe(1);
+    expect(fetchMock.mock.calls.filter((call) => String(call[0]).includes('/chat/approvals/'))).toHaveLength(1);
+    expect(screen.getByText('No longer available')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByText('Reading the reply for this run.')).toBeNull();
   });
 });

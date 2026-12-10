@@ -1,5 +1,6 @@
 import type { ApprovalDecision } from '../../lib/chat-approvals';
 import type { ChatAssistantMessage, ApprovalOutcome } from '../../hooks/useAgentChat';
+import { approvalSettledFrom } from '../../lib/chat/fold';
 import ApprovalCard from './ApprovalCard';
 import ChatMarkdown from './ChatMarkdown';
 import ThinkingBlock from './ThinkingBlock';
@@ -82,18 +83,26 @@ export default function AssistantMessage({
           );
         }
         if (part.kind !== 'tool') return null;
+        const approvalId = part.approvalId;
+        // A decision this mount recorded wins; otherwise the replayed tool part
+        // settles itself, so a rebuilt surface never re-asks. The predicate's
+        // "nothing yet" is null and the card's is undefined, so the two are
+        // bridged here rather than in the card.
+        const outcome = approvalId === null
+          ? undefined
+          : approvalOutcomes[approvalId] ?? approvalSettledFrom(part) ?? undefined;
         return (
           <div key={`tool-${part.toolCallId}`}>
             <ToolCallCard part={part} />
-            {part.approvalId === null ? null : (
+            {approvalId === null ? null : (
               <ApprovalCard
-                approvalId={part.approvalId}
+                approvalId={approvalId}
                 toolName={part.toolName}
                 input={part.input}
                 inputUnavailable={part.inputUnavailable}
                 specialist={part.specialist}
-                outcome={approvalOutcomes[part.approvalId]}
-                inFlight={approvalInFlight.includes(part.approvalId)}
+                outcome={outcome}
+                inFlight={approvalInFlight.includes(approvalId)}
                 onDecide={onApprove}
               />
             )}

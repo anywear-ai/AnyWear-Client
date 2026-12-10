@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { uiMessageChunkSchema } from 'ai';
 
-import { MALFORMED_FRAME_LIMIT, createChatFold, type ChatToolPart } from './fold';
+import { MALFORMED_FRAME_LIMIT, approvalSettledFrom, createChatFold, type ChatToolPart } from './fold';
 import { WIRE_EVENT_KINDS, type WireChunk, type WireEventKind } from './types';
 import type { SseFrame } from './sse';
 
@@ -312,6 +312,57 @@ describe('ChatFold parts', () => {
     fold.apply(frame(3, AGENT_CHUNKS['finish-step']));
     expect(fold.snapshot().stepOpen).toBe(false);
     expect(fold.snapshot().parts).toEqual([]);
+  });
+});
+
+describe('approvalSettledFrom', () => {
+  const REQUESTED = [
+    AGENT_CHUNKS.start,
+    { type: 'tool-input-start', toolCallId: 'call-3', toolName: 'generate_vto' },
+    AGENT_CHUNKS['tool-approval-request'],
+  ];
+
+  function partAfter(chunks: readonly unknown[]): ChatToolPart {
+    const fold = createChatFold();
+    chunks.forEach((chunk, index) => {
+      fold.apply(frame(index + 1, chunk));
+    });
+    const part = fold.snapshot().parts.find((entry) => entry.kind === 'tool');
+    expect(part).toBeDefined();
+    return toolPart(part);
+  }
+
+  it('reports a final output as already decided', () => {
+    const part = partAfter([
+      ...REQUESTED,
+      { type: 'tool-output-available', toolCallId: 'call-3', output: { image: 'vto.png' } },
+    ]);
+
+    expect(part.outputSeen).toBe(true);
+    expect(approvalSettledFrom(part)).toBe('already_decided');
+  });
+
+  it('reports a denial as rejected', () => {
+    const part = partAfter([...REQUESTED, { type: 'tool-output-denied', toolCallId: 'call-3' }]);
+
+    expect(part.denied).toBe(true);
+    expect(approvalSettledFrom(part)).toBe('rejected');
+  });
+
+  it('reports a tool error after the request as already decided', () => {
+    const part = partAfter([
+      ...REQUESTED,
+      { type: 'tool-output-error', toolCallId: 'call-3', errorText: 'provider failed' },
+    ]);
+
+    expect(approvalSettledFrom(part)).toBe('already_decided');
+  });
+
+  it('reports nothing while the tool has produced nothing', () => {
+    const part = partAfter(REQUESTED);
+
+    expect(approvalSettledFrom(part)).toBeNull();
+    expect(part.approvalId).not.toBeNull();
   });
 });
 

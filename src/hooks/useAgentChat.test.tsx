@@ -30,6 +30,15 @@ function frame(seq: number, chunk: unknown): string {
 const DONE = 'data: [DONE]\n\n';
 const HEARTBEAT = 'event: heartbeat\ndata: {"type":"data-heartbeat","data":{},"transient":true}\n\n';
 
+/** The five frames of a run parked on `approval-1`; the fold's cursor lands on 5. */
+const PARKED_APPROVAL = [
+  frame(1, START),
+  frame(2, { type: 'tool-input-start', toolCallId: 'call-1', toolName: 'generate_vto' }),
+  frame(3, { type: 'tool-input-available', toolCallId: 'call-1', toolName: 'generate_vto', input: { item: 'coat' } }),
+  frame(4, { type: 'tool-approval-request', approvalId: 'approval-1', toolCallId: 'call-1' }),
+  frame(5, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'waiting_approval' } }),
+];
+
 function sse(...frames: string[]): Response {
   return new Response(new ReadableStream({
     start(controller) {
@@ -87,6 +96,7 @@ function resetStores() {
     requestId: null,
     lastAppliedSeq: 0,
     pendingApprovalIds: [],
+    decidedApprovals: {},
   });
   useClientVersionRefusalStore.setState({ refusal: null });
   useAuthStore.setState({ isAuthenticated: true, isSigningOut: false, logoutError: null });
@@ -447,14 +457,7 @@ describe('useAgentChat — replay and reconnection', () => {
 });
 
 describe('useAgentChat — approvals', () => {
-  const APPROVAL_START = [
-    frame(1, START),
-    frame(2, { type: 'tool-input-start', toolCallId: 'call-1', toolName: 'generate_vto' }),
-    frame(3, { type: 'tool-input-available', toolCallId: 'call-1', toolName: 'generate_vto', input: { item: 'coat' } }),
-    frame(4, { type: 'tool-approval-request', approvalId: 'approval-1', toolCallId: 'call-1' }),
-    frame(5, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'waiting_approval' } }),
-    DONE,
-  ];
+  const APPROVAL_START = [...PARKED_APPROVAL, DONE];
 
   it('sends one decision, settles the card, and reattaches hot', async () => {
     let approvalRequests = 0;
@@ -547,6 +550,131 @@ describe('useAgentChat — approvals', () => {
     });
 
     expect(result.current.approvalOutcomes['approval-1']).toBe('expired');
+    expect(result.current.state.status).toBe('idle');
+    expect(fetchMock.mock.calls.filter((call) => String(call[0]).includes('/chat/runs/'))).toHaveLength(0);
+  });
+});
+
+describe('useAgentChat — an already-decided approval', () => {
+  it('an already-decided decision tails the run and shows the reply it released', async () => {
+    const fetchMock = mockFetch({
+      chat: () => sse(...PARKED_APPROVAL, DONE),
+      decide: () => json(409, { error: 'approval_already_decided' }),
+      events: (url, init) => {
+        const accept = (init?.headers as Headers).get('Accept');
+        // The probe asks the run's own page; the read that follows tails the same
+        // cursor so the reply the decision released is painted without a gap.
+        expect(url).toContain('/chat/runs/run-1/events?after_seq=5');
+        if (accept === 'application/json') {
+          return json(200, {
+            run_id: 'run-1',
+            status: 'running',
+            terminal: false,
+            last_seq: 7,
+            events: [],
+          });
+        }
+        expect(accept).toBe('text/event-stream');
+        return sse(
+          frame(6, { type: 'tool-output-available', toolCallId: 'call-1', output: { image: 'vto.png' } }),
+          frame(7, { type: 'text-start', id: 'run-1:1' }),
+          frame(8, { type: 'text-delta', id: 'run-1:1', delta: 'Your try-on is ready.' }),
+          frame(9, { type: 'text-end', id: 'run-1:1' }),
+          frame(10, { type: 'finish', finishReason: 'stop', messageMetadata: { status: 'succeeded' } }),
+          DONE,
+        );
+      },
+    });
+
+    const { result } = renderHook(() => useAgentChat());
+    await act(async () => {
+      await result.current.send('make me a look');
+    });
+    await waitFor(() => expect(result.current.state).toEqual({
+      status: 'awaiting_approval',
+      reason: 'approval',
+    }));
+
+    await act(async () => {
+      await result.current.approve('approval-1', 'approve');
+    });
+    await waitFor(() => expect(result.current.state.status).toBe('idle'));
+
+    // Exactly one decision, one page probe and one event read — both reads at the
+    // park's cursor, and nothing else.
+    const decisions = fetchMock.mock.calls.filter((call) => String(call[0]).includes('/chat/approvals/'));
+    expect(decisions).toHaveLength(1);
+    const eventCalls = fetchMock.mock.calls.filter((call) => String(call[0]).includes('/chat/runs/'));
+    const acceptOf = (call: unknown[]) => ((call[1] as RequestInit).headers as Headers).get('Accept');
+    const probes = eventCalls.filter((call) => acceptOf(call as unknown[]) === 'application/json');
+    const reads = eventCalls.filter((call) => acceptOf(call as unknown[]) === 'text/event-stream');
+    expect(probes).toHaveLength(1);
+    expect(reads).toHaveLength(1);
+    expect(String(probes[0][0])).toBe('http://localhost:3000/chat/runs/run-1/events?after_seq=5');
+    expect(String(reads[0][0])).toBe('http://localhost:3000/chat/runs/run-1/events?after_seq=5');
+
+    expect(result.current.approvalOutcomes['approval-1']).toBe('already_decided');
+    expect(useChatStore.getState().decidedApprovals['approval-1']).toBe('already_decided');
+    expect(result.current.pendingApprovals).toEqual([]);
+
+    const text = (assistantOf(result.current.messages)?.parts ?? [])
+      .filter((part) => part.kind === 'text')
+      .map((part) => part.text)
+      .join('');
+    expect(text).toBe('Your try-on is ready.');
+  });
+
+  it('an already-decided decision with nothing left returns to idle', async () => {
+    const fetchMock = mockFetch({
+      chat: () => sse(...PARKED_APPROVAL, DONE),
+      decide: () => json(409, { error: 'approval_already_decided' }),
+      events: (_url, init) => {
+        expect((init?.headers as Headers).get('Accept')).toBe('application/json');
+        // The run is still parked at this approval and its page has nothing after
+        // the cursor: recording the decision is all that is left to do.
+        return json(200, {
+          run_id: 'run-1',
+          status: 'waiting_approval',
+          terminal: false,
+          last_seq: 5,
+        });
+      },
+    });
+
+    const { result } = renderHook(() => useAgentChat());
+    await act(async () => {
+      await result.current.send('make me a look');
+    });
+    await waitFor(() => expect(result.current.state.status).toBe('awaiting_approval'));
+
+    await act(async () => {
+      await result.current.approve('approval-1', 'approve');
+    });
+    await waitFor(() => expect(result.current.state.status).toBe('idle'));
+
+    expect(result.current.approvalOutcomes['approval-1']).toBe('already_decided');
+    const eventCalls = fetchMock.mock.calls.filter((call) => String(call[0]).includes('/chat/runs/'));
+    expect(eventCalls).toHaveLength(1);
+    expect(((eventCalls[0][1] as RequestInit).headers as Headers).get('Accept')).toBe('application/json');
+  });
+
+  it('a missing approval settles without a read', async () => {
+    const fetchMock = mockFetch({
+      chat: () => sse(...PARKED_APPROVAL, DONE),
+      decide: () => json(404, { error: 'not_found' }),
+    });
+
+    const { result } = renderHook(() => useAgentChat());
+    await act(async () => {
+      await result.current.send('make me a look');
+    });
+    await waitFor(() => expect(result.current.state.status).toBe('awaiting_approval'));
+
+    await act(async () => {
+      await result.current.approve('approval-1', 'approve');
+    });
+
+    expect(result.current.approvalOutcomes['approval-1']).toBe('not_found');
     expect(result.current.state.status).toBe('idle');
     expect(fetchMock.mock.calls.filter((call) => String(call[0]).includes('/chat/runs/'))).toHaveLength(0);
   });

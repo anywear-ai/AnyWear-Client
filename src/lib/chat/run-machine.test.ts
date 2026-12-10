@@ -143,14 +143,14 @@ describe('the run lifecycle', () => {
     expect(exhausted.status === 'error' ? exhausted.error.kind : null).toBe('transport');
   });
 
-  it('moves an accepted decision to the attaching state and a refused one to idle', () => {
+  it('moves an accepted decision to the attaching state and every refusal to idle', () => {
     const parked: RunState = { status: 'awaiting_approval', reason: 'approval' };
     expect(transition(parked, { type: 'approval-submitted' })).toEqual({ status: 'attaching_active_run' });
     expect(transition(parked, { type: 'approval-settled', outcome: 'accepted' }))
       .toEqual({ status: 'attaching_active_run' });
     expect(transition(parked, { type: 'approval-settled', outcome: 'expired' })).toEqual({ status: 'idle' });
-    expect(transition(parked, { type: 'approval-settled', outcome: 'already_decided' }))
-      .toEqual({ status: 'attaching_active_run' });
+    expect(transition(parked, { type: 'approval-settled', outcome: 'already_decided' })).toEqual({ status: 'idle' });
+    expect(transition(parked, { type: 'approval-settled', outcome: 'not_found' })).toEqual({ status: 'idle' });
   });
 
   it('wakes a grant-parked run with the same request, and only from the grant reason', () => {

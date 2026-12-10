@@ -33,6 +33,11 @@ function bannerFor(
       action: 'Reattach',
     };
   }
+  if (state.status === 'attaching_active_run') {
+    // Reading a run for a decision, a reboot or a cold rebuild: the composer is
+    // disabled while the read runs, so the banner names it and offers no action.
+    return { tone: 'info', message: 'Reading the reply for this run.', action: null };
+  }
   switch (state.status) {
     case 'reconnecting':
       return { tone: 'info', message: 'Connection lost. Reconnecting...', action: null };

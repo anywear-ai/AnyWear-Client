@@ -3,6 +3,7 @@ import {
   listPendingApprovals,
   submitApproval,
   type ApprovalDecision,
+  type ApprovalOutcome,
 } from '../lib/chat-approvals';
 import {
   createChatFold,
@@ -96,8 +97,8 @@ export type SendResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: SendFailureReason };
 
-/** The card's settled states, keyed by `approvalId`. */
-export type ApprovalOutcome = 'approved' | 'rejected' | 'expired' | 'already_decided' | 'not_found';
+/** The card's settled states, keyed by `approvalId`; owned by the approvals module and persisted by the store. */
+export type { ApprovalOutcome } from '../lib/chat-approvals';
 
 export interface AgentChat {
   readonly messages: ChatMessage[];
@@ -199,7 +200,11 @@ function createChatEngine(): AgentChatEngine {
   let callbacks: EngineCallbacks = NO_CALLBACKS;
   let state: RunState = IDLE;
   let userMessages: ChatUserMessage[] = [];
-  let approvalOutcomes: Record<string, ApprovalOutcome> = emptyApprovalOutcomes();
+  // A decision this surface was told about outlives the mount: the replayed tool
+  // part cannot show it until the run commits the effect, and the store can.
+  let approvalOutcomes: Record<string, ApprovalOutcome> = {
+    ...useChatStore.getState().decidedApprovals,
+  };
   const inFlight = new Set<string>();
   let connection: ChatStreamConnection | null = null;
   let runId: string | null = null;
@@ -300,6 +305,18 @@ function createChatEngine(): AgentChatEngine {
     }, jitteredDelay);
   };
 
+  /**
+   * Records one settled decision in memory and in the store.
+   *
+   * The store write is what survives the mount: the card renders from either
+   * source, and a reload seeds the memory map from the record.
+   */
+  const recordOutcome = (approvalId: string, outcome: ApprovalOutcome): void => {
+    approvalOutcomes = { ...approvalOutcomes, [approvalId]: outcome };
+    callbacks.onApprovalOutcomes(approvalOutcomes);
+    store().setDecidedApproval(approvalId, outcome);
+  };
+
   /** Writes the pointer the fold now holds, in the same step as the parts. */
   const persistFoldPointers = (snapshot: ChatFoldSnapshot): void => {
     const chat = store();
@@ -392,6 +409,9 @@ function createChatEngine(): AgentChatEngine {
           publish();
           store().setLastAppliedSeq(0);
           store().setPendingApprovalIds([]);
+          // The transcript is replaced with this turn's answer, so the decisions
+          // recorded for the previous turn's cards are no longer renderable.
+          store().clearDecidedApprovals();
         }
         settleSend({ ok: true });
         return;
@@ -491,6 +511,45 @@ function createChatEngine(): AgentChatEngine {
     dispatch({ type: 'attach', cause: 'approval' });
     closeConnection();
     startEventsStream(target);
+  };
+
+  /**
+   * The run's own page decides what a refused decision left to read.
+   *
+   * `409 approval_already_decided` means the decision was recorded before this
+   * press, so the card is settled; whether that decision released a reply is the
+   * run's answer, never the Client's guess. One dispatch follows the probe, and
+   * no answer to it can turn the successful decision into a failure: a refused
+   * probe leaves the surface exactly where the settle put it.
+   */
+  const continueDecidedRun = async (): Promise<void> => {
+    const target = runId ?? store().runId;
+    if (target === null) return;
+    // A new turn owns the surface if one started while the decision was in flight.
+    if (state.status !== 'idle') return;
+    const at = cursor;
+    let page: Awaited<ReturnType<typeof readRunEventsPage>>;
+    try {
+      page = await readRunEventsPage(target, at);
+    } catch {
+      return;
+    }
+    if (disposed || state.status !== 'idle') return;
+
+    if (page.lastSeq > at || page.status === 'running' || page.status === 'waiting_children') {
+      // Committed chunks after the cursor, or a run still working: tail it at the
+      // cursor and let its own finish return the surface to idle.
+      attachHot(target);
+      return;
+    }
+    if (page.status === 'waiting_approval') {
+      // Still parked at this approval with nothing after the cursor: the decision
+      // is recorded and the run has nothing more to show, so the surface stays idle.
+      return;
+    }
+    // `awaiting_grant` raises the grant banner, a terminal status settles the run,
+    // and any other status is left to the machine's identity rule.
+    dispatch({ type: 'events-terminal', status: page.status, terminal: page.terminal });
   };
 
   const appendUserMessage = (turn: PendingTurn): void => {
@@ -609,8 +668,7 @@ function createChatEngine(): AgentChatEngine {
       if (disposed) return;
 
       if (result.kind === 'accepted') {
-        approvalOutcomes = { ...approvalOutcomes, [approvalId]: decision === 'approve' ? 'approved' : 'rejected' };
-        callbacks.onApprovalOutcomes(approvalOutcomes);
+        recordOutcome(approvalId, decision === 'approve' ? 'approved' : 'rejected');
         store().setPendingApprovalIds(store().pendingApprovalIds.filter((id) => id !== approvalId));
         dispatch({ type: 'approval-submitted' });
         dispatch({ type: 'approval-settled', outcome: 'accepted' });
@@ -624,10 +682,12 @@ function createChatEngine(): AgentChatEngine {
       }
 
       if (result.kind === 'expired' || result.kind === 'already_decided' || result.kind === 'not_found') {
-        approvalOutcomes = { ...approvalOutcomes, [approvalId]: result.kind };
-        callbacks.onApprovalOutcomes(approvalOutcomes);
+        recordOutcome(approvalId, result.kind);
         store().setPendingApprovalIds(store().pendingApprovalIds.filter((id) => id !== approvalId));
         dispatch({ type: 'approval-settled', outcome: result.kind });
+        // A decision someone else already recorded may still have a reply the run
+        // has not shown this surface; the run's page is the only thing that knows.
+        if (result.kind === 'already_decided') await continueDecidedRun();
       }
     } finally {
       inFlight.delete(approvalId);
@@ -694,8 +754,9 @@ function createChatEngine(): AgentChatEngine {
       const alive = new Set(pending.map((approval) => approval.id));
       const missing = remembered.filter((id) => !alive.has(id));
       if (missing.length === 0) return;
-      for (const id of missing) approvalOutcomes[id] = 'expired';
-      callbacks.onApprovalOutcomes({ ...approvalOutcomes });
+      // The approvals read can no longer see these, so the decision is gone from
+      // the server's point of view; the record keeps the card settled after a reload.
+      for (const id of missing) recordOutcome(id, 'expired');
       store().setPendingApprovalIds(remembered.filter((id) => alive.has(id)));
     } catch {
       // Reconciliation is a second opinion, never the card: a failed read leaves

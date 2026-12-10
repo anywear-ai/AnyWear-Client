@@ -321,11 +321,11 @@ function onApprovalSubmitted(state: RunState): RunState {
 function onApprovalSettled(state: RunState, outcome: ApprovalSettleOutcome): RunState {
   switch (state.status) {
     case 'awaiting_approval':
-      // An accepted decision means the run moved: tail it. The three refusals
-      // leave nothing to wait for, so the card settles and the surface is idle.
-      return outcome === 'accepted' || outcome === 'already_decided'
-        ? { status: 'attaching_active_run' }
-        : { status: 'idle' };
+      // Only an accepted decision moved the run, so only it needs a read. Every
+      // refusal — expired, already decided, missing — leaves nothing to wait for:
+      // the card settles and the surface is idle. A caller that has more to read
+      // after a refusal starts that read itself.
+      return outcome === 'accepted' ? { status: 'attaching_active_run' } : { status: 'idle' };
     case 'idle':
     case 'sending':
     case 'streaming':

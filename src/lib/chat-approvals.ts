@@ -23,6 +23,14 @@ export type SubmitApprovalResult =
   | { readonly kind: 'unavailable'; readonly codes: string[] }
   | { readonly kind: 'unknown'; readonly status: number | null };
 
+/**
+ * The card's settled states, keyed by `approvalId`.
+ *
+ * The store owns the type because it persists the record; the hook re-exports it
+ * so the card components keep importing it from one place.
+ */
+export type ApprovalOutcome = 'approved' | 'rejected' | 'expired' | 'already_decided' | 'not_found';
+
 /** One pending approval, as the reconciliation read reports it. */
 export interface PendingApproval {
   readonly id: string;

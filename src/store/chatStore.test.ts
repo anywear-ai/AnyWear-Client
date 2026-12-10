@@ -32,6 +32,7 @@ describe('chatStore', () => {
     store.getState().setRequestId('request-1');
     store.getState().setLastAppliedSeq(17);
     store.getState().setPendingApprovalIds(['approval-1']);
+    store.getState().setDecidedApproval('approval-0', 'approved');
     store.getState().toggleThinking();
 
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -39,6 +40,7 @@ describe('chatStore', () => {
     const persisted = JSON.parse(String(raw)) as { state: Record<string, unknown> };
     expect(Object.keys(persisted.state).sort()).toEqual([
       'conversationId',
+      'decidedApprovals',
       'lastAppliedSeq',
       'pendingApprovalIds',
       'requestId',
@@ -51,6 +53,7 @@ describe('chatStore', () => {
       requestId: 'request-1',
       lastAppliedSeq: 17,
       pendingApprovalIds: ['approval-1'],
+      decidedApprovals: { 'approval-0': 'approved' },
       thinkingVisible: false,
     });
 
@@ -66,6 +69,7 @@ describe('chatStore', () => {
     first.getState().setRunId('run-1');
     first.getState().setRequestId('request-1');
     first.getState().setLastAppliedSeq(9);
+    first.getState().setDecidedApproval('approval-1', 'already_decided');
 
     const reloaded = await loadStore();
 
@@ -73,6 +77,7 @@ describe('chatStore', () => {
     expect(reloaded.getState().runId).toBe('run-1');
     expect(reloaded.getState().requestId).toBe('request-1');
     expect(reloaded.getState().lastAppliedSeq).toBe(9);
+    expect(reloaded.getState().decidedApprovals).toEqual({ 'approval-1': 'already_decided' });
   });
 
   it('clears the run pointer on reset and keeps the conversation and the preference', async () => {
@@ -82,6 +87,7 @@ describe('chatStore', () => {
     store.getState().setRequestId('request-1');
     store.getState().setLastAppliedSeq(23);
     store.getState().setPendingApprovalIds(['approval-1']);
+    store.getState().setDecidedApproval('approval-1', 'approved');
 
     store.getState().resetConversation();
 
@@ -90,6 +96,7 @@ describe('chatStore', () => {
     expect(state.requestId).toBeNull();
     expect(state.lastAppliedSeq).toBe(0);
     expect(state.pendingApprovalIds).toEqual([]);
+    expect(state.decidedApprovals).toEqual({});
     expect(state.conversationId).toBe(conversationId);
     expect(state.thinkingVisible).toBe(true);
   });
@@ -103,5 +110,6 @@ describe('chatStore', () => {
     expect(state.requestId).toBeNull();
     expect(state.lastAppliedSeq).toBe(0);
     expect(state.pendingApprovalIds).toEqual([]);
+    expect(state.decidedApprovals).toEqual({});
   });
 });

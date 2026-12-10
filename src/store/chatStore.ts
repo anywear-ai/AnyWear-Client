@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
+import type { ApprovalOutcome } from '../lib/chat-approvals';
+
 // The chat surface's run pointer and preferences, in one persisted store.
 //
 // What is persisted is the pointer, never the transcript: the run's event log is
@@ -11,6 +13,11 @@ import { persist } from 'zustand/middleware';
 // `requestId` is persisted with the rest of the pointer because re-posting it is
 // the only request that wakes a run parked in `awaiting_grant`; a different value
 // is refused with `409 run_active`.
+//
+// `decidedApprovals` is the other half of the pointer: one sentence per approval
+// this surface has been told about, never a message part. It lets a rebuilt card
+// render the decision a replay cannot yet show, and it is cleared with the run it
+// belongs to.
 
 /** The single `localStorage` key the chat surface owns. */
 export const CHAT_STORAGE_KEY = 'anywear-chat';
@@ -31,6 +38,8 @@ export interface ChatStoreState {
   lastAppliedSeq: number;
   /** The approvals still waiting on a person. */
   pendingApprovalIds: string[];
+  /** The decisions this surface has been told about, keyed by `approvalId`. */
+  decidedApprovals: Record<string, ApprovalOutcome>;
   toggleThinking: () => void;
   /** The current conversation id, minted as a lowercase UUID when absent or malformed. */
   ensureConversationId: () => string;
@@ -39,6 +48,10 @@ export interface ChatStoreState {
   setRequestId: (id: string | null) => void;
   setLastAppliedSeq: (seq: number) => void;
   setPendingApprovalIds: (ids: string[]) => void;
+  /** Records one settled decision, so a rebuilt card can render it. */
+  setDecidedApproval: (approvalId: string, outcome: ApprovalOutcome) => void;
+  /** Forgets every recorded decision; the next turn's cards are all live questions. */
+  clearDecidedApprovals: () => void;
   /** Clears the run pointer and keeps the conversation and the preference. */
   resetConversation: () => void;
 }
@@ -46,7 +59,13 @@ export interface ChatStoreState {
 /** The fields that survive a reload. */
 export type ChatPersistedState = Pick<
   ChatStoreState,
-  'thinkingVisible' | 'conversationId' | 'runId' | 'requestId' | 'lastAppliedSeq' | 'pendingApprovalIds'
+  | 'thinkingVisible'
+  | 'conversationId'
+  | 'runId'
+  | 'requestId'
+  | 'lastAppliedSeq'
+  | 'pendingApprovalIds'
+  | 'decidedApprovals'
 >;
 
 export const useChatStore = create<ChatStoreState>()(
@@ -58,6 +77,7 @@ export const useChatStore = create<ChatStoreState>()(
       requestId: null,
       lastAppliedSeq: 0,
       pendingApprovalIds: [],
+      decidedApprovals: {},
 
       toggleThinking: () => {
         set((state) => ({ thinkingVisible: !state.thinkingVisible }));
@@ -88,11 +108,25 @@ export const useChatStore = create<ChatStoreState>()(
       setPendingApprovalIds: (ids) => {
         set({ pendingApprovalIds: ids });
       },
+      setDecidedApproval: (approvalId, outcome) => {
+        set((state) => ({
+          decidedApprovals: { ...state.decidedApprovals, [approvalId]: outcome },
+        }));
+      },
+      clearDecidedApprovals: () => {
+        set({ decidedApprovals: {} });
+      },
 
       resetConversation: () => {
         // The conversation and the reasoning preference outlive a reset; the run
         // pointer does not, because the next turn is a different run.
-        set({ runId: null, requestId: null, lastAppliedSeq: 0, pendingApprovalIds: [] });
+        set({
+          runId: null,
+          requestId: null,
+          lastAppliedSeq: 0,
+          pendingApprovalIds: [],
+          decidedApprovals: {},
+        });
       },
     }),
     {
@@ -105,6 +139,7 @@ export const useChatStore = create<ChatStoreState>()(
         requestId: state.requestId,
         lastAppliedSeq: state.lastAppliedSeq,
         pendingApprovalIds: state.pendingApprovalIds,
+        decidedApprovals: state.decidedApprovals,
       }),
     },
   ),

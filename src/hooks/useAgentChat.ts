@@ -3,6 +3,7 @@ import {
   listPendingApprovals,
   submitApproval,
   type ApprovalDecision,
+  type ApprovalOutcome,
 } from '../lib/chat-approvals';
 import {
   createChatFold,
@@ -96,8 +97,8 @@ export type SendResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: SendFailureReason };
 
-/** The card's settled states, keyed by `approvalId`. */
-export type ApprovalOutcome = 'approved' | 'rejected' | 'expired' | 'already_decided' | 'not_found';
+/** The card's settled states, keyed by `approvalId`; owned by the approvals module and persisted by the store. */
+export type { ApprovalOutcome } from '../lib/chat-approvals';
 
 export interface AgentChat {
   readonly messages: ChatMessage[];

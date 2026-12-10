@@ -27,7 +27,7 @@ export default function StylistPage() {
   const degraded = assistant?.degraded ?? false;
 
   return (
-    <div className="flex h-[calc(100vh-7rem)] min-h-0 flex-col rounded-xl border border-gray-200 bg-white">
+    <div className="flex h-[calc(100vh-10.25rem)] min-h-0 flex-col rounded-xl border border-gray-200 bg-white sm:h-[calc(100vh-5.75rem)]">
       <h1 className="sr-only">Stylist</h1>
       <ChatErrorBanner
         state={chat.state}

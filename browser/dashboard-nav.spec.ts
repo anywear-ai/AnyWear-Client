@@ -71,8 +71,11 @@ async function mockService(page: Page) {
 }
 
 function topLink(page: Page) {
-  // The first <nav> is the top link bar; the mobile bar names itself.
-  return page.locator('nav').first().getByRole('link', { name: 'Dashboard', exact: true });
+  // The signed-in shell's left column names itself; the mobile bar names itself
+  // too, so neither lookup depends on which navigation is first in the document.
+  return page
+    .getByRole('navigation', { name: 'Primary navigation' })
+    .getByRole('link', { name: 'Dashboard', exact: true });
 }
 
 function mobileNav(page: Page) {
@@ -136,9 +139,9 @@ async function startNavigationSampler(page: Page) {
     window.__navSamples = state;
     const tick = () => {
       if (!state.running) return;
-      const topBar = document.querySelector('nav:not([aria-label="Mobile navigation"])');
+      const primaryNavigation = document.querySelector('nav[aria-label="Primary navigation"]');
       state.frames.push({
-        top: visible(topBar?.querySelector('a[href="/dashboard"]') ?? null),
+        top: visible(primaryNavigation?.querySelector('a[href="/dashboard"]') ?? null),
         mobile: visible(document.querySelector('nav[aria-label="Mobile navigation"]')),
       });
       state.raf = requestAnimationFrame(tick);

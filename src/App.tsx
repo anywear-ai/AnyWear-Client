@@ -22,6 +22,7 @@ const SettingsHubPage = lazy(() => import('./pages/settings/SettingsHubPage'));
 const AccountInformationPage = lazy(() => import('./pages/settings/AccountInformationPage'));
 const LocationSettingsPage = lazy(() => import('./pages/settings/LocationSettingsPage'));
 const DeviceSettingsPage = lazy(() => import('./pages/settings/DeviceSettingsPage'));
+const StylistPage = lazy(() => import('./pages/stylist/StylistPage'));
 
 /**
  * The authentication decision only. The profile read no longer gates the shell:
@@ -103,6 +104,10 @@ function App() {
                   <Route path="/settings/account" element={<AccountInformationPage />} />
                   <Route path="/settings/location" element={<LocationSettingsPage />} />
                   <Route path="/settings/device" element={<DeviceSettingsPage />} />
+                  {/* The chat surface is a protected destination of its own: it
+                      sits under no root's path, and the top row's entry is its
+                      chrome. */}
+                  <Route path="/stylist" element={<StylistPage />} />
                 </Route>
                 </Routes>
               </Suspense>

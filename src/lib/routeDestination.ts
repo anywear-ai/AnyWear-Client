@@ -6,6 +6,7 @@ const ROUTE_DESTINATIONS: Record<string, string> = {
   '/settings/account': 'account information',
   '/settings/location': 'location settings',
   '/settings/device': 'device settings',
+  '/stylist': 'the stylist',
   '/login': 'sign in',
   '/register': 'registration',
   '/verify': 'email verification',

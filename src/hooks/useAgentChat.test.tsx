@@ -87,6 +87,7 @@ function resetStores() {
     requestId: null,
     lastAppliedSeq: 0,
     pendingApprovalIds: [],
+    decidedApprovals: {},
   });
   useClientVersionRefusalStore.setState({ refusal: null });
   useAuthStore.setState({ isAuthenticated: true, isSigningOut: false, logoutError: null });

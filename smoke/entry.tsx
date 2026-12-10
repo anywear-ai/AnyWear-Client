@@ -19,12 +19,13 @@ import './smoke.css';
 //    from `convertFileSrc` and does not touch the network again
 //
 // Phase 2 unmounts the image root, seeds the unsigned fixture session, opens
-// `/wardrobe` and mounts the real `src/App.tsx` route tree. It then clicks the top
-// link bar's Dashboard link once and records the navigation facts the packaged
-// script asserts: the routed page rendered before the click, the link was visible
-// and was the top bar's, the location became `/dashboard` without a document
-// reload, the dashboard rendered its own content, the navigation stayed visible,
-// and no `securitypolicyviolation` was recorded during the navigation phase.
+// `/wardrobe` and mounts the real `src/App.tsx` route tree. It then clicks the
+// primary navigation's Dashboard link once and records the navigation facts the
+// packaged script asserts: the routed page rendered before the click, the link was
+// visible and belonged to the primary navigation, the location became `/dashboard`
+// without a document reload, the dashboard rendered its own content, the
+// navigation stayed visible, and no `securitypolicyviolation` was recorded during
+// the navigation phase.
 //
 // The same result object is published twice, through two independent channels:
 //
@@ -199,8 +200,12 @@ function isVisible(element: Element | null): boolean {
     && style.visibility !== 'hidden';
 }
 
+/**
+ * The signed-in shell's root navigation at `sm` and above. It names itself, so
+ * the lookup no longer depends on it being the first `<nav>` in document order.
+ */
 function topNavigation(): HTMLElement | null {
-  return document.querySelector<HTMLElement>('nav:not([aria-label="Mobile navigation"])');
+  return document.querySelector<HTMLElement>('nav[aria-label="Primary navigation"]');
 }
 
 function findHeading(text: string): HTMLElement | null {
@@ -215,9 +220,9 @@ function findExactText(text: string): HTMLElement | null {
 }
 
 function findTopDashboardLink(): HTMLAnchorElement | null {
-  const topBar = topNavigation();
-  if (topBar === null) return null;
-  return [...topBar.querySelectorAll<HTMLAnchorElement>('a')]
+  const primaryNavigation = topNavigation();
+  if (primaryNavigation === null) return null;
+  return [...primaryNavigation.querySelectorAll<HTMLAnchorElement>('a')]
     .find((link) => link.getAttribute('href') === '/dashboard'
       && link.textContent?.trim() === 'Dashboard') ?? null;
 }
@@ -318,7 +323,7 @@ async function run(): Promise<void> {
     await waitFor(
       () => window.location.pathname === '/dashboard' && dashboardContentPresent(),
       NAVIGATION_TIMEOUT_MS,
-      'the dashboard did not render after clicking the top bar Dashboard link',
+      'the dashboard did not render after clicking the primary navigation Dashboard link',
     );
 
     const facts = dashboardFacts();

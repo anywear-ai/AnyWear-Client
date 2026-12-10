@@ -206,7 +206,11 @@ test('[c3] the chat core is framework-free and useAgentChat is the one React sea
   const chatNamedProductionFiles = productionSources
     .filter((file) => /chat/i.test(relative(root, file)))
     .filter((file) => !relative(root, file).includes(join('components', 'stylist')))
-    .filter((file) => !relative(root, file).includes(join('pages', 'stylist')));
+    .filter((file) => !relative(root, file).includes(join('pages', 'stylist')))
+    // The shell's `Ask Stylist` entry is UI chrome, not chat plumbing: it renders
+    // a `NavLink` and owns the `Ctrl+/` listener, so it is a React module by
+    // construction, like the two chat surfaces excluded above.
+    .filter((file) => !relative(root, file).includes(join('layouts', 'shell', 'ChatEntry.tsx')));
   assert.deepEqual(
     chatNamedProductionFiles
       .filter((file) => findReactImports(read(file), file).length > 0)

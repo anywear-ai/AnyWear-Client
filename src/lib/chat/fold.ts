@@ -7,6 +7,7 @@ import {
   type WireEventKind,
 } from './types';
 import type { SseFrame } from './sse';
+import type { ApprovalOutcome } from '../chat-approvals';
 
 // The chunk fold: the stream's parts, in the order they arrived, plus the replay
 // cursor that makes a replayed stream idempotent.
@@ -118,6 +119,22 @@ function textOf(value: unknown): string | null {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The decision a tool part already carries, or null while the tool has produced
+ * nothing.
+ *
+ * A part that saw an approval request and then its output or its error has moved
+ * past the decision, so no new decision belongs on it; a denial is the decision.
+ * This is the same condition `snapshot().pendingApprovalIds` filters with, so a
+ * rebuilt card and the pending pointer cannot disagree.
+ */
+export function approvalSettledFrom(part: ChatToolPart): ApprovalOutcome | null {
+  if (part.approvalId === null) return null;
+  if (part.denied) return 'rejected';
+  if (part.outputSeen || part.errorText !== null) return 'already_decided';
+  return null;
 }
 
 /** The chunk's own fields, read without trusting the compile-time shape. */
@@ -233,10 +250,7 @@ export class ChatFold {
       lastAppliedSeq: this.#cursor,
       pendingApprovalIds: this.#parts
         .filter((part): part is ChatToolPart => part.kind === 'tool')
-        .filter((part) => part.approvalId !== null
-          && !part.outputSeen
-          && part.errorText === null
-          && !part.denied)
+        .filter((part) => part.approvalId !== null && approvalSettledFrom(part) === null)
         .map((part) => part.approvalId as string),
     };
   }

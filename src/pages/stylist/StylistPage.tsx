@@ -1,5 +1,6 @@
 import type { ChatAssistantMessage } from '../../hooks/useAgentChat';
 import { useAgentChat } from '../../hooks/useAgentChat';
+import { canStartTurn } from '../../lib/chat/run-machine';
 import ChatErrorBanner from '../../components/stylist/ChatErrorBanner';
 import ChatInput from '../../components/stylist/ChatInput';
 import MessageList from '../../components/stylist/MessageList';
@@ -17,7 +18,12 @@ import MessageList from '../../components/stylist/MessageList';
  */
 export default function StylistPage() {
   const chat = useAgentChat();
-  const busy = chat.state.status === 'sending'
+  // The composer asks the run machine's own `send` rule, so a state the machine
+  // refuses can never leave `Send` enabled.
+  const canSend = canStartTurn(chat.state);
+  // The transcript asks a different question — is a reply arriving? A run parked
+  // on a person is not: it keeps the base revision's answer.
+  const replyUnderway = chat.state.status === 'sending'
     || chat.state.status === 'streaming'
     || chat.state.status === 'attaching_active_run';
 
@@ -41,7 +47,7 @@ export default function StylistPage() {
       />
       <MessageList
         messages={chat.messages}
-        streaming={busy}
+        streaming={replyUnderway}
         thinkingVisible={chat.thinkingVisible}
         approvalOutcomes={chat.approvalOutcomes}
         approvalInFlight={chat.approvalInFlight}
@@ -49,7 +55,7 @@ export default function StylistPage() {
         onReload={chat.reload}
         onPickExample={(text) => { void chat.send(text); }}
       />
-      <ChatInput disabled={busy} streaming={chat.state.status === 'streaming'} onSend={chat.send} />
+      <ChatInput disabled={!canSend} streaming={chat.state.status === 'streaming'} onSend={chat.send} />
     </div>
   );
 }

@@ -513,6 +513,45 @@ function createChatEngine(): AgentChatEngine {
     startEventsStream(target);
   };
 
+  /**
+   * The run's own page decides what a refused decision left to read.
+   *
+   * `409 approval_already_decided` means the decision was recorded before this
+   * press, so the card is settled; whether that decision released a reply is the
+   * run's answer, never the Client's guess. One dispatch follows the probe, and
+   * no answer to it can turn the successful decision into a failure: a refused
+   * probe leaves the surface exactly where the settle put it.
+   */
+  const continueDecidedRun = async (): Promise<void> => {
+    const target = runId ?? store().runId;
+    if (target === null) return;
+    // A new turn owns the surface if one started while the decision was in flight.
+    if (state.status !== 'idle') return;
+    const at = cursor;
+    let page: Awaited<ReturnType<typeof readRunEventsPage>>;
+    try {
+      page = await readRunEventsPage(target, at);
+    } catch {
+      return;
+    }
+    if (disposed || state.status !== 'idle') return;
+
+    if (page.lastSeq > at || page.status === 'running' || page.status === 'waiting_children') {
+      // Committed chunks after the cursor, or a run still working: tail it at the
+      // cursor and let its own finish return the surface to idle.
+      attachHot(target);
+      return;
+    }
+    if (page.status === 'waiting_approval') {
+      // Still parked at this approval with nothing after the cursor: the decision
+      // is recorded and the run has nothing more to show, so the surface stays idle.
+      return;
+    }
+    // `awaiting_grant` raises the grant banner, a terminal status settles the run,
+    // and any other status is left to the machine's identity rule.
+    dispatch({ type: 'events-terminal', status: page.status, terminal: page.terminal });
+  };
+
   const appendUserMessage = (turn: PendingTurn): void => {
     if (userMessages.some((message) => message.id === turn.requestId)) return;
     userMessages = [...userMessages, { role: 'user', id: turn.requestId, text: turn.text }];
@@ -646,6 +685,9 @@ function createChatEngine(): AgentChatEngine {
         recordOutcome(approvalId, result.kind);
         store().setPendingApprovalIds(store().pendingApprovalIds.filter((id) => id !== approvalId));
         dispatch({ type: 'approval-settled', outcome: result.kind });
+        // A decision someone else already recorded may still have a reply the run
+        // has not shown this surface; the run's page is the only thing that knows.
+        if (result.kind === 'already_decided') await continueDecidedRun();
       }
     } finally {
       inFlight.delete(approvalId);

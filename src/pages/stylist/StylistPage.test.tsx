@@ -613,9 +613,6 @@ describe('StylistPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
     await waitFor(() => expect(screen.getByText('Approved, waiting for the result')).toBeInTheDocument());
 
-    // The record is written by the decision itself — nothing is hand-seeded.
-    expect(useChatStore.getState().decidedApprovals).toEqual({ 'approval-1': 'approved' });
-
     first.unmount();
     render(<StylistPage />);
 
@@ -623,6 +620,10 @@ describe('StylistPage', () => {
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
     expect(screen.getByText('Approved, waiting for the result')).toBeInTheDocument();
+
+    // The record is written by the decision itself — nothing is hand-seeded — and
+    // it is what the remount rendered.
+    expect(useChatStore.getState().decidedApprovals).toEqual({ 'approval-1': 'approved' });
     expect(fetchMock.mock.calls.filter((call) => String(call[0]).includes('/chat/approvals/'))).toHaveLength(1);
   });
 

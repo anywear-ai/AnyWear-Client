@@ -4,6 +4,7 @@ import {
   ChatRunError,
   IDLE,
   RUN_EVENTS,
+  canStartTurn,
   chatRunErrorFromTransport,
   transition,
   type RunEvent,
@@ -164,6 +165,28 @@ describe('the run lifecycle', () => {
     for (const state of STATES) {
       expect(transition(state, { type: 'reset' })).toEqual({ status: 'idle' });
     }
+  });
+});
+
+describe('canStartTurn', () => {
+  // The page derives the composer's enabled state from this predicate, so the
+  // table is the contract: a send starts a turn only from `idle` and `error`.
+  it('is true only for idle and error, over every RunState', () => {
+    const expected: Array<[string, boolean]> = [
+      ['idle', true],
+      ['sending', false],
+      ['streaming', false],
+      ['reconnecting', false],
+      ['awaiting_approval:approval', false],
+      ['awaiting_approval:grant', false],
+      ['attaching_active_run', false],
+      ['error', true],
+    ];
+    const actual = STATES.map((state): [string, boolean] => [
+      state.status === 'awaiting_approval' ? `${state.status}:${state.reason}` : state.status,
+      canStartTurn(state),
+    ]);
+    expect(actual).toEqual(expected);
   });
 });
 

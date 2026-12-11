@@ -44,4 +44,15 @@ describe('ChatErrorBanner', () => {
     );
     expect(screen.getByRole('button', { name: 'Reattach' })).toBeInTheDocument();
   });
+
+  it('states the approval park and offers no second control', () => {
+    renderBanner({ status: 'awaiting_approval', reason: 'approval' }, null);
+
+    // The approval card owns `Approve` and `Deny`, so the banner only states
+    // what the run is waiting for.
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'A tool call in this reply needs your approval; press Approve or Deny on the card to continue.',
+    );
+    expect(screen.queryByRole('button')).toBeNull();
+  });
 });

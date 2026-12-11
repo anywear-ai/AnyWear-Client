@@ -426,6 +426,21 @@ export function transition(state: RunState, event: RunEvent): RunState {
   }
 }
 
+/**
+ * Whether a `send` starts a new turn from this state.
+ *
+ * This asks the machine's own `send` rule, the one `runTurn` enforces: `onSend`
+ * returns a fresh `sending` state only where the event is accepted and hands back
+ * the same state object where it is refused, so identity is the acceptance test.
+ * A `sending` state is not `canStartTurn`: a second send there is refused, and
+ * only the status comparison would misread it as a new turn because the status is
+ * already `'sending'`. The page reads the composer's enabled state from here, so
+ * the control cannot drift from the machine.
+ */
+export function canStartTurn(state: RunState): boolean {
+  return transition(state, { type: 'send' }) !== state;
+}
+
 /** Every event kind, for the table-driven totality test. */
 export const RUN_EVENTS: readonly RunEvent['type'][] = [
   'send',

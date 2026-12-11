@@ -497,6 +497,52 @@ describe('StylistPage', () => {
     expect(document.querySelector('[data-subagent-namespace="wardrobe_scout"]')).toHaveTextContent('wardrobe_scout');
   });
 
+  it('parks the composer on an approval with the park statement and no request', async () => {
+    const fetchMock = mockFetch({ chat: () => sse(...PARKED_APPROVAL, DONE) });
+
+    render(<StylistPage />);
+    sendTurn('make it');
+
+    await waitFor(() => expect(document.querySelector('[data-approval-id]')).toBeInTheDocument());
+
+    // Fails at the base revision: the page's own `busy` list leaves `Send`
+    // enabled while the run machine refuses the send.
+    const send = screen.getByRole('button', { name: 'Send' });
+    expect(send).toBeDisabled();
+
+    // Fails at the base revision too: the approval park stated nothing.
+    const parkBanner = screen.getAllByRole('status')
+      .find((region) => region.textContent?.includes('A tool call in this reply needs your approval'));
+    expect(parkBanner).toHaveTextContent(
+      'A tool call in this reply needs your approval; press Approve or Deny on the card to continue.',
+    );
+
+    // Regression guards: these pass at both revisions, because the transcript's
+    // predicate is the base `busy` unchanged. They guard it against the widened
+    // composer answer leaking into the transcript; they are not the proof.
+    expect(document.querySelector('.animate-bounce')).toBeNull();
+    const assistant = document.querySelector('[data-run-id]') as HTMLElement;
+    for (const liveRegion of within(assistant).getAllByRole('status')) {
+      expect(liveRegion).not.toHaveTextContent('The stylist is replying.');
+    }
+
+    // A press at the park starts no turn: no request, and the draft stays.
+    const callsAtPark = fetchMock.mock.calls.length;
+    const composer = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.change(composer, { target: { value: 'draft reply' } });
+    fireEvent.keyDown(composer, { key: 'Enter' });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(fetchMock.mock.calls.length).toBe(callsAtPark);
+    const chatPosts = fetchMock.mock.calls.filter(([input, init]) => (
+      (init as RequestInit | undefined)?.method === 'POST' && String(input).endsWith('/chat')
+    ));
+    expect(chatPosts).toHaveLength(1);
+    expect(composer).toHaveValue('draft reply');
+  });
+
   it('wakes a parked grant by re-posting the same id and conversation', async () => {
     const bodies: Array<{ id: string; conversationId: string }> = [];
     const fetchMock = mockFetch({
@@ -524,6 +570,7 @@ describe('StylistPage', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Continue this conversation' })).toBeInTheDocument());
     expect(screen.getByText('This conversation is waiting for you to sign in again.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
     expect(bodies).toHaveLength(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Continue this conversation' }));

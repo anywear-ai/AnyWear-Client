@@ -83,7 +83,13 @@ function bannerFor(
           action: 'Continue this conversation',
         };
       }
-      return null;
+      // The run is parked on an approval card. The card owns `Approve` and
+      // `Deny`, so the banner states what is waiting and adds no second control.
+      return {
+        tone: 'info',
+        message: 'A tool call in this reply needs your approval; press Approve or Deny on the card to continue.',
+        action: null,
+      };
     default:
       break;
   }

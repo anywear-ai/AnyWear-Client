@@ -106,7 +106,21 @@ export interface JournalStream {
   readonly terminated: boolean;
 }
 
-/** How one journal SSE read behaves. */
+/**
+ * How one journal SSE read behaves, and why the two reads differ.
+ *
+ * The agent's events read is replay-then-tail: committed rows first, then the
+ * live tail, closed when the run row is terminal. Two callers want two different
+ * ends of it, and neither is the other's bound:
+ *
+ *   * **Warm (`warmReattach`) tails to the terminator.** A person whose stream
+ *     dropped expects the answer to keep arriving, so this read sets no
+ *     `drainIdleMs` and applies every replayed and every tailed event until
+ *     `RUN_FINISHED`/`RUN_ERROR`.
+ *   * **Cold (`coldRebuild`) drains at the committed page.** A mount must not
+ *     hold itself open for a run that is still going, so this read bounds itself
+ *     with `drainIdleMs` and takes what is committed.
+ */
 export interface JournalStreamOptions {
   /** Aborts the read; the caller keeps the events it already applied. */
   readonly signal?: AbortSignal;
@@ -116,16 +130,16 @@ export interface JournalStreamOptions {
    * Resolve once no frame has arrived for this long, instead of following until
    * the run terminates.
    *
-   * The agent's events read is replay-then-tail: a reconnecting client wants the
-   * replay and keeps the rest of the tail for a live run, while a cold rebuild
-   * wants the committed prefix and must not hold the mount open for a run that is
-   * still going. The agent writes a `: anywear-keepalive` comment at most every
-   * 15 s, so silence well inside that window means the replay is drained.
+   * Set by the **cold** rebuild only, so a mount cannot wait on a live run. The
+   * agent writes a `: anywear-keepalive` comment at most every 15 s, so silence
+   * well inside that window means the committed page is drained. Left unset, the
+   * read follows the tail to the terminator, which is what the warm reattach
+   * needs: a dropped stream on a live run has to keep receiving the answer.
    */
   readonly drainIdleMs?: number;
 }
 
-/** The default drain window for a read that asks only for committed events. */
+/** The drain window a read that asks only for committed events uses. */
 export const DEFAULT_DRAIN_IDLE_MS = 250;
 
 /**
@@ -580,9 +594,10 @@ export class AnyWearChatAgent extends HttpAgent {
    * This is the read the design specifies for both reattaches (ADR-0045 §6,
    * `stylist_chat_frontend.md` §6.1): the committed events after `afterSeq` in
    * `seq` order, each applied through the same cursor and dedupe the live run
-   * uses, then whatever the agent commits next. It ends on `RUN_FINISHED`/
-   * `RUN_ERROR`, at the end of the response, or — when `drainIdleMs` is set —
-   * once the replay has gone quiet.
+   * uses, then whatever the agent commits next. It ends at the end of the
+   * response, on `RUN_FINISHED`/`RUN_ERROR`, or — when the caller sets
+   * `drainIdleMs` — once the committed page has gone quiet. Only the cold rebuild
+   * sets that bound; the warm reattach follows the tail to the terminator.
    */
   async readJournalStream(
     durableRunId: string,
@@ -677,11 +692,19 @@ export class AnyWearChatAgent extends HttpAgent {
     return { runId: durableRunId, events, terminated };
   }
 
-  /** The warm reattach: everything committed after the cursor the runtime applied. */
+  /**
+   * The warm reattach: the rest of the run, followed to its terminator.
+   *
+   * This is the replay-**then-tail** read from the cursor the runtime applied: a
+   * stream that dropped on a live run keeps receiving the answer instead of
+   * freezing at the committed prefix, so there is no `drainIdleMs` here. The
+   * cursor and the `metadata.anywear.seq` dedupe make the replay idempotent, and
+   * the keepalive comment is ignored while the tail is quiet.
+   */
   async warmReattach(durableRunId?: string): Promise<JournalStream> {
     const runId = durableRunId ?? this.#config.getDurableRunId();
     if (runId === null) throw new Error('There is no durable run to reattach to');
-    return this.readJournalStream(runId, this.appliedSeq, { drainIdleMs: DEFAULT_DRAIN_IDLE_MS });
+    return this.readJournalStream(runId, this.appliedSeq);
   }
 
   /** The approvals reconciliation read. */
@@ -696,14 +719,17 @@ export class AnyWearChatAgent extends HttpAgent {
   /**
    * The cold rebuild a fresh mount or a reload performs.
    *
-   * It replays the whole journal from `after_seq=0` in its **SSE** form and adds
-   * the approvals read, deduplicating both against whatever the caller already
-   * applied, so a rebuild after a warm read cannot double a transcript. The JSON
-   * page is read only when that replay ends without a protocol terminator, to
-   * learn the run's `status`/`terminal` — a run the sweeper expired ends its
-   * stream with no wire terminator (§8). A run with no readable journal reports
-   * `reachable: false` rather than throwing: a rebuild is a repair, and a repair
-   * that cannot read must not take the surface down with it.
+   * It replays the journal's committed page from `after_seq=0` in its **SSE**
+   * form and adds the approvals read, deduplicating both against whatever the
+   * caller already applied, so a rebuild after a warm read cannot double a
+   * transcript. Unlike the warm reattach it sets `drainIdleMs`: a mount must not
+   * hold itself open on a run that is still going, so it takes what is committed
+   * and stops. The JSON page is read only when that replay ends without a
+   * protocol terminator, to learn the run's `status`/`terminal` — a run the
+   * sweeper expired ends its stream with no wire terminator (§8). A run with no
+   * readable journal reports `reachable: false` rather than throwing: a rebuild
+   * is a repair, and a repair that cannot read must not take the surface down
+   * with it.
    */
   async coldRebuild(
     durableRunId?: string,

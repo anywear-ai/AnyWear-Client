@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AnyWearChatAgent,
   classifyRefusal,
+  DEFAULT_DRAIN_IDLE_MS,
   dedupeBySeq,
   eventsPath,
   interruptsInJournal,
@@ -241,6 +242,43 @@ describe('AnyWearChatAgent — the journal', () => {
 
     const warm = await agent.warmReattach();
     expect(warm.events.map((event) => event.seq)).toEqual([1, 2]);
+  });
+
+  it('tails a live run: a frame after the drain window is still applied', async () => {
+    // The agent's events read is replay-then-tail. The warm path must follow the
+    // tail to the terminator, so a frame that arrives well after the cold drain
+    // window (250 ms) is still applied instead of the read settling early.
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const frame = (event: Record<string, unknown>): void => {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+        };
+        frame(withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'committed' }, 6));
+        // A quiet window longer than DEFAULT_DRAIN_IDLE_MS, with a keepalive in
+        // it: the tail is alive, so the read must not settle.
+        setTimeout(() => {
+          controller.enqueue(encoder.encode(': anywear-keepalive\n\n'));
+        }, 100);
+        setTimeout(() => {
+          frame(withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' tailed' }, 7));
+          frame(withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }, 8));
+          controller.close();
+        }, DEFAULT_DRAIN_IDLE_MS + 200);
+      },
+    });
+    const { agent } = harness({
+      durableRunId: RUN,
+      transport: async (url) => (url.includes('/events')
+        ? new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+        : sseResponse(successEvents())),
+    });
+
+    const warm = await agent.warmReattach();
+
+    expect(warm.events.map((event) => event.seq)).toEqual([6, 7, 8]);
+    expect(warm.terminated).toBe(true);
+    expect(agent.appliedSeq).toBe(8);
   });
 
   it('rebuilds cold over the SSE stream from zero, with the approvals read', async () => {

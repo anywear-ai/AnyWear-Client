@@ -17,6 +17,7 @@ import ChatInput, { type SendResult } from '../../components/stylist/ChatInput';
 import MessageList from '../../components/stylist/MessageList';
 import { InterruptCards } from '../../components/stylist/ApprovalCard';
 import type { AnyWearChatAgent, ColdRebuild } from '../../lib/chat/agent-adapter';
+import { messagesInJournal } from '../../lib/chat/agent-adapter';
 import {
   isAuthorizationInterrupt,
   isExpired,
@@ -228,6 +229,36 @@ function StylistSurface({
     );
   }, [onFailure, rebuild, runtime, thinkingVisible]);
 
+  /**
+   * The warm reattach a dropped stream takes.
+   *
+   * It reads the journal's **SSE** form from the adapter's applied cursor — the
+   * replay-then-tail read §6.1 specifies — so the surface applies only the
+   * suffix it does not hold and no part is duplicated. The transcript the runtime
+   * already built is kept; only a park repaints it, from the `MESSAGES_SNAPSHOT`
+   * the interrupting finish publishes.
+   */
+  const warmReattach = useCallback((): void => {
+    const durableRunId = useChatStore.getState().durableRunId;
+    if (durableRunId === null) {
+      onFailure({ kind: 'none' });
+      return;
+    }
+    void agent.warmReattach(durableRunId).then(
+      (read) => {
+        // The adapter already advanced its cursor for every event this read
+        // applied; only a park repaints the transcript, from the snapshot its
+        // interrupting finish publishes.
+        const snapshot = messagesInJournal(read.events);
+        if (snapshot.length > 0) {
+          runtime.thread.reset(fromAgUiMessages(snapshot, { showThinking: thinkingVisible }));
+        }
+        onFailure({ kind: 'none' });
+      },
+      () => onFailure({ kind: 'disconnected' }),
+    );
+  }, [agent, onFailure, runtime, thinkingVisible]);
+
   const reattach = useCallback((): void => {
     const runId = failure.kind === 'conflict' ? failure.runId : null;
     if (runId === null) {
@@ -267,7 +298,7 @@ function StylistSurface({
         onRetry={() => {
           onFailure({ kind: 'none' });
         }}
-        onReconnect={repaint}
+        onReconnect={warmReattach}
         onContinueGrant={continueAfterGrant}
       />
       <MessageList streaming={running} onPickExample={(text) => { void send(text); }}>

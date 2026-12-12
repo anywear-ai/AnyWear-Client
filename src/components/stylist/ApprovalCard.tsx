@@ -1,5 +1,6 @@
 import {
   isApprovalInterrupt,
+  settledFromReplay,
   toolInputFor,
   type ApprovalOutcome,
   type InterruptDecision,
@@ -175,6 +176,10 @@ export function InterruptCards({
     <div data-interrupt-cards="true" className="flex flex-col">
       {open.map((interrupt) => {
         const input = toolInputFor(messages, interrupt.toolCallId);
+        // A recorded decision wins; otherwise the replayed part settles the card
+        // — a denial it already carries renders `Rejected`, and any other final
+        // result means the question is gone.
+        const settled = decided[interrupt.id] ?? settledFromReplay(messages, interrupt.toolCallId) ?? undefined;
         return (
           <ApprovalCard
             key={interrupt.id}
@@ -185,7 +190,7 @@ export function InterruptCards({
             // A recorded decision settles the card from its first paint, even
             // while the run still names the interrupt as open: the record is what
             // the person was told, and it outlives the mount that produced it.
-            outcome={decided[interrupt.id]}
+            outcome={settled}
             inFlight={inFlight.includes(interrupt.id)}
             decisive={isApprovalInterrupt(interrupt)}
             onDecide={onDecide}

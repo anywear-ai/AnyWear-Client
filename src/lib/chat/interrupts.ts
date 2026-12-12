@@ -175,12 +175,13 @@ export function outcomeForRefusal(error: unknown): ApprovalOutcome {
   return 'already_decided';
 }
 
-/** One tool-call part, structurally: the fields a card needs to name an input. */
+/** One tool-call part, structurally: the fields a card needs to name an input or a result. */
 export interface ToolCallPartLike {
   readonly type: string;
   readonly toolCallId?: unknown;
   readonly args?: unknown;
   readonly argsText?: unknown;
+  readonly result?: unknown;
 }
 
 /** One message, structurally: only `content` is read. */
@@ -201,14 +202,70 @@ export function toolInputFor(
   messages: readonly MessageLike[],
   toolCallId: string | null,
 ): { readonly found: boolean; readonly input: unknown } {
-  if (toolCallId === null) return { found: false, input: undefined };
+  const part = toolPartFor(messages, toolCallId);
+  if (part === null) return { found: false, input: undefined };
+  return { found: true, input: part.args !== undefined ? part.args : part.argsText };
+}
+
+/** The result the run delivered for one tool call, or `undefined`. */
+export function toolResultFor(
+  messages: readonly MessageLike[],
+  toolCallId: string | null,
+): { readonly found: boolean; readonly result: unknown } {
+  const part = toolPartFor(messages, toolCallId);
+  if (part === null || !('result' in part)) return { found: false, result: undefined };
+  return { found: true, result: part.result };
+}
+
+/** One tool-call part, found by its call id. */
+function toolPartFor(
+  messages: readonly MessageLike[],
+  toolCallId: string | null,
+): ToolCallPartLike | null {
+  if (toolCallId === null) return null;
   for (const message of messages) {
     if (!Array.isArray(message.content)) continue;
     for (const part of message.content as readonly ToolCallPartLike[]) {
       if (!isRecord(part) || part.type !== 'tool-call' || part.toolCallId !== toolCallId) continue;
-      const input = part.args !== undefined ? part.args : part.argsText;
-      return { found: true, input };
+      return part;
     }
   }
-  return { found: false, input: undefined };
+  return null;
+}
+
+/**
+ * Whether one tool result is this application's denial marker.
+ *
+ * A denied approval does not fail the tool: `AnyWear-Agent`'s bridge emits the
+ * ordinary `TOOL_CALL_RESULT` whose content is the JSON `{"denied":true}`
+ * (`grep tool-denied` in its `src/http/agui-bridge.ts`). The Client has to read
+ * that marker, because the wire carries no other "the person said no" signal —
+ * which is also why a card settles from it rather than from a status code.
+ */
+export function isDeniedResult(result: unknown): boolean {
+  const value = isRecord(result) && 'content' in result ? result.content : result;
+  if (isRecord(value) && value.denied === true) return true;
+  if (typeof value !== 'string') return false;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return isRecord(parsed) && parsed.denied === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The settled sentence a replayed tool part already proves, if any.
+ *
+ * This is the fallback §4.2 gives the card: a rebuilt card settles itself when
+ * the part carries an outcome. A denial renders `Rejected`; any other final
+ * result means the call ran, so the pending question is gone.
+ */
+export function settledFromReplay(
+  messages: readonly MessageLike[],
+  toolCallId: string | null,
+): ApprovalOutcome | null {
+  const { found, result } = toolResultFor(messages, toolCallId);
+  if (!found) return null;
+  return isDeniedResult(result) ? 'rejected' : 'already_decided';
 }

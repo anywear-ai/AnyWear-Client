@@ -197,36 +197,61 @@ describe('AnyWearChatAgent — the journal', () => {
     expect(agent.appliedSeq).toBe(5);
   });
 
-  it('reattaches from the position it applied', async () => {
+  it('reattaches over the journal SSE stream from the position it applied', async () => {
+    // A committed tail the surface has not seen: only these are applied.
+    const suffix = [
+      withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' tail' }, 6),
+      withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }, 7),
+    ];
     const { agent, calls } = harness({
       durableRunId: RUN,
       transport: async (url) => {
-        if (url.includes('/events')) {
-          return jsonResponse({ run_id: RUN, status: 'running', terminal: false, last_seq: 5, events: [] });
-        }
+        if (url.includes('/events')) return sseResponse(suffix);
         return sseResponse(successEvents());
       },
     });
     await agent.runAgent({});
+    expect(agent.appliedSeq).toBe(5);
+
     const warm = await agent.warmReattach();
 
-    expect(calls[calls.length - 1].url).toBe(`${BASE}${eventsPath(RUN, 5)}`);
-    expect(calls[calls.length - 1].url).toContain('after_seq=5');
-    expect(warm.runId).toBe(RUN);
+    const read = calls[calls.length - 1];
+    expect(read.url).toBe(`${BASE}${eventsPath(RUN, 5)}`);
+    expect(read.url).toContain('after_seq=5');
+    // The read is the streaming form the design specifies, not the JSON page.
+    expect(new Headers(read.init.headers).get('accept')).toBe('text/event-stream');
+    // Exactly the suffix: nothing the surface already applied is applied again.
+    expect(warm.events.map((event) => event.seq)).toEqual([6, 7]);
+    expect(warm.terminated).toBe(true);
+    expect(agent.appliedSeq).toBe(7);
   });
 
-  it('rebuilds cold from zero, adding the approvals read and deduplicating by position', async () => {
-    const journal = [1, 2, 3].map((seq) => ({
+  it('ignores the transport keepalive and a replayed row inside one read', async () => {
+    const body = [
+      `: anywear-keepalive\n\n`,
+      `data: ${JSON.stringify(withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'a' }, 1))}\n\n`,
+      `: anywear-keepalive\n\n`,
+      `data: ${JSON.stringify(withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'a' }, 1))}\n\n`,
+      `data: ${JSON.stringify(withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }, 2))}\n\n`,
+    ].join('');
+    const { agent } = harness({
+      durableRunId: RUN,
+      transport: async () => new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+    });
+
+    const warm = await agent.warmReattach();
+    expect(warm.events.map((event) => event.seq)).toEqual([1, 2]);
+  });
+
+  it('rebuilds cold over the SSE stream from zero, with the approvals read', async () => {
+    const journal = [1, 2, 3].map((seq) => withSeq(
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'x' },
       seq,
-      kind: 'TEXT_MESSAGE_CONTENT',
-      payload: withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'x' }, seq),
-    }));
+    ));
     const { agent, calls } = harness({
       durableRunId: RUN,
       transport: async (url) => {
-        if (url.includes('/events')) {
-          return jsonResponse({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 3, events: journal });
-        }
+        if (url.includes('/events')) return sseResponse(journal);
         return jsonResponse({
           approvals: [{
             id: 'approval-1',
@@ -241,20 +266,55 @@ describe('AnyWearChatAgent — the journal', () => {
       },
     });
 
-    // A row the surface already applied is not read back into the transcript.
-    const applied: JournalEvent[] = [{
-      seq: 2,
-      kind: 'TEXT_MESSAGE_CONTENT',
-      payload: withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'y' }, 2) as JournalEvent['payload'],
-    }];
-    const duringBuild = await agent.coldRebuild(RUN, applied);
+    const duringBuild = await agent.coldRebuild(RUN);
 
     expect(calls[0].url).toBe(`${BASE}${eventsPath(RUN, 0)}`);
+    expect(new Headers(calls[0].init.headers).get('accept')).toBe('text/event-stream');
     expect(duringBuild.events.map((event) => event.seq)).toEqual([1, 2, 3]);
     expect(duringBuild.approvals.map((approval) => approval.id)).toEqual(['approval-1']);
     expect(duringBuild.reachable).toBe(true);
-    expect(duringBuild.status).toBe('waiting_approval');
     expect(duringBuild.lastSeq).toBe(3);
+    // A replay with no terminator asks the JSON page for the terminal state; this
+    // one had none, so it did.
+    expect(calls.some((call) => call.url.includes('/events') && new Headers(call.init.headers).get('accept') === 'application/json'))
+      .toBe(true);
+  });
+
+  it('reads the JSON page only when the replay ends without a terminator', async () => {
+    const noTerminator = harness({
+      durableRunId: RUN,
+      transport: async (url, init) => {
+        const accept = new Headers(init.headers).get('accept');
+        if (url.includes('/events')) {
+          if (accept === 'application/json') {
+            return jsonResponse({ run_id: RUN, status: 'failed', terminal: true, last_seq: 1, events: [] });
+          }
+          // A run the sweeper expired: the stream closes with no terminator.
+          return sseResponse([withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'x' }, 1)]);
+        }
+        return jsonResponse({ approvals: [] });
+      },
+    });
+    const expired = await noTerminator.agent.coldRebuild(RUN);
+    expect(expired.status).toBe('failed');
+    expect(expired.terminal).toBe(true);
+    expect(noTerminator.calls.some((call) => new Headers(call.init.headers).get('accept') === 'application/json'))
+      .toBe(true);
+
+    const terminated = harness({
+      durableRunId: RUN,
+      transport: async (url) => {
+        if (url.includes('/events')) return sseResponse(successEvents());
+        return jsonResponse({ approvals: [] });
+      },
+    });
+    const done = await terminated.agent.coldRebuild(RUN);
+    expect(done.status).toBe('unknown');
+    expect(done.terminal).toBe(false);
+    // A terminated replay answered everything, so the events path was never read
+    // in its JSON form. (The approvals read is JSON by contract and is not it.)
+    expect(terminated.calls.some((call) => call.url.includes('/events')
+      && new Headers(call.init.headers).get('accept') === 'application/json')).toBe(false);
   });
 
   it('reports an unreadable journal instead of throwing', async () => {

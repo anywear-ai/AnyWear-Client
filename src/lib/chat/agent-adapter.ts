@@ -1,4 +1,5 @@
 import {
+  EventType,
   HttpAgent,
   type BaseEvent,
   type Interrupt,
@@ -90,6 +91,96 @@ export interface JournalRead {
   readonly terminal: boolean;
   readonly lastSeq: number;
   readonly events: readonly JournalEvent[];
+}
+
+/** What one SSE replay/tail of the journal produced. */
+export interface JournalStream {
+  readonly runId: string;
+  /** The committed events this read applied, in `seq` order, deduplicated. */
+  readonly events: readonly JournalEvent[];
+  /**
+   * Whether the read ended on a protocol terminator (`RUN_FINISHED` or
+   * `RUN_ERROR`). A run the sweeper expired ends its stream with no terminator,
+   * which is the one case the JSON page's `status`/`terminal` answers.
+   */
+  readonly terminated: boolean;
+}
+
+/** How one journal SSE read behaves. */
+export interface JournalStreamOptions {
+  /** Aborts the read; the caller keeps the events it already applied. */
+  readonly signal?: AbortSignal;
+  /** Called once per applied event, in order, as it arrives. */
+  readonly onEvent?: (event: JournalEvent) => void;
+  /**
+   * Resolve once no frame has arrived for this long, instead of following until
+   * the run terminates.
+   *
+   * The agent's events read is replay-then-tail: a reconnecting client wants the
+   * replay and keeps the rest of the tail for a live run, while a cold rebuild
+   * wants the committed prefix and must not hold the mount open for a run that is
+   * still going. The agent writes a `: anywear-keepalive` comment at most every
+   * 15 s, so silence well inside that window means the replay is drained.
+   */
+  readonly drainIdleMs?: number;
+}
+
+/** The default drain window for a read that asks only for committed events. */
+export const DEFAULT_DRAIN_IDLE_MS = 250;
+
+/**
+ * The protocol terminators: the two event types that close a run's stream.
+ *
+ * Read from `@ag-ui/core`'s own `EventType` enum rather than spelled out, so this
+ * module owns no copy of the vocabulary — it only says which published members
+ * mean "the run is over".
+ */
+export function isTerminator(type: unknown): boolean {
+  return type === EventType.RUN_FINISHED || type === EventType.RUN_ERROR;
+}
+
+/**
+ * An incremental SSE `data:` reader for the journal.
+ *
+ * The agent frames a committed event as `data: <json>\n\n` and its transport
+ * keepalive as `: anywear-keepalive\n\n`. A comment frame yields no data and is
+ * ignored here, which is what keeps a keepalive out of the journal and out of the
+ * cursor; multi-line `data:` is joined with a newline, as SSE requires.
+ */
+export class SseDataBuffer {
+  #buffer = '';
+  #trailingCr = false;
+
+  /** Appends one decoded chunk and returns the complete frames' data payloads. */
+  push(chunk: string, final = false): string[] {
+    // A trailing CR may be the first half of a CRLF split across two chunks.
+    let text = (this.#trailingCr ? '\r' : '') + chunk;
+    this.#trailingCr = !final && text.endsWith('\r');
+    if (this.#trailingCr) text = text.slice(0, -1);
+    this.#buffer += text.replace(/\r\n?/g, '\n');
+
+    const payloads: string[] = [];
+    let boundary = this.#buffer.indexOf('\n\n');
+    while (boundary >= 0) {
+      const raw = this.#buffer.slice(0, boundary);
+      this.#buffer = this.#buffer.slice(boundary + 2);
+      const data = dataOfFrame(raw);
+      if (data !== null) payloads.push(data);
+      boundary = this.#buffer.indexOf('\n\n');
+    }
+    return payloads;
+  }
+}
+
+/** One frame's `data:` payload, or null for a comment-only frame. */
+function dataOfFrame(raw: string): string | null {
+  const dataLines: string[] = [];
+  for (const line of raw.split('\n')) {
+    if (line.startsWith(':')) continue;
+    if (line.startsWith('data:')) dataLines.push(line.slice('data:'.length).replace(/^ /, ''));
+  }
+  if (dataLines.length === 0) return null;
+  return dataLines.join('\n');
 }
 
 /** One pending approval, as the reconciliation read reports it. */
@@ -466,8 +557,16 @@ export class AnyWearChatAgent extends HttpAgent {
     this.#latch.set({ kind: 'idle' });
   }
 
-  /** One authenticated journal read in its JSON form, from `afterSeq` onwards. */
-  async readJournal(durableRunId: string, afterSeq: number): Promise<JournalRead> {
+  /**
+   * The run's terminal state, from the events read in its **JSON** form.
+   *
+   * This is not a replay: it answers one question a replay cannot when a stream
+   * ends without a protocol terminator — was the run terminal, and with what
+   * status? `stylist_chat_frontend.md` §8 records that case (the sweeper expires
+   * an approval and the run becomes terminal with no wire event), and the answer
+   * is the only thing this read is for. Repaints use `readJournalStream`.
+   */
+  async readTerminalState(durableRunId: string, afterSeq: number): Promise<JournalRead> {
     const response = await this.#fetch(this.#url(eventsPath(durableRunId, afterSeq)), {
       headers: { Accept: 'application/json' },
     });
@@ -475,11 +574,114 @@ export class AnyWearChatAgent extends HttpAgent {
     return parseJournalPage(durableRunId, await response.json());
   }
 
+  /**
+   * One journal read in its **SSE** form: replay from `after_seq`, then tail.
+   *
+   * This is the read the design specifies for both reattaches (ADR-0045 §6,
+   * `stylist_chat_frontend.md` §6.1): the committed events after `afterSeq` in
+   * `seq` order, each applied through the same cursor and dedupe the live run
+   * uses, then whatever the agent commits next. It ends on `RUN_FINISHED`/
+   * `RUN_ERROR`, at the end of the response, or — when `drainIdleMs` is set —
+   * once the replay has gone quiet.
+   */
+  async readJournalStream(
+    durableRunId: string,
+    afterSeq: number,
+    options: JournalStreamOptions = {},
+  ): Promise<JournalStream> {
+    const controller = new AbortController();
+    const abort = (): void => {
+      controller.abort();
+    };
+    options.signal?.addEventListener('abort', abort, { once: true });
+
+    const response = await this.#fetch(this.#url(eventsPath(durableRunId, afterSeq)), {
+      headers: { Accept: 'text/event-stream' },
+      signal: controller.signal,
+    });
+    if (!response.ok || response.body === null) {
+      options.signal?.removeEventListener('abort', abort);
+      throw new Error(`The chat run read failed with status ${response.status}`);
+    }
+
+    const events: JournalEvent[] = [];
+    const seen = new Set<number>();
+    // Everything at or below the cursor this read starts from is already applied
+    // by definition, so a server that re-sends a row cannot duplicate a part.
+    const floor = this.#appliedSeq;
+    let terminated = false;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    /** Applies one decoded payload. Returns false once the stream must stop. */
+    const apply = (payload: string): boolean => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(payload);
+      } catch {
+        return true;
+      }
+      if (!isRecord(parsed) || typeof parsed.type !== 'string') return true;
+      const seq = seqOfEvent(parsed);
+      if (seq === undefined || seq <= floor || seen.has(seq)) return true;
+      seen.add(seq);
+      const entry: JournalEvent = { seq, kind: parsed.type, payload: parsed as unknown as BaseEvent };
+      events.push(entry);
+      this.noteApplied(parsed);
+      options.onEvent?.(entry);
+      if (!isTerminator(parsed.type)) return true;
+      terminated = true;
+      return false;
+    };
+
+    const clearIdle = (): void => {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      idleTimer = null;
+    };
+
+    try {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      const frames = new SseDataBuffer();
+      for (;;) {
+        const { done, value } = await reader.read();
+        const text = done ? decoder.decode() : decoder.decode(value, { stream: true });
+        let stop = false;
+        for (const payload of frames.push(text, done)) {
+          if (!apply(payload)) {
+            stop = true;
+            break;
+          }
+        }
+        if (stop) {
+          await reader.cancel().catch(() => undefined);
+          break;
+        }
+        if (done) break;
+        if (options.drainIdleMs !== undefined) {
+          // Re-arm the drain window on every chunk: a chunk is the replay still
+          // arriving, silence is the replay finished.
+          clearIdle();
+          idleTimer = setTimeout(() => {
+            abort();
+          }, options.drainIdleMs);
+        }
+      }
+    } catch (error) {
+      // An aborted read is how a bounded replay ends, not a failure.
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      clearIdle();
+      options.signal?.removeEventListener('abort', abort);
+    }
+
+    return { runId: durableRunId, events, terminated };
+  }
+
   /** The warm reattach: everything committed after the cursor the runtime applied. */
-  async warmReattach(durableRunId?: string): Promise<JournalRead> {
+  async warmReattach(durableRunId?: string): Promise<JournalStream> {
     const runId = durableRunId ?? this.#config.getDurableRunId();
     if (runId === null) throw new Error('There is no durable run to reattach to');
-    return this.readJournal(runId, this.appliedSeq);
+    return this.readJournalStream(runId, this.appliedSeq, { drainIdleMs: DEFAULT_DRAIN_IDLE_MS });
   }
 
   /** The approvals reconciliation read. */
@@ -494,11 +696,14 @@ export class AnyWearChatAgent extends HttpAgent {
   /**
    * The cold rebuild a fresh mount or a reload performs.
    *
-   * It reads the whole journal from `after_seq=0` and the approvals read, and
-   * deduplicates both against whatever the caller already applied, so a rebuild
-   * after a warm read cannot double a transcript. A run with no readable journal
-   * reports `reachable: false` rather than throwing: a rebuild is a repair, and
-   * a repair that cannot read must not take the surface down with it.
+   * It replays the whole journal from `after_seq=0` in its **SSE** form and adds
+   * the approvals read, deduplicating both against whatever the caller already
+   * applied, so a rebuild after a warm read cannot double a transcript. The JSON
+   * page is read only when that replay ends without a protocol terminator, to
+   * learn the run's `status`/`terminal` — a run the sweeper expired ends its
+   * stream with no wire terminator (§8). A run with no readable journal reports
+   * `reachable: false` rather than throwing: a rebuild is a repair, and a repair
+   * that cannot read must not take the surface down with it.
    */
   async coldRebuild(
     durableRunId?: string,
@@ -518,9 +723,9 @@ export class AnyWearChatAgent extends HttpAgent {
         reachable: false,
       };
     }
-    let page: JournalRead;
+    let stream: JournalStream;
     try {
-      page = await this.readJournal(runId, 0);
+      stream = await this.readJournalStream(runId, 0, { drainIdleMs: DEFAULT_DRAIN_IDLE_MS });
     } catch {
       return {
         runId,
@@ -534,11 +739,29 @@ export class AnyWearChatAgent extends HttpAgent {
         reachable: false,
       };
     }
-    const events = mergeJournal(alreadyApplied, page.events);
+    const events = mergeJournal(alreadyApplied, stream.events);
     const approvals = await this.readApprovals();
-    const lastSeq = events.length === 0 ? page.lastSeq : Math.max(page.lastSeq, events[events.length - 1].seq);
+    const replayed = events.length === 0 ? null : events[events.length - 1].seq;
+
+    // The replay answered everything a repaint needs unless it ended without a
+    // terminator; then the run's terminal state is the JSON page's one question.
+    let status = 'unknown';
+    let terminal = false;
+    if (!stream.terminated) {
+      try {
+        const state = await this.readTerminalState(runId, replayed ?? 0);
+        status = state.status;
+        terminal = state.terminal;
+      } catch {
+        status = 'unknown';
+        terminal = false;
+      }
+    }
+    const lastSeq = replayed === null ? 0 : replayed;
     return {
-      ...page,
+      runId,
+      status,
+      terminal,
       lastSeq,
       events,
       approvals,

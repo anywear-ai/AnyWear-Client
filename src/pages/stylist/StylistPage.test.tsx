@@ -95,49 +95,62 @@ function successStream(): Response {
   ]);
 }
 
-/** A parked run as the journal read returns it, for a cold rebuild. */
+/**
+ * A parked run as the journal's **SSE** replay returns it, for a cold rebuild.
+ *
+ * The journal read the design specifies is replay-then-tail over
+ * `text/event-stream`; the JSON page is the terminal-state fallback only, so the
+ * page's mocks serve SSE for the events path.
+ */
 function parkedJournal(): Response {
-  return json({
-    run_id: RUN,
-    status: 'waiting_approval',
-    terminal: false,
-    last_seq: 4,
-    events: [
-      {
-        seq: 1,
-        kind: 'RUN_STARTED',
-        payload: event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
-      },
-      {
-        seq: 2,
-        kind: 'TEXT_MESSAGE_CONTENT',
-        payload: event(2, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Recovered answer' }),
-      },
-      {
-        seq: 3,
-        kind: 'MESSAGES_SNAPSHOT',
-        payload: event(3, {
-          type: 'MESSAGES_SNAPSHOT',
-          messages: [{ id: 'a1', role: 'assistant', content: 'Recovered answer' }],
-        }),
-      },
-      {
-        seq: 4,
-        kind: 'RUN_FINISHED',
-        payload: event(4, {
-          type: 'RUN_FINISHED',
-          threadId: THREAD,
-          runId: `${RUN}#1`,
-          outcome: { type: 'interrupt', interrupts: [{ ...APPROVAL_INTERRUPT, id: 'approval-9' }] },
-        }),
-      },
-    ],
-  });
+  return sse([
+    event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+    event(2, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Recovered answer' }),
+    event(3, {
+      type: 'MESSAGES_SNAPSHOT',
+      messages: [{ id: 'a1', role: 'assistant', content: 'Recovered answer' }],
+    }),
+    event(4, {
+      type: 'RUN_FINISHED',
+      threadId: THREAD,
+      runId: `${RUN}#1`,
+      outcome: { type: 'interrupt', interrupts: [{ ...APPROVAL_INTERRUPT, id: 'approval-9' }] },
+    }),
+  ]);
+}
+
+/** A park whose denial the journal already carries, for a rebuilt card. */
+function deniedJournal(): Response {
+  return sse([
+    event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+    event(2, {
+      type: 'MESSAGES_SNAPSHOT',
+      messages: [
+        {
+          id: 'a1',
+          role: 'assistant',
+          content: 'Let me check.',
+          toolCalls: [{
+            id: 'call-1',
+            type: 'function',
+            function: { name: 'generate_vto', arguments: '{"item":"coat"}' },
+          }],
+        },
+        { id: 'call-1:result', role: 'tool', toolCallId: 'call-1', content: '{"denied":true}' },
+      ],
+    }),
+    event(3, {
+      type: 'RUN_FINISHED',
+      threadId: THREAD,
+      runId: `${RUN}#1`,
+      outcome: { type: 'interrupt', interrupts: [APPROVAL_INTERRUPT] },
+    }),
+  ]);
 }
 
 interface Routes {
   readonly chat?: () => Response;
-  readonly events?: (url: string) => Response;
+  readonly events?: (url: string, init?: RequestInit) => Response;
   readonly approvals?: () => Response;
 }
 
@@ -146,12 +159,26 @@ function mockFetch(routes: Routes) {
     const url = String(input);
     const method = init?.method ?? 'GET';
     if (method === 'POST' && url.endsWith('/chat')) return routes.chat?.() ?? successStream();
-    if (method === 'GET' && url.includes('/chat/runs/')) return routes.events?.(url) ?? json({ events: [] });
+    if (method === 'GET' && url.includes('/chat/runs/')) {
+      return routes.events?.(url, init) ?? sse([]);
+    }
     if (method === 'GET' && url.endsWith('/chat/approvals')) return routes.approvals?.() ?? json({ approvals: [] });
     throw new Error(`unexpected chat request: ${method} ${url}`);
   });
   vi.stubGlobal('fetch', fetchMock);
   return fetchMock;
+}
+
+/** Every request the surface made, with its method and `Accept`. */
+function requestsTo(fetchMock: ReturnType<typeof mockFetch>, pathPart: string) {
+  return fetchMock.mock.calls
+    .map(([input, init]) => ({
+      url: String(input),
+      method: (init as RequestInit | undefined)?.method ?? 'GET',
+      accept: new Headers((init as RequestInit | undefined)?.headers).get('accept'),
+      body: (init as RequestInit | undefined)?.body,
+    }))
+    .filter((call) => call.url.includes(pathPart));
 }
 
 function resetStores() {
@@ -375,12 +402,127 @@ describe('StylistPage — the two terminal latches', () => {
   });
 });
 
-describe('StylistPage — the cold rebuild', () => {
-  it('repaints a parked run from after_seq=0 and its covered approvals read', async () => {
+describe('StylistPage — the warm reattach on a dropped stream', () => {
+  it('re-reads the journal over SSE from the applied cursor', async () => {
+    useChatStore.setState({ threadId: THREAD });
+    let posts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init as RequestInit | undefined)?.method ?? 'GET';
+      if (method === 'POST' && url.endsWith('/chat')) {
+        posts += 1;
+        // The first turn lands and advances the cursor; the second one loses the
+        // connection, which is the case `Reconnect` repairs.
+        if (posts === 1) return successStream();
+        throw new TypeError('fetch failed');
+      }
+      if (url.includes('/chat/runs/')) {
+        // The committed suffix after the cursor, then the run's terminator.
+        return sse([
+          event(6, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' And a scarf.' }),
+          event(7, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }),
+        ]);
+      }
+      return json({ approvals: [] });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    sendTurn('What should I wear?');
+    await screen.findByText('A warm coat.');
+
+    // The dropped turn reports `Connection lost.` and offers `Reconnect`.
+    sendTurn('And a scarf?');
+    const reconnect = await screen.findByRole('button', { name: 'Reconnect' });
+    fireEvent.click(reconnect);
+
+    await waitFor(() => {
+      expect(requestsTo(fetchMock, '/chat/runs/').length).toBeGreaterThan(0);
+    });
+    const reads = requestsTo(fetchMock, '/chat/runs/');
+    const warm = reads[reads.length - 1];
+    // The read is the SSE replay-then-tail from the cursor the runtime applied,
+    // not the JSON page and not a fresh turn.
+    expect(warm.accept).toBe('text/event-stream');
+    expect(warm.url).toContain('after_seq=5');
+    // No duplicated part: the transcript the runtime already built is kept.
+    expect((await screen.findAllByText('A warm coat.')).length).toBe(1);
+    // The two turns are the only POSTs; the reattach is not a third.
+    expect(posts).toBe(2);
+  });
+
+  it('repaints a park the replayed suffix snapshotted', async () => {
+    useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
+    mockFetch({
+      events: () => sse([
+        event(1, {
+          type: 'MESSAGES_SNAPSHOT',
+          messages: [{ id: 'a1', role: 'assistant', content: 'Recovered answer' }],
+        }),
+        event(2, {
+          type: 'RUN_FINISHED',
+          threadId: THREAD,
+          runId: `${RUN}#1`,
+          outcome: { type: 'interrupt', interrupts: [APPROVAL_INTERRUPT] },
+        }),
+      ]),
+      approvals: () => json({ approvals: [{ id: 'approval-1', tool_name: 'generate_vto' }] }),
+    });
+
+    render(<StylistPage />);
+
+    // The cold rebuild loads the same journal on mount, so the snapshot paints
+    // the parked answer and the card is offered with the covered resume.
+    expect(await screen.findByText('Recovered answer')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeInTheDocument();
+  });
+});
+
+describe('StylistPage — a denial (#446, §4.2)', () => {
+  it('sends a cancelled resume entry and settles the card as Rejected', async () => {
+    const fetchMock = mockFetch({ chat: parkedStream });
+    render(<StylistPage />);
+
+    sendTurn('Make me a try-on');
+    fireEvent.click(await screen.findByRole('button', { name: 'Deny' }));
+
+    expect(await screen.findByText('Rejected')).toBeInTheDocument();
+    const resumes = requestsTo(fetchMock, '/chat')
+      .filter((call) => call.method === 'POST' && call.body !== undefined && call.body !== null)
+      .map((call) => JSON.parse(String(call.body)) as { resume?: unknown[] })
+      .filter((body) => body.resume !== undefined);
+    // One press, one covered entry, and the denial rides `cancelled` — which the
+    // agent maps to `reject`, so no effect is dispatched.
+    expect(resumes).toHaveLength(1);
+    expect(resumes[0].resume).toEqual([{ interruptId: 'approval-1', status: 'cancelled' }]);
+  });
+
+  it('renders Rejected for a rebuilt card whose replay carries the denial result', async () => {
     useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
     const fetchMock = mockFetch({
-      events: (url) => {
+      events: () => deniedJournal(),
+      approvals: () => json({ approvals: [{ id: 'approval-1', tool_name: 'generate_vto' }] }),
+    });
+
+    render(<StylistPage />);
+
+    // The agent answers a denial with `TOOL_CALL_RESULT` content
+    // `{"denied":true}`; the card reads that marker instead of asking again.
+    expect(await screen.findByText('Rejected')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    // A rebuilt card settles from the replay with no request of its own.
+    expect(requestsTo(fetchMock, '/chat').filter((call) => call.method === 'POST')).toHaveLength(0);
+  });
+});
+
+describe('StylistPage — the cold rebuild', () => {
+  it('repaints a parked run from after_seq=0 over the journal SSE read', async () => {
+    useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
+    const fetchMock = mockFetch({
+      events: (url, init) => {
         expect(url).toContain('after_seq=0');
+        expect(new Headers(init?.headers).get('accept')).toBe('text/event-stream');
         return parkedJournal();
       },
       approvals: () => json({ approvals: [] }),
@@ -395,6 +537,28 @@ describe('StylistPage — the cold rebuild', () => {
     expect(await screen.findByText('No longer available')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/chat/approvals'))).toBe(true);
+  });
+
+  it('uses the JSON page only as the terminal-state fallback', async () => {
+    useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
+    // A replay that closes with no terminator: the sweeper expired the run, so
+    // only the JSON page can say whether it was terminal.
+    const fetchMock = mockFetch({
+      events: (_url, init) => (new Headers(init?.headers).get('accept') === 'application/json'
+        ? json({ run_id: RUN, status: 'failed', terminal: true, last_seq: 1, events: [] })
+        : sse([event(1, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'x' })])),
+      approvals: () => json({ approvals: [] }),
+    });
+
+    render(<StylistPage />);
+
+    await waitFor(() => {
+      const jsonReads = requestsTo(fetchMock, '/chat/runs/').filter((call) => call.accept === 'application/json');
+      expect(jsonReads.length).toBe(1);
+      expect(jsonReads[0].url).toContain('after_seq=1');
+    });
+    // The surface stays usable: an expired run is not a broken page.
+    expect(screen.getByRole('button', { name: 'Send' })).not.toBeDisabled();
   });
 
   it('leaves the surface usable when the journal cannot be read', async () => {

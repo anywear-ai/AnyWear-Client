@@ -7,6 +7,7 @@ import {
   AUTHORIZATION_INTERRUPT_REASON,
   isApprovalInterrupt,
   isAuthorizationInterrupt,
+  isDeniedResult,
   isExpired,
   openInterrupt,
   openInterrupts,
@@ -14,7 +15,9 @@ import {
   outcomeForRefusal,
   resumeEntries,
   resumeEntryFor,
+  settledFromReplay,
   toolInputFor,
+  toolResultFor,
   uncoveredInterrupts,
   UncoveredInterruptError,
 } from './interrupts';
@@ -155,5 +158,39 @@ describe('finding the input a card shows', () => {
     expect(toolInputFor(messages, 'call-9')).toEqual({ found: false, input: undefined });
     expect(toolInputFor(messages, null)).toEqual({ found: false, input: undefined });
     expect(toolInputFor([{ content: 'not-an-array' }], 'call-1')).toEqual({ found: false, input: undefined });
+  });
+});
+
+describe('a denial the replay carries', () => {
+  const denied = [{ content: [{ type: 'tool-call', toolCallId: 'call-1', result: '{"denied":true}' }] }];
+  const done = [{ content: [{ type: 'tool-call', toolCallId: 'call-1', result: '{"items":3}' }] }];
+
+  it('recognises the agent\'s denial marker in either shape', () => {
+    // The bridge emits `TOOL_CALL_RESULT` content `JSON.stringify({denied:true})`,
+    // so the marker arrives as a JSON string; a runtime that parsed it hands over
+    // the object instead, and a wrapped `ToolResponse` carries it in `content`.
+    expect(isDeniedResult('{"denied":true}')).toBe(true);
+    expect(isDeniedResult({ denied: true })).toBe(true);
+    expect(isDeniedResult({ content: '{"denied":true}' })).toBe(true);
+    expect(isDeniedResult('{"denied":false}')).toBe(false);
+    expect(isDeniedResult('{"items":3}')).toBe(false);
+    expect(isDeniedResult('not json')).toBe(false);
+    expect(isDeniedResult(undefined)).toBe(false);
+  });
+
+  it('settles a rebuilt card from the replay: a denial is Rejected', () => {
+    expect(settledFromReplay(denied, 'call-1')).toBe('rejected');
+    // Any other final result means the call ran: the question is gone.
+    expect(settledFromReplay(done, 'call-1')).toBe('already_decided');
+    // No result yet, or no call: the card stays open.
+    expect(settledFromReplay([{ content: [{ type: 'text', text: 'hi' }] }], 'call-1')).toBeNull();
+    expect(settledFromReplay(denied, null)).toBeNull();
+  });
+
+  it('reports the result it found, and absence, without inventing one', () => {
+    expect(toolResultFor(denied, 'call-1')).toEqual({ found: true, result: '{"denied":true}' });
+    expect(toolResultFor([{ content: [{ type: 'tool-call', toolCallId: 'call-1' }] }], 'call-1'))
+      .toEqual({ found: false, result: undefined });
+    expect(toolResultFor(denied, 'call-9')).toEqual({ found: false, result: undefined });
   });
 });

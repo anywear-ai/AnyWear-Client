@@ -1,14 +1,24 @@
-// The chat surface's dependency boundary, as source assertions.
+// The chat surface's dependency and layering boundaries, as source assertions.
 //
-// `ai@6.0.237` is a type-only source: it supplies the `UIMessageChunk` union the
-// Client reads, and none of its runtime ships. That claim is only worth anything
-// if a change cannot quietly turn it into a value import, so every assertion
-// below reads the real tree, and the last test proves each predicate is not
-// vacuous by feeding it a source that must violate it.
+// Issue #460 replaces the bespoke stack with `assistant-ui` over AG-UI, so the
+// claims this file enforces changed with it. Each claim is checked against the
+// real tree, and every predicate is fed a source that must violate it, so a
+// predicate that stopped detecting fails here instead of passing silently.
+//
+//   [c1] `ai` and `@ai-sdk/*` are gone from every dependency section AND cannot
+//        be resolved; the three chat packages are declared.
+//   [c2] the transcript renders through assistant-ui primitives, and nothing
+//        folds a stream: no fold module, no run machine, no hand-copied list.
+//   [c3] the framework-free core seam is the app-owned adapter, and React lives
+//        only in components and pages.
+//   [c4] no hand-copied wire union: `@ag-ui/core` is the one vocabulary, reached
+//        through `@ag-ui/client`'s published re-export.
+//   [c5] the predicates are not vacuous.
 
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, relative } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -111,20 +121,81 @@ export function moduleReferences(source, fileName = 'source.ts', matches = () =>
   return references;
 }
 
-const isAiModule = (specifier) => specifier === 'ai';
+const isAiModule = (specifier) => specifier === 'ai' || specifier.startsWith('@ai-sdk/');
 const isReactModule = (specifier) => specifier === 'react'
   || specifier === 'react-dom'
   || specifier.startsWith('react/')
   || specifier.startsWith('react-dom/');
+const isAssistantUiModule = (specifier) => specifier.startsWith('@assistant-ui/');
+const isAgUiModule = (specifier) => specifier === '@ag-ui/client' || specifier === '@ag-ui/core';
+const isLocalWireModule = (specifier) => /(?:^|\/)lib\/chat\/(?:types|wire|events)$/.test(specifier);
 
-/** Every `ai` reference that is not an `import type`: the rule's violation set. */
-export function findAiValueImports(source, fileName = 'source.ts') {
-  return moduleReferences(source, fileName, isAiModule).filter((reference) => reference.kind !== 'import-type');
+/**
+ * Every `ai` or `@ai-sdk/*` reference, in **every** form, including `import type`.
+ *
+ * The previous stack allowed `import type` because `ai` was a type-only source.
+ * It is gone from both repositories now, so a type import is a violation too:
+ * a type that names a deleted package fails the build, and `pnpm typecheck`
+ * would be the only thing that noticed.
+ */
+export function findForbiddenAiImports(source, fileName = 'source.ts') {
+  return moduleReferences(source, fileName, isAiModule);
 }
 
 /** Every React or React DOM reference in one source. */
 export function findReactImports(source, fileName = 'source.ts') {
   return moduleReferences(source, fileName, isReactModule);
+}
+
+/** Every assistant-ui reference in one source. */
+export function findAssistantUiImports(source, fileName = 'source.ts') {
+  return moduleReferences(source, fileName, isAssistantUiModule);
+}
+
+/** Every AG-UI vocabulary import in one source. */
+export function findAgUiImports(source, fileName = 'source.ts') {
+  return moduleReferences(source, fileName, isAgUiModule);
+}
+
+/** Every import of a local module that would be a copied wire vocabulary. */
+export function findLocalWireImports(source, fileName = 'source.ts') {
+  return moduleReferences(source, fileName, isLocalWireModule);
+}
+
+/**
+ * The AG-UI event-name families a hand-copied wire union would list.
+ *
+ * A fold's first artefact is an array of event-kind strings. Nothing in this
+ * repository needs one — `@ag-ui/client`'s `EventType` is the enumeration — so an
+ * array of three or more protocol event names is the detectable shape of the
+ * union this rewrite deletes.
+ */
+const EVENT_KIND_PREFIX = /^(?:RUN_|TEXT_MESSAGE_|TOOL_CALL_|REASONING_|SUBAGENT_|STATE_|MESSAGES_|STEP_|ACTIVITY_)/;
+const MIN_KIND_LIST_LENGTH = 3;
+
+/**
+ * Every array literal that lists three or more AG-UI event kinds.
+ *
+ * The rule is deliberately about the *shape* rather than about a name: a copied
+ * union, a whitelist and a validator table all take this form, and none of them
+ * can be told apart from a fold's table by its identifier.
+ */
+export function findEventKindLists(source, fileName = 'source.ts') {
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const lists = [];
+
+  const visit = (node) => {
+    if (ts.isArrayLiteralExpression(node)) {
+      const kinds = node.elements.filter(
+        (element) => ts.isStringLiteral(element) && EVENT_KIND_PREFIX.test(element.text),
+      );
+      if (kinds.length >= MIN_KIND_LIST_LENGTH) lists.push({ count: kinds.length, line: lineOf(file, node) });
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(file);
+  return lists;
 }
 
 function read(file) {
@@ -152,43 +223,127 @@ function packageEntries() {
   return entries;
 }
 
-test('[c1] `ai` is not a runtime dependency and no AI SDK package can enter one', () => {
-  for (const section of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
-    const declared = packageEntries().filter((entry) => entry.section === section);
-    assert.deepEqual(
-      declared.filter((entry) => entry.name === 'ai' || entry.name.startsWith('@ai-sdk/')),
-      [],
-      `${section} must name neither ai nor an @ai-sdk/* package`,
-    );
-  }
-});
+const entryFor = (name) => packageEntries().find((entry) => entry.name === name);
 
-test('[c1] `ai` is pinned to exactly 6.0.237 in devDependencies', () => {
-  assert.equal(packageJson.devDependencies?.ai, '6.0.237', 'the type-only source is pinned, not ranged');
-});
-
-test('[c2] every non-test source references `ai` with `import type` only', () => {
-  const violations = productionSources.flatMap((file) => findAiValueImports(read(file), file)
-    .map((reference) => `${relative(root, file)}:${reference.line} (${reference.kind})`));
-  assert.deepEqual(violations, [], 'a runtime import of ai would ship its parser and schema runtime');
-
-  // The rule is not vacuous: the type-only source is actually read somewhere.
-  const typeImports = productionSources.filter((file) => moduleReferences(read(file), file, isAiModule)
-    .some((reference) => reference.kind === 'import-type'));
+test('[c1] `ai` and `@ai-sdk/*` are declared nowhere, and the lockfile resolves no `ai`', () => {
   assert.deepEqual(
-    typeImports.map((file) => relative(root, file)).sort(),
-    [join('src', 'lib', 'chat', 'types.ts')],
-    'the chunk vocabulary is the only production reader of ai, and it is an `import type`',
+    packageEntries().filter((entry) => entry.name === 'ai' || entry.name.startsWith('@ai-sdk/')),
+    [],
+    'no dependency section may name ai or an @ai-sdk/* package',
   );
+
+  // The lockfile is the other half of "removed": a package nobody declares can
+  // still be resolved as an optional peer, and `ai` is exactly that (an optional
+  // peer of `assistant-stream` and `assistant-cloud`). `pnpm-workspace.yaml`
+  // turns peer auto-install off so it is not resolved at all.
+  const lockfile = read(join(root, 'pnpm-lock.yaml'));
+  assert.equal(
+    /^\s{2}ai@/m.test(lockfile),
+    false,
+    'the lockfile must resolve no ai version, not even as an optional peer',
+  );
+  const importerStart = lockfile.indexOf('\n  .:\n');
+  const packagesStart = lockfile.indexOf('\npackages:\n');
+  assert.ok(importerStart > 0 && packagesStart > importerStart, 'the lockfile has the expected shape');
+  const importer = lockfile.slice(importerStart, packagesStart);
+  assert.equal(/^\s+ai:/m.test(importer), false, 'the root importer must not request ai');
+
+  assert.equal(
+    existsSync(join(root, 'node_modules', 'ai')),
+    false,
+    'the installed tree must not contain the ai package',
+  );
+
+  const offenders = walkRepository(root)
+    .filter((file) => file !== fileURLToPath(import.meta.url))
+    .filter((file) => /\b(?:from|require\()\s*['"]ai['"]/.test(read(file)))
+    .map((file) => relative(root, file));
+  assert.deepEqual(offenders, [], 'no file this repository owns may import the ai package');
 });
 
-test('[c3] the chat core is framework-free and useAgentChat is the one React seam', () => {
+test('[c1] no module constructs the assistant-cloud client', () => {
+  // `@assistant-ui/react` re-exports `AssistantCloud` and the cloud thread-list
+  // adapter, and `assistant-cloud` is a hosted service. The build gate proves its
+  // code does not reach the bundle; this proves nothing ever asks for it, so a
+  // future change cannot start contacting it without failing here first.
+  //
+  // Three files must name the package to police it, and they are the exemption:
+  // this test, the bundle gate that searches for its code, and the network
+  // boundary test that proves the surface talks to nothing else.
+  const cloudNames = /assistant-cloud|AssistantCloud|useCloudThreadList|CloudFileAttachmentAdapter/;
+  const police = new Set([
+    fileURLToPath(import.meta.url),
+    join(root, 'scripts', 'assert-chat-bundle-boundary.mjs'),
+    join(sourceRoot, 'lib', 'chat', 'network-boundary.test.ts'),
+  ]);
+  const offenders = walkRepository(root)
+    .filter((file) => !police.has(file))
+    .filter((file) => cloudNames.test(read(file)))
+    .map((file) => relative(root, file));
+  assert.deepEqual(offenders, [], 'no file this repository owns may name the assistant-cloud client');
+});
+
+test('[c1] the three chat packages are declared, with the adapter pinned exactly', () => {
+  assert.ok(entryFor('@assistant-ui/react') !== undefined, '@assistant-ui/react is a declared dependency');
+  assert.ok(entryFor('@ag-ui/client') !== undefined, '@ag-ui/client is a declared dependency');
+
+  const adapter = entryFor('@assistant-ui/react-ag-ui');
+  assert.ok(adapter !== undefined, '@assistant-ui/react-ag-ui is a declared dependency');
+  // ADR-0045 §10 mitigation 1: the 0.1.x adapter is pinned, never ranged.
+  assert.equal(adapter.version, '0.1.15', 'the 0.1.x AG-UI adapter is pinned exactly');
+  assert.equal(adapter.section, 'dependencies', 'the chat stack is a runtime dependency, not a dev one');
+});
+
+test('[c2] the transcript is rendered through assistant-ui primitives, not a fold', () => {
+  for (const deleted of [
+    join('src', 'lib', 'chat', 'fold.ts'),
+    join('src', 'lib', 'chat', 'run-machine.ts'),
+    join('src', 'lib', 'chat', 'types.ts'),
+    join('src', 'hooks', 'useAgentChat.ts'),
+    join('src', 'lib', 'chat-approvals.ts'),
+  ]) {
+    assert.equal(existsSync(join(root, deleted)), false, `${deleted} was deleted by the AG-UI rewrite`);
+  }
+
+  const page = read(join(sourceRoot, 'pages', 'stylist', 'StylistPage.tsx'));
+  assert.ok(
+    findAgUiRuntimeImports(page).length > 0,
+    'the page mounts the AG-UI runtime from @assistant-ui/react-ag-ui',
+  );
+  assert.match(page, /AssistantRuntimeProvider/, 'the page supplies the runtime to the primitives');
+
+  const transcript = read(join(sourceRoot, 'components', 'stylist', 'MessageList.tsx'));
+  assert.match(transcript, /ThreadPrimitive\.Messages/, 'the transcript lists messages via ThreadPrimitive.Messages');
+
+  const assistant = read(join(sourceRoot, 'components', 'stylist', 'AssistantMessage.tsx'));
+  assert.match(assistant, /MessagePrimitive\.Parts/, 'the assistant message renders MessagePrimitive.Parts');
+
+  // No production source lists event kinds: a fold's table would be the first
+  // artefact of a hand-written chunk vocabulary.
+  const copiedLists = productionSources
+    .flatMap((file) => findEventKindLists(read(file), file)
+      .map((list) => `${relative(root, file)}:${list.line} (${list.count} kinds)`));
+  assert.deepEqual(copiedLists, [], 'no production source declares its own protocol event-kind list');
+});
+
+/** Every reference to the AG-UI runtime hook, which is what makes a page a chat surface. */
+function findAgUiRuntimeImports(source) {
+  return source.match(/useAgUiRuntime/g) ?? [];
+}
+
+test('[c3] the framework-free core seam is agent-adapter.ts, and React lives only in components and pages', () => {
   const chatCoreFiles = [
     ...walkSources(join(sourceRoot, 'lib', 'chat')),
-    join(sourceRoot, 'lib', 'chat-approvals.ts'),
     join(sourceRoot, 'store', 'chatStore.ts'),
   ].filter((file) => !TEST_FILE.test(file));
-  assert.ok(chatCoreFiles.length >= 6, 'the chat core files are discovered, not listed by hand');
+  assert.ok(chatCoreFiles.length >= 4, 'the chat core files are discovered, not listed by hand');
+
+  const adapter = join(sourceRoot, 'lib', 'chat', 'agent-adapter.ts');
+  assert.ok(existsSync(adapter), 'agent-adapter.ts is the app-owned AbstractAgent subclass');
+  assert.ok(
+    moduleReferences(read(adapter), adapter, (specifier) => specifier === '@ag-ui/client').length > 0,
+    'the adapter extends the AG-UI client agent',
+  );
 
   for (const file of chatCoreFiles) {
     assert.deepEqual(
@@ -198,13 +353,11 @@ test('[c3] the chat core is framework-free and useAgentChat is the one React sea
     );
   }
 
-  const seam = join(sourceRoot, 'hooks', 'useAgentChat.ts');
-  assert.ok(findReactImports(read(seam), seam).length > 0, 'useAgentChat is the seam and reads React');
-
-  // Among the chat-named modules outside the components and the page, the hook
-  // is the only one that depends on React at all.
+  // Among the chat-named modules outside the components and the page, none
+  // depends on React at all: the runtime, the transcript and the composer are
+  // the only React in the surface.
   const chatNamedProductionFiles = productionSources
-    .filter((file) => /chat/i.test(relative(root, file)))
+    .filter((file) => /chat|stylist/i.test(relative(root, file)))
     .filter((file) => !relative(root, file).includes(join('components', 'stylist')))
     .filter((file) => !relative(root, file).includes(join('pages', 'stylist')))
     // The shell's `Ask Stylist` entry is UI chrome, not chat plumbing: it renders
@@ -215,52 +368,89 @@ test('[c3] the chat core is framework-free and useAgentChat is the one React sea
     chatNamedProductionFiles
       .filter((file) => findReactImports(read(file), file).length > 0)
       .map((file) => relative(root, file)),
-    [relative(root, seam)],
-    'only the hook may be a React module among the chat core files',
+    [],
+    'only the components and the page may be React modules',
   );
+
+  // ...and they are, so the exclusion above is a fact about the tree rather
+  // than an empty set that would satisfy the assertion vacuously.
+  const page = join(sourceRoot, 'pages', 'stylist', 'StylistPage.tsx');
+  assert.ok(findReactImports(read(page), page).length > 0, 'the page is a React module');
+  const message = join(sourceRoot, 'components', 'stylist', 'AssistantMessage.tsx');
+  assert.ok(findAssistantUiImports(read(message), message).length > 0, 'the message reads assistant-ui primitives');
 });
 
-test('[c4] no AI SDK React binding and no assistant-ui package appears anywhere', () => {
-  const names = packageEntries().map((entry) => entry.name);
-  assert.deepEqual(names.filter((name) => name.startsWith('@ai-sdk/')), [], 'no @ai-sdk/* package is declared');
-  assert.deepEqual(
-    names.filter((name) => name === '@ai-sdk/react' || name.startsWith('@assistant-ui/')),
-    [],
-    'no AI SDK React binding and no assistant-ui package is declared',
+test('[c4] the only wire vocabulary is @ag-ui/core, reached through @ag-ui/client', () => {
+  const require = createRequire(join(root, 'package.json'));
+  const clientEntry = require.resolve('@ag-ui/client');
+  const clientPackage = JSON.parse(
+    read(join(dirname(clientEntry), '..', 'package.json')),
+  );
+  assert.ok(
+    Object.keys(clientPackage.dependencies ?? {}).includes('@ag-ui/core'),
+    '@ag-ui/client depends on @ag-ui/core, so its published types are that package',
+  );
+  assert.match(
+    read(clientEntry.replace(/index\.js$/, 'index.d.ts')),
+    /export \* from "@ag-ui\/core"/,
+    '@ag-ui/client re-exports @ag-ui/core, so one import names the one vocabulary',
   );
 
-  // This file names the packages it forbids, so it is the one file exempt from
-  // its own scan; every other file this repository owns is read.
-  const self = fileURLToPath(import.meta.url);
-  for (const file of walkRepository(root)) {
-    if (file === self) continue;
+  for (const file of productionSources) {
     const text = read(file);
-    assert.equal(text.includes('@assistant-ui/'), false, `${relative(root, file)} must not name assistant-ui`);
-    assert.equal(
-      text.includes('@ai-sdk/react'),
-      false,
-      `${relative(root, file)} must not name the AI SDK React binding`,
+    assert.deepEqual(
+      findLocalWireImports(text, file),
+      [],
+      `${relative(root, file)} must not import a local wire vocabulary module`,
+    );
+    assert.deepEqual(
+      moduleReferences(text, file, (specifier) => specifier === '@ag-ui/core'),
+      [],
+      `${relative(root, file)} imports the vocabulary through @ag-ui/client, the one declared dependency`,
+    );
+    assert.deepEqual(
+      findEventKindLists(text, file),
+      [],
+      `${relative(root, file)} declares no hand-copied event-kind list`,
     );
   }
+
+  // The vocabulary is actually used, so the rule above is not a rule about
+  // files that could equally have imported nothing.
+  const adapter = join(sourceRoot, 'lib', 'chat', 'agent-adapter.ts');
+  assert.ok(
+    findAgUiImports(read(adapter), adapter).length > 0,
+    'the adapter imports the protocol types from @ag-ui/client',
+  );
 });
 
 test('[c5] the boundary predicates are not vacuous', () => {
-  // The allowed shape stays allowed...
-  assert.deepEqual(findAiValueImports("import type { UIMessageChunk } from 'ai';"), []);
-  // ...and each forbidden shape is reported.
-  assert.equal(findAiValueImports("import { uiMessageChunkSchema } from 'ai';").length, 1);
-  assert.equal(findAiValueImports("import * as ai from 'ai';").length, 1);
-  assert.equal(findAiValueImports("import 'ai';").length, 1);
-  assert.equal(findAiValueImports("export { uiMessageChunkSchema } from 'ai';").length, 1);
-  assert.equal(findAiValueImports("export type { UIMessageChunk } from 'ai';").length, 1);
-  assert.equal(findAiValueImports("const ai = await import('ai');").length, 1);
-  assert.equal(findAiValueImports("const ai = require('ai');").length, 1);
+  // [c1]: every forbidden form is reported, including the one the old rule allowed.
+  assert.equal(findForbiddenAiImports("import type { UIMessageChunk } from 'ai';").length, 1);
+  assert.equal(findForbiddenAiImports("import { uiMessageChunkSchema } from 'ai';").length, 1);
+  assert.equal(findForbiddenAiImports("import * as ai from 'ai';").length, 1);
+  assert.equal(findForbiddenAiImports("import 'ai';").length, 1);
+  assert.equal(findForbiddenAiImports("export { uiMessageChunkSchema } from 'ai';").length, 1);
+  assert.equal(findForbiddenAiImports("export type { UIMessageChunk } from 'ai';").length, 1);
+  assert.equal(findForbiddenAiImports("const ai = await import('ai');").length, 1);
+  assert.equal(findForbiddenAiImports("const ai = require('ai');").length, 1);
+  assert.equal(findForbiddenAiImports("import { z } from '@ai-sdk/provider';").length, 1);
+  assert.deepEqual(findForbiddenAiImports("import { something } from 'ai-not';"), []);
 
-  // The React predicate is the other half of the same proof. A type-only import
-  // of React is still a React dependency for a module that must be framework
-  // free, so the predicate reports it.
+  // [c3]: a type-only React import is still a React dependency for a module that
+  // must be framework free, so the predicate reports it.
   assert.equal(findReactImports("import type { ReactNode } from 'react';").length, 1);
   assert.equal(findReactImports("import { useState } from 'react';").length, 1);
   assert.equal(findReactImports("import { createRoot } from 'react-dom/client';").length, 1);
   assert.equal(findReactImports("const React = await import('react');").length, 1);
+
+  // [c2]/[c4]: a copied event-kind list is found, and a list of ordinary strings
+  // is not, so the predicate is about protocol vocabulary rather than arrays.
+  assert.equal(findEventKindLists("const KINDS = ['RUN_STARTED', 'TEXT_MESSAGE_START', 'TOOL_CALL_START'];").length, 1);
+  assert.deepEqual(findEventKindLists("const SIZES = ['small', 'medium', 'large'];"), []);
+  assert.deepEqual(findEventKindLists("const ONE = ['RUN_STARTED', 'not-a-kind'];"), []);
+
+  // [c4]: a local wire module import is found.
+  assert.equal(findLocalWireImports("import { WIRE_EVENT_KINDS } from '../lib/chat/types';").length, 1);
+  assert.deepEqual(findLocalWireImports("import { x } from '../lib/chat/interrupts';"), []);
 });

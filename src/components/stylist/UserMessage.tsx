@@ -1,17 +1,23 @@
-interface UserMessageProps {
-  text: string;
+import { MessagePrimitive, type TextMessagePartProps } from '@assistant-ui/react';
+
+// One user turn: plain text, never markdown, right-aligned.
+
+function UserTextPart({ text }: TextMessagePartProps) {
+  return <p className="whitespace-pre-wrap text-sm">{text}</p>;
 }
 
 /**
- * One user turn: a right-aligned indigo bubble, plain text only.
+ * One user message bubble.
  *
- * The text is never interpreted: it is what the person typed, so markdown would
- * be a rendering choice they did not make.
+ * `data-message-role="user"` is the stable hook a browser scenario selects by.
  */
-export default function UserMessage({ text }: UserMessageProps) {
+export default function UserMessage() {
   return (
-    <p className="ml-auto max-w-[80%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-indigo-600 px-4 py-2 text-sm text-white">
-      {text}
-    </p>
+    <MessagePrimitive.Root
+      data-message-role="user"
+      className="ml-auto max-w-[80%] rounded-2xl rounded-br-md bg-indigo-600 px-4 py-2 text-white"
+    >
+      <MessagePrimitive.Parts components={{ Text: UserTextPart }} />
+    </MessagePrimitive.Root>
   );
 }

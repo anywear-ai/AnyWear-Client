@@ -9,7 +9,7 @@
   "packageManager": "pnpm@11.18.0",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build && node scripts/assert-no-ai-runtime.mjs && node scripts/write-build-metadata.mjs",
+    "build": "tsc && vite build && node scripts/assert-chat-bundle-boundary.mjs && node scripts/write-build-metadata.mjs",
     "build:smoke": "tsc --noEmit -p tsconfig.smoke.json && vite build --config vite.smoke.config.ts",
     "preview": "vite preview",
     "tauri": "tauri",
@@ -24,6 +24,9 @@
     "test:browser": "playwright test"
   },
   "dependencies": {
+    "@ag-ui/client": "1.0.5",
+    "@assistant-ui/react": "0.15.40",
+    "@assistant-ui/react-ag-ui": "0.1.15",
     "@tanstack/react-query": "^5.101.4",
     "@tauri-apps/api": "~2.12.4",
     "@tauri-apps/plugin-fs": "~2.5.1",
@@ -48,7 +51,6 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.4",
     "@vitest/coverage-v8": "4.1.10",
-    "ai": "6.0.237",
     "dotenv": "^17.4.2",
     "eslint": "^10.8.0",
     "eslint-plugin-react-hooks": "^7.1.1",

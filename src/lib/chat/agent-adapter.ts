@@ -1,0 +1,557 @@
+import {
+  HttpAgent,
+  type BaseEvent,
+  type Interrupt,
+  type RunAgentInput,
+  type RunAgentParameters,
+} from '@ag-ui/client';
+import { fetchAuthSession } from 'aws-amplify/auth';
+
+import { CLIENT_VERSION, CLIENT_VERSION_HEADER } from '../client-version';
+import { parseClientVersionRefusal, type ClientVersionRefusal } from '../client-version-refusal';
+import { useAuthStore } from '../../store/authStore';
+import { isClientVersionRefused, useClientVersionRefusalStore } from '../../store/clientVersionRefusalStore';
+
+// The app-owned AG-UI agent: the one framework-free seam between the assistant-ui
+// runtime and `AnyWear-Agent` (ADR-0045 §2, `stylist_chat_frontend.md` §6.1).
+//
+// `@assistant-ui/react-ag-ui` owns the event-to-part projection. What it cannot
+// know is this application's transport: the Cognito bearer token, the
+// `X-AnyWear-Client-Version` header, the two terminal latches `POST /chat` can
+// answer with, and the durable journal a dropped stream is rebuilt from. Those
+// live here, in one `HttpAgent` subclass, so no component invents them again.
+//
+// Three rules this module keeps:
+//
+//   * The vocabulary is not redeclared. An event is `@ag-ui/client`'s `BaseEvent`,
+//     which is `@ag-ui/core`'s published `Event`; nothing below lists event kinds.
+//   * The latch is classified here, once. A 409 `run_active` names the run a
+//     `Reattach` acts on, and a 400 `CLIENT_VERSION_UNSUPPORTED` is the terminal
+//     refusal — the agent emits the refusal versions at the top level of the body
+//     while `AnyWear-Service` nests them under `details`, and `parseClientVersionRefusal`
+//     recognises both placements through one parser.
+//   * The journal is the authority. The warm cursor advances only from an event
+//     the runtime applied, and a cold rebuild reads `after_seq=0` plus
+//     `GET /chat/approvals`, deduplicated by `metadata.anywear.seq`.
+
+/** Where the agent's chat ingress sits on the shared API origin. */
+export const CHAT_PATH = '/chat';
+
+/** The approvals reconciliation read (`GET /chat/approvals`). */
+export const APPROVALS_PATH = '/chat/approvals';
+
+/** The origin the chat surface talks to when the build names none. */
+const DEFAULT_BASE_URL = 'http://localhost:3000';
+
+/** The protocol `runId` the agent mints: `${durableRunId}#${attempt}`. */
+export function protocolRunIdOf(durableRunId: string, attempt: number): string {
+  return `${durableRunId}#${attempt}`;
+}
+
+/** The API origin this build uses, without a trailing slash. */
+export function chatBaseUrl(): string {
+  const configured = import.meta.env?.VITE_API_BASE_URL as string | undefined;
+  return (configured === undefined || configured === '' ? DEFAULT_BASE_URL : configured).replace(/\/$/, '');
+}
+
+/** The events read, in either its paged or its streaming form. */
+export function eventsPath(durableRunId: string, afterSeq: number): string {
+  const safeAfterSeq = Number.isSafeInteger(afterSeq) && afterSeq >= 0 ? afterSeq : 0;
+  return `/chat/runs/${encodeURIComponent(durableRunId)}/events?after_seq=${safeAfterSeq}`;
+}
+
+/**
+ * What the surface must show when the ingress refused the request outright.
+ *
+ * `conflict` is a second active run on the conversation; `refusal` is this
+ * build's version being below the floor; `unauthorized` is an ended session.
+ * All three are terminal for the request that produced them.
+ */
+export type ChatLatch =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'conflict'; readonly runId: string; readonly status: string }
+  | { readonly kind: 'refusal'; readonly refusal: ClientVersionRefusal }
+  | { readonly kind: 'unauthorized' };
+
+/** One committed journal row, as the events read returns it. */
+export interface JournalEvent {
+  /** The `chat.events.seq` position of this row. */
+  readonly seq: number;
+  /** The protocol event type, verbatim from the journal. */
+  readonly kind: string;
+  /** The complete AG-UI event this row stored. */
+  readonly payload: BaseEvent;
+}
+
+/** One page of the journal, plus the run state it names. */
+export interface JournalRead {
+  readonly runId: string;
+  readonly status: string;
+  readonly terminal: boolean;
+  readonly lastSeq: number;
+  readonly events: readonly JournalEvent[];
+}
+
+/** One pending approval, as the reconciliation read reports it. */
+export interface PendingApproval {
+  readonly id: string;
+  readonly runId: string;
+  readonly childRunId: string | null;
+  readonly specialist: string | null;
+  readonly toolName: string;
+  readonly argsHash: string;
+  readonly expiresAt: string;
+}
+
+/** A cold rebuild: the whole journal from zero, the approvals read, and the park. */
+export interface ColdRebuild extends JournalRead {
+  /** The approvals still alive for this person, from `GET /chat/approvals`. */
+  readonly approvals: readonly PendingApproval[];
+  /**
+   * The assistant messages the run's last `MESSAGES_SNAPSHOT` carried, as AG-UI
+   * messages. A parked run always publishes one before its interrupting finish,
+   * which is what makes a repaint after a reload possible without a local copy.
+   */
+  readonly messages: readonly unknown[];
+  /** The interrupts the run's last `RUN_FINISHED` named, for the card list. */
+  readonly interrupts: readonly Interrupt[];
+  /** Whether the journal could be read at all. */
+  readonly reachable: boolean;
+}
+
+/** The transport one journal read uses; injectable so a test needs no network. */
+export type ChatFetch = (url: string, init: RequestInit) => Promise<Response>;
+
+/** Everything the adapter needs from the application. */
+export interface AnyWearChatAgentConfig {
+  /** The API origin, usually `chatBaseUrl()`. */
+  readonly baseUrl: string;
+  /** The compiled-in Client version announced on every chat request. */
+  readonly clientVersion: number;
+  /** Resolves the Cognito access token for one request. */
+  readonly getAuthToken: () => Promise<string>;
+  /** The durable run a reattach reads, from the persisted run pointer. */
+  readonly getDurableRunId: () => string | null;
+  /** The conversation thread, minted as a lowercase UUID when the pointer has none. */
+  readonly getThreadId: () => string;
+  /** The turn idempotency key the run input carries in `forwardedProps.turnId`. */
+  readonly getTurnId: () => string | null;
+  /** Called once per run start, so the pointer can mint a fresh turn key. */
+  readonly startTurn?: () => void;
+  /** Records the durable run id a `RUN_STARTED` names, so a reattach can find it. */
+  readonly onDurableRunId?: (durableRunId: string) => void;
+  /** The transport; defaults to the platform `fetch`. */
+  readonly fetch?: ChatFetch;
+}
+
+/** The default bearer-token provider: the signed-in Amplify session's access token. */
+export async function amplifyAccessToken(): Promise<string> {
+  const session = await fetchAuthSession();
+  const token = session.tokens?.accessToken?.toString();
+  if (token === undefined || token === '') throw new Error('No access token is available for chat');
+  return token;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function textOf(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+/**
+ * The journal position one AG-UI event carries in `metadata.anywear.seq`.
+ *
+ * The position travels inside the conformant payload; the deleted `id: <seq>`
+ * frame field is not replaced by a header. An event without one is not a
+ * committed event and never advances the cursor.
+ */
+export function seqOfEvent(event: unknown): number | undefined {
+  if (!isRecord(event)) return undefined;
+  const metadata = isRecord(event.metadata) ? event.metadata : undefined;
+  const anywear = metadata !== undefined && isRecord(metadata.anywear) ? metadata.anywear : undefined;
+  const seq = anywear?.seq;
+  return typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0 ? seq : undefined;
+}
+
+/**
+ * Drops every row whose position was already read, keeping the first occurrence.
+ *
+ * A warm reattach and a cold rebuild can overlap: the warm cursor is where the
+ * runtime stopped applying, so the rebuild may re-read rows the surface already
+ * holds. Deduplicating by `metadata.anywear.seq` is what makes the second read
+ * idempotent instead of doubling a transcript.
+ */
+export function dedupeBySeq(events: readonly JournalEvent[]): readonly JournalEvent[] {
+  const seen = new Set<number>();
+  const kept: JournalEvent[] = [];
+  for (const event of events) {
+    if (seen.has(event.seq)) continue;
+    seen.add(event.seq);
+    kept.push(event);
+  }
+  return kept;
+}
+
+/** Merges journal pages into one, ordered by position and deduplicated. */
+export function mergeJournal(
+  ...pages: ReadonlyArray<readonly JournalEvent[]>
+): readonly JournalEvent[] {
+  const bySeq = new Map<number, JournalEvent>();
+  for (const page of pages) {
+    for (const event of page) {
+      if (!bySeq.has(event.seq)) bySeq.set(event.seq, event);
+    }
+  }
+  return [...bySeq.values()].sort((left, right) => left.seq - right.seq);
+}
+
+/** The interrupts the journal's last interrupting `RUN_FINISHED` named. */
+export function interruptsInJournal(events: readonly JournalEvent[]): readonly Interrupt[] {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const payload = events[index].payload as { type?: unknown; outcome?: unknown };
+    if (payload.type !== 'RUN_FINISHED') continue;
+    const outcome = payload.outcome;
+    if (!isRecord(outcome) || outcome.type !== 'interrupt') continue;
+    const interrupts = outcome.interrupts;
+    if (!Array.isArray(interrupts)) return [];
+    return interrupts.filter((interrupt): interrupt is Interrupt => isRecord(interrupt) && typeof interrupt.id === 'string');
+  }
+  return [];
+}
+
+/** The assistant messages the journal's last `MESSAGES_SNAPSHOT` carried. */
+export function messagesInJournal(events: readonly JournalEvent[]): readonly unknown[] {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const payload = events[index].payload as { type?: unknown; messages?: unknown };
+    if (payload.type === 'MESSAGES_SNAPSHOT' && Array.isArray(payload.messages)) return payload.messages;
+  }
+  return [];
+}
+
+/** The body of one journal read, parsed into this module's shape. */
+export function parseJournalPage(durableRunId: string, body: unknown): JournalRead {
+  if (!isRecord(body)) throw new Error('The chat run page is not a JSON object');
+  const rawEvents = Array.isArray(body.events) ? body.events : [];
+  const events: JournalEvent[] = [];
+  for (const entry of rawEvents) {
+    if (!isRecord(entry)) continue;
+    const seq = typeof entry.seq === 'number' ? entry.seq : undefined;
+    const payload = entry.payload;
+    if (seq === undefined || !isRecord(payload)) continue;
+    events.push({ seq, kind: textOf(entry.kind) ?? '', payload: payload as unknown as BaseEvent });
+  }
+  return {
+    runId: textOf(body.run_id) ?? durableRunId,
+    status: textOf(body.status) ?? 'unknown',
+    terminal: body.terminal === true,
+    lastSeq: typeof body.last_seq === 'number' ? body.last_seq : 0,
+    events: dedupeBySeq(events),
+  };
+}
+
+/** The approvals page, parsed into this module's shape. */
+export function parseApprovalsPage(body: unknown): readonly PendingApproval[] {
+  if (!isRecord(body) || !Array.isArray(body.approvals)) return [];
+  const approvals: PendingApproval[] = [];
+  for (const entry of body.approvals) {
+    if (!isRecord(entry)) continue;
+    const id = textOf(entry.id);
+    if (id === null) continue;
+    approvals.push({
+      id,
+      runId: textOf(entry.run_id) ?? '',
+      childRunId: textOf(entry.child_run_id),
+      specialist: textOf(entry.specialist),
+      toolName: textOf(entry.tool_name) ?? '',
+      argsHash: textOf(entry.args_hash) ?? '',
+      expiresAt: textOf(entry.expires_at) ?? '',
+    });
+  }
+  return approvals;
+}
+
+/**
+ * Classifies one refused response into the latch, or `null` for a body that is
+ * not one of the three terminal answers.
+ */
+export function classifyRefusal(status: number, body: unknown): ChatLatch | null {
+  if (status === 409 && isRecord(body) && body.error === 'run_active') {
+    const runId = textOf(body.run_id);
+    if (runId !== null) return { kind: 'conflict', runId, status: textOf(body.status) ?? 'running' };
+  }
+  const refusal = parseClientVersionRefusal(status, body);
+  if (refusal !== null) return { kind: 'refusal', refusal };
+  if (status === 401 || status === 403) return { kind: 'unauthorized' };
+  return null;
+}
+
+/** The latch store: one value, and a subscription the page reads through React. */
+class LatchBox {
+  #latch: ChatLatch = { kind: 'idle' };
+  readonly #listeners = new Set<() => void>();
+
+  get current(): ChatLatch {
+    return this.#latch;
+  }
+
+  set(next: ChatLatch): void {
+    if (next.kind === this.#latch.kind && next.kind === 'idle') return;
+    this.#latch = next;
+    for (const listener of this.#listeners) listener();
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  };
+}
+
+/**
+ * The one request wrapper: it authenticates, announces the Client version, and
+ * records the latch a refusal leaves behind, then hands the untouched response
+ * to the caller (or to `@ag-ui/client`, which raises its own typed error).
+ */
+function authorizedFetch(config: AnyWearChatAgentConfig, latch: LatchBox): ChatFetch {
+  const transport = config.fetch ?? ((url: string, init: RequestInit) => fetch(url, init));
+  return async (url, init) => {
+    const token = await config.getAuthToken();
+    const headers = new Headers(init.headers);
+    headers.set('Authorization', `Bearer ${token}`);
+    headers.set(CLIENT_VERSION_HEADER, String(config.clientVersion));
+    const response = await transport(url, { ...init, headers });
+    if (response.ok) return response;
+
+    // The body is read from a clone: `@ag-ui/client` reads the original to build
+    // its own error, and a refused stream must not be left half consumed.
+    let body: unknown;
+    try {
+      body = await response.clone().json();
+    } catch {
+      body = undefined;
+    }
+    const classified = classifyRefusal(response.status, body);
+    if (classified === null) return response;
+    latch.set(classified);
+    if (classified.kind === 'refusal') {
+      useClientVersionRefusalStore.getState().recordRefusal(classified.refusal);
+    }
+    if (classified.kind === 'unauthorized' && !isClientVersionRefused()) {
+      await useAuthStore.getState().logout().catch(() => undefined);
+      if (typeof window !== 'undefined') window.location.href = '/login';
+    }
+    return response;
+  };
+}
+
+/**
+ * The application's chat agent.
+ *
+ * Extends `@ag-ui/client`'s `HttpAgent`, so the runtime consumes it as any other
+ * AG-UI agent: the class adds what is ours — credentials, the version header,
+ * the two terminal latches, and journal reads — and nothing else.
+ */
+export class AnyWearChatAgent extends HttpAgent {
+  readonly #config: AnyWearChatAgentConfig;
+  readonly #latch: LatchBox;
+  readonly #fetch: ChatFetch;
+  #appliedSeq = 0;
+
+  constructor(config: AnyWearChatAgentConfig) {
+    const latch = new LatchBox();
+    const transport = authorizedFetch(config, latch);
+    super({
+      url: config.baseUrl.replace(/\/$/, '') + CHAT_PATH,
+      threadId: config.getThreadId(),
+      headers: {},
+      fetch: transport,
+    });
+    this.#config = config;
+    this.#latch = latch;
+    this.#fetch = transport;
+    // The cursor advances only from an event the runtime applied. Every run,
+    // warm reattach or cold rebuild registers through this one subscriber.
+    this.subscribe({
+      onEvent: ({ event }) => {
+        this.noteApplied(event);
+      },
+    });
+  }
+
+  /**
+   * The run input this Client sends.
+   *
+   * Two application facts are enforced here rather than in a component: the
+   * conversation id is this surface's lowercase UUID (the agent silently mints a
+   * different conversation for anything else), and the turn idempotency key
+   * rides `forwardedProps.turnId`, which the agent dedups against
+   * `runs(owner_id, client_request_id)` (`stylist_chat_frontend.md` §6.2).
+   */
+  protected override prepareRunAgentInput(parameters?: RunAgentParameters): RunAgentInput {
+    const input = super.prepareRunAgentInput(parameters);
+    const threadId = this.#config.getThreadId();
+    const turnId = this.#config.getTurnId();
+    return {
+      ...input,
+      threadId,
+      ...(turnId === null ? {} : { forwardedProps: { ...input.forwardedProps, turnId } }),
+    };
+  }
+
+  /** The client version this build announces. */
+  get clientVersion(): number {
+    return this.#config.clientVersion;
+  }
+
+  /** The ingress latch: `idle` unless a request was refused. */
+  get latch(): ChatLatch {
+    return this.#latch.current;
+  }
+
+  /** Subscribes to the latch; the returned function unsubscribes. */
+  subscribeLatch = (listener: () => void): (() => void) => this.#latch.subscribe(listener);
+
+  /** Forgets a latch once the surface has acted on it. */
+  clearLatch(): void {
+    this.#latch.set({ kind: 'idle' });
+  }
+
+  /**
+   * Mints the next turn's idempotency key.
+   *
+   * Called once per new turn, never on a resume: a resume continues the run the
+   * same key already dedups.
+   */
+  beginTurn(): void {
+    this.#config.startTurn?.();
+  }
+
+  /**
+   * The highest `metadata.anywear.seq` the runtime applied — the warm cursor.
+   *
+   * It is the position a warm reattach names in `after_seq`, never a count.
+   */
+  get appliedSeq(): number {
+    return this.#appliedSeq;
+  }
+
+  /** Advances the warm cursor from one applied event. Returns whether it moved. */
+  noteApplied(event: unknown): boolean {
+    // A `RUN_STARTED` names the protocol run, `${durableRunId}#${attempt}`. The
+    // durable run is what a reattach addresses, and the attempt is what makes the
+    // protocol id unique per invocation, so the pointer keeps only the first half.
+    if (isRecord(event) && event.type === 'RUN_STARTED') {
+      const runId = textOf(event.runId);
+      const durableRunId = runId === null ? null : runId.split('#')[0];
+      if (durableRunId !== null && durableRunId !== '') this.#config.onDurableRunId?.(durableRunId);
+    }
+    const seq = seqOfEvent(event);
+    if (seq === undefined || seq <= this.#appliedSeq) return false;
+    this.#appliedSeq = seq;
+    return true;
+  }
+
+  /** Seeds the cursor from a journal read the caller already applied. */
+  adoptCursor(lastSeq: number): void {
+    if (!Number.isSafeInteger(lastSeq) || lastSeq < 0 || lastSeq <= this.#appliedSeq) return;
+    this.#appliedSeq = lastSeq;
+  }
+
+  /** Forgets the cursor and the latch: a new conversation starts at zero. */
+  reset(): void {
+    this.#appliedSeq = 0;
+    this.#latch.set({ kind: 'idle' });
+  }
+
+  /** One authenticated journal read in its JSON form, from `afterSeq` onwards. */
+  async readJournal(durableRunId: string, afterSeq: number): Promise<JournalRead> {
+    const response = await this.#fetch(this.#url(eventsPath(durableRunId, afterSeq)), {
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) throw new Error(`The chat run read failed with status ${response.status}`);
+    return parseJournalPage(durableRunId, await response.json());
+  }
+
+  /** The warm reattach: everything committed after the cursor the runtime applied. */
+  async warmReattach(durableRunId?: string): Promise<JournalRead> {
+    const runId = durableRunId ?? this.#config.getDurableRunId();
+    if (runId === null) throw new Error('There is no durable run to reattach to');
+    return this.readJournal(runId, this.appliedSeq);
+  }
+
+  /** The approvals reconciliation read. */
+  async readApprovals(): Promise<readonly PendingApproval[]> {
+    const response = await this.#fetch(this.#url(APPROVALS_PATH), {
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) return [];
+    return parseApprovalsPage(await response.json());
+  }
+
+  /**
+   * The cold rebuild a fresh mount or a reload performs.
+   *
+   * It reads the whole journal from `after_seq=0` and the approvals read, and
+   * deduplicates both against whatever the caller already applied, so a rebuild
+   * after a warm read cannot double a transcript. A run with no readable journal
+   * reports `reachable: false` rather than throwing: a rebuild is a repair, and
+   * a repair that cannot read must not take the surface down with it.
+   */
+  async coldRebuild(
+    durableRunId?: string,
+    alreadyApplied: readonly JournalEvent[] = [],
+  ): Promise<ColdRebuild> {
+    const runId = durableRunId ?? this.#config.getDurableRunId();
+    if (runId === null) {
+      return {
+        runId: '',
+        status: 'unknown',
+        terminal: false,
+        lastSeq: 0,
+        events: [],
+        approvals: [],
+        messages: [],
+        interrupts: [],
+        reachable: false,
+      };
+    }
+    let page: JournalRead;
+    try {
+      page = await this.readJournal(runId, 0);
+    } catch {
+      return {
+        runId,
+        status: 'unknown',
+        terminal: false,
+        lastSeq: 0,
+        events: [...alreadyApplied],
+        approvals: [],
+        messages: [],
+        interrupts: [],
+        reachable: false,
+      };
+    }
+    const events = mergeJournal(alreadyApplied, page.events);
+    const approvals = await this.readApprovals();
+    const lastSeq = events.length === 0 ? page.lastSeq : Math.max(page.lastSeq, events[events.length - 1].seq);
+    return {
+      ...page,
+      lastSeq,
+      events,
+      approvals,
+      messages: messagesInJournal(events),
+      interrupts: interruptsInJournal(events),
+      reachable: true,
+    };
+  }
+
+  #url(path: string): string {
+    return this.#config.baseUrl.replace(/\/$/, '') + path;
+  }
+}
+
+/** The version this build announces, re-exported so a caller needs one import. */
+export const ANNOUNCED_CLIENT_VERSION = CLIENT_VERSION;

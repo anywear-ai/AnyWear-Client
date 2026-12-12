@@ -1,6 +1,12 @@
 import { type ChangeEvent, type KeyboardEvent, useRef, useState } from 'react';
-import type { SendResult } from '../../hooks/useAgentChat';
-import { MAX_CHAT_MESSAGE_LENGTH } from '../../hooks/useAgentChat';
+
+/** The composer's cap, in characters. */
+export const MAX_CHAT_MESSAGE_LENGTH = 1000;
+
+/** What one send did: `ok` clears the field, a refusal keeps the draft for an edit. */
+export interface SendResult {
+  readonly ok: boolean;
+}
 
 const COUNTER_THRESHOLD = 800;
 /** §4.2: the field grows to four lines and then scrolls. */

@@ -1,85 +1,92 @@
-import type { ChatToolPart } from '../../lib/chat/fold';
+import type { ToolCallMessagePartProps } from '@assistant-ui/react';
 
-export type ToolCardState = 'running' | 'success' | 'failure' | 'unknown' | 'denied';
+// One card per tool call, rendered from the assistant-ui tool part.
+//
+// This component receives a part; it never parses an event. The part's own
+// `status` says whether the call is running, waiting, complete or failed — the
+// protocol's `TOOL_CALL_START`/`ARGS`/`END`/`RESULT` sequence is already projected
+// into it by `@assistant-ui/react-ag-ui`.
+//
+// One deliberate limit is recorded in DESIGN.md: the wire's `TOOL_CALL_RESULT`
+// carries no receipt status, so an errored call renders as a failure and can
+// never claim "did not run" — which is why the failure sentence says the call
+// reported an error rather than that nothing happened.
 
-/**
- * Which of the five presentations this call gets.
- *
- * An approved tool that then reported an error is `unknown`, never `failure`:
- * the wire carries a result error but no receipt, so the effect may have
- * happened. That is the one place this card is allowed to be less definite than
- * it looks.
- */
-function toolCardState(part: ChatToolPart): ToolCardState {
-  if (part.denied) return 'denied';
-  if (part.inputErrorText !== null) return 'failure';
-  if (part.errorText !== null) return part.outcomeUnknown ? 'unknown' : 'failure';
-  if (part.outputSeen && !part.preliminary) return 'success';
-  return 'running';
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const STATE_LABEL: Record<ToolCardState, string> = {
-  running: 'Running...',
-  success: 'Done',
-  failure: 'Failed',
-  unknown: 'Result unknown — check before acting',
-  denied: 'Rejected',
-};
-
-function formatInput(input: unknown): string {
-  if (input === undefined) return '';
-  if (typeof input === 'string') return input;
+/** The input the stream delivered, pretty-printed, or an empty string. */
+function formatInput(args: unknown): string {
+  if (args === undefined || args === null) return '';
+  if (typeof args === 'string') return args;
   try {
-    return JSON.stringify(input, null, 2);
+    return JSON.stringify(args, null, 2);
   } catch {
-    return String(input);
+    return String(args);
   }
 }
 
-interface ToolCallCardProps {
-  part: ChatToolPart;
+/** The state sentence and its colour for one tool part. */
+function stateFor(props: ToolCallMessagePartProps): { readonly label: string; readonly tone: string } {
+  const status = props.status;
+  if (status === undefined) return { label: 'Running...', tone: 'text-gray-500' };
+  if (status.type === 'running') return { label: 'Running...', tone: 'text-gray-500' };
+  if (status.type === 'requires-action') return { label: 'Waiting for your decision', tone: 'text-indigo-700' };
+  if (status.type === 'incomplete') {
+    const reason = status.reason;
+    if (reason === 'cancelled') return { label: 'Rejected', tone: 'text-gray-600' };
+    return { label: 'Failed: the tool reported an error', tone: 'text-red-700' };
+  }
+  if (props.isError === true) return { label: 'Failed: the tool reported an error', tone: 'text-red-700' };
+  if (props.isPreliminary === true) return { label: 'Running...', tone: 'text-gray-500' };
+  return { label: 'Done', tone: 'text-green-700' };
+}
+
+/** The text a tool result prints. A structured result is shown as JSON. */
+function formatResult(result: unknown): string {
+  if (result === undefined) return '';
+  if (typeof result === 'string') return result;
+  if (isRecord(result) && typeof result.content === 'string') return result.content;
+  try {
+    return JSON.stringify(result, null, 2);
+  } catch {
+    return String(result);
+  }
 }
 
 /**
- * One tool call: one card per `toolCallId`, with the delivered input.
+ * One tool-call part.
  *
- * Every state is text-labelled, because colour alone never carries the meaning
- * of a tool's outcome.
+ * It names the tool, shows the input the stream delivered, and labels its state
+ * in words — never by colour alone, and never as a silent spinner.
  */
-export default function ToolCallCard({ part }: ToolCallCardProps) {
-  const state = toolCardState(part);
-  const input = formatInput(part.input);
-  const detail = state === 'failure'
-    ? part.inputErrorText ?? part.errorText
-    : null;
+export default function ToolCallCard(props: ToolCallMessagePartProps) {
+  const state = stateFor(props);
+  const inputText = formatInput(props.args);
+  const resultText = formatResult(props.result);
 
   return (
     <div
-      data-tool-call-id={part.toolCallId}
+      data-tool-call-id={props.toolCallId}
       className="my-2 rounded-lg border border-gray-200 bg-gray-50 p-3"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <span className="text-sm font-medium text-gray-900">{part.toolName === '' ? 'tool' : part.toolName}</span>
-        <span
-          className={`text-xs font-medium ${
-            state === 'failure' || state === 'unknown'
-              ? 'text-red-600'
-              : state === 'success'
-                ? 'text-green-700'
-                : 'text-gray-500'
-          }`}
-        >
-          {state === 'failure' && detail !== null ? `${STATE_LABEL.failure}: ${detail}` : STATE_LABEL[state]}
-        </span>
+        <p className="text-sm font-semibold text-gray-900">{props.toolName}</p>
+        <p className={`text-xs font-medium ${state.tone}`}>{state.label}</p>
       </div>
-      {part.inputUnavailable ? (
+
+      {inputText === '' ? (
         <p className="mt-2 text-xs text-gray-500">The input is unavailable.</p>
-      ) : input === '' ? null : (
-        <pre className="mt-2 overflow-x-auto whitespace-pre-wrap text-xs text-gray-700">{input}</pre>
+      ) : (
+        <pre className="mt-2 overflow-x-auto whitespace-pre-wrap text-xs text-gray-700">{inputText}</pre>
       )}
-      {part.specialist !== null ? (
-        <p className="mt-2 text-xs text-gray-500">From {part.specialist}.</p>
-      ) : null}
+
+      {resultText === '' ? null : (
+        <pre className="mt-2 overflow-x-auto whitespace-pre-wrap border-t border-gray-200 pt-2 text-xs text-gray-700">
+          {resultText}
+        </pre>
+      )}
     </div>
   );
 }

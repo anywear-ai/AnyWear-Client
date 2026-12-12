@@ -4,6 +4,13 @@ packages:
 allowBuilds:
   esbuild: true
 
+# The chat stack arrives with optional peers this repository declares nowhere.
+# `ai` is one of them (an optional peer of `assistant-stream` and
+# `assistant-cloud`), and auto-installing peers would keep it in the lockfile
+# even though the surface does not use it. Every peer the surface does need --
+# react, react-dom, zod and the assistant-ui packages -- is a dependency here.
+autoInstallPeers: false
+
 peerDependencyRules:
   allowedVersions:
     "tsconfck>typescript": "6"

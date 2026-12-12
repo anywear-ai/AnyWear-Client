@@ -1,0 +1,471 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  AnyWearChatAgent,
+  classifyRefusal,
+  DEFAULT_DRAIN_IDLE_MS,
+  dedupeBySeq,
+  eventsPath,
+  interruptsInJournal,
+  mergeJournal,
+  messagesInJournal,
+  parseApprovalsPage,
+  parseJournalPage,
+  seqOfEvent,
+  type JournalEvent,
+} from './agent-adapter';
+
+// The app-owned adapter is the framework-free seam: it authenticates, announces
+// the Client version, latches the two terminal answers and reads the journal.
+// Every test below drives the real class over an injected transport, so no test
+// asserts the adapter's source text.
+
+const BASE = 'https://api.example.test';
+const THREAD = '11111111-1111-4111-8111-111111111111';
+const RUN = '22222222-2222-4222-8222-222222222222';
+
+function sseResponse(events: readonly unknown[]): Response {
+  const body = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('');
+  return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+/** One applied event carries its journal position in `metadata.anywear.seq`. */
+function withSeq(event: Record<string, unknown>, seq: number): Record<string, unknown> {
+  return { ...event, metadata: { ...(event.metadata as object ?? {}), anywear: { seq } } };
+}
+
+/** A complete, conformant run: one text message and one finished tool call. */
+function successEvents(): Record<string, unknown>[] {
+  return [
+    withSeq({ type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }, 1),
+    withSeq({ type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }, 2),
+    withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Hello' }, 3),
+    withSeq({ type: 'TEXT_MESSAGE_END', messageId: 'm1' }, 4),
+    withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }, 5),
+  ];
+}
+
+interface Harness {
+  readonly agent: AnyWearChatAgent;
+  readonly calls: Array<{ readonly url: string; readonly init: RequestInit }>;
+}
+
+function harness(options: {
+  readonly transport?: (url: string, init: RequestInit) => Promise<Response>;
+  readonly durableRunId?: string | null;
+  readonly turnId?: string | null;
+} = {}): Harness {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const agent = new AnyWearChatAgent({
+    baseUrl: BASE,
+    clientVersion: 21,
+    getAuthToken: async () => 'token-abc',
+    getDurableRunId: () => options.durableRunId ?? null,
+    getThreadId: () => THREAD,
+    getTurnId: () => options.turnId ?? 'turn-1',
+    fetch: async (url, init) => {
+      calls.push({ url, init });
+      if (options.transport !== undefined) return options.transport(url, init);
+      return sseResponse(successEvents());
+    },
+  });
+  return { agent, calls };
+}
+
+function headersOf(init: RequestInit): Headers {
+  return new Headers(init.headers);
+}
+
+describe('AnyWearChatAgent — the request it sends', () => {
+  it('authenticates every request and announces the Client version', async () => {
+    const { agent, calls } = harness();
+    await agent.runAgent({});
+
+    expect(calls[0].url).toBe(`${BASE}/chat`);
+    const headers = headersOf(calls[0].init);
+    expect(headers.get('authorization')).toBe('Bearer token-abc');
+    expect(headers.get('X-AnyWear-Client-Version')).toBe('21');
+  });
+
+  it('carries the conversation thread and the turn key in forwardedProps.turnId', async () => {
+    const { agent, calls } = harness({ turnId: 'turn-9' });
+    await agent.runAgent({});
+
+    const body = JSON.parse(String(calls[0].init.body)) as {
+      threadId: string;
+      runId: string;
+      forwardedProps: { turnId: string };
+    };
+    expect(body.threadId).toBe(THREAD);
+    expect(body.forwardedProps.turnId).toBe('turn-9');
+    expect(body.runId).toEqual(expect.any(String));
+  });
+
+  it('mints a turn key on demand, so a resume keeps the one it continued', () => {
+    let turnId: string | null = null;
+    const agent = new AnyWearChatAgent({
+      baseUrl: BASE,
+      clientVersion: 21,
+      getAuthToken: async () => 'token',
+      getDurableRunId: () => null,
+      getThreadId: () => THREAD,
+      getTurnId: () => turnId,
+      startTurn: () => {
+        turnId = 'turn-minted';
+      },
+      fetch: async () => sseResponse(successEvents()),
+    });
+    expect(turnId).toBeNull();
+    agent.beginTurn();
+    expect(turnId).toBe('turn-minted');
+  });
+});
+
+describe('AnyWearChatAgent — the two terminal latches', () => {
+  it('latches the run a 409 run_active names', async () => {
+    const { agent } = harness({
+      transport: async () => jsonResponse({ error: 'run_active', run_id: 'run-7', status: 'running' }, 409),
+    });
+
+    await expect(agent.runAgent({})).rejects.toThrow();
+    expect(agent.latch).toEqual({ kind: 'conflict', runId: 'run-7', status: 'running' });
+    agent.clearLatch();
+    expect(agent.latch).toEqual({ kind: 'idle' });
+  });
+
+  it('recognises the refusal the agent emits at the top level', async () => {
+    const { agent } = harness({
+      transport: async () => jsonResponse({
+        error: 'CLIENT_VERSION_UNSUPPORTED',
+        minimum_client_version: 21,
+        received_client_version: 20,
+      }, 400),
+    });
+
+    await expect(agent.runAgent({})).rejects.toThrow();
+    expect(agent.latch).toEqual({
+      kind: 'refusal',
+      refusal: { minimumClientVersion: 21, receivedClientVersion: 20, detailsReported: true },
+    });
+  });
+
+  it('recognises the same refusal where AnyWear-Service nests it under details', () => {
+    // One parser, both placements: the two producers cannot drift into two
+    // Client behaviours.
+    const flat = classifyRefusal(400, {
+      error: 'CLIENT_VERSION_UNSUPPORTED',
+      minimum_client_version: 21,
+      received_client_version: null,
+    });
+    const nested = classifyRefusal(400, {
+      error: 'CLIENT_VERSION_UNSUPPORTED',
+      details: { minimum_client_version: 21, received_client_version: null },
+    });
+    expect(flat).toEqual(nested);
+    expect(flat).toEqual({
+      kind: 'refusal',
+      refusal: { minimumClientVersion: 21, receivedClientVersion: null, detailsReported: true },
+    });
+  });
+
+  it('does not latch an ordinary failure', async () => {
+    const { agent } = harness({
+      transport: async () => jsonResponse({ error: 'invalid_request' }, 422),
+    });
+    await expect(agent.runAgent({})).rejects.toThrow();
+    expect(agent.latch).toEqual({ kind: 'idle' });
+  });
+});
+
+describe('AnyWearChatAgent — the journal', () => {
+  it('advances the warm cursor only by the positions it applied', async () => {
+    const { agent } = harness();
+    expect(agent.appliedSeq).toBe(0);
+
+    await agent.runAgent({});
+
+    expect(agent.appliedSeq).toBe(5);
+    // A replayed event never moves the cursor backwards and never repeats work.
+    expect(agent.noteApplied({ metadata: { anywear: { seq: 3 } } })).toBe(false);
+    expect(agent.appliedSeq).toBe(5);
+  });
+
+  it('reattaches over the journal SSE stream from the position it applied', async () => {
+    // A committed tail the surface has not seen: only these are applied.
+    const suffix = [
+      withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' tail' }, 6),
+      withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }, 7),
+    ];
+    const { agent, calls } = harness({
+      durableRunId: RUN,
+      transport: async (url) => {
+        if (url.includes('/events')) return sseResponse(suffix);
+        return sseResponse(successEvents());
+      },
+    });
+    await agent.runAgent({});
+    expect(agent.appliedSeq).toBe(5);
+
+    const warm = await agent.warmReattach();
+
+    const read = calls[calls.length - 1];
+    expect(read.url).toBe(`${BASE}${eventsPath(RUN, 5)}`);
+    expect(read.url).toContain('after_seq=5');
+    // The read is the streaming form the design specifies, not the JSON page.
+    expect(new Headers(read.init.headers).get('accept')).toBe('text/event-stream');
+    // Exactly the suffix: nothing the surface already applied is applied again.
+    expect(warm.events.map((event) => event.seq)).toEqual([6, 7]);
+    expect(warm.terminated).toBe(true);
+    expect(agent.appliedSeq).toBe(7);
+  });
+
+  it('ignores the transport keepalive and a replayed row inside one read', async () => {
+    const body = [
+      `: anywear-keepalive\n\n`,
+      `data: ${JSON.stringify(withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'a' }, 1))}\n\n`,
+      `: anywear-keepalive\n\n`,
+      `data: ${JSON.stringify(withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'a' }, 1))}\n\n`,
+      `data: ${JSON.stringify(withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }, 2))}\n\n`,
+    ].join('');
+    const { agent } = harness({
+      durableRunId: RUN,
+      transport: async () => new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+    });
+
+    const warm = await agent.warmReattach();
+    expect(warm.events.map((event) => event.seq)).toEqual([1, 2]);
+  });
+
+  it('tails a live run: a frame after the drain window is still applied', async () => {
+    // The agent's events read is replay-then-tail. The warm path must follow the
+    // tail to the terminator, so a frame that arrives well after the cold drain
+    // window (250 ms) is still applied instead of the read settling early.
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const frame = (event: Record<string, unknown>): void => {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+        };
+        frame(withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'committed' }, 6));
+        // A quiet window longer than DEFAULT_DRAIN_IDLE_MS, with a keepalive in
+        // it: the tail is alive, so the read must not settle.
+        setTimeout(() => {
+          controller.enqueue(encoder.encode(': anywear-keepalive\n\n'));
+        }, 100);
+        setTimeout(() => {
+          frame(withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' tailed' }, 7));
+          frame(withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }, 8));
+          controller.close();
+        }, DEFAULT_DRAIN_IDLE_MS + 200);
+      },
+    });
+    const { agent } = harness({
+      durableRunId: RUN,
+      transport: async (url) => (url.includes('/events')
+        ? new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+        : sseResponse(successEvents())),
+    });
+
+    const warm = await agent.warmReattach();
+
+    expect(warm.events.map((event) => event.seq)).toEqual([6, 7, 8]);
+    expect(warm.terminated).toBe(true);
+    expect(agent.appliedSeq).toBe(8);
+  });
+
+  it('rebuilds cold over the SSE stream from zero, with the approvals read', async () => {
+    const journal = [1, 2, 3].map((seq) => withSeq(
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'x' },
+      seq,
+    ));
+    const { agent, calls } = harness({
+      durableRunId: RUN,
+      transport: async (url) => {
+        if (url.includes('/events')) return sseResponse(journal);
+        return jsonResponse({
+          approvals: [{
+            id: 'approval-1',
+            run_id: RUN,
+            child_run_id: null,
+            specialist: 'wardrobe_scout',
+            tool_name: 'generate_vto',
+            args_hash: 'hash',
+            expires_at: '2030-01-01T00:00:00.000Z',
+          }],
+        });
+      },
+    });
+
+    const duringBuild = await agent.coldRebuild(RUN);
+
+    expect(calls[0].url).toBe(`${BASE}${eventsPath(RUN, 0)}`);
+    expect(new Headers(calls[0].init.headers).get('accept')).toBe('text/event-stream');
+    expect(duringBuild.events.map((event) => event.seq)).toEqual([1, 2, 3]);
+    expect(duringBuild.approvals.map((approval) => approval.id)).toEqual(['approval-1']);
+    expect(duringBuild.reachable).toBe(true);
+    expect(duringBuild.lastSeq).toBe(3);
+    // A replay with no terminator asks the JSON page for the terminal state; this
+    // one had none, so it did.
+    expect(calls.some((call) => call.url.includes('/events') && new Headers(call.init.headers).get('accept') === 'application/json'))
+      .toBe(true);
+  });
+
+  it('reads the JSON page only when the replay ends without a terminator', async () => {
+    const noTerminator = harness({
+      durableRunId: RUN,
+      transport: async (url, init) => {
+        const accept = new Headers(init.headers).get('accept');
+        if (url.includes('/events')) {
+          if (accept === 'application/json') {
+            return jsonResponse({ run_id: RUN, status: 'failed', terminal: true, last_seq: 1, events: [] });
+          }
+          // A run the sweeper expired: the stream closes with no terminator.
+          return sseResponse([withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'x' }, 1)]);
+        }
+        return jsonResponse({ approvals: [] });
+      },
+    });
+    const expired = await noTerminator.agent.coldRebuild(RUN);
+    expect(expired.status).toBe('failed');
+    expect(expired.terminal).toBe(true);
+    expect(noTerminator.calls.some((call) => new Headers(call.init.headers).get('accept') === 'application/json'))
+      .toBe(true);
+
+    const terminated = harness({
+      durableRunId: RUN,
+      transport: async (url) => {
+        if (url.includes('/events')) return sseResponse(successEvents());
+        return jsonResponse({ approvals: [] });
+      },
+    });
+    const done = await terminated.agent.coldRebuild(RUN);
+    expect(done.status).toBe('unknown');
+    expect(done.terminal).toBe(false);
+    // A terminated replay answered everything, so the events path was never read
+    // in its JSON form. (The approvals read is JSON by contract and is not it.)
+    expect(terminated.calls.some((call) => call.url.includes('/events')
+      && new Headers(call.init.headers).get('accept') === 'application/json')).toBe(false);
+  });
+
+  it('reports an unreadable journal instead of throwing', async () => {
+    const { agent } = harness({
+      durableRunId: RUN,
+      transport: async () => jsonResponse({ error: 'not_found' }, 404),
+    });
+
+    const rebuild = await agent.coldRebuild(RUN);
+    expect(rebuild.reachable).toBe(false);
+    expect(rebuild.events).toEqual([]);
+  });
+
+  it('reports an unreadable journal when no run pointer exists at all', async () => {
+    const { agent } = harness();
+    const rebuild = await agent.coldRebuild();
+    expect(rebuild.reachable).toBe(false);
+    expect(rebuild.runId).toBe('');
+  });
+
+  it('reads the messages snapshot and the interrupting finish a cold client needs', () => {
+    const events: JournalEvent[] = [
+      { seq: 1, kind: 'MESSAGES_SNAPSHOT', payload: { type: 'MESSAGES_SNAPSHOT', messages: [{ id: 'a1', role: 'assistant' }] } as JournalEvent['payload'] },
+      {
+        seq: 2,
+        kind: 'RUN_FINISHED',
+        payload: {
+          type: 'RUN_FINISHED',
+          outcome: { type: 'interrupt', interrupts: [{ id: 'approval-1' }, { id: 'approval-2' }] },
+        } as JournalEvent['payload'],
+      },
+    ];
+
+    expect(messagesInJournal(events)).toEqual([{ id: 'a1', role: 'assistant' }]);
+    expect(interruptsInJournal(events).map((interrupt) => interrupt.id)).toEqual(['approval-1', 'approval-2']);
+  });
+
+  it('ignores an interrupting finish with no interrupts array', () => {
+    const events: JournalEvent[] = [
+      { seq: 1, kind: 'RUN_FINISHED', payload: { type: 'RUN_FINISHED', outcome: { type: 'success' } } as JournalEvent['payload'] },
+    ];
+    expect(interruptsInJournal(events)).toEqual([]);
+  });
+});
+
+describe('journal parsing', () => {
+  it('reads the position from metadata.anywear.seq and nowhere else', () => {
+    expect(seqOfEvent({ metadata: { anywear: { seq: 4 } } })).toBe(4);
+    expect(seqOfEvent({ metadata: { anywear: { seq: -1 } } })).toBeUndefined();
+    expect(seqOfEvent({ metadata: { anywear: { seq: 1.5 } } })).toBeUndefined();
+    expect(seqOfEvent({ id: '4' })).toBeUndefined();
+    expect(seqOfEvent(null)).toBeUndefined();
+  });
+
+  it('keeps the first occurrence of a duplicated position', () => {
+    const first: JournalEvent = { seq: 7, kind: 'A', payload: {} as JournalEvent['payload'] };
+    const second: JournalEvent = { seq: 7, kind: 'B', payload: {} as JournalEvent['payload'] };
+    expect(dedupeBySeq([first, second])).toEqual([first]);
+  });
+
+  it('merges pages into one ordered, deduplicated list', () => {
+    const one: JournalEvent = { seq: 1, kind: 'A', payload: {} as JournalEvent['payload'] };
+    const three: JournalEvent = { seq: 3, kind: 'C', payload: {} as JournalEvent['payload'] };
+    const two: JournalEvent = { seq: 2, kind: 'B', payload: {} as JournalEvent['payload'] };
+    expect(mergeJournal([three, one], [two, one]).map((event) => event.seq)).toEqual([1, 2, 3]);
+  });
+
+  it('drops a row with no position and keeps the run state', () => {
+    const page = parseJournalPage('run-1', {
+      run_id: 'run-1',
+      status: 'waiting_approval',
+      terminal: false,
+      last_seq: 9,
+      events: [
+        { seq: 2, kind: 'RUN_STARTED', payload: { type: 'RUN_STARTED' } },
+        { kind: 'RUN_STARTED', payload: { type: 'RUN_STARTED' } },
+        { seq: 3, payload: null },
+      ],
+    });
+    expect(page.events.map((event) => event.seq)).toEqual([2]);
+    expect(page.lastSeq).toBe(9);
+    expect(page.status).toBe('waiting_approval');
+  });
+
+  it('parses the approvals page and drops an entry with no id', () => {
+    expect(parseApprovalsPage({
+      approvals: [
+        { id: 'approval-1', run_id: 'run-1', tool_name: 'generate_vto' },
+        { run_id: 'run-2' },
+      ],
+    })).toEqual([{
+      id: 'approval-1',
+      runId: 'run-1',
+      childRunId: null,
+      specialist: null,
+      toolName: 'generate_vto',
+      argsHash: '',
+      expiresAt: '',
+    }]);
+    expect(parseApprovalsPage(null)).toEqual([]);
+  });
+});
+
+describe('AnyWearChatAgent — reset', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('forgets the cursor and the latch for a new conversation', async () => {
+    const { agent } = harness();
+    await agent.runAgent({});
+    agent.reset();
+    expect(agent.appliedSeq).toBe(0);
+    expect(agent.latch).toEqual({ kind: 'idle' });
+  });
+});

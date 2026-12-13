@@ -253,7 +253,7 @@ export default function VtoHistorySection({
                         image and never covers the card body. */}
                     <div
                       data-testid="vto-history-actions"
-                      className={`absolute inset-0 bg-black/50 transition-opacity focus-within:transition-none flex flex-col items-center justify-center gap-2 p-3 ${
+                      className={`absolute inset-0 bg-foreground/50 transition-opacity focus-within:transition-none flex flex-col items-center justify-center gap-2 p-3 ${
                         confirmDeleteId === gen.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
                       }`}
                     >
@@ -267,7 +267,7 @@ export default function VtoHistorySection({
                               deleteGeneration(gen.id);
                               setConfirmDeleteId(null);
                             }}
-                            className="w-full text-xs bg-destructive text-primary-foreground px-3 py-1.5 rounded hover:bg-destructive text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                            className="w-full text-xs bg-destructive text-primary-foreground px-3 py-1.5 rounded hover:bg-destructive text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-background"
                           >
                             Yes, Delete
                           </Button>
@@ -326,7 +326,7 @@ export default function VtoHistorySection({
                               restoreDeleteFocusId.current = null;
                               setConfirmDeleteId(gen.id);
                             }}
-                            className="w-full text-xs bg-destructive/90 text-primary-foreground px-3 py-1.5 rounded hover:bg-destructive text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                              className="w-full text-xs bg-destructive/90 text-primary-foreground px-3 py-1.5 rounded hover:bg-destructive text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-background"
                           >
                             Delete
                           </Button>
@@ -416,7 +416,7 @@ function VtoImageViewer({ url, onClose }: VtoImageViewerProps) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
-        className="absolute inset-0 bg-black/80"
+        className="absolute inset-0 bg-foreground/80"
         onClick={onClose}
         data-testid="vto-viewer-backdrop"
       />

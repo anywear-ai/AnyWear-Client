@@ -377,8 +377,8 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                   data-testid="base-photo-actions"
                   className={`absolute inset-x-0 bottom-0 p-2 transition-opacity ${
                     confirming
-                      ? 'bg-black/60 opacity-100'
-                      : 'bg-gradient-to-t from-black/60 to-transparent opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
+                      ? 'bg-foreground/60 opacity-100'
+                      : 'bg-gradient-to-t from-foreground/60 to-transparent opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
                   }`}
                 >
                   {confirming ? (
@@ -388,7 +388,7 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                         type="button"
                         onClick={() => handleConfirmDelete(photo.id)}
                         disabled={deletePending}
-                        className="w-full rounded bg-destructive px-2 py-1 text-xs text-primary-foreground hover:bg-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-not-allowed disabled:opacity-50"
+                        className="w-full rounded bg-destructive px-2 py-1 text-xs text-primary-foreground hover:bg-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-background disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {deletingId === photo.id ? 'Removing…' : 'Yes, Delete'}
                       </Button>
@@ -425,7 +425,7 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                           onClick={(e) => { e.stopPropagation(); handleStartConfirm(photo.id); }}
                           disabled={deletePending}
                           aria-label="Delete this base photo"
-                          className="rounded bg-destructive px-2 py-1 text-xs text-primary-foreground hover:bg-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-not-allowed disabled:opacity-50"
+                          className="rounded bg-destructive px-2 py-1 text-xs text-primary-foreground hover:bg-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-background disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           <svg className="w-3 h-3 inline mr-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />

@@ -1,3 +1,5 @@
+﻿import { Input } from '@/components/ui/input';
+import { Button } from '@/components/ui/button';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDeleteUsersMe } from '../../api/endpoints/users/users';
@@ -128,7 +130,7 @@ export default function DeleteAccountDialog({ onClose }: DeleteAccountDialogProp
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto">
       <div className="flex min-h-screen items-center justify-center px-4">
-        <div className="fixed inset-0 bg-gray-500/75" onClick={onClose} />
+        <div className="fixed inset-0 bg-muted/75" onClick={onClose} />
         <div
           ref={dialogRef}
           role="dialog"
@@ -136,61 +138,61 @@ export default function DeleteAccountDialog({ onClose }: DeleteAccountDialogProp
           aria-labelledby="delete-account-dialog-title"
           aria-describedby="delete-account-dialog-description"
           tabIndex={-1}
-          className="relative w-full max-w-md rounded-xl bg-white p-5 shadow-xl sm:p-6"
+          className="relative w-full max-w-md rounded-xl bg-background p-5 shadow-xl sm:p-6"
         >
-          <h2 id="delete-account-dialog-title" className="text-lg font-semibold text-gray-900">
+          <h2 id="delete-account-dialog-title" className="text-lg font-semibold text-foreground">
             Delete account
           </h2>
-          <p id="delete-account-dialog-description" className="mt-2 text-sm text-gray-600">
+          <p id="delete-account-dialog-description" className="mt-2 text-sm text-muted-foreground">
             Your account, everything it holds and the login that reaches it are permanently removed.
             This cannot be undone.
           </p>
 
-          <label htmlFor="delete-account-confirmation" className="mt-4 block text-sm font-medium text-gray-700">
+          <label htmlFor="delete-account-confirmation" className="mt-4 block text-sm font-medium text-muted-foreground">
             Type DELETE to confirm
           </label>
-          <input
+          <Input
             id="delete-account-confirmation"
             type="text"
             value={confirmation}
             onChange={(event) => setConfirmation(event.target.value)}
             autoComplete="off"
-            className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="mt-1 w-full rounded-lg border border-border px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring"
           />
 
           {error && (
-            <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+            <p role="alert" className="mt-3 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
               {error}
             </p>
           )}
 
           <div className="mt-5 flex justify-end gap-3">
-            <button
+            <Button
               type="button"
               onClick={onClose}
               disabled={deleteAccount.isPending}
-              className="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50"
+              className="rounded-lg bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50"
             >
               Cancel
-            </button>
+            </Button>
             {retryable && (
-              <button
+              <Button
                 type="button"
                 onClick={requestDeletion}
                 disabled={deleteAccount.isPending}
-                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+                className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Try again
-              </button>
+              </Button>
             )}
-            <button
+            <Button
               type="button"
               onClick={requestDeletion}
               disabled={!confirmed || deleteAccount.isPending}
-              className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg bg-destructive px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-destructive focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
             >
               {deleteAccount.isPending ? 'Deleting...' : 'Delete account permanently'}
-            </button>
+            </Button>
           </div>
         </div>
       </div>

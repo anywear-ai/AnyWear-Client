@@ -1,4 +1,4 @@
-import AccountCluster from './AccountCluster';
+﻿import AccountCluster from './AccountCluster';
 import RootNavLink from './RootNavLink';
 import { SHELL_ROOTS } from './shellRoutes';
 
@@ -13,7 +13,7 @@ export default function RootNavigation() {
   return (
     <nav
       aria-label="Primary navigation"
-      className="hidden shrink-0 border-r border-gray-200 bg-white sm:sticky sm:top-0 sm:flex sm:h-dvh sm:w-52 sm:flex-col"
+      className="hidden shrink-0 border-r border-border bg-background sm:sticky sm:top-0 sm:flex sm:h-dvh sm:w-52 sm:flex-col"
     >
       <div className="flex h-16 shrink-0 items-center px-4">
         {/* Text, not a link: the four destinations below are the navigation, and

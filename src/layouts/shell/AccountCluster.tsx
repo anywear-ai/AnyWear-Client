@@ -1,3 +1,4 @@
+﻿import { Button } from '@/components/ui/button';
 import { NavLink } from 'react-router-dom';
 
 import { useAuthStore } from '../../store/authStore';
@@ -26,9 +27,9 @@ export default function AccountCluster() {
   };
 
   return (
-    <div className="mt-auto shrink-0 space-y-2 border-t border-gray-200 p-3">
+    <div className="mt-auto shrink-0 space-y-2 border-t border-border p-3">
       {logoutError ? (
-        <p role="alert" className="text-sm text-red-600">
+        <p role="alert" className="text-sm text-destructive">
           Sign-out failed: {logoutError}. Your session was cleared on this device.
         </p>
       ) : null}
@@ -39,7 +40,7 @@ export default function AccountCluster() {
         <NavLink
           to="/settings"
           aria-label="Account settings"
-          className={({ isActive }) => `inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${isActive ? 'bg-indigo-50 text-indigo-700' : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2`}
+          className={({ isActive }) => `inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${isActive ? 'bg-accent text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2`}
         >
           <svg
             aria-hidden="true"
@@ -54,14 +55,14 @@ export default function AccountCluster() {
             <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
           </svg>
         </NavLink>
-        <button
+        <Button
           type="button"
           onClick={() => { void handleLogout(); }}
           disabled={isSigningOut}
-          className="inline-flex h-11 flex-1 items-center justify-center rounded-lg bg-indigo-600 px-3 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex h-11 flex-1 items-center justify-center rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {isSigningOut ? 'Signing out...' : 'Logout'}
-        </button>
+        </Button>
       </div>
     </div>
   );

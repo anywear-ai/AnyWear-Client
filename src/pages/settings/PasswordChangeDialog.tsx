@@ -1,3 +1,5 @@
+﻿import { Input } from '@/components/ui/input';
+import { Button } from '@/components/ui/button';
 import { useState } from 'react';
 import { fetchAuthSession, updatePassword } from 'aws-amplify/auth';
 import useAccessibleDialog from '../../hooks/useAccessibleDialog';
@@ -97,92 +99,92 @@ export default function PasswordChangeDialog({
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto">
       <div className="flex min-h-screen items-center justify-center px-4">
-        <div className="fixed inset-0 bg-gray-500/75" onClick={onClose} />
+        <div className="fixed inset-0 bg-muted/75" onClick={onClose} />
         <div
           ref={dialogRef}
           role="dialog"
           aria-modal="true"
           aria-labelledby="password-change-dialog-title"
           tabIndex={-1}
-          className="relative w-full max-w-md rounded-xl bg-white p-5 shadow-xl sm:p-6"
+          className="relative w-full max-w-md rounded-xl bg-background p-5 shadow-xl sm:p-6"
         >
-          <h2 id="password-change-dialog-title" className="text-lg font-semibold text-gray-900">
+          <h2 id="password-change-dialog-title" className="text-lg font-semibold text-foreground">
             Change password
           </h2>
 
           {providerManaged ? (
-            <p className="mt-2 text-sm text-gray-600">{thirdPartyAccountNote(noteProvider)}</p>
+            <p className="mt-2 text-sm text-muted-foreground">{thirdPartyAccountNote(noteProvider)}</p>
           ) : (
             <form onSubmit={(event) => { void handleSubmit(event); }} className="mt-4 space-y-4">
-              <p className="text-sm text-gray-600">
+              <p className="text-sm text-muted-foreground">
                 Enter your current password, then the new one. You stay signed in.
               </p>
 
               <div>
-                <label htmlFor="password-change-current" className="block text-sm font-medium text-gray-700">
+                <label htmlFor="password-change-current" className="block text-sm font-medium text-muted-foreground">
                   Current password
                 </label>
-                <input
+                <Input
                   id="password-change-current"
                   type="password"
                   autoComplete="current-password"
                   required
                   value={currentPassword}
                   onChange={(event) => setCurrentPassword(event.target.value)}
-                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="mt-1 w-full rounded-lg border border-border px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring"
                 />
               </div>
 
               <div>
-                <label htmlFor="password-change-new" className="block text-sm font-medium text-gray-700">
+                <label htmlFor="password-change-new" className="block text-sm font-medium text-muted-foreground">
                   New password
                 </label>
-                <input
+                <Input
                   id="password-change-new"
                   type="password"
                   autoComplete="new-password"
                   required
                   value={newPassword}
                   onChange={(event) => setNewPassword(event.target.value)}
-                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="mt-1 w-full rounded-lg border border-border px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring"
                 />
               </div>
 
               {error && (
-                <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+                <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
                   {error}
                 </p>
               )}
 
               <div className="flex justify-end gap-3">
-                <button
+                <Button
                   type="button"
                   onClick={onClose}
                   disabled={isPending}
-                  className="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50"
+                  className="rounded-lg bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50"
                 >
                   Cancel
-                </button>
-                <button
+                </Button>
+                <Button
                   type="submit"
                   disabled={isPending}
-                  className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {isPending ? 'Saving...' : 'Save password'}
-                </button>
+                </Button>
               </div>
             </form>
           )}
 
           {providerManaged && (
             <div className="mt-5 flex justify-end">
-              <button
+              <Button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+                className="rounded-lg bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring"
               >
                 Close
-              </button>
+              </Button>
             </div>
           )}
         </div>

@@ -30,8 +30,36 @@ test('Stylist registry renders Markdown and scrolls back to the latest reply', a
   await expect(viewport).toHaveCount(1);
   await expect(messages).toHaveCount(1);
   await expect(composer).toHaveCount(1);
-  await composer.getByRole('textbox', { name: 'Chat message', exact: true }).fill('What should I wear?');
-  await composer.getByRole('button', { name: 'Send', exact: true }).click();
+
+  const input = composer.getByRole('textbox', { name: 'Chat message', exact: true });
+  const send = composer.getByRole('button', { name: 'Send', exact: true });
+  const inputHeight = () => input.evaluate((el) => el.getBoundingClientRect().height);
+  const overflows = () => input.evaluate((el) => el.scrollHeight > el.clientHeight);
+  const emptyHeight = await inputHeight();
+  expect(emptyHeight).toBeGreaterThanOrEqual(44);
+  expect(emptyHeight).toBeLessThanOrEqual(48);
+  const sendBox = await send.boundingBox();
+  expect(sendBox?.width).toBeGreaterThanOrEqual(44);
+  expect(sendBox?.height).toBeGreaterThanOrEqual(44);
+  const bottomPadding = await composer.locator(':scope > div').evaluate(
+    (el) => Number.parseFloat(getComputedStyle(el).paddingBottom),
+  );
+  expect(bottomPadding).toBeGreaterThanOrEqual(8);
+
+  // The field grows to four rows, then scrolls internally instead of pushing the thread up.
+  await input.fill('one\ntwo\nthree\nfour');
+  await expect.poll(inputHeight).toBeGreaterThan(48);
+  const fourRows = await inputHeight();
+  expect(fourRows).toBeLessThanOrEqual(96);
+  expect(await overflows()).toBe(false);
+  await input.fill('one\ntwo\nthree\nfour\nfive\nsix\nseven\neight');
+  expect(await inputHeight()).toBe(fourRows);
+  expect(await overflows()).toBe(true);
+  await input.clear();
+  await expect.poll(inputHeight).toBe(emptyHeight);
+
+  await input.fill('What should I wear?');
+  await send.click();
 
   const firstParagraph = messages.locator('[data-message-role="assistant"] .aui-md p').first();
   await expect(firstParagraph).toHaveText(/^A warm coat\nfor rain\.$/, { useInnerText: true });

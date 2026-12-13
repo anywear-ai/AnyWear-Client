@@ -359,6 +359,7 @@ describe('StylistPage — the carried #446 composer rule', () => {
       'A tool call in this reply needs your approval; press Approve or Deny on the card to continue.',
     )).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Resume/ })).not.toBeInTheDocument();
   });
 
   it('returns the composer once the reply settles and passes Enter through only when enabled', async () => {
@@ -413,7 +414,7 @@ describe('StylistPage — the carried #446 composer rule', () => {
 });
 
 describe('StylistPage — the two terminal latches', () => {
-  it('shows Reattach for the run a 409 named and no composer', async () => {
+  it('announces the active run and offers Reattach with Send disabled after a 409', async () => {
     mockFetch({
       chat: () => json({ error: 'run_active', run_id: 'run-7', status: 'running' }, 409),
     });
@@ -421,9 +422,10 @@ describe('StylistPage — the two terminal latches', () => {
 
     sendTurn('What should I wear?');
 
-    expect(await screen.findByRole('button', { name: 'Reattach' })).toBeInTheDocument();
-    expect(screen.getByText('Another reply is already running in this conversation.'))
-      .toBeInTheDocument();
+    const reattach = await screen.findByRole('button', { name: 'Reattach' });
+    const conflict = screen.getByText('Another reply is already running in this conversation.');
+    expect(conflict.closest('[role="status"]')).toContainElement(reattach);
+    expect(screen.queryByText(/Generating in another tab/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
   });
 
@@ -440,8 +442,8 @@ describe('StylistPage — the two terminal latches', () => {
     sendTurn('What should I wear?');
 
     const refusal = await screen.findByText(/This version of the app can no longer use the stylist\./);
-    const alert = refusal.closest('[data-slot="alert"]');
-    expect(alert).not.toBeNull();
+    const alert = refusal.closest('[role="alert"]');
+    expect(alert).toBeInTheDocument();
     expect(alert).toHaveTextContent('This version of the app can no longer use the stylist.');
     expect(alert).toHaveTextContent('It requires version 21; this build is 20.');
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
@@ -523,6 +525,7 @@ describe('StylistPage — the warm reattach on a dropped stream', () => {
     // The dropped turn reports `Connection lost.` and offers `Reconnect`.
     sendTurn('And a scarf?');
     const reconnect = await screen.findByRole('button', { name: 'Reconnect' });
+    expect(screen.queryByRole('button', { name: /^(Resume|Refresh)/ })).not.toBeInTheDocument();
     fireEvent.click(reconnect);
 
     expect(await screen.findAllByText('A warm coat. And a scarf.')).toHaveLength(1);
@@ -589,6 +592,7 @@ describe('StylistPage — the warm reattach on a dropped stream', () => {
       expect(assistantText).toContain('A warm coat. And a scarf.');
     });
     expect(screen.getByText('The reply failed.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Resume|Refresh)/ })).not.toBeInTheDocument();
     expect(agent.appliedSeq).toBe(6);
   });
 

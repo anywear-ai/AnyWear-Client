@@ -41,7 +41,9 @@ test('Stylist registry renders Markdown and scrolls back to the latest reply', a
   const sendBox = await send.boundingBox();
   expect(sendBox?.width).toBeGreaterThanOrEqual(44);
   expect(sendBox?.height).toBeGreaterThanOrEqual(44);
-  const bottomPadding = await composer.locator(':scope > div').evaluate(
+  const wrapper = composer.locator(':scope > div');
+  await expect(wrapper).toHaveClass(/env\(safe-area-inset-bottom\)/);
+  const bottomPadding = await wrapper.evaluate(
     (el) => Number.parseFloat(getComputedStyle(el).paddingBottom),
   );
   expect(bottomPadding).toBeGreaterThanOrEqual(8);

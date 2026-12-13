@@ -1,9 +1,5 @@
 "use client";
 
-import {
-  ComposerAddAttachment,
-  UserMessageAttachments,
-} from "@/components/assistant-ui/elements/attachment.aui";
 import { File, getFileHref } from "@/components/assistant-ui/elements/file";
 import { Image as MessageImage } from "@/components/assistant-ui/elements/image";
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
@@ -30,7 +26,6 @@ import {
   AuiIf,
   type AssistantState,
   ComposerPrimitive,
-  ErrorPrimitive,
   groupPartByType,
   MessagePrimitive,
   ThreadPrimitive,
@@ -46,14 +41,9 @@ import {
   AudioLinesIcon,
   CheckIcon,
   CopyIcon,
-  MicIcon,
-  PencilIcon,
-  PhoneIcon,
-  RefreshCwIcon,
-  TriangleAlertIcon,
   Loader2Icon,
-  SquareIcon,
-  PlayIcon,
+  MicIcon,
+  PhoneIcon,
 } from "lucide-react";
 import {
   createContext,
@@ -92,9 +82,6 @@ const DefaultToolGroup: FC<PropsWithChildren<{ group: ThreadGroupPart }>> = ({
   );
 };
 
-const shouldShowComposerResume = (s: AssistantState) =>
-  !!s.thread.canResume && s.composer.type === "thread" && s.composer.isEmpty;
-
 const reasoningDuration = (timing: ThreadGroupPart["timing"]) =>
   timing?.completedAt === undefined
     ? undefined
@@ -108,8 +95,6 @@ const reasoningDuration = (timing: ThreadGroupPart["timing"]) =>
  * `ToolFallback`. When `TaskGroup` is set, tool calls that carry a nested
  * conversation and have no registered UI render through it instead of the
  * tool group; without it they render like any other tool call.
- * `ComposerExtra` renders in the composer's action row beside the attach
- * button.
  */
 export type ThreadComponents = {
   AssistantMessage?: ComponentType | undefined;
@@ -131,7 +116,6 @@ export type ThreadComponents = {
     | ComponentType<PropsWithChildren<{ group: ThreadGroupPart }>>
     | undefined;
   TaskGroup?: ComponentType<{ group: ThreadGroupPart }> | undefined;
-  ComposerExtra?: ComponentType | undefined;
 };
 
 const messageGroupBy = groupPartByType({
@@ -170,8 +154,6 @@ export type ThreadProps = {
   canSend?: boolean | undefined;
   running?: boolean | undefined;
   onSend?: ChatSend | undefined;
-  allowRegeneration?: boolean | undefined;
-  allowMessageEditing?: boolean | undefined;
 };
 
 const EMPTY_COMPONENTS: ThreadComponents = {};
@@ -181,8 +163,6 @@ interface ThreadComponentsContextValue {
   readonly canSend: boolean;
   readonly running: boolean;
   readonly onSend: ChatSend | undefined;
-  readonly allowRegeneration: boolean;
-  readonly allowMessageEditing: boolean;
 }
 
 const EMPTY_THREAD_CONTEXT: ThreadComponentsContextValue = {
@@ -190,8 +170,6 @@ const EMPTY_THREAD_CONTEXT: ThreadComponentsContextValue = {
   canSend: true,
   running: false,
   onSend: undefined,
-  allowRegeneration: true,
-  allowMessageEditing: true,
 };
 
 const ThreadComponentsContext =
@@ -237,8 +215,6 @@ export const Thread: FC<ThreadProps> = ({
   canSend = true,
   running = false,
   onSend,
-  allowRegeneration = true,
-  allowMessageEditing = true,
 }) => {
   const isEmpty = useAuiState(isNewChatView);
 
@@ -248,14 +224,14 @@ export const Thread: FC<ThreadProps> = ({
       canSend,
       running,
       onSend,
-      allowRegeneration,
-      allowMessageEditing,
     }}>
       <ThreadRoot isEmpty={isEmpty} autoFocus={autoFocus} />
     </ThreadComponentsContext.Provider>
   );
 };
 
+// AnyWear: Follow-up suggestions are omitted; outfit examples belong only to the welcome slot.
+// AnyWear: Omit cross-tab status and generic recovery. ChatErrorBanner owns Reattach, Reconnect and Retry.
 const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
   isEmpty,
   autoFocus,
@@ -307,7 +283,6 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
               {() => <ThreadMessage />}
             </ThreadPrimitive.Messages>
             {AfterMessages ? <AfterMessages /> : null}
-            <ThreadReplyStatus />
           </div>
 
           {/* Only the jump control floats. The in-flow composer isn't a scroll inset. */}
@@ -333,16 +308,16 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
   );
 };
 
+// AnyWear: No edit action or edit composer for submitted turns.
+// AnyWear: Keep one transcript without branch selection or regeneration.
 const ThreadMessage: FC = () => {
   const {
     AssistantMessage: AssistantMessageComponent = AssistantMessage,
     UserMessage: UserMessageComponent = UserMessage,
   } = useContext(ThreadComponentsContext).components;
   const role = useAuiState((s) => s.message.role);
-  const isEditing = useAuiState((s) => s.message.composer.isEditing);
   const isSpoken = useAuiState((s) => s.message.metadata.modality === "voice");
 
-  if (isEditing) return <EditComposer />;
   if (isSpoken) return <SpokenMessage />;
   if (role === "user") return <UserMessageComponent />;
   return <AssistantMessageComponent />;
@@ -545,6 +520,9 @@ const ThreadWelcome: FC = () => {
   );
 };
 
+// AnyWear: Text submissions only; omit attachments from the composer and user message tray.
+// AnyWear: No dictation input; spoken history is read-only.
+// AnyWear: Replace the stop/cancel action strip with busy, disabled Send while a reply runs.
 const Composer: FC<{
   autoFocus: boolean;
   canSend: boolean;
@@ -576,7 +554,7 @@ const Composer: FC<{
 
   const handleSendClick = (event: MouseEvent<HTMLButtonElement>): void => {
     if (onSend === undefined) return;
-    // AnyWear: The app callback owns turn creation and transcript updates.
+    // The app callback owns turn creation and transcript updates.
     event.preventDefault();
     void submit();
   };
@@ -641,217 +619,6 @@ const Composer: FC<{
   );
 };
 
-export const ComposerAction: FC = () => {
-  const {
-    components: { ComposerExtra },
-  } = useContext(ThreadComponentsContext);
-  // The stop control only cancels the send while no run it could stop is going.
-  const isSending = useAuiState(
-    (s) =>
-      s.composer.submission !== undefined &&
-      !(s.thread.isRunning && s.thread.capabilities.cancel),
-  );
-
-  return (
-    <div className="aui-composer-action-wrapper relative flex items-center justify-between">
-      {ComposerExtra ? (
-        <div className="aui-composer-action-start flex items-center gap-1.5">
-          <ComposerAddAttachment />
-          <ComposerExtra />
-        </div>
-      ) : (
-        <ComposerAddAttachment />
-      )}
-      <div className="flex items-center gap-1.5">
-        <AuiIf condition={(s) => s.thread.capabilities.dictation}>
-          <AuiIf condition={(s) => s.composer.dictation == null}>
-            <ComposerPrimitive.Dictate
-              render={
-                <TooltipIconButton
-                  tooltip="Voice input"
-                  side="bottom"
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="aui-composer-dictate text-muted-foreground hover:text-foreground size-7 rounded-full"
-                  aria-label="Start voice input"
-                />
-              }
-            >
-              <MicIcon className="aui-composer-dictate-icon size-4" />
-            </ComposerPrimitive.Dictate>
-          </AuiIf>
-          <AuiIf condition={(s) => s.composer.dictation != null}>
-            <ComposerPrimitive.StopDictation
-              render={
-                <TooltipIconButton
-                  tooltip="Stop dictation"
-                  side="bottom"
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="aui-composer-stop-dictation text-destructive size-7 rounded-full"
-                  aria-label="Stop voice input"
-                />
-              }
-            >
-              <SquareIcon className="aui-composer-stop-dictation-icon size-3.5 animate-pulse fill-current motion-reduce:animate-none" />
-            </ComposerPrimitive.StopDictation>
-          </AuiIf>
-        </AuiIf>
-        <AuiIf
-          condition={(s) =>
-            (!s.composer.canCancel ||
-              (s.thread.voice !== undefined &&
-                s.composer.submission === undefined)) &&
-            !shouldShowComposerResume(s)
-          }
-        >
-          <ComposerPrimitive.Send
-            render={
-              <TooltipIconButton
-                tooltip="Send message"
-                side="bottom"
-                type="button"
-                variant="default"
-                size="icon"
-                className="aui-composer-send size-7 rounded-full"
-                aria-label="Send message"
-              />
-            }
-          >
-            <ArrowUpIcon className="aui-composer-send-icon size-4" />
-          </ComposerPrimitive.Send>
-        </AuiIf>
-        <AuiIf condition={shouldShowComposerResume}>
-          <ComposerPrimitive.Resume
-            render={
-              <TooltipIconButton
-                tooltip="Resume generating"
-                side="bottom"
-                type="button"
-                variant="default"
-                size="icon"
-                className="aui-composer-resume size-7 rounded-full"
-                aria-label="Resume generating"
-              />
-            }
-          >
-            <PlayIcon className="aui-composer-resume-icon size-4" />
-          </ComposerPrimitive.Resume>
-        </AuiIf>
-        <AuiIf
-          condition={(s) =>
-            s.composer.canCancel &&
-            (s.thread.voice === undefined ||
-              s.composer.submission !== undefined)
-          }
-        >
-          <ComposerPrimitive.Cancel
-            render={
-              <Button
-                type="button"
-                variant="default"
-                size="icon"
-                className="aui-composer-cancel size-7 rounded-full"
-                aria-label={isSending ? "Cancel sending" : "Stop generating"}
-              />
-            }
-          >
-            <SquareIcon className="aui-composer-cancel-icon size-3.5 fill-current" />
-          </ComposerPrimitive.Cancel>
-        </AuiIf>
-      </div>
-    </div>
-  );
-};
-
-const MessageError: FC = () => {
-  return (
-    <MessagePrimitive.Error>
-      <ErrorPrimitive.Root className="aui-message-error-root group/error border-destructive bg-destructive/10 text-destructive dark:bg-destructive/5 data-[run-state=in-progress]:border-border data-[run-state=in-progress]:bg-muted/40 data-[run-state=in-progress]:text-muted-foreground mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border p-3 text-sm data-[run-state=stale]:border-amber-500/40 data-[run-state=stale]:bg-amber-500/10 data-[run-state=stale]:text-amber-800 dark:text-red-200 dark:data-[run-state=stale]:bg-amber-500/5 dark:data-[run-state=stale]:text-amber-200">
-        <TriangleAlertIcon className="hidden size-4 shrink-0 group-data-[run-state=stale]/error:block" />
-        <Loader2Icon className="hidden size-4 shrink-0 animate-spin group-data-[run-state=in-progress]/error:block motion-reduce:animate-none" />
-        <ErrorPrimitive.Message className="aui-message-error-message line-clamp-2 min-w-0 flex-1" />
-        <ActionBarPrimitive.RefreshRun
-          render={
-            <Button variant="ghost" size="sm" className="h-7 gap-1.5 disabled:hidden" />
-          }
-        >
-          <RefreshCwIcon className="size-3.5" />
-          Refresh
-        </ActionBarPrimitive.RefreshRun>
-        <AuiIf
-          condition={(s) =>
-            s.message.isLast && s.thread.runState === "interrupted"
-          }
-        >
-          <ActionBarPrimitive.Resume
-            render={
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 gap-1.5 border-amber-500/40 bg-transparent hover:bg-amber-500/15 disabled:hidden dark:border-amber-400/30"
-              />
-            }
-          >
-            <PlayIcon className="size-3.5" />
-            Resume
-          </ActionBarPrimitive.Resume>
-        </AuiIf>
-      </ErrorPrimitive.Root>
-    </MessagePrimitive.Error>
-  );
-};
-
-const ThreadReplyStatus: FC = () => {
-  const runState = useAuiState((s) =>
-    s.thread.messages[s.thread.messages.length - 1]?.role === "user" &&
-    !s.thread.isRunning
-      ? s.thread.runState
-      : undefined,
-  );
-  if (runState === "in-progress") {
-    return (
-      <div
-        role="status"
-        data-reply-state="in-progress"
-        className="aui-thread-reply-status border-border bg-muted/40 text-muted-foreground mx-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border p-3 text-sm"
-      >
-        <Loader2Icon className="size-4 shrink-0 animate-spin motion-reduce:animate-none" />
-        <span className="min-w-0 flex-1">Generating in another tab…</span>
-      </div>
-    );
-  }
-  if (runState === "interrupted") {
-    return (
-      <div
-        role="alert"
-        data-reply-state="interrupted"
-        className="aui-thread-reply-status mx-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-800 dark:bg-amber-500/5 dark:text-amber-200"
-      >
-        <TriangleAlertIcon className="size-4 shrink-0" />
-        <span className="min-w-0 flex-1">
-          This response was interrupted before it finished.
-        </span>
-        <ThreadPrimitive.Resume
-          render={
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 gap-1.5 border-amber-500/40 bg-transparent hover:bg-amber-500/15 disabled:hidden dark:border-amber-400/30"
-            />
-          }
-        >
-          <PlayIcon className="size-3.5" />
-          Resume
-        </ThreadPrimitive.Resume>
-      </div>
-    );
-  }
-  return null;
-};
-
 const AssistantMessage: FC = () => {
   const {
     Indicator,
@@ -860,7 +627,6 @@ const AssistantMessage: FC = () => {
     ReasoningGroup,
     TaskGroup: TaskGroupComponent,
   } = useContext(ThreadComponentsContext).components;
-  const { allowRegeneration } = useContext(ThreadComponentsContext);
   const groupBy = TaskGroupComponent ? taskAwareGroupBy : messageGroupBy;
 
   const ACTION_BAR_PT = "pt-1.5";
@@ -954,22 +720,21 @@ const AssistantMessage: FC = () => {
             }
           }}
         </MessagePrimitive.GroupedParts>
-        <MessageError />
       </div>
 
       <div
         data-slot="aui_assistant-message-footer"
         className={cn("ms-2 flex items-center", ACTION_BAR_HEIGHT)}
       >
-        <AssistantActionBar allowRegeneration={allowRegeneration} />
+        <AssistantActionBar />
       </div>
     </MessagePrimitive.Root>
   );
 };
 
-const AssistantActionBar: FC<{ allowRegeneration: boolean }> = ({
-  allowRegeneration,
-}) => {
+// AnyWear: Keep Copy for one reply, not thread export.
+// AnyWear: Omit feedback controls; the Stylist has no rating action.
+const AssistantActionBar: FC = () => {
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning
@@ -984,11 +749,6 @@ const AssistantActionBar: FC<{ allowRegeneration: boolean }> = ({
           <CopyIcon className="animate-in zoom-in-75 fade-in duration-150 motion-reduce:animate-none" />
         </AuiIf>
       </ActionBarPrimitive.Copy>
-      {allowRegeneration ? (
-        <ActionBarPrimitive.Reload render={<TooltipIconButton tooltip="Refresh" />}>
-          <RefreshCwIcon />
-        </ActionBarPrimitive.Reload>
-      ) : null}
     </ActionBarPrimitive.Root>
   );
 };
@@ -1024,7 +784,6 @@ const UserImagePart: ImageMessagePartComponent = (part) => (
 );
 
 const UserMessage: FC = () => {
-  const { allowMessageEditing } = useContext(ThreadComponentsContext);
   return (
     <MessagePrimitive.Root
       data-slot="aui_user-message-root"
@@ -1032,60 +791,13 @@ const UserMessage: FC = () => {
       data-role="user"
       data-message-role="user"
     >
-      <UserMessageAttachments />
-
-      <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
-        <div className="aui-user-message-content peer bg-muted text-foreground rounded-(--composer-radius) px-4 py-2 wrap-break-word empty:hidden">
+      <div className="aui-user-message-content-wrapper col-start-2 min-w-0">
+        <div className="aui-user-message-content bg-muted text-foreground rounded-(--composer-radius) px-4 py-2 wrap-break-word empty:hidden">
           <MessagePrimitive.Parts
             components={{ File: UserFilePart, Image: UserImagePart }}
           />
         </div>
-        <div className="aui-user-action-bar-wrapper absolute start-0 top-1/2 -translate-x-full -translate-y-1/2 pe-2 peer-empty:hidden rtl:translate-x-full">
-          {allowMessageEditing ? <UserActionBar /> : null}
-        </div>
       </div>
-    </MessagePrimitive.Root>
-  );
-};
-
-const UserActionBar: FC = () => {
-  return (
-    <ActionBarPrimitive.Root
-      hideWhenRunning
-      autohide="not-last"
-      className="aui-user-action-bar-root flex flex-col items-end"
-    >
-      <ActionBarPrimitive.Edit
-        render={<TooltipIconButton tooltip="Edit" className="aui-user-action-edit" />}
-      >
-        <PencilIcon />
-      </ActionBarPrimitive.Edit>
-    </ActionBarPrimitive.Root>
-  );
-};
-
-const EditComposer: FC = () => {
-  return (
-    <MessagePrimitive.Root
-      data-slot="aui_edit-composer-wrapper"
-      className="flex flex-col px-2 [contain-intrinsic-size:auto_200px] [content-visibility:auto]"
-    >
-      <ComposerPrimitive.Root className="aui-edit-composer-root border-foreground/10 focus-within:border-foreground/25 ms-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) transition-[border-color]">
-        <ComposerPrimitive.Input
-          className="aui-edit-composer-input text-foreground min-h-14 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-base outline-none"
-          autoFocus
-        />
-        <div className="aui-edit-composer-footer mx-2.5 mb-2.5 flex items-center gap-1.5 self-end">
-          <ComposerPrimitive.Cancel
-            render={<Button variant="ghost" size="sm" className="h-8 px-3" />}
-          >
-            Cancel
-          </ComposerPrimitive.Cancel>
-          <ComposerPrimitive.Send render={<Button size="sm" className="h-8 px-3" />}>
-            Update
-          </ComposerPrimitive.Send>
-        </div>
-      </ComposerPrimitive.Root>
     </MessagePrimitive.Root>
   );
 };

@@ -654,8 +654,7 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     }
 
     for (const paint of paints) {
-      expect(paint.alpha, `${paint.name} backdrop alpha`).toBeGreaterThan(0);
-      expect(paint.alpha, `${paint.name} backdrop alpha`).toBeLessThan(1);
+      expect(paint.alpha, `${paint.name} backdrop alpha`).toBeCloseTo(0.75, 2);
     }
     expect(new Set(paints.map((paint) => paint.alpha)).size).toBe(1);
     expect(new Set(paints.map((paint) => paint.color)).size).toBe(1);

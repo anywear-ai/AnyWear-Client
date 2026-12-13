@@ -9,15 +9,26 @@ export default tseslint.config(
     // Orval output is validated by regeneration and TypeScript compilation.
     // `dist-smoke` and the Rust build target are build output, not source; a
     // Tauri codegen step emits a JS asset under `src-tauri/target`.
-    // Registry-owned primitives stay verbatim; lint the app-owned chat thread integration.
     ignores: [
       'dist/**',
       'dist-smoke/**',
       'src-tauri/target/**',
       'src/api/**',
       'src/components/ui/**',
-      'src/components/assistant-ui/**',
-      '!src/components/assistant-ui/elements/thread.aui.tsx',
+      // Ignore only verbatim registry files. The customized thread and new files stay linted.
+      'src/components/assistant-ui/elements/collapsible-root.tsx',
+      'src/components/assistant-ui/elements/file.tsx',
+      'src/components/assistant-ui/elements/image.tsx',
+      'src/components/assistant-ui/elements/markdown-text.tsx',
+      'src/components/assistant-ui/elements/media-player.tsx',
+      'src/components/assistant-ui/elements/reasoning.aui.tsx',
+      'src/components/assistant-ui/elements/reasoning.tsx',
+      'src/components/assistant-ui/elements/surfaces.tsx',
+      'src/components/assistant-ui/elements/tool-fallback.aui.tsx',
+      'src/components/assistant-ui/elements/tool-group.aui.tsx',
+      'src/components/assistant-ui/elements/tooltip-icon-button.tsx',
+      'src/components/assistant-ui/utils/href.ts',
+      'src/components/assistant-ui/utils/useIsomorphicLayoutEffect.ts',
     ],
   },
   {

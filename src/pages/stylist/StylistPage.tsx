@@ -558,8 +558,6 @@ function StylistSurface({
           canSend={canSend}
           running={running}
           onSend={send}
-          allowRegeneration={false}
-          allowMessageEditing={false}
         />
       </StylistThreadSlotsContext.Provider>
     </>

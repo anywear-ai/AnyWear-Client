@@ -453,6 +453,7 @@ export class AnyWearChatAgent extends HttpAgent {
   readonly #latch: LatchBox;
   readonly #fetch: ChatFetch;
   #appliedSeq = 0;
+  #liveTextMessageId: string | undefined;
 
   constructor(config: AnyWearChatAgentConfig) {
     const latch = new LatchBox();
@@ -545,7 +546,28 @@ export class AnyWearChatAgent extends HttpAgent {
     const seq = seqOfEvent(event);
     if (seq === undefined || seq <= this.#appliedSeq) return false;
     this.#appliedSeq = seq;
+    // The runtime materializes no text part for an empty buffer, so this is the
+    // wire message whose text the live stream actually painted. A warm reattach
+    // reads it to tell a continued message from one whose start arrived empty.
+    if (isRecord(event) && event.type === 'TEXT_MESSAGE_CONTENT') {
+      const paintedId = textOf(event.messageId);
+      const delta = textOf(event.delta);
+      if (paintedId !== null && paintedId !== '' && delta !== null && delta !== '') {
+        this.#liveTextMessageId = paintedId;
+      }
+    }
     return true;
+  }
+
+  /**
+   * The wire message whose text the live stream last painted, if any.
+   *
+   * A `TEXT_MESSAGE_START` applied live leaves no bubble, so a reattach needs
+   * this to know whether a replayed text row continues a visible message or
+   * opens a new one (#473 review).
+   */
+  get liveTextMessageId(): string | undefined {
+    return this.#liveTextMessageId;
   }
 
   /** Seeds the cursor from a journal read the caller already applied. */
@@ -557,6 +579,7 @@ export class AnyWearChatAgent extends HttpAgent {
   /** Forgets the cursor and the latch: a new conversation starts at zero. */
   reset(): void {
     this.#appliedSeq = 0;
+    this.#liveTextMessageId = undefined;
     this.#latch.set({ kind: 'idle' });
   }
 

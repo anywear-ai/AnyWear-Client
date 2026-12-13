@@ -239,6 +239,35 @@ describe('AnyWearChatAgent — the journal', () => {
     expect(agent.appliedSeq).toBe(5);
   });
 
+  it('remembers the wire message whose text the live stream painted', async () => {
+    // The runtime materializes no part for an empty text buffer, so a reattach
+    // needs to know which wire message the live stream actually painted (#473).
+    const { agent } = harness();
+    expect(agent.liveTextMessageId).toBeUndefined();
+
+    await agent.runAgent({});
+
+    expect(agent.liveTextMessageId).toBe('m1');
+    agent.reset();
+    expect(agent.liveTextMessageId).toBeUndefined();
+  });
+
+  it('records no painted text for a start whose only delta is empty', async () => {
+    const { agent } = harness({
+      transport: async () => sseResponse([
+        withSeq({ type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }, 1),
+        withSeq({ type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }, 2),
+        withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: '' }, 3),
+        withSeq({ type: 'TEXT_MESSAGE_END', messageId: 'm2' }, 4),
+        withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }, 5),
+      ]),
+    });
+
+    await agent.runAgent({});
+
+    expect(agent.liveTextMessageId).toBeUndefined();
+  });
+
   it('reattaches over the journal SSE stream from the position it applied', async () => {
     // A committed tail the surface has not seen: only these are returned.
     const suffix = [

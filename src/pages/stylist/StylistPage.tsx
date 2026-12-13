@@ -21,6 +21,7 @@ import type { AnyWearChatAgent, ColdRebuild, JournalEvent } from '../../lib/chat
 import { interruptsInJournal, messagesInJournal } from '../../lib/chat/agent-adapter';
 import { applyJournalEvent, isParkedPage, type JournalMessageState } from '../../lib/chat/journal-page';
 import {
+  isApprovalInterrupt,
   isAuthorizationInterrupt,
   isExpired,
   openInterrupts,
@@ -56,7 +57,11 @@ import { createStylistAgent } from './stylistAgent';
 const NO_INTERRUPTS = '';
 
 /** A suffix can start inside a text block or an already visible call. */
-function continuation(messages: readonly ThreadMessage[], events: readonly JournalEvent[]) {
+function continuation(
+  messages: readonly ThreadMessage[],
+  events: readonly JournalEvent[],
+  liveTextId: string | undefined,
+) {
   const starts = new Set<string>();
   const callStarts = new Set<string>();
   let wireId: string | undefined;
@@ -75,9 +80,12 @@ function continuation(messages: readonly ThreadMessage[], events: readonly Journ
       ));
     }
   }
-  // The runtime derives its own ids. A new start opens a fresh block, whereas
-  // a bare delta supplies the wire id of the last nonempty assistant bubble.
-  if (wireId && !owner) {
+  // The runtime derives its own ids and materializes no part for an empty text
+  // buffer, so only the wire message the live stream already painted may be
+  // continued. A start that arrived without content left no bubble to seed, and
+  // its first replayed content must open a new bubble rather than merge into
+  // the previous one.
+  if (wireId && !owner && wireId === liveTextId) {
     owner = [...messages].reverse().find((message) => message.role === 'assistant' && message.content.length > 0);
   }
   if (owner?.role !== 'assistant') return undefined;
@@ -96,8 +104,9 @@ function paintSuffix(
   messages: readonly ThreadMessage[],
   events: readonly JournalEvent[],
   showThinking: boolean,
+  liveTextId: string | undefined,
 ): number | undefined {
-  const continued = continuation(messages, events);
+  const continued = continuation(messages, events, liveTextId);
   let paintedSeq: number | undefined;
   const folded = events.reduce<JournalMessageState>((state, row) => {
     const next = applyJournalEvent(state, row);
@@ -116,6 +125,10 @@ function paintSuffix(
   if (paintedSeq === undefined) return;
 
   const projected = fromAgUiMessages(folded.messages, { showThinking });
+  // A live start whose buffer never materialized a part leaves an empty
+  // assistant message in the repository. It paints no bubble, so a repaint
+  // keeps only the messages that carry something.
+  const kept = messages.filter((message) => message.role !== 'assistant' || message.content.length > 0);
   if (continued) {
     const [replacement, ...added] = projected;
     if (replacement?.role !== 'assistant') throw new Error('Cannot restore the continued message');
@@ -123,9 +136,9 @@ function paintSuffix(
     const content = typeof replacement.content === 'string'
       ? [{ type: 'text' as const, text: replacement.content }] : replacement.content;
     const updated = { ...replacement, id: continued.owner.id, content: [...content, ...settled] };
-    runtime.thread.reset([...messages.map((message) => message === continued.owner ? updated : message), ...added]);
+    runtime.thread.reset([...kept.map((message) => message === continued.owner ? updated : message), ...added]);
   } else {
-    runtime.thread.reset([...messages, ...projected]);
+    runtime.thread.reset([...kept, ...projected]);
   }
   return paintedSeq;
 }
@@ -336,16 +349,20 @@ function StylistSurface({
       if (current.isRunning || current.messages !== messages || useChatStore.getState().durableRunId !== durableRunId) return;
       if (approvals) {
         const snapshot = messagesInJournal(events);
-        if (snapshot.length === 0) return;
         const interrupts = interruptsInJournal(events);
-        runtime.thread.reset(fromAgUiMessages(snapshot, { showThinking: thinkingVisible }));
+        // A snapshot the live stream already applied is behind the cursor, so the
+        // suffix carries the park's finish alone. The transcript is then current:
+        // keep it and reconcile the park, rather than re-reading and returning.
+        if (snapshot.length > 0) {
+          runtime.thread.reset(fromAgUiMessages(snapshot, { showThinking: thinkingVisible }));
+        }
         reconcile({ interrupts, approvals });
         const named = openInterrupts(interrupts);
         setWarmPark(named);
         onRebuilt(named);
         agent.adoptCursor(last.seq);
       } else {
-        const paintedSeq = paintSuffix(runtime, messages, events, thinkingVisible);
+        const paintedSeq = paintSuffix(runtime, messages, events, thinkingVisible, agent.liveTextMessageId);
         if (paintedSeq !== undefined) agent.adoptCursor(paintedSeq);
       }
       onFailure(terminated && last.kind === EventType.RUN_ERROR ? { kind: 'failed' } : { kind: 'none' });
@@ -427,14 +444,18 @@ export default function StylistPage() {
   const [rebuilt, setRebuilt] = useState<readonly OpenInterrupt[]>([]);
 
   /**
-   * Settles the cards the journal names but this surface never decided.
+   * Settles the approval cards the journal names but this surface never decided.
    *
-   * The approvals read is the reconciliation authority: an interrupt the run
-   * still names whose approval `GET /chat/approvals` no longer lists has been
-   * decided or expired elsewhere, so its card must not ask again.
+   * The approvals read is the reconciliation authority: an approval interrupt the
+   * run still names whose approval `GET /chat/approvals` no longer lists has been
+   * decided or expired elsewhere, so its card must not ask again. A credential
+   * park is a request for a fresh sign-in, never an entry in that list, so nothing
+   * here may infer it away — its card keeps asking for the `resume` that presents
+   * the new token.
    */
   const reconcile = useCallback((read: Pick<ColdRebuild, 'interrupts' | 'approvals'>): void => {
     for (const interrupt of openInterrupts(read.interrupts)) {
+      if (!isApprovalInterrupt(interrupt)) continue;
       const recorded = useChatStore.getState().decidedApprovals[interrupt.id];
       if (recorded !== undefined) continue;
       if (read.approvals.some((approval) => approval.id === interrupt.id)) continue;

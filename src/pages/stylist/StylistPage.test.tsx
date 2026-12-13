@@ -721,6 +721,109 @@ describe('StylistPage — the warm reattach on a dropped stream', () => {
     expect(reset).toHaveBeenCalledTimes(1);
   });
 
+  it('reconciles a park whose snapshot the live stream already applied', async () => {
+    // The live subscriber advanced the cursor past the park's own snapshots, so
+    // the suffix holds the interrupting finish alone. The transcript is current:
+    // the reattach must reconcile the park, not re-read and return.
+    const { reconnect, agent, fetchMock, reset } = await dropped(
+      {
+        events: () => sse([event(7, {
+          type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
+          outcome: { type: 'interrupt', interrupts: [APPROVAL_INTERRUPT] },
+        })]),
+        approvals: () => json({ approvals: [{ id: 'approval-1', tool_name: 'generate_vto' }] }),
+      },
+      [
+        event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+        event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
+        event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Let me check.' }),
+        event(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
+        event(5, { type: 'STATE_SNAPSHOT', snapshot: { runId: `${RUN}#1` } }),
+        event(6, { type: 'MESSAGES_SNAPSHOT', messages: [{ id: 'a1', role: 'assistant', content: 'Let me check.' }] }),
+      ],
+      'Let me check.',
+    );
+    expect(agent.appliedSeq).toBe(6);
+
+    fireEvent.click(reconnect);
+
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-approval-id="approval-1"]')).toHaveLength(1);
+    expect(screen.getAllByText('Let me check.').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Connection lost.')).not.toBeInTheDocument();
+    // No snapshot in the suffix, so the transcript is kept rather than reset...
+    expect(reset).not.toHaveBeenCalled();
+    // ...and the park's terminating position is adopted, so the next read moves.
+    expect(agent.appliedSeq).toBe(7);
+    expect(requestsTo(fetchMock, '/chat/approvals')).toHaveLength(1);
+    expect(requestsTo(fetchMock, '/chat/runs/').map(({ url }) => new URL(url).searchParams.get('after_seq'))).toEqual(['6']);
+  });
+
+  it('opens a new bubble when the live stream applied a start with no content', async () => {
+    // The live prefix closed m1 and opened m2, but the runtime materializes no
+    // part for an empty text buffer, so m2 has no bubble. Its first replayed
+    // content must open one rather than merge into m1.
+    const { reconnect, agent } = await dropped(
+      {
+        events: () => sse([
+          event(6, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'A wool scarf.' }),
+          finish(7),
+        ]),
+      },
+      [
+        event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+        event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
+        event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'A warm coat.' }),
+        event(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
+        event(5, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
+      ],
+      'A warm coat.',
+    );
+    expect(agent.appliedSeq).toBe(5);
+
+    fireEvent.click(reconnect);
+
+    const coats = await screen.findByText('A warm coat.');
+    const scarves = await screen.findByText('A wool scarf.');
+    expect(coats.compareDocumentPosition(scarves)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(scarves.closest('[data-message-role="assistant"]'))
+      .not.toBe(coats.closest('[data-message-role="assistant"]'));
+    expect(screen.getAllByText('A warm coat.')).toHaveLength(1);
+    expect(agent.appliedSeq).toBe(6);
+  });
+
+  it('keeps the sign-in park open when the approvals read is empty', async () => {
+    // A credential park is a request for a fresh token, never an entry in
+    // `GET /chat/approvals`, so an empty list must not settle its card.
+    const grant = {
+      ...APPROVAL_INTERRUPT, id: 'grant-1', reason: 'anywear:authorization_required', toolCallId: null,
+    };
+    const { reconnect, agent } = await dropped({
+      events: () => sse([
+        event(6, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' And a scarf.' }),
+        event(7, {
+          type: 'MESSAGES_SNAPSHOT',
+          messages: [{ id: 'a1', role: 'assistant', content: 'Recovered answer' }],
+        }),
+        event(8, {
+          type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
+          outcome: { type: 'interrupt', interrupts: [grant] },
+        }),
+      ]),
+      approvals: () => json({ approvals: [] }),
+    });
+
+    fireEvent.click(reconnect);
+
+    expect(await screen.findByRole('button', { name: 'Continue this conversation' })).toBeInTheDocument();
+    expect(await screen.findByText('Recovered answer')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-approval-id="grant-1"]')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    expect(screen.queryByText('Connection lost.')).not.toBeInTheDocument();
+    expect(agent.appliedSeq).toBe(8);
+  });
+
   it('repaints a park on a cold mount', async () => {
     useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
     mockFetch({

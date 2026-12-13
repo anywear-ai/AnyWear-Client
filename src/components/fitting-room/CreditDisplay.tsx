@@ -1,4 +1,4 @@
-import { useGetUsersMe } from '../../api/endpoints/users/users';
+﻿import { useGetUsersMe } from '../../api/endpoints/users/users';
 import useDailyCreditRefresh from '../../hooks/useDailyCreditRefresh';
 
 export default function CreditDisplay() {
@@ -14,11 +14,11 @@ export default function CreditDisplay() {
       <div
         role="status"
         aria-label="Daily credits unavailable"
-        className="inline-flex items-center rounded-full bg-gray-100 px-3 py-1.5 text-sm font-medium text-gray-600"
+        className="inline-flex items-center rounded-full bg-muted px-3 py-1.5 text-sm font-medium text-muted-foreground"
         title="Credits reset daily at midnight"
       >
         <svg
-          className="w-4 h-4 mr-1.5 text-gray-400"
+          className="w-4 h-4 mr-1.5 text-muted-foreground"
           fill="currentColor"
           viewBox="0 0 24 24"
           aria-hidden="true"
@@ -39,16 +39,16 @@ export default function CreditDisplay() {
       aria-label={`${credits} of 10 daily credits remaining`}
       className={`inline-flex items-center rounded-full px-3 py-1.5 text-sm font-medium ${
         isError
-          ? 'bg-red-100 text-red-800'
+          ? 'bg-destructive/15 text-destructive'
           : isWarning
-            ? 'bg-amber-100 text-amber-800'
-            : 'bg-green-100 text-green-800'
+            ? 'bg-muted text-muted-foreground'
+            : 'bg-secondary text-secondary-foreground'
       }`}
       title="Credits reset daily at midnight"
     >
       <svg
         className={`w-4 h-4 mr-1.5 ${
-          isError ? 'text-red-500' : isWarning ? 'text-amber-500' : 'text-green-500'
+          isError ? 'text-destructive' : isWarning ? 'text-muted-foreground' : 'text-secondary-foreground'
         }`}
         fill="currentColor"
         viewBox="0 0 24 24"

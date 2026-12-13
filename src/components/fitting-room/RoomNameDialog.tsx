@@ -1,3 +1,5 @@
+﻿import { Input } from '@/components/ui/input';
+import { Button } from '@/components/ui/button';
 import { useState } from 'react';
 import useAccessibleDialog from '../../hooks/useAccessibleDialog';
 
@@ -83,7 +85,7 @@ export default function RoomNameDialog({
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto">
       <div className="flex min-h-screen items-center justify-center px-4">
-        <div className="fixed inset-0 bg-gray-500/75" onClick={onCancel} />
+        <div className="fixed inset-0 bg-muted/75" onClick={onCancel} />
         <div
           ref={dialogRef}
           role="dialog"
@@ -91,51 +93,51 @@ export default function RoomNameDialog({
           aria-labelledby="room-name-dialog-title"
           aria-describedby="room-name-dialog-requirement"
           tabIndex={-1}
-          className="relative w-full max-w-md rounded-xl bg-white p-5 shadow-xl sm:p-6"
+          className="relative w-full max-w-md rounded-xl bg-background p-5 shadow-xl sm:p-6"
         >
-          <h2 id="room-name-dialog-title" className="text-lg font-semibold text-gray-900">{title}</h2>
-          <p id="room-name-dialog-requirement" className="mt-1 text-xs text-gray-600">
+          <h2 id="room-name-dialog-title" className="text-lg font-semibold text-foreground">{title}</h2>
+          <p id="room-name-dialog-requirement" className="mt-1 text-xs text-muted-foreground">
             {mode === 'create'
               ? `Leave the name blank to store it as “${blankRoomName}”. A name is 1 to ${ROOM_NAME_MAX_LENGTH} characters.`
               : `A room name is 1 to ${ROOM_NAME_MAX_LENGTH} characters.`}
           </p>
 
-          <label htmlFor="room-name-input" className="mt-4 block text-sm font-medium text-gray-700">
+          <label htmlFor="room-name-input" className="mt-4 block text-sm font-medium text-muted-foreground">
             Room name
           </label>
-          <input
+          <Input
             id="room-name-input"
             type="text"
             value={name}
             onChange={(event) => setName(event.target.value)}
             placeholder={blankRoomName}
-            className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="mt-1 w-full rounded-lg border border-border px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring"
           />
 
           {refusal && (
-            <p role="alert" className="mt-2 text-xs text-red-600">{refusal}</p>
+            <p role="alert" className="mt-2 text-xs text-destructive">{refusal}</p>
           )}
           {errorMessage && (
-            <p role="alert" className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{errorMessage}</p>
+            <p role="alert" className="mt-2 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{errorMessage}</p>
           )}
 
           <div className="mt-5 flex justify-end gap-3">
-            <button
+            <Button
               type="button"
               onClick={onCancel}
               disabled={isSubmitting}
-              className="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50"
+              className="rounded-lg bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50"
             >
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
               onClick={() => onSubmit(name)}
               disabled={isSubmitting || refusal !== null}
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitLabel}
-            </button>
+            </Button>
           </div>
         </div>
       </div>

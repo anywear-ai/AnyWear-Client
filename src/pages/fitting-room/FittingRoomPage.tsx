@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useLayoutEffect, useRef } from 'react';
+﻿import { useState, useCallback, useMemo, useLayoutEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import FittingRoomErrorBoundary from '../../components/fitting-room/FittingRoomErrorBoundary';
 import CreditDisplay from '../../components/fitting-room/CreditDisplay';
@@ -400,9 +400,9 @@ export default function FittingRoomPage() {
     <FittingRoomErrorBoundary>
       <div className="space-y-6 sm:space-y-8">
         <div>
-          <p className="text-sm font-medium text-indigo-700">Your fitting room</p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-gray-900">Fitting Room</h1>
-          <p className="mt-1 text-sm text-gray-600">
+          <p className="text-sm font-medium text-primary">Your fitting room</p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">Fitting Room</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
             Pick pieces into To try on, then try them on with a base photo or save them as an outfit.
           </p>
         </div>
@@ -418,15 +418,15 @@ export default function FittingRoomPage() {
         />
 
         {isRoomsError && (
-          <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+          <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
             Your fitting rooms could not be loaded. Reload the app to try again.
           </p>
         )}
 
-        <section aria-labelledby="fitting-room-wardrobe-heading" className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6">
-          <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-gray-500">Step 1</p>
-          <h2 id="fitting-room-wardrobe-heading" className="mt-1 text-lg font-semibold text-gray-900">Wardrobe</h2>
-          <p className="mb-4 mt-1 text-sm text-gray-600">
+        <section aria-labelledby="fitting-room-wardrobe-heading" className="rounded-xl border border-border bg-background p-4 shadow-sm sm:p-6">
+          <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Step 1</p>
+          <h2 id="fitting-room-wardrobe-heading" className="mt-1 text-lg font-semibold text-foreground">Wardrobe</h2>
+          <p className="mb-4 mt-1 text-sm text-muted-foreground">
             Every piece you own. Click a piece's tile to stage it in To try on; click the tile again to take it out. Staging adds a piece — it does not try it on.
           </p>
           <RoomWardrobeList
@@ -436,10 +436,10 @@ export default function FittingRoomPage() {
           />
         </section>
 
-        <section aria-labelledby="fitting-room-to-try-on-heading" className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6">
-          <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-gray-500">Step 2</p>
-          <h2 id="fitting-room-to-try-on-heading" className="mt-1 text-lg font-semibold text-gray-900">To try on</h2>
-          <p className="mb-4 mt-1 text-sm text-gray-600">
+        <section aria-labelledby="fitting-room-to-try-on-heading" className="rounded-xl border border-border bg-background p-4 shadow-sm sm:p-6">
+          <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Step 2</p>
+          <h2 id="fitting-room-to-try-on-heading" className="mt-1 text-lg font-semibold text-foreground">To try on</h2>
+          <p className="mb-4 mt-1 text-sm text-muted-foreground">
             The pieces staged in this room. Click the tiles to choose up to {MAX_TICKED_ITEMS} for this try-on — the list itself can hold as many as you like. Remove takes a piece out of this room.
           </p>
           <ToTryOnList
@@ -452,10 +452,10 @@ export default function FittingRoomPage() {
         </section>
 
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-          <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6">
+          <div className="rounded-xl border border-border bg-background p-4 shadow-sm sm:p-6">
             <div className="mb-4">
-              <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-gray-500">Step 3</p>
-              <h2 className="mt-1 text-lg font-semibold text-gray-900">Choose a base photo</h2>
+              <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Step 3</p>
+              <h2 className="mt-1 text-lg font-semibold text-foreground">Choose a base photo</h2>
             </div>
             <BasePhotoSelector
               selectedPhotoId={selectedBasePhotoId}
@@ -464,19 +464,19 @@ export default function FittingRoomPage() {
             />
           </div>
 
-          <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6">
-            <h2 className="mb-4 text-lg font-semibold text-gray-900">
-              Style Prompt <span className="text-sm font-normal text-gray-500">(optional)</span>
+          <div className="rounded-xl border border-border bg-background p-4 shadow-sm sm:p-6">
+            <h2 className="mb-4 text-lg font-semibold text-foreground">
+              Style Prompt <span className="text-sm font-normal text-muted-foreground">(optional)</span>
             </h2>
             <StylePromptInput value={prompt} onChange={setPrompt} />
           </div>
         </div>
 
-        <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-4 sm:p-6">
+        <div className="rounded-xl border border-primary bg-accent/40 p-4 sm:p-6">
           <div className="mb-4 flex items-start justify-between gap-3">
             <div>
-              <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-indigo-700">Step 4</p>
-              <h2 className="mt-1 text-lg font-semibold text-gray-900">Compose your outfit</h2>
+              <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-primary">Step 4</p>
+              <h2 className="mt-1 text-lg font-semibold text-foreground">Compose your outfit</h2>
             </div>
             <CreditDisplay />
           </div>
@@ -490,31 +490,31 @@ export default function FittingRoomPage() {
               credits={credits ?? null}
             />
             {!hasTicks && (
-              <p className="text-center text-xs text-gray-600">Add pieces to To try on, then select at least one.</p>
+              <p className="text-center text-xs text-muted-foreground">Add pieces to To try on, then select at least one.</p>
             )}
             {hasTicks && tryItOnNow && !selectedBasePhotoId && !isLoadingBasePhotos && (
-              <p className="text-center text-xs text-gray-600">Select a base photo to start</p>
+              <p className="text-center text-xs text-muted-foreground">Select a base photo to start</p>
             )}
             {credits === undefined && tryItOnNow && (
-              <p className="text-center text-xs text-gray-600">
+              <p className="text-center text-xs text-muted-foreground">
                 Your credit balance is unavailable. Try-on is disabled until your profile loads.
               </p>
             )}
             {hasTicks && tryItOnNow && credits === 0 && (
-              <p className="text-center text-xs text-red-500">Out of daily credits. Credits reset at midnight.</p>
+              <p className="text-center text-xs text-destructive">Out of daily credits. Credits reset at midnight.</p>
             )}
             {notice && (
-              <p role="status" className="rounded-lg bg-white/70 px-3 py-2 text-center text-sm text-gray-800">{notice}</p>
+              <p role="status" className="rounded-lg bg-white/70 px-3 py-2 text-center text-sm text-muted-foreground">{notice}</p>
             )}
             {errorMessage && (
-              <p role="alert" className="text-center text-sm text-red-700">{errorMessage}</p>
+              <p role="alert" className="text-center text-sm text-destructive">{errorMessage}</p>
             )}
           </div>
         </div>
 
-        <section className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6" aria-labelledby="fitting-room-result-heading">
-          <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-gray-500">Step 5</p>
-          <h2 id="fitting-room-result-heading" className="mb-4 mt-1 text-lg font-semibold text-gray-900">Your try-on result</h2>
+        <section className="rounded-xl border border-border bg-background p-4 shadow-sm sm:p-6" aria-labelledby="fitting-room-result-heading">
+          <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Step 5</p>
+          <h2 id="fitting-room-result-heading" className="mb-4 mt-1 text-lg font-semibold text-foreground">Your try-on result</h2>
           {/* Issue 350 — the lookup's answer is the result area's, not the compose
               card's: it belongs beside the try-on that would spend the credit, not
               above the control that starts it. */}
@@ -533,8 +533,8 @@ export default function FittingRoomPage() {
           />
         </section>
 
-        <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6">
-          <h2 className="mb-4 text-lg font-semibold text-gray-900">History</h2>
+        <div className="rounded-xl border border-border bg-background p-4 shadow-sm sm:p-6">
+          <h2 className="mb-4 text-lg font-semibold text-foreground">History</h2>
           <VtoHistorySection
             onReuseOutfit={(ids) => { void handleReuseOutfit(ids); }}
             onRetryGeneration={handleRetryGeneration}

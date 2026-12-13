@@ -1,3 +1,4 @@
+﻿import { Button } from '@/components/ui/button';
 import useAccessibleDialog from '../../hooks/useAccessibleDialog';
 
 interface RoomDeleteDialogProps {
@@ -32,7 +33,7 @@ export default function RoomDeleteDialog({
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto">
       <div className="flex min-h-screen items-center justify-center px-4">
-        <div className="fixed inset-0 bg-gray-500/75" onClick={onCancel} />
+        <div className="fixed inset-0 bg-muted/75" onClick={onCancel} />
         <div
           ref={dialogRef}
           role="dialog"
@@ -40,37 +41,37 @@ export default function RoomDeleteDialog({
           aria-labelledby="room-delete-dialog-title"
           aria-describedby="room-delete-dialog-description"
           tabIndex={-1}
-          className="relative w-full max-w-md rounded-xl bg-white p-5 shadow-xl sm:p-6"
+          className="relative w-full max-w-md rounded-xl bg-background p-5 shadow-xl sm:p-6"
         >
-          <h2 id="room-delete-dialog-title" className="text-lg font-semibold text-gray-900">
+          <h2 id="room-delete-dialog-title" className="text-lg font-semibold text-foreground">
             Delete {roomName || 'this room'}?
           </h2>
-          <p id="room-delete-dialog-description" className="mt-2 text-sm text-gray-600">
+          <p id="room-delete-dialog-description" className="mt-2 text-sm text-muted-foreground">
             The room and the pieces staged in it are removed. The pieces stay in your wardrobe, and
             your other rooms are untouched. This cannot be undone.
           </p>
 
           {errorMessage && (
-            <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{errorMessage}</p>
+            <p role="alert" className="mt-3 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{errorMessage}</p>
           )}
 
           <div className="mt-5 flex justify-end gap-3">
-            <button
+            <Button
               type="button"
               onClick={onCancel}
               disabled={isSubmitting}
-              className="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50"
+              className="rounded-lg bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50"
             >
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
               onClick={onConfirm}
               disabled={isSubmitting}
-              className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg bg-destructive px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-destructive focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isSubmitting ? 'Deleting...' : 'Delete room'}
-            </button>
+            </Button>
           </div>
         </div>
       </div>

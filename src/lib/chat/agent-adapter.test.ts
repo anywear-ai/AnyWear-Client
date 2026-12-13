@@ -15,6 +15,7 @@ import {
   seqOfEvent,
   type JournalEvent,
 } from './agent-adapter';
+import { foldJournalMessages } from './journal-page';
 
 // The app-owned adapter is the framework-free seam: it authenticates, announces
 // the Client version, latches the two terminal answers and reads the journal.
@@ -42,7 +43,7 @@ function withSeq(event: Record<string, unknown>, seq: number): Record<string, un
   return { ...event, metadata: { ...(event.metadata as object ?? {}), anywear: { seq } } };
 }
 
-/** A complete, conformant run: one text message and one finished tool call. */
+/** A complete run with one text message and no snapshot. */
 function successEvents(): Record<string, unknown>[] {
   return [
     withSeq({ type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }, 1),
@@ -50,6 +51,32 @@ function successEvents(): Record<string, unknown>[] {
     withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Hello' }, 3),
     withSeq({ type: 'TEXT_MESSAGE_END', messageId: 'm1' }, 4),
     withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }, 5),
+  ];
+}
+
+const parkedMessages = [{ id: 'snapshot-1', role: 'assistant', content: 'Hello' }];
+const parkedInterrupts = [{ id: 'approval-1', reason: 'anywear:approval_required' }];
+
+function parkedEvents(): Record<string, unknown>[] {
+  return [
+    ...successEvents().slice(0, -1),
+    withSeq({ type: 'STATE_SNAPSHOT', snapshot: {} }, 5),
+    withSeq({ type: 'MESSAGES_SNAPSHOT', messages: parkedMessages }, 6),
+    withSeq({
+      type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
+      outcome: { type: 'interrupt', interrupts: parkedInterrupts },
+    }, 7),
+  ];
+}
+
+function resumedEvents(): Record<string, unknown>[] {
+  return [
+    ...parkedEvents(),
+    withSeq({ type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#2` }, 8),
+    withSeq({ type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }, 9),
+    withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'A coat.' }, 10),
+    withSeq({ type: 'TEXT_MESSAGE_END', messageId: 'm2' }, 11),
+    withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#2`, outcome: { type: 'success' } }, 12),
   ];
 }
 
@@ -82,6 +109,20 @@ function harness(options: {
 
 function headersOf(init: RequestInit): Headers {
   return new Headers(init.headers);
+}
+
+function journalHarness(events: readonly unknown[]): Harness {
+  return harness({
+    durableRunId: RUN,
+    transport: async (url) => url.includes('/events') ? sseResponse(events) : jsonResponse({ approvals: [] }),
+  });
+}
+
+function expectOnlyReplayAndApprovals(calls: Harness['calls']): void {
+  expect(calls).toHaveLength(2);
+  expect(calls[0].url).toBe(`${BASE}${eventsPath(RUN, 0)}`);
+  expect(headersOf(calls[0].init).get('accept')).toBe('text/event-stream');
+  expect(calls[1].url).toBe(`${BASE}/chat/approvals`);
 }
 
 describe('AnyWearChatAgent — the request it sends', () => {
@@ -309,6 +350,82 @@ describe('AnyWearChatAgent — the journal', () => {
     expect(agent.appliedSeq).toBe(0);
   });
 
+  it('stops a warm reattach at the park even if the journal already holds a resume', async () => {
+    const { agent } = journalHarness(resumedEvents());
+    const warm = await agent.warmReattach();
+    expect(warm.events.map((event) => event.payload)).toEqual(parkedEvents());
+    expect(warm.terminated).toBe(true);
+  });
+
+  it('reports termination from the last applied event when reading past interrupts', async () => {
+    const parked = journalHarness(parkedEvents());
+    const live = journalHarness(resumedEvents().slice(0, -1));
+    const options = { continuePastInterrupts: true };
+    expect((await parked.agent.readJournalStream(RUN, 0, options)).terminated).toBe(true);
+    expect((await live.agent.readJournalStream(RUN, 0, options)).terminated).toBe(false);
+  });
+
+  it('rebuilds every attempt after a resume without repeating the snapshot or its card', async () => {
+    const journal = resumedEvents();
+    const { agent, calls } = journalHarness(journal);
+    const rebuilt = await agent.coldRebuild();
+    expect(rebuilt.events.map((event) => event.payload)).toEqual(journal);
+    expect(rebuilt.messages).toEqual([
+      { id: 'm1', role: 'assistant', content: 'Hello' },
+      { id: 'm2', role: 'assistant', content: 'A coat.' },
+    ]);
+    expect(rebuilt.interrupts).toEqual([]);
+    expectOnlyReplayAndApprovals(calls);
+  });
+
+  it('uses the snapshot and interrupts while the journal still ends at the park', async () => {
+    const { agent, calls } = journalHarness(parkedEvents());
+    const rebuilt = await agent.coldRebuild();
+    expect(rebuilt.messages).toEqual(messagesInJournal(rebuilt.events));
+    expect(rebuilt.messages).toEqual(parkedMessages);
+    expect(rebuilt.interrupts).toEqual(parkedInterrupts);
+    expectOnlyReplayAndApprovals(calls);
+  });
+
+  it('restores only the latest parked turn and its interrupts when a resume parks again', async () => {
+    const messages = [{ id: 'snapshot-2', role: 'assistant', content: 'A coat.' }];
+    const interrupts = [{ id: 'approval-2', reason: 'anywear:approval_required' }];
+    const { agent, calls } = journalHarness([
+      ...resumedEvents().slice(0, -1),
+      withSeq({ type: 'STATE_SNAPSHOT', snapshot: {} }, 12),
+      withSeq({ type: 'MESSAGES_SNAPSHOT', messages }, 13),
+      withSeq({
+        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#2`,
+        outcome: { type: 'interrupt', interrupts },
+      }, 14),
+    ]);
+    const rebuilt = await agent.coldRebuild();
+    expect(rebuilt.messages).toEqual(messages);
+    expect(rebuilt.interrupts).toEqual(interrupts);
+    expectOnlyReplayAndApprovals(calls);
+  });
+
+  it('paints the committed text of a live resume without a stale card or JSON read', async () => {
+    const { agent, calls } = journalHarness(resumedEvents().slice(0, -1));
+    const rebuilt = await agent.coldRebuild();
+    expect(rebuilt.messages).toEqual([
+      { id: 'm1', role: 'assistant', content: 'Hello' },
+      { id: 'm2', role: 'assistant', content: 'A coat.' },
+    ]);
+    expect(rebuilt.interrupts).toEqual([]);
+    expectOnlyReplayAndApprovals(calls);
+  });
+
+  it('keeps partial text and skips the JSON read on RUN_ERROR', async () => {
+    const { agent, calls } = journalHarness([
+      ...successEvents().slice(0, 3),
+      withSeq({ type: 'RUN_ERROR', message: 'Interrupted' }, 4),
+    ]);
+    const rebuilt = await agent.coldRebuild();
+    expect(rebuilt.messages).toEqual([{ id: 'm1', role: 'assistant', content: 'Hello' }]);
+    expectOnlyReplayAndApprovals(calls);
+  });
+
   it('rebuilds cold over the SSE stream from zero, with the approvals read', async () => {
     const journal = [1, 2, 3].map((seq) => withSeq(
       { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'x' },
@@ -316,8 +433,20 @@ describe('AnyWearChatAgent — the journal', () => {
     ));
     const { agent, calls } = harness({
       durableRunId: RUN,
-      transport: async (url) => {
-        if (url.includes('/events')) return sseResponse(journal);
+      transport: async (url, init) => {
+        if (url.includes('/events')) {
+          if (headersOf(init).get('accept') === 'application/json') {
+            return jsonResponse({ run_id: RUN, status: 'running', terminal: false, last_seq: 3, events: [] });
+          }
+          // Keep the tail open until the cold read's idle window expires.
+          return new Response(new ReadableStream({
+            start(controller) {
+              const encoder = new TextEncoder();
+              for (const row of journal) controller.enqueue(encoder.encode(`data: ${JSON.stringify(row)}\n\n`));
+              init.signal?.addEventListener('abort', () => controller.close(), { once: true });
+            },
+          }), { headers: { 'Content-Type': 'text/event-stream' } });
+        }
         return jsonResponse({
           approvals: [{
             id: 'approval-1',
@@ -334,9 +463,15 @@ describe('AnyWearChatAgent — the journal', () => {
 
     const duringBuild = await agent.coldRebuild(RUN);
 
+    expect(calls).toHaveLength(3);
     expect(calls[0].url).toBe(`${BASE}${eventsPath(RUN, 0)}`);
     expect(new Headers(calls[0].init.headers).get('accept')).toBe('text/event-stream');
+    expect(calls[0].init.signal?.aborted).toBe(true);
+    expect(calls[1].url).toBe(`${BASE}/chat/approvals`);
+    expect(calls[2].url).toBe(`${BASE}${eventsPath(RUN, 3)}`);
+    expect(headersOf(calls[2].init).get('accept')).toBe('application/json');
     expect(duringBuild.events.map((event) => event.seq)).toEqual([1, 2, 3]);
+    expect(duringBuild.messages).toEqual([{ id: 'm1', role: 'assistant', content: 'xxx' }]);
     expect(duringBuild.approvals.map((approval) => approval.id)).toEqual(['approval-1']);
     expect(duringBuild.reachable).toBe(true);
     expect(duringBuild.lastSeq).toBe(3);
@@ -346,7 +481,7 @@ describe('AnyWearChatAgent — the journal', () => {
       .toBe(true);
   });
 
-  it('reads the JSON page only when the replay ends without a terminator', async () => {
+  it('reads the JSON page only when the replay contains no terminator', async () => {
     const noTerminator = harness({
       durableRunId: RUN,
       transport: async (url, init) => {
@@ -362,19 +497,18 @@ describe('AnyWearChatAgent — the journal', () => {
       },
     });
     const expired = await noTerminator.agent.coldRebuild(RUN);
+    expect(noTerminator.calls).toHaveLength(3);
+    expect(expired.messages).toEqual([{ id: 'm1', role: 'assistant', content: 'x' }]);
     expect(expired.status).toBe('failed');
     expect(expired.terminal).toBe(true);
     expect(noTerminator.calls.some((call) => new Headers(call.init.headers).get('accept') === 'application/json'))
       .toBe(true);
 
-    const terminated = harness({
-      durableRunId: RUN,
-      transport: async (url) => {
-        if (url.includes('/events')) return sseResponse(successEvents());
-        return jsonResponse({ approvals: [] });
-      },
-    });
+    const terminated = journalHarness(successEvents());
     const done = await terminated.agent.coldRebuild(RUN);
+    expectOnlyReplayAndApprovals(terminated.calls);
+    expect(done.messages).toEqual(foldJournalMessages(done.events));
+    expect(done.messages).toEqual([{ id: 'm1', role: 'assistant', content: 'Hello' }]);
     expect(done.status).toBe('unknown');
     expect(done.terminal).toBe(false);
     // A terminated replay answered everything, so the events path was never read
@@ -392,13 +526,16 @@ describe('AnyWearChatAgent — the journal', () => {
     const rebuild = await agent.coldRebuild(RUN);
     expect(rebuild.reachable).toBe(false);
     expect(rebuild.events).toEqual([]);
+    expect(rebuild.messages).toEqual([]);
   });
 
   it('reports an unreadable journal when no run pointer exists at all', async () => {
-    const { agent } = harness();
+    const { agent, calls } = harness();
     const rebuild = await agent.coldRebuild();
     expect(rebuild.reachable).toBe(false);
     expect(rebuild.runId).toBe('');
+    expect(rebuild.messages).toEqual([]);
+    expect(calls).toHaveLength(0);
   });
 
   it('reads the messages snapshot and the interrupting finish a cold client needs', () => {

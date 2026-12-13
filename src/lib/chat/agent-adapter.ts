@@ -11,7 +11,7 @@ import { CLIENT_VERSION, CLIENT_VERSION_HEADER } from '../client-version';
 import { parseClientVersionRefusal, type ClientVersionRefusal } from '../client-version-refusal';
 import { useAuthStore } from '../../store/authStore';
 import { isClientVersionRefused, useClientVersionRefusalStore } from '../../store/clientVersionRefusalStore';
-import { isTerminator } from './journal-page';
+import { foldJournalMessages, isParkedPage, isTerminator } from './journal-page';
 
 export { isTerminator };
 
@@ -101,9 +101,8 @@ export interface JournalStream {
   /** The committed events this read collected, in `seq` order, deduplicated. */
   readonly events: readonly JournalEvent[];
   /**
-   * Whether the read ended on a protocol terminator (`RUN_FINISHED` or
-   * `RUN_ERROR`). A run the sweeper expired ends its stream with no terminator,
-   * which is the one case the JSON page's `status`/`terminal` answers.
+   * Whether the last applied event is `RUN_FINISHED` or `RUN_ERROR`. An earlier
+   * interrupting finish does not count once a resumed attempt has started.
    */
   readonly terminated: boolean;
 }
@@ -139,6 +138,12 @@ export interface JournalStreamOptions {
    * needs: a dropped stream on a live run has to keep receiving the answer.
    */
   readonly drainIdleMs?: number;
+  /**
+   * Read past an interrupting `RUN_FINISHED` to include any resumed attempt in
+   * the same journal. Only the cold rebuild opts in; a warm read stops at the
+   * first finish, including a park.
+   */
+  readonly continuePastInterrupts?: boolean;
 }
 
 /** The drain window a read that asks only for committed events uses. */
@@ -204,12 +209,11 @@ export interface ColdRebuild extends JournalRead {
   /** The approvals still alive for this person, from `GET /chat/approvals`. */
   readonly approvals: readonly PendingApproval[];
   /**
-   * The assistant messages the run's last `MESSAGES_SNAPSHOT` carried, as AG-UI
-   * messages. A parked run always publishes one before its interrupting finish,
-   * which is what makes a repaint after a reload possible without a local copy.
+   * The interrupted turn's last `MESSAGES_SNAPSHOT` while parked. Otherwise,
+   * the assistant text committed across all attempts.
    */
   readonly messages: readonly unknown[];
-  /** The interrupts the run's last `RUN_FINISHED` named, for the card list. */
+  /** The final row's interrupts while parked; empty once the run resumes. */
   readonly interrupts: readonly Interrupt[];
   /** Whether the journal could be read at all. */
   readonly reachable: boolean;
@@ -303,18 +307,12 @@ export function mergeJournal(
   return [...bySeq.values()].sort((left, right) => left.seq - right.seq);
 }
 
-/** The interrupts the journal's last interrupting `RUN_FINISHED` named. */
+/** Only a page that still ends at a park has interrupts to repaint. */
 export function interruptsInJournal(events: readonly JournalEvent[]): readonly Interrupt[] {
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const payload = events[index].payload as { type?: unknown; outcome?: unknown };
-    if (payload.type !== 'RUN_FINISHED') continue;
-    const outcome = payload.outcome;
-    if (!isRecord(outcome) || outcome.type !== 'interrupt') continue;
-    const interrupts = outcome.interrupts;
-    if (!Array.isArray(interrupts)) return [];
-    return interrupts.filter((interrupt): interrupt is Interrupt => isRecord(interrupt) && typeof interrupt.id === 'string');
-  }
-  return [];
+  if (!isParkedPage(events)) return [];
+  const { outcome } = events[events.length - 1].payload as { outcome?: unknown };
+  if (!isRecord(outcome) || !Array.isArray(outcome.interrupts)) return [];
+  return outcome.interrupts.filter((interrupt): interrupt is Interrupt => isRecord(interrupt) && typeof interrupt.id === 'string');
 }
 
 /** The assistant messages the journal's last `MESSAGES_SNAPSHOT` carried. */
@@ -584,11 +582,12 @@ export class AnyWearChatAgent extends HttpAgent {
    *
    * This is the read the design specifies for both reattaches (ADR-0045 §6,
    * `stylist_chat_frontend.md` §6.1): the committed events after `afterSeq` in
-   * `seq` order, excluding duplicates and positions already applied, then
-   * whatever the agent commits next. It ends at the end of the
-   * response, on `RUN_FINISHED`/`RUN_ERROR`, or — when the caller sets
-   * `drainIdleMs` — once the committed page has gone quiet. Only the cold rebuild
-   * sets that bound; the warm reattach follows the tail to the terminator.
+   * `seq` order, excluding duplicates and positions already applied by the live
+   * subscriber, then whatever the agent commits next. It never moves the cursor:
+   * the caller acknowledges only what it painted (#473). Both reads stop at EOF,
+   * success or `RUN_ERROR`. A warm reattach also stops at an interrupting
+   * `RUN_FINISHED`; the cold rebuild reads past it for any resumed attempt,
+   * stopping when the committed page has gone quiet for `drainIdleMs`.
    */
   async readJournalStream(
     durableRunId: string,
@@ -615,7 +614,6 @@ export class AnyWearChatAgent extends HttpAgent {
     // Everything at or below the cursor this read starts from is already applied
     // by definition, so a server that re-sends a row cannot duplicate a part.
     const floor = this.#appliedSeq;
-    let terminated = false;
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
     /** Collects one decoded payload. Returns false once the stream must stop. */
@@ -634,8 +632,7 @@ export class AnyWearChatAgent extends HttpAgent {
       events.push(entry);
       options.onEvent?.(entry);
       if (!isTerminator(parsed.type)) return true;
-      terminated = true;
-      return false;
+      return options.continuePastInterrupts === true && isParkedPage(events);
     };
 
     const clearIdle = (): void => {
@@ -679,6 +676,7 @@ export class AnyWearChatAgent extends HttpAgent {
       options.signal?.removeEventListener('abort', abort);
     }
 
+    const terminated = events.length > 0 && isTerminator(events[events.length - 1].payload.type);
     return { runId: durableRunId, events, terminated };
   }
 
@@ -720,11 +718,10 @@ export class AnyWearChatAgent extends HttpAgent {
    * It replays the journal's committed page from `after_seq=0` in its **SSE**
    * form and adds the approvals read, deduplicating both against whatever the
    * caller already applied, so a rebuild after a warm read cannot double a
-   * transcript. Unlike the warm reattach it sets `drainIdleMs`: a mount must not
-   * hold itself open on a run that is still going, so it takes what is committed
-   * and stops. The JSON page is read only when that replay ends without a
-   * protocol terminator, to learn the run's `status`/`terminal` — a run the
-   * sweeper expired ends its stream with no wire terminator (§8). A run with no
+   * transcript. It reads past parks to include resumed attempts, but bounds the
+   * wait with `drainIdleMs` so a mount can paint a still-running reply. It reads
+   * the JSON page for `status`/`terminal` only if the journal contains no protocol
+   * terminator, as when the sweeper expired the run (§8). A run with no
    * readable journal reports `reachable: false` rather than throwing: a rebuild
    * is a repair, and a repair that cannot read must not take the surface down
    * with it.
@@ -749,7 +746,10 @@ export class AnyWearChatAgent extends HttpAgent {
     }
     let stream: JournalStream;
     try {
-      stream = await this.readJournalStream(runId, 0, { drainIdleMs: DEFAULT_DRAIN_IDLE_MS });
+      stream = await this.readJournalStream(runId, 0, {
+        drainIdleMs: DEFAULT_DRAIN_IDLE_MS,
+        continuePastInterrupts: true,
+      });
     } catch {
       return {
         runId,
@@ -767,11 +767,10 @@ export class AnyWearChatAgent extends HttpAgent {
     const approvals = await this.readApprovals();
     const replayed = events.length === 0 ? null : events[events.length - 1].seq;
 
-    // The replay answered everything a repaint needs unless it ended without a
-    // terminator; then the run's terminal state is the JSON page's one question.
+    // A park already supplies a terminator, even if a live resume follows it.
     let status = 'unknown';
     let terminal = false;
-    if (!stream.terminated) {
+    if (!events.some((event) => isTerminator(event.payload.type))) {
       try {
         const state = await this.readTerminalState(runId, replayed ?? 0);
         status = state.status;
@@ -789,7 +788,8 @@ export class AnyWearChatAgent extends HttpAgent {
       lastSeq,
       events,
       approvals,
-      messages: messagesInJournal(events),
+      // Only a current park owns a snapshot. After a resume it would omit the new text.
+      messages: isParkedPage(events) ? messagesInJournal(events) : foldJournalMessages(events),
       interrupts: interruptsInJournal(events),
       reachable: true,
     };

@@ -455,9 +455,9 @@ export default function StylistPage() {
     return read;
   }, [agent, reconcile]);
 
-  // The runtime loads history exactly once, on mount, so this adapter is where a
-  // reload repaints a parked run: there is no local transcript to restore, and
-  // the journal's own `MESSAGES_SNAPSHOT` is what it repaints from.
+  // The runtime loads history once, on mount. A reload restores a parked run
+  // from its MESSAGES_SNAPSHOT and a completed or still-running reply from the
+  // journal's text deltas, including those from any resumed attempt.
   const history = useMemo<ThreadHistoryAdapter>(() => ({
     append: async () => undefined,
     load: async () => {

@@ -1,3 +1,4 @@
+import '../src/lib/zod-jitless';
 import { createRoot } from 'react-dom/client';
 import { appDataDir, join } from '@tauri-apps/api/path';
 import { exists, writeFile } from '@tauri-apps/plugin-fs';

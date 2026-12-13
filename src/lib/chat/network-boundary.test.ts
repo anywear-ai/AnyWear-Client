@@ -19,6 +19,7 @@ describe('the chat core has one network boundary', () => {
     // base URL it exercises.
     const { AnyWearChatAgent, chatBaseUrl, eventsPath } = await import('./agent-adapter');
     const urls: string[] = [];
+    const accepts: Array<string | null> = [];
     const encoder = new TextEncoder();
     const stream = (events: readonly Record<string, unknown>[]): Response => new Response(new ReadableStream({
       start(controller) {
@@ -46,11 +47,10 @@ describe('the chat core has one network boundary', () => {
       getDurableRunId: () => 'run-1',
       getThreadId: () => '11111111-1111-4111-8111-111111111111',
       getTurnId: () => 'turn-1',
-      fetch: async (url) => {
+      fetch: async (url, init) => {
         urls.push(url);
-        if (url.includes('/events')) {
-          return page({ run_id: 'run-1', status: 'succeeded', terminal: true, last_seq: 2, events: [] });
-        }
+        accepts.push(new Headers(init.headers).get('accept'));
+        if (url.includes('/events')) return stream([event(3, { type: 'RUN_FINISHED', outcome: { type: 'success' } })]);
         if (url.endsWith('/chat/approvals')) return page({ approvals: [] });
         return stream(run);
       },
@@ -58,9 +58,12 @@ describe('the chat core has one network boundary', () => {
 
     await agent.runAgent({});
     await agent.warmReattach();
+    expect(urls).toHaveLength(2);
+    expect(urls[1]).toBe(`${chatBaseUrl()}${eventsPath('run-1', 2)}`);
+    expect(accepts[1]).toBe('text/event-stream');
     await agent.coldRebuild('run-1');
 
-    expect(urls.length).toBeGreaterThanOrEqual(4);
+    expect(urls).toHaveLength(4);
     const origin = new URL(chatBaseUrl()).origin;
     for (const url of urls) {
       expect(new URL(url).origin).toBe(origin);

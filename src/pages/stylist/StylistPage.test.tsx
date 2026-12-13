@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useAgUiRuntime } from '@assistant-ui/react-ag-ui';
 import { fetchAuthSession, signOut } from 'aws-amplify/auth';
 
 import StylistPage from './StylistPage';
+import { AnyWearChatAgent } from '../../lib/chat/agent-adapter';
+
+vi.mock(import('@assistant-ui/react-ag-ui'), async (load) => {
+  const actual = await load();
+  return { ...actual, useAgUiRuntime: vi.fn(actual.useAgUiRuntime) };
+});
 import { useChatStore } from '../../store/chatStore';
 import { useAuthStore } from '../../store/authStore';
 import { useClientVersionRefusalStore } from '../../store/clientVersionRefusalStore';
@@ -150,7 +157,7 @@ function deniedJournal(): Response {
 
 interface Routes {
   readonly chat?: () => Response;
-  readonly events?: (url: string, init?: RequestInit) => Response;
+  readonly events?: (url: string, init?: RequestInit) => Response | Promise<Response>;
   readonly approvals?: () => Response;
 }
 
@@ -403,6 +410,49 @@ describe('StylistPage — the two terminal latches', () => {
 });
 
 describe('StylistPage — the warm reattach on a dropped stream', () => {
+  const tail = event(6, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' And a scarf.' });
+  const finish = (seq: number) => event(seq, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } });
+
+  /** Observe the real runtime and adapter; only the network is simulated. */
+  async function dropped(routes: Routes, prefix?: readonly Record<string, unknown>[], visible = 'generate_vto') {
+    useChatStore.setState({ threadId: THREAD });
+    const runtime = vi.mocked(useAgUiRuntime);
+    let drop: (() => void) | undefined;
+    let posts = 0;
+    const fetchMock = mockFetch({
+      ...routes,
+      chat: () => {
+        if (prefix) {
+          return new Response(new ReadableStream({
+            start(controller) {
+              for (const row of prefix) controller.enqueue(encoder.encode(`data: ${JSON.stringify(row)}\n\n`));
+              drop = () => controller.error(new TypeError('fetch failed'));
+            },
+          }), { headers: { 'content-type': 'text/event-stream' } });
+        }
+        if (++posts === 1) return routes.chat?.() ?? successStream();
+        throw new TypeError('fetch failed');
+      },
+    });
+    render(<StylistPage />);
+    sendTurn('What should I wear?');
+    if (prefix) {
+      await screen.findByText(visible);
+      await act(async () => drop?.());
+    } else {
+      await screen.findByText('A warm coat.');
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+      sendTurn('And a scarf?');
+    }
+    const reconnect = await screen.findByRole('button', { name: 'Reconnect' });
+    const last = runtime.mock.results[runtime.mock.results.length - 1];
+    const agent = runtime.mock.lastCall?.[0].agent;
+    if (!(agent instanceof AnyWearChatAgent) || last.type !== 'return') throw new Error('Missing Stylist runtime');
+    const thread = last.value.thread;
+    const reset = vi.spyOn(thread, 'reset');
+    return { fetchMock, reconnect, thread, reset, agent };
+  }
+
   it('re-reads the journal over SSE from the applied cursor', async () => {
     useChatStore.setState({ threadId: THREAD });
     let posts = 0;
@@ -436,22 +486,242 @@ describe('StylistPage — the warm reattach on a dropped stream', () => {
     const reconnect = await screen.findByRole('button', { name: 'Reconnect' });
     fireEvent.click(reconnect);
 
-    await waitFor(() => {
-      expect(requestsTo(fetchMock, '/chat/runs/').length).toBeGreaterThan(0);
-    });
+    expect(await screen.findAllByText('A warm coat. And a scarf.')).toHaveLength(1);
     const reads = requestsTo(fetchMock, '/chat/runs/');
+    expect(reads).toHaveLength(1);
     const warm = reads[reads.length - 1];
     // The read is the SSE replay-then-tail from the cursor the runtime applied,
     // not the JSON page and not a fresh turn.
     expect(warm.accept).toBe('text/event-stream');
     expect(warm.url).toContain('after_seq=5');
-    // No duplicated part: the transcript the runtime already built is kept.
-    expect((await screen.findAllByText('A warm coat.')).length).toBe(1);
+    expect(screen.queryByText('A warm coat.')).not.toBeInTheDocument();
+    expect(screen.getByText('What should I wear?')).toBeInTheDocument();
+    expect(screen.getByText('And a scarf?')).toBeInTheDocument();
     // The two turns are the only POSTs; the reattach is not a third.
     expect(posts).toBe(2);
   });
 
-  it('repaints a park the replayed suffix snapshotted', async () => {
+  it.each([1, 2])('appends %i separate assistant messages in journal order after the continued one', async (count) => {
+    const blocks = ['Add boots.', 'Choose gloves.'].slice(0, count);
+    const rows = blocks.flatMap((delta, index) => {
+      const messageId = `next-${index}`;
+      const seq = 8 + 3 * index;
+      return [event(seq, { type: 'TEXT_MESSAGE_START', role: 'assistant', messageId }),
+        event(seq + 1, { type: 'TEXT_MESSAGE_CONTENT', messageId, delta }),
+        event(seq + 2, { type: 'TEXT_MESSAGE_END', messageId })];
+    });
+    const { reconnect, reset, agent } = await dropped({ events: () => sse([
+      tail, event(7, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }), ...rows, finish(8 + 3 * count),
+    ]) }, [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'A warm coat.' }),
+    ], 'A warm coat.');
+    expect(agent.appliedSeq).toBe(3);
+    fireEvent.click(reconnect);
+    const continued = await screen.findByText('A warm coat. And a scarf.');
+    const bubbles = [continued, ...blocks.map((block) => screen.getByText(block))];
+    for (let i = 1; i < bubbles.length; i++) {
+      expect(bubbles[i - 1].compareDocumentPosition(bubbles[i])).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+    expect(reset).toHaveBeenCalledTimes(1);
+    expect(agent.appliedSeq).toBe(6 + count * 3);
+  });
+
+  it('paints the committed suffix at clean EOF, with no terminal-state request', async () => {
+    const { reconnect, agent, fetchMock } = await dropped({ events: () => sse([tail]) });
+    fireEvent.click(reconnect);
+    expect(await screen.findByText('A warm coat. And a scarf.')).toBeInTheDocument();
+    expect(agent.appliedSeq).toBe(6);
+    expect(requestsTo(fetchMock, '/chat/runs/')).toMatchObject([{ method: 'GET', accept: 'text/event-stream' }]);
+    expect(requestsTo(fetchMock, '/chat/approvals')).toHaveLength(0);
+    expect(screen.queryByText('Connection lost.')).not.toBeInTheDocument();
+  });
+
+  it('shows the existing failed reply and retry action after painting through RUN_ERROR', async () => {
+    const { reconnect, agent } = await dropped({ events: () => sse([tail, event(7, { type: 'RUN_ERROR', message: 'failed' })]) });
+    fireEvent.click(reconnect);
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.getByText('A warm coat. And a scarf.')).toBeInTheDocument();
+    expect(screen.getByText('The reply failed.')).toBeInTheDocument();
+    expect(agent.appliedSeq).toBe(6);
+  });
+
+  it.each(['empty', 'no-op'])('does not paint or move the cursor on an %s suffix', async (kind) => {
+    const { reconnect, agent, reset, fetchMock } = await dropped({ events: () => sse(kind === 'empty' ? [] : [
+      event(6, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }), event(7, { type: 'STATE_SNAPSHOT', snapshot: {} }), finish(8),
+    ]) });
+    await act(async () => fireEvent.click(reconnect));
+    expect(screen.queryByText('Connection lost.')).not.toBeInTheDocument();
+    expect(screen.getByText('A warm coat.')).toBeInTheDocument();
+    expect(agent.appliedSeq).toBe(5);
+    expect(reset).not.toHaveBeenCalled();
+    expect(requestsTo(fetchMock, '/chat').filter(({ method }) => method === 'GET')).toHaveLength(1);
+  });
+
+  it('keeps the banner, blocks sends and overlapping reads, then retries from the same cursor', async () => {
+    let rejectRead: (reason: Error) => void = () => undefined;
+    const pending = new Promise<Response>((_, reject) => { rejectRead = reject; });
+    let reads = 0;
+    const { reconnect, fetchMock, agent, reset } = await dropped({
+      events: () => ++reads === 1 ? pending : sse([tail, finish(7)]),
+    });
+    fireEvent.click(reconnect);
+    fireEvent.click(reconnect);
+    sendTurn('Wait for recovery');
+    await waitFor(() => expect(reads).toBe(1));
+    expect(screen.getByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    expect(requestsTo(fetchMock, '/chat').filter(({ method }) => method === 'POST')).toHaveLength(2);
+    await act(async () => rejectRead(new TypeError('fetch failed')));
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+    expect(screen.getByText('Connection lost.')).toBeInTheDocument();
+    expect(agent.appliedSeq).toBe(5);
+    expect(reset).not.toHaveBeenCalled();
+    fireEvent.click(reconnect);
+    await screen.findByText('A warm coat. And a scarf.');
+    expect(requestsTo(fetchMock, '/chat/runs/').map(({ url }) => new URL(url).searchParams.get('after_seq'))).toEqual(['5', '5']);
+  });
+
+  it('does not overwrite a transcript changed during a warm read', async () => {
+    const { reconnect, agent, thread, reset } = await dropped({ events: () => {
+      thread.reset([{ role: 'user', content: 'A newer conversation.' }]);
+      return sse([tail, finish(7)]);
+    } });
+    await act(async () => fireEvent.click(reconnect));
+    expect(screen.getByText('A newer conversation.')).toBeInTheDocument();
+    expect(reset).toHaveBeenCalledTimes(1);
+    expect(agent.appliedSeq).toBe(5);
+  });
+
+  it.each(['thrown', 'unrepresentable'])('does not adopt a %s paint', async (kind) => {
+    const { reconnect, agent, reset } = await dropped({
+      events: () => {
+        return sse([
+          event(6, kind === 'unrepresentable' ? { type: 'TOOL_CALL_ARGS', toolCallId: 'missing', delta: '{}' } : tail),
+          event(7, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' More.' }), finish(8),
+        ]);
+      },
+    });
+    if (kind === 'thrown') reset.mockImplementationOnce(() => { throw new Error('Cannot repaint'); });
+    await act(async () => fireEvent.click(reconnect));
+    expect(screen.getByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByText('A warm coat.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+    expect(reset).toHaveBeenCalledTimes(kind === 'thrown' ? 1 : 0);
+    expect(agent.appliedSeq).toBe(5);
+  });
+
+  function parkedSuffix() {
+    return sse([
+      tail,
+      event(7, { type: 'MESSAGES_SNAPSHOT', messages: [{ id: 'a1', role: 'assistant', content: 'Recovered answer' }] }),
+      event(8, {
+        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
+        outcome: { type: 'interrupt', interrupts: [APPROVAL_INTERRUPT, { ...APPROVAL_INTERRUPT, id: 'approval-2', toolCallId: 'call-2' }] },
+      }),
+    ]);
+  }
+
+  it.each([true, false])('reconciles each warm park card and resumes reads after the park (pending: %s)', async (pending) => {
+    const { reconnect, agent, fetchMock, reset } = await dropped({
+      events: parkedSuffix,
+      approvals: () => json({ approvals: pending ? [{ id: 'approval-1', tool_name: 'generate_vto' }] : [] }),
+    });
+    fireEvent.click(reconnect);
+    await screen.findByText('Recovered answer');
+    expect(screen.queryByText(/A warm coat/)).not.toBeInTheDocument();
+    expect(document.querySelectorAll('[data-approval-id]')).toHaveLength(2);
+    expect(screen.queryAllByRole('button', { name: 'Approve' })).toHaveLength(pending ? 1 : 0);
+    expect(screen.queryAllByText('No longer available')).toHaveLength(pending ? 1 : 2);
+    expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', pending);
+    expect(screen.queryByText('Connection lost.')).not.toBeInTheDocument();
+    expect(reset).toHaveBeenCalledTimes(1);
+    expect(requestsTo(fetchMock, '/chat/approvals')).toHaveLength(1);
+    expect(agent.appliedSeq).toBe(8);
+    expect((await agent.warmReattach(RUN)).events).toHaveLength(0);
+    expect(requestsTo(fetchMock, '/chat/runs/').map(({ url }) => new URL(url).searchParams.get('after_seq'))).toEqual(['5', '8']);
+  });
+
+  it.each([503, 200])('never treats an unavailable or incomplete approvals page (%i) as settled', async (status) => {
+    const { reconnect, reset, agent } = await dropped({ events: parkedSuffix, approvals: () => json({ approvals: [{}] }, status) });
+    await act(async () => fireEvent.click(reconnect));
+    expect(screen.getByText('Connection lost.')).toBeInTheDocument();
+    expect(reset).not.toHaveBeenCalled();
+    expect(agent.appliedSeq).toBe(5);
+  });
+
+  const startCall = { type: 'TOOL_CALL_START', toolCallId: 'call-1', toolCallName: 'generate_vto' };
+  const args = (delta: string) => ({ type: 'TOOL_CALL_ARGS', toolCallId: 'call-1', delta });
+  const endCall = { type: 'TOOL_CALL_END', toolCallId: 'call-1' };
+  const result = { type: 'TOOL_CALL_RESULT', messageId: 'result-1', toolCallId: 'call-1', content: 'Ready to try on.', role: 'tool' };
+
+  it('keeps a previously settled tool card when it continues text in the next bubble', async () => {
+    const { reconnect, agent } = await dropped({
+      events: () => sse([event(9, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: ' and scarf.' }), finish(10)]),
+    }, [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+      event(2, startCall), event(3, args('{"item":"coat"}')), event(4, endCall), event(5, result),
+      event(6, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
+      event(7, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Coat' }),
+    ], 'Coat');
+    fireEvent.click(reconnect);
+    await screen.findByText('Coat and scarf.');
+    expect(screen.getByText('What should I wear?')).toBeInTheDocument();
+    expect(screen.getByText('Ready to try on.')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-tool-call-id="call-1"]')).toHaveLength(1);
+    expect(agent.appliedSeq).toBe(9);
+  });
+
+  it.each([
+    { label: 'split arguments', before: [startCall, args('{"item":"co')], after: [args('at"}'), endCall, result] },
+    { label: 'first-row result', before: [startCall, args('{"item":"coat"}'), endCall], after: [result] },
+    { label: 'argument-less custom call', before: [startCall], after: [endCall, result] },
+  ])('settles one pre-drop tool card on $label', async ({ before, after }) => {
+    const prefix = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+      ...before.map((row, index) => event(index + 2, row)),
+    ];
+    const suffix = after.map((row, index) => event(prefix.length + 1 + index, row));
+    const { reconnect, agent, fetchMock } = await dropped({ events: () => sse([...suffix, finish(prefix.length + after.length + 1)]) }, prefix);
+    expect(agent.appliedSeq).toBe(prefix.length);
+    fireEvent.click(reconnect);
+    await screen.findByText('Ready to try on.');
+    const cards = document.querySelectorAll('[data-tool-call-id="call-1"]');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toHaveTextContent('Done');
+    if (before.length > 1) expect(cards[0]).toHaveTextContent('"item": "coat"');
+    expect(screen.getByText('What should I wear?')).toBeInTheDocument();
+    expect(agent.appliedSeq).toBe(prefix.length + after.length);
+    expect(requestsTo(fetchMock, '/chat/runs/')[0].url).toContain(`after_seq=${prefix.length}`);
+  });
+
+  it('keeps earlier turns and renders a new block and argument-less custom call only once on replay', async () => {
+    const journal = () => sse([
+      event(6, { type: 'TEXT_MESSAGE_START', messageId: 'next', role: 'assistant' }),
+      event(7, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'next', delta: 'A wool scarf.' }),
+      event(8, { type: 'TEXT_MESSAGE_END', messageId: 'next' }),
+      event(9, startCall), event(10, endCall), event(11, result), finish(12),
+    ]);
+    const { reconnect, agent, fetchMock, reset } = await dropped({ events: journal });
+    fireEvent.click(reconnect);
+    await screen.findByText('Ready to try on.');
+    expect(agent.appliedSeq).toBe(11);
+    sendTurn('One more question');
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Reconnect' })));
+    expect(requestsTo(fetchMock, '/chat/runs/').map(({ url }) => new URL(url).searchParams.get('after_seq'))).toEqual(['5', '11']);
+    expect(screen.getByText('What should I wear?')).toBeInTheDocument();
+    expect(screen.getByText('A warm coat.')).toBeInTheDocument();
+    expect(screen.getByText('And a scarf?')).toBeInTheDocument();
+    expect(screen.getByText('A wool scarf.')).toBeInTheDocument();
+    expect(screen.getByText('Ready to try on.')).toBeInTheDocument();
+    const cards = document.querySelectorAll('[data-tool-call-id="call-1"]');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toHaveTextContent('Done');
+    expect(reset).toHaveBeenCalledTimes(1);
+  });
+
+  it('repaints a park on a cold mount', async () => {
     useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
     mockFetch({
       events: () => sse([

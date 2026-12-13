@@ -1,21 +1,26 @@
-// The build gate on the chat stack's bundle boundary (issue #460, AC18).
+// The build gate on the chat stack's bundle boundary (issue #460, AC18; #477).
 //
-// Two claims about the shipped bytes, both read from the tree `vite build`
-// produced:
+// The claim proved on every `vite build`: **no forbidden package's runtime
+// appears in the built bundles.** `FORBIDDEN_PACKAGES` is the one prohibition
+// list, and one resolution rule backs it: every entry is resolved from this
+// project **and** from the tree of each assistant-ui package the Client declares
+// (`@assistant-ui/react`, `@assistant-ui/react-ag-ui`), so `assistant-cloud` is
+// found through the edge `@assistant-ui/react` declares rather than through
+// pnpm's hoisted store. The union of every resolved package's distinctive string
+// literals is searched for in the bundles: a resolvable but unbundled package
+// passes, a bundled one fails the build. A network-boundary test proving the
+// package is never contacted cannot be satisfied by a build artifact on its own,
+// so absence is the gate here and `src/lib/chat/network-boundary.test.ts` proves
+// separately that the surface contacts nothing but the agent.
 //
-//   1. **No `ai` code ships.** The Vercel AI SDK is not a dependency of this
-//      project any more, so the proof is that it cannot even be resolved. If it
-//      ever becomes resolvable again, its real string literals are collected and
-//      searched for in the bundles — a resolvable but unbundled package still
-//      passes, a bundled one fails.
-//
-//   2. **`assistant-cloud` does not appear in the bundle.** `@assistant-ui/react`
-//      declares it as a runtime dependency, so it is installed; if the surface
-//      ever imports the cloud client, its code reaches the bundle and this gate
-//      fails. The alternative the issue allows — a network boundary test proving
-//      it is never contacted — cannot be satisfied by a build artifact on its
-//      own, so absence is the gate here and `src/lib/chat/network-boundary.test.ts`
-//      proves separately that the surface contacts nothing but the agent.
+// A forbidden package that resolves at no anchor is never silently reported as
+// "not installed". The lockfile is the other half of the proof: a package
+// `pnpm-lock.yaml` installs by its installation key (`/^\s{2}<name>@/m`, the
+// predicate `scripts/chat-core-boundaries.node-test.mjs`'s `[c1]` uses) fails
+// the run when no anchor reaches it, because a gate that cannot reach an
+// installed package proves nothing about it; a package the lockfile only
+// mentions as a peer is genuinely not installed, so there is nothing to search
+// and the run reports it as absent.
 //
 // The detector is the counter-example to a regex. The installed entries are
 // minified, so a regex over their text reports escaped quotes and code fragments
@@ -47,8 +52,18 @@ const MAX_LITERALS_PER_PACKAGE = 200;
 /** The chat packages whose presence in the bundle this gate governs. */
 const FORBIDDEN_PACKAGES = ['ai', 'assistant-cloud'];
 
+/**
+ * The assistant-ui packages this Client declares. Each one's own tree is a
+ * resolution anchor beside the project root, so a package a declared package
+ * depends on is reached through that declared edge.
+ */
+const ASSISTANT_UI_PACKAGES = ['@assistant-ui/react', '@assistant-ui/react-ag-ui'];
+
 /** A package that must reach the bundle, so the scan reads a real chat build. */
 const REQUIRED_PACKAGE = '@assistant-ui/react-ag-ui';
+
+/** `pnpm-lock.yaml`, read once: which packages the install actually resolved. */
+const LOCKFILE = readFileSync(join(root, 'pnpm-lock.yaml'), 'utf8');
 
 /** The JavaScript source form of a literal value, so an escaped quote still matches. */
 function sourceForm(value) {
@@ -103,18 +118,48 @@ function resolvePackage(name) {
 }
 
 /**
- * Resolves a package a dependency declares.
- *
- * pnpm keeps a dependency's own resolution beside its package directory, so the
- * resolver is anchored there rather than at this project, whose `node_modules`
- * holds only the direct dependencies.
+ * The one resolution rule: the project root first, then every assistant-ui
+ * package this Client declares. `resolve` answers a package's entry path from
+ * that anchor, or `undefined` when the anchor does not reach it.
  */
-function resolveTransitive(fromEntry, name) {
-  try {
-    return createRequire(join(dirname(fromEntry), 'package.json')).resolve(name);
-  } catch {
-    return undefined;
+function resolutionAnchors() {
+  const anchors = [{ label: 'the project root', resolve: (name) => resolvePackage(name) }];
+  for (const declared of ASSISTANT_UI_PACKAGES) {
+    const entry = resolvePackage(declared);
+    if (entry === undefined) continue;
+    const fromDeclared = createRequire(join(dirname(entry), 'package.json'));
+    anchors.push({
+      label: declared,
+      resolve: (name) => {
+        try {
+          return fromDeclared.resolve(name);
+        } catch {
+          return undefined;
+        }
+      },
+    });
   }
+  return anchors;
+}
+
+/** Every entry path a forbidden package resolves to, from all anchors. */
+function resolveForbidden(name, anchors) {
+  const entries = [];
+  for (const anchor of anchors) {
+    const entry = anchor.resolve(name);
+    if (entry !== undefined && !entries.includes(entry)) entries.push(entry);
+  }
+  return entries;
+}
+
+/**
+ * True when the lockfile installs the package — its installation key is two
+ * spaces and `<name>@`. A peer mention is an indented `name:` line with no `@`,
+ * so it never matches, and only a package the install resolved has a key.
+ */
+export function lockfileInstalls(name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^\\s{2}${escaped}@`, 'm').test(LOCKFILE);
 }
 
 /** The literals of every installed module of one package, when it resolves. */
@@ -127,6 +172,17 @@ function literalsOfPackage(entryPath) {
   const literals = new Set();
   for (const file of files) {
     for (const literal of stringLiterals(readFileSync(file, 'utf8'), file)) literals.add(literal);
+  }
+  return [...literals]
+    .sort((left, right) => Buffer.byteLength(right, 'utf8') - Buffer.byteLength(left, 'utf8'))
+    .slice(0, MAX_LITERALS_PER_PACKAGE);
+}
+
+/** The union of the literals of every entry a forbidden package resolved to. */
+function literalsOfResolved(entryPaths) {
+  const literals = new Set();
+  for (const entryPath of entryPaths) {
+    for (const literal of literalsOfPackage(entryPath)) literals.add(literal);
   }
   return [...literals]
     .sort((left, right) => Buffer.byteLength(right, 'utf8') - Buffer.byteLength(left, 'utf8'))
@@ -206,19 +262,24 @@ function main() {
   }
 
   // The claim: no forbidden package's code reaches the bundle.
+  const anchors = resolutionAnchors();
   const checked = [];
   const absent = [];
   for (const name of FORBIDDEN_PACKAGES) {
-    const entryPath = name === 'assistant-cloud'
-      ? resolveTransitive(requiredEntry, name)
-      : resolvePackage(name);
-    if (entryPath === undefined) {
+    const entryPaths = resolveForbidden(name, anchors);
+    if (entryPaths.length === 0) {
+      if (lockfileInstalls(name)) {
+        console.error(
+          `The ${name} package resolves at none of the resolution anchors (${anchors.map((anchor) => anchor.label).join(', ')}), but pnpm-lock.yaml installs it. A gate that cannot reach an installed package proves nothing about it.`,
+        );
+        process.exit(1);
+      }
       absent.push(name);
       continue;
     }
-    const literals = literalsOfPackage(entryPath);
+    const literals = literalsOfResolved(entryPaths);
     if (literals.length === 0) {
-      console.error(`The ${name} package at ${entryPath} produced no string literal of ${MIN_LITERAL_BYTES}+ bytes`);
+      console.error(`The ${name} package at ${entryPaths.join(', ')} produced no string literal of ${MIN_LITERAL_BYTES}+ bytes`);
       process.exit(1);
     }
     const offenders = findOffenders(bundles, literals);

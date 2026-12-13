@@ -1,4 +1,13 @@
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import {
   AssistantRuntimeProvider,
   ExportedMessageRepository,
@@ -13,10 +22,12 @@ import {
 } from '@assistant-ui/react-ag-ui';
 import { EventType, type AssistantMessage, type ResumeEntry } from '@ag-ui/client';
 
-import ChatErrorBanner from '../../components/stylist/ChatErrorBanner';
-import ChatInput, { type SendResult } from '../../components/stylist/ChatInput';
-import MessageList from '../../components/stylist/MessageList';
-import { InterruptCards } from '../../components/stylist/ApprovalCard';
+import ChatErrorBanner from '../../components/chat/ChatErrorBanner';
+import EmptyState from '../../components/chat/EmptyState';
+import { InterruptCards } from '../../components/chat/ApprovalCard';
+import ToolCallCard from '../../components/chat/ToolCallCard';
+import { type SendResult } from '../../components/chat/chatTypes';
+import { Thread, type ThreadComponents, type ThreadGroupPart } from '../../components/assistant-ui/elements/thread.aui';
 import type { AnyWearChatAgent, ColdRebuild, JournalEvent } from '../../lib/chat/agent-adapter';
 import { interruptsInJournal, messagesInJournal } from '../../lib/chat/agent-adapter';
 import { applyJournalEvent, isParkedPage, type JournalMessageState } from '../../lib/chat/journal-page';
@@ -28,6 +39,7 @@ import {
   outcomeForDecision,
   outcomeForRefusal,
   resumeEntries,
+  type ApprovalOutcome,
   type InterruptDecision,
   type OpenInterrupt,
 } from '../../lib/chat/interrupts';
@@ -55,6 +67,56 @@ import { createStylistAgent } from './stylistAgent';
 // stream: no typing indicator and no reply announcement.
 
 const NO_INTERRUPTS = '';
+
+interface StylistThreadSlots {
+  readonly canPickExample: boolean;
+  readonly onPickExample: (text: string) => void;
+  readonly onSend: (text: string) => Promise<SendResult>;
+  readonly open: readonly OpenInterrupt[];
+  readonly decided: Record<string, ApprovalOutcome>;
+  readonly inFlight: readonly string[];
+  readonly messages: readonly ThreadMessage[];
+  readonly onDecide: (interruptId: string, decision: InterruptDecision) => void;
+}
+
+const StylistThreadSlotsContext = createContext<StylistThreadSlots | null>(null);
+
+function useStylistThreadSlots(): StylistThreadSlots {
+  const slots = useContext(StylistThreadSlotsContext);
+  if (slots === null) throw new Error('Stylist thread slots are missing');
+  return slots;
+}
+
+function StylistWelcome() {
+  const { canPickExample, onPickExample } = useStylistThreadSlots();
+  return <EmptyState onPick={onPickExample} disabled={!canPickExample} />;
+}
+
+function StylistAfterMessages() {
+  const { open, decided, inFlight, messages, onDecide } = useStylistThreadSlots();
+  return (
+    <>
+      <InterruptCards
+        open={open}
+        decided={decided}
+        inFlight={inFlight}
+        messages={messages}
+        onDecide={onDecide}
+      />
+    </>
+  );
+}
+
+function StylistToolGroup({ children }: { readonly group: ThreadGroupPart; readonly children?: ReactNode }) {
+  return <div data-chat-tool-group="true" className="flex flex-col gap-2">{children}</div>;
+}
+
+const STYLIST_THREAD_COMPONENTS: ThreadComponents = {
+  Welcome: StylistWelcome,
+  AfterMessages: StylistAfterMessages,
+  ToolFallback: ToolCallCard,
+  ToolGroup: StylistToolGroup,
+};
 
 /** A suffix can start inside a text block or an already visible call. */
 function continuation(
@@ -209,6 +271,7 @@ function StylistSurface({
   // The interrupt card names the input the stream already delivered, so it reads
   // the thread's own parts rather than a copy this surface kept.
   const threadMessages = useAuiState((state) => state.thread.messages);
+  const composerHasDraft = useAuiState((state) => state.composer.text.trim() !== '');
   const decidedApprovals = useChatStore((state) => state.decidedApprovals);
   const setDecidedApproval = useChatStore((state) => state.setDecidedApproval);
   const clearDecidedApprovals = useChatStore((state) => state.clearDecidedApprovals);
@@ -234,6 +297,8 @@ function StylistSurface({
   // block the composer or need a response in a covered resume.
   const open = useMemo(() => cards.filter((card) => !warmPark?.includes(card) || !decidedApprovals[card.id]),
     [cards, decidedApprovals, warmPark]);
+  const parked = open.length > 0;
+  const canSend = !running && !parked && !reconnecting && !blocksSend(failure);
 
   const decide = useCallback(async (interruptId: string, decision: InterruptDecision): Promise<void> => {
     const nextChoices = { ...choices, [interruptId]: decision };
@@ -295,7 +360,10 @@ function StylistSurface({
   }, [agent, choices, liveInterrupts, onFailure, onRebuilt, open, rebuild, runtime, setDecidedApproval]);
 
   const send = useCallback(async (text: string): Promise<SendResult> => {
-    if (reading.current || text.trim() === '') return { ok: false };
+    if (
+      !canSend || reading.current || text.trim() === '' ||
+      runtime.thread.getState().isRunning || runtime.unstable_getPendingInterrupts().length > 0
+    ) return { ok: false };
     // A new turn replaces the previous answer, so the previous turn's settled
     // cards are no longer rendered and their record is forgotten.
     clearDecidedApprovals();
@@ -303,9 +371,10 @@ function StylistSurface({
     onRebuilt([]);
     agent.beginTurn();
     runtime.thread.append(text);
+    runtime.thread.composer.setText('');
     onFailure({ kind: 'none' });
     return { ok: true };
-  }, [agent, clearDecidedApprovals, onFailure, onRebuilt, runtime]);
+  }, [agent, canSend, clearDecidedApprovals, onFailure, onRebuilt, runtime]);
 
   /** Re-reads the run's journal and repaints the transcript from it. */
   const repaint = useCallback((): void => {
@@ -394,12 +463,6 @@ function StylistSurface({
     void decide(grant.id, 'approve');
   }, [decide, onFailure, open]);
 
-  // #446: the send rule, re-expressed. A running turn, a park on either reason,
-  // and a standing latch or terminal failure all make the composer unavailable,
-  // so a press can never be discarded without a message.
-  const parked = open.length > 0;
-  const canSend = !running && !parked && !reconnecting && !blocksSend(failure);
-
   const parkFailure: ChatFailure = parked
     ? (open.some(isAuthorizationInterrupt) ? { kind: 'awaiting_grant' } : { kind: 'awaiting_approval' })
     : { kind: 'none' };
@@ -416,16 +479,26 @@ function StylistSurface({
         onReconnect={warmReattach}
         onContinueGrant={continueAfterGrant}
       />
-      <MessageList streaming={running} onPickExample={(text) => { void send(text); }}>
-        <InterruptCards
-          open={cards}
-          decided={decidedApprovals}
-          inFlight={inFlight}
-          messages={threadMessages}
-          onDecide={(interruptId, decision) => { void decide(interruptId, decision); }}
+      <StylistThreadSlotsContext.Provider value={{
+        canPickExample: canSend && !composerHasDraft,
+        onPickExample: (text) => { void send(text); },
+        onSend: send,
+        open: cards,
+        decided: decidedApprovals,
+        inFlight,
+        messages: threadMessages,
+        onDecide: (interruptId, decision) => { void decide(interruptId, decision); },
+      }}>
+        <Thread
+          components={STYLIST_THREAD_COMPONENTS}
+          autoFocus={false}
+          canSend={canSend}
+          running={running}
+          onSend={send}
+          allowRegeneration={false}
+          allowMessageEditing={false}
         />
-      </MessageList>
-      <ChatInput disabled={!canSend} streaming={running} onSend={send} />
+      </StylistThreadSlotsContext.Provider>
     </>
   );
 }
@@ -504,7 +577,7 @@ export default function StylistPage() {
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <div className="flex h-[calc(100vh-10.25rem)] min-h-0 flex-col rounded-xl border border-gray-200 bg-white sm:h-[calc(100vh-5.75rem)]">
+      <div className="flex h-[calc(100vh-10.25rem)] min-h-0 flex-col rounded-xl border border-border bg-background sm:h-[calc(100vh-5.75rem)]">
         <h1 className="sr-only">Stylist</h1>
         <StylistSurface
           agent={agent}

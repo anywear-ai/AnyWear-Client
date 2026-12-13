@@ -2,30 +2,30 @@
 
 import {
   ComposerAddAttachment,
-  ComposerAttachments,
   UserMessageAttachments,
-} from "@/components/attachment.aui";
-import { File, getFileHref } from "@/components/file";
-import { ThreadFollowupSuggestions } from "@/components/follow-up-suggestions.aui";
-import { Image as MessageImage } from "@/components/image";
-import { MarkdownText } from "@/components/markdown-text";
+} from "@/components/assistant-ui/elements/attachment.aui";
+import { File, getFileHref } from "@/components/assistant-ui/elements/file";
+import { ThreadFollowupSuggestions } from "@/components/assistant-ui/elements/follow-up-suggestions.aui";
+import { Image as MessageImage } from "@/components/assistant-ui/elements/image";
+import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import {
   Reasoning,
   ReasoningContent,
   ReasoningRoot,
   ReasoningText,
   ReasoningTrigger,
-} from "@/components/reasoning.aui";
-import { ToolFallback } from "@/components/tool-fallback.aui";
+} from "@/components/assistant-ui/elements/reasoning.aui";
+import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
 import {
   ToolGroupContent,
   ToolGroupRoot,
   ToolGroupTrigger,
-} from "@/components/tool-group.aui";
-import { TooltipIconButton } from "@/components/tooltip-icon-button";
+} from "@/components/assistant-ui/elements/tool-group.aui";
+import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
+import { type ChatSend, MAX_CHAT_MESSAGE_LENGTH } from "@/components/chat/chatTypes";
 import {
   ActionBarMorePrimitive,
   ActionBarPrimitive,
@@ -74,6 +74,9 @@ import {
   type ComponentType,
   type FC,
   type PropsWithChildren,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent,
 } from "react";
 
 export type ThreadGroupPart = MessagePrimitive.GroupedParts.GroupPart;
@@ -120,8 +123,16 @@ const reasoningDuration = (timing: ThreadGroupPart["timing"]) =>
  */
 export type ThreadComponents = {
   AssistantMessage?: ComponentType | undefined;
+  UserMessage?: ComponentType | undefined;
   Welcome?: ComponentType | undefined;
   Indicator?: ComponentType | undefined;
+  AfterMessages?: ComponentType | undefined;
+  Composer?: ComponentType<{
+    autoFocus: boolean;
+    canSend: boolean;
+    running: boolean;
+    onSend?: ChatSend;
+  }> | undefined;
   ToolFallback?: ToolCallMessagePartComponent | undefined;
   ToolGroup?:
     | ComponentType<PropsWithChildren<{ group: ThreadGroupPart }>>
@@ -166,12 +177,35 @@ const taskAwareGroupBy = (
 export type ThreadProps = {
   components?: ThreadComponents | undefined;
   autoFocus?: boolean | undefined;
+  canSend?: boolean | undefined;
+  running?: boolean | undefined;
+  onSend?: ChatSend | undefined;
+  allowRegeneration?: boolean | undefined;
+  allowMessageEditing?: boolean | undefined;
 };
 
 const EMPTY_COMPONENTS: ThreadComponents = {};
 
+interface ThreadComponentsContextValue {
+  readonly components: ThreadComponents;
+  readonly canSend: boolean;
+  readonly running: boolean;
+  readonly onSend: ChatSend | undefined;
+  readonly allowRegeneration: boolean;
+  readonly allowMessageEditing: boolean;
+}
+
+const EMPTY_THREAD_CONTEXT: ThreadComponentsContextValue = {
+  components: EMPTY_COMPONENTS,
+  canSend: true,
+  running: false,
+  onSend: undefined,
+  allowRegeneration: true,
+  allowMessageEditing: true,
+};
+
 const ThreadComponentsContext =
-  createContext<ThreadComponents>(EMPTY_COMPONENTS);
+  createContext<ThreadComponentsContextValue>(EMPTY_THREAD_CONTEXT);
 
 // Startup exposes a loading placeholder thread; treat it as a new chat so
 // the composer mounts centered. Loads after startup keep the docked layout.
@@ -210,11 +244,23 @@ const ThreadHistorySkeleton: FC = () => (
 export const Thread: FC<ThreadProps> = ({
   components = EMPTY_COMPONENTS,
   autoFocus = true,
+  canSend = true,
+  running = false,
+  onSend,
+  allowRegeneration = true,
+  allowMessageEditing = true,
 }) => {
   const isEmpty = useAuiState(isNewChatView);
 
   return (
-    <ThreadComponentsContext.Provider value={components}>
+    <ThreadComponentsContext.Provider value={{
+      components,
+      canSend,
+      running,
+      onSend,
+      allowRegeneration,
+      allowMessageEditing,
+    }}>
       <ThreadRoot isEmpty={isEmpty} autoFocus={autoFocus} />
     </ThreadComponentsContext.Provider>
   );
@@ -224,11 +270,17 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
   isEmpty,
   autoFocus,
 }) => {
-  const { Welcome = ThreadWelcome } = useContext(ThreadComponentsContext);
+  const {
+    Welcome = ThreadWelcome,
+    AfterMessages,
+    Composer: ComposerComponent = Composer,
+  } = useContext(ThreadComponentsContext).components;
+  const { canSend, running, onSend } = useContext(ThreadComponentsContext);
 
   return (
     <ThreadPrimitive.Root
-      className="aui-root aui-thread-root bg-background @container flex h-full flex-col"
+      data-chat-transcript="true"
+      className="aui-root aui-thread-root bg-background @container flex min-h-0 flex-1 flex-col"
       style={{
         ["--thread-max-width" as string]: "44rem",
         ["--composer-bg" as string]:
@@ -240,7 +292,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
       <ThreadPrimitive.Viewport
         turnAnchor="top"
         data-slot="aui_thread-viewport"
-        className="relative flex flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth"
+        className="relative flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth"
       >
         <div
           className={cn(
@@ -261,22 +313,27 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
             data-slot="aui_message-group"
             className="mb-14 flex flex-col gap-y-6 empty:hidden"
           >
-            <ThreadPrimitive.Messages>
+      <ThreadPrimitive.Messages>
               {() => <ThreadMessage />}
             </ThreadPrimitive.Messages>
+            {AfterMessages ? <AfterMessages /> : null}
             <ThreadReplyStatus />
           </div>
 
           <ThreadPrimitive.ViewportFooter
             className={cn(
-              "aui-thread-viewport-footer bg-background flex flex-col gap-4 overflow-visible pb-4 md:pb-6",
-              !isEmpty &&
-                "sticky bottom-0 mt-auto rounded-t-(--composer-radius)",
+              "aui-thread-viewport-footer bg-background flex flex-col gap-4 overflow-visible pb-0",
+              !isEmpty && "mt-auto rounded-t-(--composer-radius)",
             )}
           >
             <ThreadScrollToBottom />
             <ThreadFollowupSuggestions />
-            <Composer autoFocus={autoFocus} />
+            <ComposerComponent
+              autoFocus={autoFocus}
+              canSend={canSend}
+              running={running}
+              onSend={onSend}
+            />
             <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
               <ThreadSuggestions />
             </AuiIf>
@@ -288,15 +345,17 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
 };
 
 const ThreadMessage: FC = () => {
-  const { AssistantMessage: AssistantMessageComponent = AssistantMessage } =
-    useContext(ThreadComponentsContext);
+  const {
+    AssistantMessage: AssistantMessageComponent = AssistantMessage,
+    UserMessage: UserMessageComponent = UserMessage,
+  } = useContext(ThreadComponentsContext).components;
   const role = useAuiState((s) => s.message.role);
   const isEditing = useAuiState((s) => s.message.composer.isEditing);
   const isSpoken = useAuiState((s) => s.message.metadata.modality === "voice");
 
   if (isEditing) return <EditComposer />;
   if (isSpoken) return <SpokenMessage />;
-  if (role === "user") return <UserMessage />;
+  if (role === "user") return <UserMessageComponent />;
   return <AssistantMessageComponent />;
 };
 
@@ -499,23 +558,102 @@ const ThreadSuggestionItem: FC = () => {
   );
 };
 
-const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
+const Composer: FC<{
+  autoFocus: boolean;
+  canSend: boolean;
+  running: boolean;
+  onSend?: ChatSend;
+}> = ({ autoFocus, canSend, running, onSend }) => {
+  const text = useAuiState((state) => state.composer.text);
+  const [sending, setSending] = useState(false);
+  const submitting = useRef(false);
+
+  const submit = async (): Promise<void> => {
+    const value = text.trim();
+    if (value === "" || !canSend || onSend === undefined || submitting.current) return;
+    submitting.current = true;
+    setSending(true);
+    try {
+      await onSend(value);
+    } finally {
+      submitting.current = false;
+      setSending(false);
+    }
+  };
+
+  const handleFormSubmit = (event: FormEvent<HTMLFormElement>): void => {
+    if (onSend === undefined) return;
+    event.preventDefault();
+    void submit();
+  };
+
+  const handleSendClick = (event: MouseEvent<HTMLButtonElement>): void => {
+    if (onSend === undefined) return;
+    // The app callback owns beginTurn and append; skip the runtime's default send.
+    event.preventDefault();
+    void submit();
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (
+      onSend === undefined || event.key !== "Enter" || event.shiftKey ||
+      event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
+    ) return;
+    event.preventDefault();
+    void submit();
+  };
+
   return (
-    <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
-      <ComposerPrimitive.AttachmentDropzone render={<div data-slot="aui_composer-shell" className="border-foreground/10 focus-within:border-foreground/25 data-[dragging=true]:border-ring flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border bg-(--composer-bg) p-(--composer-padding) transition-[border-color] data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_50%,var(--color-background))]" />}><ComposerAttachments /><ComposerPrimitive.Input
-                      placeholder="Send a message..."
-                      className="aui-composer-input caret-primary placeholder:text-muted-foreground/60 max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
-                      rows={1}
-                      autoFocus={autoFocus}
-                      enterKeyHint="send"
-                      aria-label="Message input"
-                    /><ComposerAction /></ComposerPrimitive.AttachmentDropzone>
+    <ComposerPrimitive.Root
+      data-chat-composer="true"
+      className="aui-composer-root relative flex w-full flex-col"
+      onSubmit={handleFormSubmit}
+    >
+      <div className="flex items-end gap-2 border-t bg-background px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2">
+        <div className="min-w-0 flex-1">
+          <ComposerPrimitive.Input
+            aria-label="Chat message"
+            autoFocus={autoFocus}
+            maxLength={MAX_CHAT_MESSAGE_LENGTH}
+            maxRows={4}
+            minRows={1}
+            onKeyDown={handleKeyDown}
+            placeholder="Ask your AI stylist for an outfit..."
+            submitMode={onSend === undefined ? undefined : "none"}
+            className="min-h-11 max-h-24 w-full resize-none overflow-y-auto"
+          />
+          {text.length > 800 ? (
+            <p className="mt-1 text-right text-xs text-muted-foreground" aria-live="polite">
+              {text.length}/{MAX_CHAT_MESSAGE_LENGTH}
+            </p>
+          ) : null}
+        </div>
+        <ComposerPrimitive.Send
+          onClick={handleSendClick}
+          render={
+            <Button
+              type="button"
+              size="icon-lg"
+              aria-label="Send"
+              aria-busy={running}
+              {...(onSend === undefined ? {} : { disabled: !canSend || sending })}
+              className="h-11 w-11"
+            >
+              {running ? (
+                <Loader2Icon aria-hidden="true" data-chat-send-spinner="true" className="animate-spin" />
+              ) : (
+                <ArrowUpIcon aria-hidden="true" />
+              )}
+            </Button>
+          }
+        />
+      </div>
     </ComposerPrimitive.Root>
   );
 };
 
-const ComposerAction: FC = () => {
-  const { ComposerExtra } = useContext(ThreadComponentsContext);
+export const ComposerAction: FC = () => {
+  const { components: { ComposerExtra } } = useContext(ThreadComponentsContext);
   // The stop control only cancels the send while no run it could stop is going.
   const isSending = useAuiState(
     (s) =>
@@ -636,7 +774,8 @@ const AssistantMessage: FC = () => {
     ToolGroup,
     ReasoningGroup,
     TaskGroup: TaskGroupComponent,
-  } = useContext(ThreadComponentsContext);
+  } = useContext(ThreadComponentsContext).components;
+  const { allowRegeneration } = useContext(ThreadComponentsContext);
   const groupBy = TaskGroupComponent ? taskAwareGroupBy : messageGroupBy;
 
   const ACTION_BAR_PT = "pt-1.5";
@@ -647,6 +786,7 @@ const AssistantMessage: FC = () => {
     <MessagePrimitive.Root
       data-slot="aui_assistant-message-root"
       data-role="assistant"
+      data-message-role="assistant"
       className="fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto] motion-reduce:animate-none"
     >
       <div
@@ -689,7 +829,11 @@ const AssistantMessage: FC = () => {
                 );
               }
               case "text":
-                return <MarkdownText />;
+                return (
+                  <div data-chat-text="true">
+                    <MarkdownText />
+                  </div>
+                );
               case "reasoning":
                 return <Reasoning {...part} />;
               case "tool-call":
@@ -733,13 +877,13 @@ const AssistantMessage: FC = () => {
         className={cn("ms-2 flex items-center", ACTION_BAR_HEIGHT)}
       >
         <BranchPicker />
-        <AssistantActionBar />
+      <AssistantActionBar allowRegeneration={allowRegeneration} />
       </div>
     </MessagePrimitive.Root>
   );
 };
 
-const AssistantActionBar: FC = () => {
+const AssistantActionBar: FC<{ allowRegeneration: boolean }> = ({ allowRegeneration }) => {
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning
@@ -755,7 +899,9 @@ const AssistantActionBar: FC = () => {
         <ActionBarPrimitive.FeedbackPositive render={<TooltipIconButton tooltip="Helpful" className="data-[submitted=true]:bg-accent data-[submitted=true]:text-accent-foreground" />}><ThumbsUpIcon /></ActionBarPrimitive.FeedbackPositive>
         <ActionBarPrimitive.FeedbackNegative render={<TooltipIconButton tooltip="Not helpful" className="data-[submitted=true]:bg-accent data-[submitted=true]:text-accent-foreground" />}><ThumbsDownIcon /></ActionBarPrimitive.FeedbackNegative>
       </AuiIf>
-      <ActionBarPrimitive.Reload render={<TooltipIconButton tooltip="Refresh" />}><RefreshCwIcon /></ActionBarPrimitive.Reload>
+      {allowRegeneration ? (
+        <ActionBarPrimitive.Reload render={<TooltipIconButton tooltip="Refresh" />}><RefreshCwIcon /></ActionBarPrimitive.Reload>
+      ) : null}
       <ActionBarMorePrimitive.Root>
         <ActionBarMorePrimitive.Trigger render={<TooltipIconButton tooltip="More" className="data-[state=open]:bg-accent" />}><MoreHorizontalIcon /></ActionBarMorePrimitive.Trigger>
         <ActionBarMorePrimitive.Content
@@ -803,11 +949,13 @@ const UserImagePart: ImageMessagePartComponent = (part) => (
 );
 
 const UserMessage: FC = () => {
+  const { allowMessageEditing } = useContext(ThreadComponentsContext);
   return (
     <MessagePrimitive.Root
       data-slot="aui_user-message-root"
       className="fade-in slide-in-from-bottom-1 animate-in grid auto-rows-auto grid-cols-[minmax(72px,1fr)_auto] content-start gap-y-2 px-2 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto] motion-reduce:animate-none [&:where(>*)]:col-start-2"
       data-role="user"
+      data-message-role="user"
     >
       <UserMessageAttachments />
 
@@ -818,7 +966,7 @@ const UserMessage: FC = () => {
           />
         </div>
         <div className="aui-user-action-bar-wrapper absolute start-0 top-1/2 -translate-x-full -translate-y-1/2 pe-2 peer-empty:hidden rtl:translate-x-full">
-          <UserActionBar />
+          {allowMessageEditing ? <UserActionBar /> : null}
         </div>
       </div>
 

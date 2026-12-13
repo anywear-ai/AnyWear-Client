@@ -11,7 +11,7 @@ import { PauseIcon, PlayIcon } from "lucide-react";
 import { flushSync } from "react-dom";
 import { cn } from "@/lib/utils";
 import { field, inkButton, mono, paper } from "./surfaces";
-import { canPreload } from "./href";
+import { canPreload } from "../utils/href";
 
 export interface AudioPlayerProps extends Omit<
   ComponentProps<"div">,

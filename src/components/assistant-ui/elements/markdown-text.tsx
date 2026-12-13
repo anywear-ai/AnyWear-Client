@@ -21,10 +21,10 @@ import {
 import type { TextMessagePartProps } from "@assistant-ui/react";
 import { CheckIcon, CopyIcon, ImageIcon } from "lucide-react";
 
-import { TooltipIconButton } from "@/components/tooltip-icon-button";
+import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { cn } from "@/lib/utils";
-import { canPreload, hostOf } from "./href";
+import { canPreload, hostOf } from "../utils/href";
 
 type MarkdownTextProps = Partial<TextMessagePartProps> & {
   components?: Parameters<typeof memoizeMarkdownComponents>[0];
@@ -81,7 +81,7 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
     <ImageOriginsContext.Provider value={imageOrigins}>
       <MarkdownTextPrimitive
         remarkPlugins={[remarkGfm]}
-        className="aui-md"
+        className="aui-md whitespace-pre-line"
         components={markdownComponents}
         componentsByLanguage={stableComponentsByLanguage}
         defer

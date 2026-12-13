@@ -322,6 +322,23 @@ describe('StylistPage — a settled interrupt card (#446, AC2)', () => {
 });
 
 describe('StylistPage — the carried #446 composer rule', () => {
+  it('keeps idle Send enabled with an empty draft and ignores blank submissions', async () => {
+    const fetchMock = mockFetch({ chat: successStream });
+    render(<StylistPage />);
+
+    const send = screen.getByRole('button', { name: 'Send' });
+    const field = screen.getByRole('textbox', { name: 'Chat message' });
+    expect(send).not.toBeDisabled();
+    fireEvent.click(send);
+    fireEvent.change(field, { target: { value: '   ' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+
+    expect(fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'POST'))
+      .toHaveLength(0);
+    expect(screen.queryByText('A warm coat.')).toBeNull();
+    expect(field).toHaveValue('   ');
+  });
+
   it('disables the composer and claims no stream while parked on an approval', async () => {
     mockFetch({ chat: parkedStream });
     render(<StylistPage />);
@@ -384,9 +401,8 @@ describe('StylistPage — the two terminal latches', () => {
     sendTurn('What should I wear?');
 
     expect(await screen.findByRole('button', { name: 'Reattach' })).toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'Another reply is already running in this conversation.',
-    );
+    expect(screen.getByText('Another reply is already running in this conversation.'))
+      .toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
   });
 
@@ -402,7 +418,9 @@ describe('StylistPage — the two terminal latches', () => {
 
     sendTurn('What should I wear?');
 
-    const alert = await screen.findByRole('alert');
+    const refusal = await screen.findByText(/This version of the app can no longer use the stylist\./);
+    const alert = refusal.closest('[data-slot="alert"]');
+    expect(alert).not.toBeNull();
     expect(alert).toHaveTextContent('This version of the app can no longer use the stylist.');
     expect(alert).toHaveTextContent('It requires version 21; this build is 20.');
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
@@ -542,7 +560,13 @@ describe('StylistPage — the warm reattach on a dropped stream', () => {
     const { reconnect, agent } = await dropped({ events: () => sse([tail, event(7, { type: 'RUN_ERROR', message: 'failed' })]) });
     fireEvent.click(reconnect);
     expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
-    expect(screen.getByText('A warm coat. And a scarf.')).toBeInTheDocument();
+    await waitFor(() => {
+      const assistantText = Array.from(
+        document.querySelectorAll('[data-message-role="assistant"]'),
+        (message) => message.textContent ?? '',
+      ).join(' ');
+      expect(assistantText).toContain('A warm coat. And a scarf.');
+    });
     expect(screen.getByText('The reply failed.')).toBeInTheDocument();
     expect(agent.appliedSeq).toBe(6);
   });
@@ -1082,5 +1106,60 @@ describe('StylistPage — the cold rebuild', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Send' })).not.toBeDisabled();
     });
+  });
+});
+
+function markdownAnswer(text: string): Response {
+  return sse([
+    event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+    event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
+    event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: text }),
+    event(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
+    event(5, {
+      type: 'RUN_FINISHED',
+      threadId: THREAD,
+      runId: `${RUN}#1`,
+      outcome: { type: 'success' },
+    }),
+  ]);
+}
+
+describe('StylistPage — assistant-ui composer and Markdown', () => {
+  it('preserves a draft when examples are disabled and sends an accepted click once', async () => {
+    const fetchMock = mockFetch({ chat: successStream });
+    render(<StylistPage />);
+
+    const field = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.change(field, { target: { value: 'keep this draft' } });
+    const example = await screen.findByRole('button', { name: 'What should I wear for a date night?' });
+    expect(example).toBeDisabled();
+    fireEvent.click(example);
+
+    expect(field).toHaveValue('keep this draft');
+    expect(requestsTo(fetchMock, '/chat').filter((request) => request.method === 'POST')).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText('A warm coat.')).toBeInTheDocument();
+    await waitFor(() => expect(field).toHaveValue(''));
+    expect(requestsTo(fetchMock, '/chat').filter((request) => request.method === 'POST')).toHaveLength(1);
+  });
+
+  it('renders formatted Markdown with preserved line breaks and no active HTML', async () => {
+    const fetchMock = mockFetch({
+      chat: () => markdownAnswer('A **warm** coat\nfor *rain*.\n\n<script>alert(1)</script><img src=x onerror=alert(2)>'),
+    });
+    const { container } = render(<StylistPage />);
+
+    sendTurn('What should I wear?');
+
+    expect(await screen.findByText('warm', { selector: 'strong' })).toBeInTheDocument();
+    expect(screen.getByText('rain', { selector: 'em' })).toBeInTheDocument();
+    const assistantMessage = container.querySelector('[data-message-role="assistant"]');
+    expect(assistantMessage).not.toBeNull();
+    const markdown = assistantMessage?.querySelector('[data-chat-text] .aui-md');
+    expect(markdown).toHaveClass('whitespace-pre-line');
+    expect(markdown?.textContent).toContain('\nfor rain.');
+    expect(markdown?.querySelector('script, img')).toBeNull();
+    expect(requestsTo(fetchMock, '/chat').filter((request) => request.method === 'POST')).toHaveLength(1);
   });
 });

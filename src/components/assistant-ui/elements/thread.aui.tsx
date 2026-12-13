@@ -310,20 +310,23 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
             <ThreadReplyStatus />
           </div>
 
-          <ThreadPrimitive.ViewportFooter
+          {/* Only the jump control floats. The in-flow composer isn't a scroll inset. */}
+          <ThreadPrimitive.ViewportFooter className="aui-thread-viewport-footer sticky bottom-0 z-10 flex h-0 shrink-0 justify-center">
+            <ThreadScrollToBottom />
+          </ThreadPrimitive.ViewportFooter>
+          <div
             className={cn(
-              "aui-thread-viewport-footer bg-background flex flex-col gap-4 overflow-visible pb-0",
+              "bg-background flex flex-col gap-4 overflow-visible pb-0",
               !isEmpty && "mt-auto rounded-t-(--composer-radius)",
             )}
           >
-            <ThreadScrollToBottom />
             <ComposerComponent
               autoFocus={autoFocus}
               canSend={canSend}
               running={running}
               onSend={onSend}
             />
-          </ThreadPrimitive.ViewportFooter>
+          </div>
         </div>
       </ThreadPrimitive.Viewport>
     </ThreadPrimitive.Root>
@@ -523,7 +526,7 @@ const ThreadScrollToBottom: FC = () => {
         <TooltipIconButton
           tooltip="Scroll to bottom"
           variant="outline"
-          className="aui-thread-scroll-to-bottom dark:border-border dark:bg-background dark:hover:bg-accent absolute -top-12 z-10 self-center rounded-full p-4 disabled:invisible"
+          className="aui-thread-scroll-to-bottom dark:border-border dark:bg-background dark:hover:bg-accent absolute bottom-3 rounded-full p-4 disabled:invisible"
         />
       }
     >

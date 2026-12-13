@@ -7,6 +7,8 @@ import {
   type MessageLike,
   type OpenInterrupt,
 } from '../../lib/chat/interrupts';
+import { Button } from '../ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
 
 // The interrupt cards: one card per open interrupt, plus one settled card per
 // decision this surface recorded.
@@ -90,49 +92,58 @@ export function ApprovalCard({
   const settled = outcome !== undefined;
 
   return (
-    <div
+    <Card
       data-approval-id={interruptId}
-      className="my-2 rounded-lg border border-indigo-200 bg-indigo-50 p-3"
+      className="my-2 gap-0 py-0"
     >
-      <p className="text-sm font-semibold text-gray-900">Approval needed</p>
-      <p className="mt-1 text-sm text-gray-700">{name}</p>
-      {inputUnavailable ? (
-        <p className="mt-2 text-xs text-gray-500">The input is unavailable.</p>
-      ) : inputText === '' ? null : (
-        <pre className="mt-2 overflow-x-auto whitespace-pre-wrap text-xs text-gray-700">{inputText}</pre>
-      )}
+      <CardHeader className="pb-0">
+        <CardTitle className="text-sm">Approval needed</CardTitle>
+        <p className="text-sm text-muted-foreground">{name}</p>
+      </CardHeader>
+      <CardContent className="pt-3">
+        {inputUnavailable ? (
+          <p className="text-xs text-muted-foreground">The input is unavailable.</p>
+        ) : inputText === '' ? null : (
+          <pre className="overflow-x-auto whitespace-pre-wrap text-xs text-muted-foreground">
+            {inputText}
+          </pre>
+        )}
 
-      {settled ? (
-        <p className="mt-2 text-sm font-medium text-gray-700">{SETTLED_LABEL[outcome]}</p>
-      ) : decisive ? (
-        <div className="mt-3 flex gap-2">
-          <button
-            type="button"
-            disabled={inFlight}
-            onClick={() => onDecide(interruptId, 'approve')}
-            className="inline-flex h-11 items-center rounded-lg bg-indigo-600 px-4 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            Approve
-          </button>
-          <button
-            type="button"
-            disabled={inFlight}
-            onClick={() => onDecide(interruptId, 'deny')}
-            className="inline-flex h-11 items-center rounded-lg border border-gray-300 bg-white px-4 text-sm font-medium text-gray-700 hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            Deny
-          </button>
-        </div>
-      ) : (
-        <p className="mt-2 text-xs text-gray-600">
-          This conversation needs a fresh sign-in before it can continue.
+        {settled ? (
+          <p className="mt-2 text-sm font-medium text-foreground">
+            {SETTLED_LABEL[outcome]}
+          </p>
+        ) : decisive ? (
+          <div className="mt-3 flex gap-2">
+            <Button
+              type="button"
+              className="h-11 px-4"
+              disabled={inFlight}
+              onClick={() => onDecide(interruptId, 'approve')}
+            >
+              Approve
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-11 px-4"
+              disabled={inFlight}
+              onClick={() => onDecide(interruptId, 'deny')}
+            >
+              Deny
+            </Button>
+          </div>
+        ) : (
+          <p className="mt-2 text-xs text-muted-foreground">
+            This conversation needs a fresh sign-in before it can continue.
+          </p>
+        )}
+
+        <p role="status" className="sr-only">
+          {announcementFor(outcome, inFlight, name)}
         </p>
-      )}
-
-      <p role="status" className="sr-only">
-        {announcementFor(outcome, inFlight, name)}
-      </p>
-    </div>
+      </CardContent>
+    </Card>
   );
 }
 

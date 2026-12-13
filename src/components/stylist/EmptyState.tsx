@@ -1,3 +1,5 @@
+import { Button } from '../ui/button';
+
 /**
  * What the surface shows before the first turn.
  *
@@ -19,18 +21,19 @@ interface EmptyStateProps {
 export default function EmptyState({ onPick, disabled = false }: EmptyStateProps) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-4 px-4 py-10 text-center">
-      <p className="text-base text-gray-700">Ask your AI stylist for an outfit...</p>
+      <p className="text-base text-muted-foreground">Ask your AI stylist for an outfit...</p>
       <ul className="flex flex-wrap justify-center gap-2">
         {EXAMPLE_PROMPTS.map((prompt) => (
           <li key={prompt}>
-            <button
+            <Button
               type="button"
+              variant="outline"
+              className="min-h-11 rounded-full px-4"
               disabled={disabled}
               onClick={() => onPick(prompt)}
-              className="min-h-11 rounded-full border border-gray-200 bg-white px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {prompt}
-            </button>
+            </Button>
           </li>
         ))}
       </ul>

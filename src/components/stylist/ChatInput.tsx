@@ -1,4 +1,7 @@
 import { type ChangeEvent, type KeyboardEvent, useRef, useState } from 'react';
+import { ArrowRight, LoaderCircle } from 'lucide-react';
+import { Button } from '../ui/button';
+import { Textarea } from '../ui/textarea';
 
 /** The composer's cap, in characters. */
 export const MAX_CHAT_MESSAGE_LENGTH = 1000;
@@ -72,9 +75,9 @@ export default function ChatInput({ disabled, streaming, onSend }: ChatInputProp
   };
 
   return (
-    <div className="flex items-end gap-2 border-t border-gray-200 bg-white px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2">
+    <div className="flex items-end gap-2 border-t bg-background px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2">
       <div className="flex-1">
-        <textarea
+        <Textarea
           ref={fieldRef}
           aria-label="Chat message"
           value={text}
@@ -82,41 +85,29 @@ export default function ChatInput({ disabled, streaming, onSend }: ChatInputProp
           maxLength={MAX_CHAT_MESSAGE_LENGTH}
           onChange={handleChange}
           onKeyDown={handleKeyDown}
-          className="min-h-11 w-full resize-none rounded-md border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
+          className="min-h-11 w-full resize-none"
         />
         {text.length > COUNTER_THRESHOLD ? (
-          <p className="mt-1 text-right text-xs text-gray-500">
+          <p className="mt-1 text-right text-xs text-muted-foreground">
             {text.length}/{MAX_CHAT_MESSAGE_LENGTH}
           </p>
         ) : null}
       </div>
-      <button
+      <Button
         type="button"
+        size="icon-lg"
         aria-label="Send"
         aria-busy={streaming}
         disabled={disabled}
         onClick={() => { void submit(); }}
-        className="inline-flex h-11 w-11 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+        className="h-11 w-11"
       >
         {streaming ? (
-          <span
-            aria-hidden="true"
-            data-chat-send-spinner="true"
-            className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white"
-          />
+          <LoaderCircle aria-hidden="true" data-chat-send-spinner="true" className="animate-spin" />
         ) : (
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.5}
-            className="h-5 w-5"
-          >
-            <path d="M5 12h14M13 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
+          <ArrowRight aria-hidden="true" />
         )}
-      </button>
+      </Button>
     </div>
   );
 }

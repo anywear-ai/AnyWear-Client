@@ -27,13 +27,13 @@ import ToolCallCard from './ToolCallCard';
 function AssistantTextPart({ text, status }: TextMessagePartProps) {
   const streaming = status?.type === 'running';
   return (
-    <div className="text-sm leading-6 text-gray-900">
+    <div className="text-sm leading-6 text-foreground">
       <ChatMarkdown text={text} />
       {streaming ? (
         <span
           aria-hidden="true"
           data-chat-cursor="true"
-          className="ml-0.5 inline-block h-4 w-0.5 animate-pulse bg-gray-500 align-text-bottom"
+          className="ml-0.5 inline-block h-4 w-0.5 animate-pulse bg-muted-foreground align-text-bottom"
         />
       ) : null}
     </div>
@@ -51,7 +51,7 @@ export default function AssistantMessage() {
   return (
     <MessagePrimitive.Root
       data-message-role="assistant"
-      className="mr-auto max-w-[85%] rounded-2xl rounded-bl-md border border-gray-200 bg-white p-3 shadow-sm"
+      className="mr-auto max-w-[85%] rounded-xl border bg-card p-3 text-card-foreground shadow-sm"
     >
       <MessagePrimitive.Parts
         components={{

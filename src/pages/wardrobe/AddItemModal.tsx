@@ -1,4 +1,8 @@
 import { useState, useRef, useMemo, useEffect } from 'react';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@/components/ui/dialog';
+import MutedDialogContent from '@/components/wardrobe/MutedDialogContent';
+import { Input } from '@/components/ui/input';
 import { usePostWardrobeUploadUrl, usePostWardrobeUpload } from '../../api/endpoints/wardrobe/wardrobe';
 import { uploadImageWithSignedPost, resolveImageContentType } from '../../lib/imageUpload';
 import {
@@ -10,7 +14,6 @@ import {
   type BatchUploadDeps,
   type BatchRun,
 } from '../../lib/batchUpload';
-import useAccessibleDialog from '../../hooks/useAccessibleDialog';
 import { isAndroidApp } from '../../lib/platform';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
 
@@ -32,16 +35,16 @@ function statusBadgeClass(status: BatchPhotoStatus): string {
   const pill = 'inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium';
   switch (status) {
     case 'queued':
-      return `${pill} bg-blue-100 text-blue-800`;
+      return `${pill} bg-accent text-primary`;
     case 'preparing':
     case 'reserving':
     case 'uploading':
     case 'confirming':
-      return `${pill} bg-yellow-100 text-yellow-800`;
+      return `${pill} bg-muted text-muted-foreground`;
     case 'created':
-      return `${pill} bg-gray-100 text-gray-700`;
+      return `${pill} bg-muted text-muted-foreground`;
     case 'failed':
-      return `${pill} bg-red-100 text-red-800`;
+      return `${pill} bg-destructive/15 text-destructive`;
   }
 }
 
@@ -87,7 +90,6 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
   const [uploadFailure, setUploadFailure] = useState<string | null>(null);
   const runRef = useRef<BatchRun | null>(null);
   const onItemsCreatedRef = useRef(onItemsCreated);
-  const dialogRef = useAccessibleDialog(handleClose, isOpen);
 
   const { mutateAsync: getUploadUrl } = usePostWardrobeUploadUrl();
   const { mutateAsync: confirmUpload } = usePostWardrobeUpload();
@@ -113,7 +115,6 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
     return map;
   }, [items]);
 
-  if (!isOpen) return null;
   // The platform, never the window width, decides whether the dialog offers the
   // Android pair or the web build's one upload entry.
   const android = isAndroidApp();
@@ -232,47 +233,44 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
   // affordance because a label has no disabled state of its own. The
   // `focus-within:` ring tokens stay unconditional: every focusable stop in the
   // dialog keeps the ring, disabled controls included.
-  const fileInputLabelClass = `relative bg-white rounded-md font-medium text-indigo-600 hover:text-indigo-500 focus-within:outline-none focus-within:ring-2 focus-within:ring-offset-2 focus-within:ring-indigo-500 ${isRunning ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`;
+  const fileInputLabelClass = `relative bg-background rounded-md font-medium text-primary hover:text-primary focus-within:outline-none focus-within:ring-2 focus-within:ring-offset-2 focus-within:ring-ring ${isRunning ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`;
 
   return (
-    <div className="fixed inset-0 z-10 overflow-y-auto">
-      <div className="flex items-center justify-center min-h-screen px-4 pt-4 pb-20 text-center sm:p-0">
-        <div className="fixed inset-0 transition-opacity bg-gray-500/75" onClick={handleClose} />
-
-        <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="add-item-title" tabIndex={-1} className="relative inline-block px-4 pt-5 pb-4 overflow-hidden text-left align-bottom transition-all transform bg-white rounded-xl shadow-xl sm:my-8 sm:align-middle sm:max-w-lg sm:w-full sm:p-6">
+    <Dialog open={isOpen} onOpenChange={(open) => { if (!open) handleClose(); }}>
+      <MutedDialogContent
+        className="max-h-[calc(100dvh-2rem)] max-w-[calc(100%-2rem)] overflow-y-auto bg-background p-5 text-left sm:max-w-lg sm:p-6"
+        showCloseButton={false}
+      >
           <div className="absolute top-0 right-0 pt-4 pr-4">
-            <button
-              onClick={handleClose}
-              className="text-gray-400 bg-white rounded-md hover:text-gray-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
-            >
+            <DialogClose render={<Button type="button" className="text-muted-foreground bg-background rounded-md hover:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring" />}>
               <span className="sr-only">Close</span>
               <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
               </svg>
-            </button>
+            </DialogClose>
           </div>
 
           <div className="sm:flex sm:items-start">
             <div className="w-full mt-3 text-center sm:mt-0 sm:text-left">
-              <h3 id="add-item-title" className="text-lg font-medium leading-6 text-gray-900">Add Wardrobe Item</h3>
-              <p className="mt-1 text-sm text-gray-500">
+              <DialogTitle className="text-lg font-medium leading-6 text-foreground">Add Wardrobe Item</DialogTitle>
+              <DialogDescription className="mt-1 text-sm text-muted-foreground">
                 Upload a photo and AI will automatically tag the item with category, color, material, and more.
-              </p>
+              </DialogDescription>
 
               <form onSubmit={handleSubmit} className="mt-6 space-y-4">
                 <div>
-                  <label htmlFor="add-item-image" className="block text-sm font-medium text-gray-700">Image</label>
-                  <div className="mt-1 flex justify-center px-6 pt-5 pb-6 border-2 border-gray-300 border-dashed rounded-md">
+                  <label htmlFor="add-item-image" className="block text-sm font-medium text-muted-foreground">Image</label>
+                  <div className="mt-1 flex justify-center px-6 pt-5 pb-6 border-2 border-border border-dashed rounded-md">
                     <div className="space-y-1 text-center">
-                      <svg className="mx-auto h-12 w-12 text-gray-400" stroke="currentColor" fill="none" viewBox="0 0 48 48">
+                      <svg className="mx-auto h-12 w-12 text-muted-foreground" stroke="currentColor" fill="none" viewBox="0 0 48 48">
                         <path d="M28 8H12a4 4 0 00-4 4v20m32-12v8m0 0v8a4 4 0 01-4 4H12a4 4 0 01-4-4v-4m32-4l-3.172-3.172a4 4 0 00-5.656 0L28 28M8 32l9.172-9.172a4 4 0 015.656 0L28 28m0 0l4 4m4-24h8m-4-4v8m-12 4h.02" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                       </svg>
-                      <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 text-sm text-gray-600">
+                      <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
                         {android ? (
                           <>
                             <label className={fileInputLabelClass}>
                               <span>Choose from library</span>
-                              <input
+                              <Input
                                 id="add-item-image"
                                 type="file"
                                 multiple
@@ -287,7 +285,7 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
                             </label>
                             <label className={fileInputLabelClass}>
                               <span>Take photo</span>
-                              <input
+                              <Input
                                 id="add-item-camera"
                                 type="file"
                                 disabled={isRunning}
@@ -306,7 +304,7 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
                         ) : (
                           <label className={fileInputLabelClass}>
                             <span>Upload a file or take a photo</span>
-                            <input
+                            <Input
                               id="add-item-image"
                               type="file"
                               multiple
@@ -321,12 +319,12 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
                           </label>
                         )}
                       </div>
-                      <p className="text-xs text-gray-500">PNG, JPG or WebP up to 30MB</p>
+                      <p className="text-xs text-muted-foreground">PNG, JPG or WebP up to 30MB</p>
                     </div>
                   </div>
 
-                  {boundMessage && <p className="mt-2 text-sm text-gray-500">{boundMessage}</p>}
-                  {duplicateMessage && <p className="mt-1 text-sm text-gray-500">{duplicateMessage}</p>}
+                  {boundMessage && <p className="mt-2 text-sm text-muted-foreground">{boundMessage}</p>}
+                  {duplicateMessage && <p className="mt-1 text-sm text-muted-foreground">{duplicateMessage}</p>}
 
                   {photos.length > 0 && (
                     <ul aria-label="Added photos" className="mt-4 space-y-2">
@@ -339,22 +337,22 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
                           <li
                             key={photo.id}
                             data-status={photo.status}
-                            className="flex items-start justify-between gap-2 rounded-md border border-gray-200 px-3 py-2"
+                            className="flex items-start justify-between gap-2 rounded-md border border-border px-3 py-2"
                           >
                             <div className="min-w-0">
-                              <p className="truncate text-sm text-gray-700">{photo.file.name}</p>
+                              <p className="truncate text-sm text-muted-foreground">{photo.file.name}</p>
                               <p className="mt-1 flex flex-wrap items-center gap-2">
                                 <span className={statusBadgeClass(photo.status)}>{statusLabel(photo.status)}</span>
                                 {photo.status === 'created' && photo.itemId && (
-                                  <span className="break-all text-xs text-gray-500">Item {photo.itemId}</span>
+                                  <span className="break-all text-xs text-muted-foreground">Item {photo.itemId}</span>
                                 )}
-                                {tagStatus && <span className="text-xs text-gray-500">{tagStatus}</span>}
+                                {tagStatus && <span className="text-xs text-muted-foreground">{tagStatus}</span>}
                               </p>
                               {photo.status === 'failed' && photo.error && (
-                                <p className="mt-1 text-xs text-red-500">{photo.error}</p>
+                                <p className="mt-1 text-xs text-destructive">{photo.error}</p>
                               )}
                             </div>
-                            <button
+                            <Button
                               type="button"
                               onClick={() => removePhoto(photo.id)}
                               // While the batch runs, every row is one of the run's
@@ -362,56 +360,54 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
                               // photo the list no longer shows.
                               disabled={isRunning || photo.status === 'created'}
                               aria-label={`Remove ${photo.file.name}`}
-                              className="rounded-md p-1 text-gray-400 hover:text-gray-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50"
+                              className="rounded-md p-1 text-muted-foreground hover:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50"
                             >
                               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
                               </svg>
-                            </button>
+                            </Button>
                           </li>
                         );
                       })}
                     </ul>
                   )}
 
-                  {summary && <p role="status" className="mt-2 text-sm text-gray-700">{summary}</p>}
+                  {summary && <p role="status" className="mt-2 text-sm text-muted-foreground">{summary}</p>}
 
                   {uploadFailure && (
-                    <p role="alert" className="mt-2 text-sm text-red-600">{uploadFailure}</p>
+                    <p role="alert" className="mt-2 text-sm text-destructive">{uploadFailure}</p>
                   )}
 
                   {showRetry && (
-                    <button
+                    <Button
                       type="button"
                       onClick={handleRetryFailed}
-                      className="mt-2 inline-flex justify-center rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 shadow-sm hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+                      className="mt-2 inline-flex justify-center rounded-md border border-border bg-background px-3 py-1.5 text-sm font-medium text-muted-foreground shadow-sm hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring"
                     >
                       Retry failed
-                    </button>
+                    </Button>
                   )}
                 </div>
 
                 <div className="mt-5 sm:mt-4 sm:flex sm:flex-row-reverse">
-                  <button
+                  <Button
                     type="submit"
                     disabled={isRunning || photos.length === 0}
-                    className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-indigo-600 text-base font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 sm:ml-3 sm:w-auto sm:text-sm disabled:opacity-50"
+                    className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-primary text-base font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring sm:ml-3 sm:w-auto sm:text-sm disabled:opacity-50"
                   >
                     {primaryLabel}
-                  </button>
-                  <button
+                  </Button>
+                  <DialogClose render={<Button
                     type="button"
-                    onClick={handleClose}
-                    className="mt-3 w-full inline-flex justify-center rounded-md border border-gray-300 shadow-sm px-4 py-2 bg-white text-base font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 sm:mt-0 sm:w-auto sm:text-sm"
-                  >
+                    className="mt-3 w-full inline-flex justify-center rounded-md border border-border shadow-sm px-4 py-2 bg-background text-base font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring sm:mt-0 sm:w-auto sm:text-sm"
+                  />}>
                     Cancel
-                  </button>
+                  </DialogClose>
                 </div>
               </form>
             </div>
           </div>
-        </div>
-      </div>
-    </div>
+      </MutedDialogContent>
+    </Dialog>
   );
 }

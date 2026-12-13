@@ -1,3 +1,4 @@
+﻿import { Button } from '@/components/ui/button';
 import useAccessibleDialog from '../../hooks/useAccessibleDialog';
 import type { GetWardrobeItemsItemIdDependentOutfits200OutfitsItem } from '../../api/model/getWardrobeItemsItemIdDependentOutfits200OutfitsItem';
 
@@ -89,7 +90,7 @@ export default function DeleteItemDialog({
       <div className="flex min-h-screen items-center justify-center px-4">
         <div
           data-testid="delete-item-dialog-backdrop"
-          className="fixed inset-0 bg-gray-500/75"
+          className="fixed inset-0 bg-muted/75"
           onClick={() => {
             if (!isSubmitting) onCancel();
           }}
@@ -101,12 +102,12 @@ export default function DeleteItemDialog({
           aria-labelledby="delete-item-dialog-title"
           aria-describedby="delete-item-dialog-description"
           tabIndex={-1}
-          className="relative w-full max-w-lg rounded-xl bg-white p-5 shadow-xl sm:p-6"
+          className="relative w-full max-w-lg rounded-xl bg-background p-5 shadow-xl sm:p-6"
         >
-          <h2 id="delete-item-dialog-title" className="text-lg font-semibold text-gray-900">
+          <h2 id="delete-item-dialog-title" className="text-lg font-semibold text-foreground">
             Delete this item permanently?
           </h2>
-          <p id="delete-item-dialog-description" className="mt-2 text-sm text-gray-600">
+          <p id="delete-item-dialog-description" className="mt-2 text-sm text-muted-foreground">
             {previewFailed
               ? `The outfits that use ${label} could not be listed, so this delete cannot continue.`
               : previewComplete
@@ -117,31 +118,31 @@ export default function DeleteItemDialog({
           </p>
 
           {previewFailed && (
-            <div className="mt-3 rounded-lg bg-red-50 px-3 py-2">
-              <p role="alert" className="text-sm text-red-700">
+            <div className="mt-3 rounded-lg bg-destructive/10 px-3 py-2">
+              <p role="alert" className="text-sm text-destructive">
                 The affected outfits could not be read, so nothing can be deleted yet.
               </p>
-              <button
+              <Button
                 type="button"
                 onClick={onRetryPreview}
-                className="mt-2 rounded-lg bg-white px-3 py-1.5 text-sm font-medium text-red-700 ring-1 ring-inset ring-red-200 hover:bg-red-100 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+                className="mt-2 rounded-lg bg-background px-3 py-1.5 text-sm font-medium text-destructive ring-1 ring-inset ring-destructive hover:bg-destructive/15 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring"
               >
                 Try again
-              </button>
+              </Button>
             </div>
           )}
 
           {previewComplete && outfits.length > 0 && (
-            <ul data-testid="dependent-outfits" className="mt-3 max-h-56 space-y-1 overflow-y-auto rounded-lg border border-gray-200 p-2">
+            <ul data-testid="dependent-outfits" className="mt-3 max-h-56 space-y-1 overflow-y-auto rounded-lg border border-border p-2">
               {outfits.map((outfit) => (
                 <li key={outfit.id} data-testid="dependent-outfit" className="flex items-center justify-between gap-3 rounded-lg p-2 text-sm">
-                  <span className="min-w-0 flex-1 truncate text-gray-900">{outfit.name || 'Untitled outfit'}</span>
-                  <span className="flex flex-shrink-0 items-center gap-2 text-xs text-gray-500">
+                  <span className="min-w-0 flex-1 truncate text-foreground">{outfit.name || 'Untitled outfit'}</span>
+                  <span className="flex flex-shrink-0 items-center gap-2 text-xs text-muted-foreground">
                     <span data-testid="dependent-outfit-record-count">
                       {outfit.generationCount === 1 ? '1 try-on' : `${outfit.generationCount} try-ons`}
                     </span>
                     {outfit.hasActiveGeneration && (
-                      <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
+                      <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 font-medium text-muted-foreground">
                         Running
                       </span>
                     )}
@@ -152,35 +153,35 @@ export default function DeleteItemDialog({
           )}
 
           {runningTryOn && (
-            <p data-testid="running-try-on-notice" role="status" className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            <p data-testid="running-try-on-notice" role="status" className="mt-3 rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground">
               {runningTryOn.name || 'An outfit in this list'} has a try-on still running. Wait for it to
               finish, then delete this item. There is no way to delete it now.
             </p>
           )}
 
           {failureMessage && (
-            <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+            <p role="alert" className="mt-3 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
               {failureMessage}
             </p>
           )}
 
           <div className="mt-5 flex justify-end gap-3">
-            <button
+            <Button
               type="button"
               onClick={onCancel}
               disabled={isSubmitting}
-              className="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50"
+              className="rounded-lg bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50"
             >
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
               onClick={onConfirm}
               disabled={!canConfirm}
-              className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-lg bg-destructive px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-destructive focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isSubmitting ? 'Deleting...' : 'Delete permanently'}
-            </button>
+            </Button>
           </div>
         </div>
       </div>

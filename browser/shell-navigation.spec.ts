@@ -214,7 +214,7 @@ test.describe('aria-current names one level at a time', () => {
 
     // The entry is current and tinted; the row names Stylist with no tab strip.
     await expect(chatEntry(page)).toHaveAttribute('aria-current', 'page');
-    await expect(chatEntry(page)).toHaveClass(/bg-indigo-50/);
+    const activeBackground = await chatEntry(page).evaluate((link) => getComputedStyle(link).backgroundColor);
     await expect(page.locator('span:text-is("Stylist")')).toBeVisible();
     await expect(page.getByRole('navigation', { name: 'Section navigation' })).toHaveCount(0);
 
@@ -224,6 +224,9 @@ test.describe('aria-current names one level at a time', () => {
 
     await page.goto('/settings/account');
     await expect(page.getByRole('heading', { level: 1, name: 'Account information' })).toBeVisible();
+    await expect(chatEntry(page)).toBeVisible();
+    await expect(chatEntry(page)).not.toHaveAttribute('aria-current');
+    await expect(chatEntry(page)).not.toHaveCSS('background-color', activeBackground);
 
     const strip = page.getByRole('navigation', { name: 'Section navigation' });
     await expect(strip.getByRole('link', { name: 'Account', exact: true }))

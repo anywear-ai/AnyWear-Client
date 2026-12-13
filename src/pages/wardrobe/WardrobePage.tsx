@@ -534,9 +534,12 @@ export default function WardrobePage() {
 
           {view === 'active' && categories.length > 0 && (
             <ToggleGroup
-              type="single"
-              value={activeCategory}
-              onValueChange={(category) => { if (category) handleCategoryFilter(category); }}
+              multiple={false}
+              value={[activeCategory]}
+              onValueChange={(selectedCategories) => {
+                const [category] = selectedCategories;
+                if (category) handleCategoryFilter(category);
+              }}
               aria-label="Filter wardrobe by category"
               className="mb-5 flex flex-wrap gap-2"
             >

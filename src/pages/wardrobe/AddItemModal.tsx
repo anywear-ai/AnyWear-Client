@@ -378,7 +378,7 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
                   {photos.length > 1 && (
                     <Progress value={progressValue} aria-label="Photo processing progress" className="mt-4 gap-2">
                       <ProgressLabel>{settled ? 'Photo processing complete' : 'Photos completed'}</ProgressLabel>
-                      <ProgressValue>{`${completedCount} of ${photos.length}`}</ProgressValue>
+                      <ProgressValue>{() => `${completedCount} of ${photos.length}`}</ProgressValue>
                     </Progress>
                   )}
 

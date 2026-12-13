@@ -40,7 +40,6 @@ describe('TryItOnSwitch', () => {
 
     const control = screen.getByRole('switch', {
       name: TRY_IT_ON_NOW_LABEL,
-      disabled: true,
     });
     expect(control).toBeDisabled();
     fireEvent.click(control);

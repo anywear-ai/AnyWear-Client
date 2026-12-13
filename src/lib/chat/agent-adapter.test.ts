@@ -268,6 +268,40 @@ describe('AnyWearChatAgent — the journal', () => {
     expect(agent.liveTextMessageId).toBeUndefined();
   });
 
+  it('records no painted text for a whitespace-only delta', async () => {
+    // The Agent forwards whitespace-only deltas verbatim, and the runtime paints
+    // no part until the buffer trims non-empty, so such a delta names no bubble.
+    const { agent } = harness({
+      transport: async () => sseResponse([
+        withSeq({ type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }, 1),
+        withSeq({ type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }, 2),
+        withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: ' ' }, 3),
+        withSeq({ type: 'TEXT_MESSAGE_END', messageId: 'm2' }, 4),
+        withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }, 5),
+      ]),
+    });
+
+    await agent.runAgent({});
+
+    expect(agent.liveTextMessageId).toBeUndefined();
+  });
+
+  it('forgets the painted message when a new attempt starts', async () => {
+    let call = 0;
+    const { agent } = harness({
+      transport: async () => sseResponse(call++ === 0 ? successEvents() : [
+        withSeq({ type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#2` }, 6),
+        withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#2`, outcome: { type: 'success' } }, 7),
+      ]),
+    });
+    await agent.runAgent({});
+    expect(agent.liveTextMessageId).toBe('m1');
+
+    await agent.runAgent({});
+
+    expect(agent.liveTextMessageId).toBeUndefined();
+  });
+
   it('reattaches over the journal SSE stream from the position it applied', async () => {
     // A committed tail the surface has not seen: only these are returned.
     const suffix = [

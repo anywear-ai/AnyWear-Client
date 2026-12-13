@@ -763,7 +763,7 @@ describe('StylistPage — the warm reattach on a dropped stream', () => {
     // The live prefix closed m1 and opened m2, but the runtime materializes no
     // part for an empty text buffer, so m2 has no bubble. Its first replayed
     // content must open one rather than merge into m1.
-    const { reconnect, agent } = await dropped(
+    const { reconnect, agent, reset } = await dropped(
       {
         events: () => sse([
           event(6, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'A wool scarf.' }),
@@ -789,7 +789,53 @@ describe('StylistPage — the warm reattach on a dropped stream', () => {
     expect(scarves.closest('[data-message-role="assistant"]'))
       .not.toBe(coats.closest('[data-message-role="assistant"]'));
     expect(screen.getAllByText('A warm coat.')).toHaveLength(1);
+    // The live start left an empty assistant in the repository; the repaint must
+    // not carry it into the painted list.
+    const painted = reset.mock.calls[0]?.[0] as readonly {
+      readonly role: string;
+      readonly content?: string | readonly unknown[];
+    }[];
+    expect(painted.filter((message) => message.role === 'assistant'
+      && (message.content === undefined || message.content === ''
+        || (Array.isArray(message.content) && message.content.length === 0)))).toEqual([]);
     expect(agent.appliedSeq).toBe(6);
+  });
+
+  it('opens a new bubble when the live prefix painted only whitespace', async () => {
+    // The Agent forwards a whitespace-only delta verbatim and the runtime paints
+    // no part for it, so the started message has no bubble. Its first visible
+    // replayed content must open one rather than seed the previous reply.
+    const { reconnect, agent, reset } = await dropped(
+      {
+        events: () => sse([
+          event(7, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'A wool scarf.' }),
+          event(8, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }),
+          finish(9),
+        ]),
+      },
+      [
+        event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+        event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
+        event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'A warm coat.' }),
+        event(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
+        event(5, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
+        event(6, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: ' ' }),
+      ],
+      'A warm coat.',
+    );
+    expect(agent.appliedSeq).toBe(6);
+    expect(agent.liveTextMessageId).toBe('m1');
+
+    fireEvent.click(reconnect);
+
+    const coats = await screen.findByText('A warm coat.');
+    const scarves = await screen.findByText('A wool scarf.');
+    expect(coats.compareDocumentPosition(scarves)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(scarves.closest('[data-message-role="assistant"]'))
+      .not.toBe(coats.closest('[data-message-role="assistant"]'));
+    expect(screen.getAllByText('A warm coat.')).toHaveLength(1);
+    expect(reset).toHaveBeenCalledTimes(1);
+    expect(agent.appliedSeq).toBe(7);
   });
 
   it('keeps the sign-in park open when the approvals read is empty', async () => {
@@ -970,6 +1016,37 @@ describe('StylistPage — the cold rebuild', () => {
     expect(await screen.findByText('No longer available')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/chat/approvals'))).toBe(true);
+  });
+
+  it('keeps a credential park open on a cold mount with an empty approvals page', async () => {
+    useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
+    const grant = {
+      ...APPROVAL_INTERRUPT, id: 'grant-1', reason: 'anywear:authorization_required', toolCallId: null,
+    };
+    mockFetch({
+      events: () => sse([
+        event(1, {
+          type: 'MESSAGES_SNAPSHOT',
+          messages: [{ id: 'a1', role: 'assistant', content: 'Sign in again.' }],
+        }),
+        event(2, {
+          type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
+          outcome: { type: 'interrupt', interrupts: [grant] },
+        }),
+      ]),
+      approvals: () => json({ approvals: [] }),
+    });
+
+    render(<StylistPage />);
+
+    expect(await screen.findByText('Sign in again.')).toBeInTheDocument();
+    // A credential park is a fresh-sign-in request and is never in the approvals
+    // list, so the read must not settle it.
+    expect(document.querySelectorAll('[data-approval-id="grant-1"]')).toHaveLength(1);
+    expect(screen.getByText('This conversation needs a fresh sign-in before it can continue.')).toBeInTheDocument();
+    expect(screen.queryByText('No longer available')).toBeNull();
+    expect(await screen.findByRole('button', { name: 'Continue this conversation' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
   });
 
   it('uses the JSON page only as the terminal-state fallback', async () => {

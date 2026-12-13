@@ -542,17 +542,22 @@ export class AnyWearChatAgent extends HttpAgent {
       const runId = textOf(event.runId);
       const durableRunId = runId === null ? null : runId.split('#')[0];
       if (durableRunId !== null && durableRunId !== '') this.#config.onDurableRunId?.(durableRunId);
+      // A new attempt begins: the message the previous one painted is no longer
+      // the continuation point, even if a wire id were reused.
+      this.#liveTextMessageId = undefined;
     }
     const seq = seqOfEvent(event);
     if (seq === undefined || seq <= this.#appliedSeq) return false;
     this.#appliedSeq = seq;
-    // The runtime materializes no text part for an empty buffer, so this is the
-    // wire message whose text the live stream actually painted. A warm reattach
-    // reads it to tell a continued message from one whose start arrived empty.
+    // The runtime materializes no text part until the buffer trims non-empty
+    // (`run-message-snapshot.js`), so the eligibility below must match that
+    // projection rather than the raw delta: the Agent forwards whitespace-only
+    // deltas verbatim, and recording one would name a message that has no
+    // bubble. The fold still appends the raw text.
     if (isRecord(event) && event.type === 'TEXT_MESSAGE_CONTENT') {
       const paintedId = textOf(event.messageId);
       const delta = textOf(event.delta);
-      if (paintedId !== null && paintedId !== '' && delta !== null && delta !== '') {
+      if (paintedId !== null && paintedId !== '' && delta !== null && delta.trim() !== '') {
         this.#liveTextMessageId = paintedId;
       }
     }

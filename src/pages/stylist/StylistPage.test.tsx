@@ -517,6 +517,66 @@ describe('StylistPage — a denial (#446, §4.2)', () => {
 });
 
 describe('StylistPage — the cold rebuild', () => {
+  it('restores a completed reply on mount when the journal has no snapshot', async () => {
+    useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
+    const fetchMock = mockFetch({ events: successStream });
+
+    render(<StylistPage />);
+
+    expect(await screen.findByText('A warm coat.')).toBeInTheDocument();
+    expect(requestsTo(fetchMock, `/chat/runs/${RUN}/events?after_seq=0`)).toHaveLength(1);
+  });
+
+  it('shows the text already committed by the active run named in a 409 after Reattach', async () => {
+    const fetchMock = mockFetch({
+      chat: () => json({ error: 'run_active', run_id: RUN, status: 'running' }, 409),
+      events: (_url, init) => new Headers(init?.headers).get('accept') === 'application/json'
+        ? json({ run_id: RUN, status: 'running', terminal: false, last_seq: 3, events: [] })
+        : sse([
+          event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+          event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
+          event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'The blue coat goes with' }),
+        ]),
+    });
+    render(<StylistPage />);
+    sendTurn('What should I wear?');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Reattach' }));
+
+    expect(await screen.findByText('The blue coat goes with')).toBeInTheDocument();
+    expect(requestsTo(fetchMock, `/chat/runs/${RUN}/events?after_seq=0`)).toHaveLength(1);
+    expect(requestsTo(fetchMock, '/chat').filter((call) => call.method === 'POST')).toHaveLength(1);
+  });
+
+  it('restores both attempts on mount without the old approval card after a resume', async () => {
+    useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
+    mockFetch({
+      events: () => sse([
+        event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+        event(2, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Let me check.' }),
+        event(3, { type: 'STATE_SNAPSHOT', snapshot: {} }),
+        event(4, {
+          type: 'MESSAGES_SNAPSHOT',
+          messages: [{ id: 'a1', role: 'assistant', content: 'Let me check.' }],
+        }),
+        event(5, {
+          type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
+          outcome: { type: 'interrupt', interrupts: [APPROVAL_INTERRUPT] },
+        }),
+        event(6, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#2` }),
+        event(7, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Your try-on is ready.' }),
+        event(8, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#2`, outcome: { type: 'success' } }),
+      ]),
+    });
+
+    render(<StylistPage />);
+
+    expect(await screen.findByText('Your try-on is ready.')).toBeInTheDocument();
+    expect(screen.getByText('Let me check.')).toBeInTheDocument();
+    expect(document.querySelector('[data-interrupt-cards]')).toBeNull();
+    expect(screen.queryByText('No longer available')).toBeNull();
+  });
+
   it('repaints a parked run from after_seq=0 over the journal SSE read', async () => {
     useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
     const fetchMock = mockFetch({

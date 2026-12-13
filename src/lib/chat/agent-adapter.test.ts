@@ -239,8 +239,71 @@ describe('AnyWearChatAgent — the journal', () => {
     expect(agent.appliedSeq).toBe(5);
   });
 
+  it('remembers the wire message whose text the live stream painted', async () => {
+    // The runtime materializes no part for an empty text buffer, so a reattach
+    // needs to know which wire message the live stream actually painted (#473).
+    const { agent } = harness();
+    expect(agent.liveTextMessageId).toBeUndefined();
+
+    await agent.runAgent({});
+
+    expect(agent.liveTextMessageId).toBe('m1');
+    agent.reset();
+    expect(agent.liveTextMessageId).toBeUndefined();
+  });
+
+  it('records no painted text for a start whose only delta is empty', async () => {
+    const { agent } = harness({
+      transport: async () => sseResponse([
+        withSeq({ type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }, 1),
+        withSeq({ type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }, 2),
+        withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: '' }, 3),
+        withSeq({ type: 'TEXT_MESSAGE_END', messageId: 'm2' }, 4),
+        withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }, 5),
+      ]),
+    });
+
+    await agent.runAgent({});
+
+    expect(agent.liveTextMessageId).toBeUndefined();
+  });
+
+  it('records no painted text for a whitespace-only delta', async () => {
+    // The Agent forwards whitespace-only deltas verbatim, and the runtime paints
+    // no part until the buffer trims non-empty, so such a delta names no bubble.
+    const { agent } = harness({
+      transport: async () => sseResponse([
+        withSeq({ type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }, 1),
+        withSeq({ type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }, 2),
+        withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: ' ' }, 3),
+        withSeq({ type: 'TEXT_MESSAGE_END', messageId: 'm2' }, 4),
+        withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }, 5),
+      ]),
+    });
+
+    await agent.runAgent({});
+
+    expect(agent.liveTextMessageId).toBeUndefined();
+  });
+
+  it('forgets the painted message when a new attempt starts', async () => {
+    let call = 0;
+    const { agent } = harness({
+      transport: async () => sseResponse(call++ === 0 ? successEvents() : [
+        withSeq({ type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#2` }, 6),
+        withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#2`, outcome: { type: 'success' } }, 7),
+      ]),
+    });
+    await agent.runAgent({});
+    expect(agent.liveTextMessageId).toBe('m1');
+
+    await agent.runAgent({});
+
+    expect(agent.liveTextMessageId).toBeUndefined();
+  });
+
   it('reattaches over the journal SSE stream from the position it applied', async () => {
-    // A committed tail the surface has not seen: only these are applied.
+    // A committed tail the surface has not seen: only these are returned.
     const suffix = [
       withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' tail' }, 6),
       withSeq({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }, 7),
@@ -265,7 +328,35 @@ describe('AnyWearChatAgent — the journal', () => {
     // Exactly the suffix: nothing the surface already applied is applied again.
     expect(warm.events.map((event) => event.seq)).toEqual([6, 7]);
     expect(warm.terminated).toBe(true);
+    expect(agent.appliedSeq).toBe(5);
+    agent.adoptCursor(7);
+    agent.adoptCursor(6);
     expect(agent.appliedSeq).toBe(7);
+  });
+
+  it('returns the committed rows on clean EOF without acknowledging them or requesting JSON', async () => {
+    const { agent, calls } = harness({ durableRunId: RUN, transport: async () => sseResponse([
+      withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' tail' }, 6),
+    ]) });
+    agent.adoptCursor(5);
+    const read = await agent.warmReattach();
+    expect(read.terminated).toBe(false);
+    expect(read.events.map(({ seq }) => seq)).toEqual([6]);
+    expect(agent.appliedSeq).toBe(5);
+    expect(calls).toHaveLength(1);
+    expect(new Headers(calls[0].init.headers).get('accept')).toBe('text/event-stream');
+  });
+
+  it('does not acknowledge an incomplete read when a socket drops after a frame', async () => {
+    const frame = withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' tail' }, 6);
+    const body = new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`)); },
+      pull(controller) { controller.error(new TypeError('dropped')); },
+    });
+    const { agent } = harness({ durableRunId: RUN, transport: async () => new Response(body) });
+    agent.adoptCursor(5);
+    await expect(agent.warmReattach()).rejects.toThrow('dropped');
+    expect(agent.appliedSeq).toBe(5);
   });
 
   it('ignores the transport keepalive and a replayed row inside one read', async () => {
@@ -285,10 +376,10 @@ describe('AnyWearChatAgent — the journal', () => {
     expect(warm.events.map((event) => event.seq)).toEqual([1, 2]);
   });
 
-  it('tails a live run: a frame after the drain window is still applied', async () => {
+  it('tails a live run: a frame after the drain window is still collected', async () => {
     // The agent's events read is replay-then-tail. The warm path must follow the
     // tail to the terminator, so a frame that arrives well after the cold drain
-    // window (250 ms) is still applied instead of the read settling early.
+    // window (250 ms) is still collected instead of the read settling early.
     const encoder = new TextEncoder();
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -319,7 +410,7 @@ describe('AnyWearChatAgent — the journal', () => {
 
     expect(warm.events.map((event) => event.seq)).toEqual([6, 7, 8]);
     expect(warm.terminated).toBe(true);
-    expect(agent.appliedSeq).toBe(8);
+    expect(agent.appliedSeq).toBe(0);
   });
 
   it('stops a warm reattach at the park even if the journal already holds a resume', async () => {

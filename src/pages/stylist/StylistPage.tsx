@@ -1,24 +1,27 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AssistantRuntimeProvider,
   ExportedMessageRepository,
   useAuiState,
   type ThreadHistoryAdapter,
+  type ThreadMessage,
 } from '@assistant-ui/react';
 import {
   fromAgUiMessages,
   useAgUiRuntime,
   type AgUiAssistantRuntime,
 } from '@assistant-ui/react-ag-ui';
-import type { ResumeEntry } from '@ag-ui/client';
+import { EventType, type AssistantMessage, type ResumeEntry } from '@ag-ui/client';
 
 import ChatErrorBanner from '../../components/stylist/ChatErrorBanner';
 import ChatInput, { type SendResult } from '../../components/stylist/ChatInput';
 import MessageList from '../../components/stylist/MessageList';
 import { InterruptCards } from '../../components/stylist/ApprovalCard';
-import type { AnyWearChatAgent, ColdRebuild } from '../../lib/chat/agent-adapter';
-import { messagesInJournal } from '../../lib/chat/agent-adapter';
+import type { AnyWearChatAgent, ColdRebuild, JournalEvent } from '../../lib/chat/agent-adapter';
+import { interruptsInJournal, messagesInJournal } from '../../lib/chat/agent-adapter';
+import { applyJournalEvent, isParkedPage, type JournalMessageState } from '../../lib/chat/journal-page';
 import {
+  isApprovalInterrupt,
   isAuthorizationInterrupt,
   isExpired,
   openInterrupts,
@@ -37,7 +40,8 @@ import { createStylistAgent } from './stylistAgent';
 // The composition is the whole of it: one `AnyWearChatAgent` (the app-owned
 // `HttpAgent` subclass) is handed to `useAgUiRuntime`, and the runtime's
 // `AssistantRuntimeProvider` supplies the thread, the message parts and the
-// composer. Nothing here folds, parses or re-orders a stream event.
+// composer. Live projection stays with the runtime. Only a warm reconnect folds
+// journal rows into the transcript the runtime already painted.
 //
 // Two application facts are decided here rather than in a component:
 //
@@ -51,6 +55,93 @@ import { createStylistAgent } from './stylistAgent';
 // stream: no typing indicator and no reply announcement.
 
 const NO_INTERRUPTS = '';
+
+/** A suffix can start inside a text block or an already visible call. */
+function continuation(
+  messages: readonly ThreadMessage[],
+  events: readonly JournalEvent[],
+  liveTextId: string | undefined,
+) {
+  const starts = new Set<string>();
+  const callStarts = new Set<string>();
+  let wireId: string | undefined;
+  let owner: ThreadMessage | undefined;
+  for (const { payload } of events) {
+    const { messageId, toolCallId, type } = payload;
+    if (typeof messageId === 'string') {
+      if (type === EventType.TEXT_MESSAGE_START) starts.add(messageId);
+      if (type === EventType.TEXT_MESSAGE_CONTENT && !starts.has(messageId) && payload.delta) wireId ??= messageId;
+    }
+    if (typeof toolCallId !== 'string') continue;
+    if (type === EventType.TOOL_CALL_START) callStarts.add(toolCallId);
+    if ((type === EventType.TOOL_CALL_ARGS || type === EventType.TOOL_CALL_RESULT) && !callStarts.has(toolCallId)) {
+      owner ??= messages.find((message) => message.role === 'assistant' && message.content.some(
+        (part) => part.type === 'tool-call' && part.toolCallId === toolCallId,
+      ));
+    }
+  }
+  // The runtime derives its own ids and materializes no part for an empty text
+  // buffer, so only the wire message the live stream already painted may be
+  // continued. A start that arrived without content left no bubble to seed, and
+  // its first replayed content must open a new bubble rather than merge into
+  // the previous one.
+  if (wireId && !owner && wireId === liveTextId) {
+    owner = [...messages].reverse().find((message) => message.role === 'assistant' && message.content.length > 0);
+  }
+  if (owner?.role !== 'assistant') return undefined;
+  const seed: AssistantMessage = {
+    role: 'assistant', id: wireId ?? owner.id,
+    content: owner.content.map((part) => part.type === 'text' ? part.text : '').join(''),
+    toolCalls: owner.content.flatMap((part) => part.type === 'tool-call' && part.result === undefined ? [{
+      id: part.toolCallId, type: 'function', function: { name: part.toolName, arguments: part.argsText },
+    }] : []),
+  };
+  return { owner, seed };
+}
+
+function paintSuffix(
+  runtime: AgUiAssistantRuntime,
+  messages: readonly ThreadMessage[],
+  events: readonly JournalEvent[],
+  showThinking: boolean,
+  liveTextId: string | undefined,
+): number | undefined {
+  const continued = continuation(messages, events, liveTextId);
+  let paintedSeq: number | undefined;
+  const folded = events.reduce<JournalMessageState>((state, row) => {
+    const next = applyJournalEvent(state, row);
+    if (next !== state) paintedSeq = row.seq;
+    else {
+      // Never acknowledge a later row across a gap we could not project.
+      const event = row.payload;
+      if (event.type === EventType.TOOL_CALL_RESULT
+        || ((event.type === EventType.TEXT_MESSAGE_CONTENT || event.type === EventType.TOOL_CALL_ARGS) && event.delta)
+        || (event.type === EventType.TOOL_CALL_START && (!event.toolCallId || !event.toolCallName))) {
+        throw new Error('Cannot restore the journal content');
+      }
+    }
+    return next;
+  }, { messages: continued ? [continued.seed] : [] });
+  if (paintedSeq === undefined) return;
+
+  const projected = fromAgUiMessages(folded.messages, { showThinking });
+  // A live start whose buffer never materialized a part leaves an empty
+  // assistant message in the repository. It paints no bubble, so a repaint
+  // keeps only the messages that carry something.
+  const kept = messages.filter((message) => message.role !== 'assistant' || message.content.length > 0);
+  if (continued) {
+    const [replacement, ...added] = projected;
+    if (replacement?.role !== 'assistant') throw new Error('Cannot restore the continued message');
+    const settled = continued.owner.content.filter((part) => part.type === 'tool-call' && part.result !== undefined);
+    const content = typeof replacement.content === 'string'
+      ? [{ type: 'text' as const, text: replacement.content }] : replacement.content;
+    const updated = { ...replacement, id: continued.owner.id, content: [...content, ...settled] };
+    runtime.thread.reset([...kept.map((message) => message === continued.owner ? updated : message), ...added]);
+  } else {
+    runtime.thread.reset([...kept, ...projected]);
+  }
+  return paintedSeq;
+}
 
 /** Whether the runtime reports a run in progress. A primitive snapshot, so it is stable. */
 function useThreadRunning(runtime: AgUiAssistantRuntime): boolean {
@@ -90,6 +181,7 @@ interface SurfaceProps {
   /** The interrupts a journal rebuild repainted; the live run's supersede them. */
   readonly rebuilt: readonly OpenInterrupt[];
   readonly onRebuilt: (interrupts: readonly OpenInterrupt[]) => void;
+  readonly reconcile: (read: Pick<ColdRebuild, 'interrupts' | 'approvals'>) => void;
   /** The cold rebuild, shared with the history adapter the page installed. */
   readonly rebuild: (durableRunId: string) => Promise<ColdRebuild | null>;
 }
@@ -109,6 +201,7 @@ function StylistSurface({
   onFailure,
   rebuilt,
   onRebuilt,
+  reconcile,
   rebuild,
 }: SurfaceProps) {
   const running = useThreadRunning(runtime);
@@ -121,10 +214,13 @@ function StylistSurface({
   const clearDecidedApprovals = useChatStore((state) => state.clearDecidedApprovals);
   const [inFlight, setInFlight] = useState<readonly string[]>([]);
   const [choices, setChoices] = useState<Readonly<Record<string, InterruptDecision>>>({});
+  const reading = useRef(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [warmPark, setWarmPark] = useState<readonly OpenInterrupt[]>();
 
   // The open set is the live run's interrupts plus whatever the journal
   // repainted. A live interrupt supersedes a rebuilt one with the same id.
-  const open = useMemo(() => {
+  const cards = useMemo(() => {
     const seen = new Set<string>();
     const merged: OpenInterrupt[] = [];
     for (const interrupt of [...liveInterrupts, ...rebuilt]) {
@@ -134,6 +230,10 @@ function StylistSurface({
     }
     return merged;
   }, [liveInterrupts, rebuilt]);
+  // Warm reconciliation keeps each named card, but only pending approvals
+  // block the composer or need a response in a covered resume.
+  const open = useMemo(() => cards.filter((card) => !warmPark?.includes(card) || !decidedApprovals[card.id]),
+    [cards, decidedApprovals, warmPark]);
 
   const decide = useCallback(async (interruptId: string, decision: InterruptDecision): Promise<void> => {
     const nextChoices = { ...choices, [interruptId]: decision };
@@ -195,7 +295,7 @@ function StylistSurface({
   }, [agent, choices, liveInterrupts, onFailure, onRebuilt, open, rebuild, runtime, setDecidedApproval]);
 
   const send = useCallback(async (text: string): Promise<SendResult> => {
-    if (text.trim() === '') return { ok: false };
+    if (reading.current || text.trim() === '') return { ok: false };
     // A new turn replaces the previous answer, so the previous turn's settled
     // cards are no longer rendered and their record is forgotten.
     clearDecidedApprovals();
@@ -229,40 +329,50 @@ function StylistSurface({
     );
   }, [onFailure, rebuild, runtime, thinkingVisible]);
 
-  /**
-   * The warm reattach a dropped stream takes.
-   *
-   * It reads the journal's **SSE** form from the adapter's applied cursor — the
-   * replay-then-tail read §6.1 specifies — so the surface applies only the
-   * suffix it does not hold and no part is duplicated. Unlike the cold rebuild
-   * this read has no drain window: a dropped stream on a live run keeps receiving
-   * the answer until the run's terminator, so the banner clears as soon as the
-   * reattach starts rather than waiting for the run to end. The transcript the
-   * runtime already built is kept; only a park repaints it, from the
-   * `MESSAGES_SNAPSHOT` the interrupting finish publishes.
-   */
-  const warmReattach = useCallback((): void => {
+  /** Fold the committed tail on a terminator or clean EOF. A park instead
+   * restores its snapshot and reconciles the approvals it names. */
+  const warmReattach = useCallback(async (): Promise<void> => {
     const durableRunId = useChatStore.getState().durableRunId;
+    if (reading.current) return;
     if (durableRunId === null) {
       onFailure({ kind: 'none' });
       return;
     }
-    // The tail may keep the read open for the rest of the run; the failure it
-    // repairs is already being repaired, so it stops being shown now.
-    onFailure({ kind: 'none' });
-    void agent.warmReattach(durableRunId).then(
-      (read) => {
-        // The adapter already advanced its cursor for every event this read
-        // applied; only a park repaints the transcript, from the snapshot its
-        // interrupting finish publishes.
-        const snapshot = messagesInJournal(read.events);
+    reading.current = true;
+    setReconnecting(true);
+    try {
+      const { messages } = runtime.thread.getState();
+      const { events, terminated } = await agent.warmReattach(durableRunId);
+      const last = events[events.length - 1];
+      const approvals = isParkedPage(events) ? await agent.readApprovals({ strict: true }) : undefined;
+      const current = runtime.thread.getState();
+      if (current.isRunning || current.messages !== messages || useChatStore.getState().durableRunId !== durableRunId) return;
+      if (approvals) {
+        const snapshot = messagesInJournal(events);
+        const interrupts = interruptsInJournal(events);
+        // A snapshot the live stream already applied is behind the cursor, so the
+        // suffix carries the park's finish alone. The transcript is then current:
+        // keep it and reconcile the park, rather than re-reading and returning.
         if (snapshot.length > 0) {
           runtime.thread.reset(fromAgUiMessages(snapshot, { showThinking: thinkingVisible }));
         }
-      },
-      () => onFailure({ kind: 'disconnected' }),
-    );
-  }, [agent, onFailure, runtime, thinkingVisible]);
+        reconcile({ interrupts, approvals });
+        const named = openInterrupts(interrupts);
+        setWarmPark(named);
+        onRebuilt(named);
+        agent.adoptCursor(last.seq);
+      } else {
+        const paintedSeq = paintSuffix(runtime, messages, events, thinkingVisible, agent.liveTextMessageId);
+        if (paintedSeq !== undefined) agent.adoptCursor(paintedSeq);
+      }
+      onFailure(terminated && last.kind === EventType.RUN_ERROR ? { kind: 'failed' } : { kind: 'none' });
+    } catch {
+      // Keep the disconnected banner and cursor for another press.
+    } finally {
+      reading.current = false;
+      setReconnecting(false);
+    }
+  }, [agent, onFailure, onRebuilt, reconcile, runtime, thinkingVisible]);
 
   const reattach = useCallback((): void => {
     const runId = failure.kind === 'conflict' ? failure.runId : null;
@@ -288,7 +398,7 @@ function StylistSurface({
   // and a standing latch or terminal failure all make the composer unavailable,
   // so a press can never be discarded without a message.
   const parked = open.length > 0;
-  const canSend = !running && !parked && !blocksSend(failure);
+  const canSend = !running && !parked && !reconnecting && !blocksSend(failure);
 
   const parkFailure: ChatFailure = parked
     ? (open.some(isAuthorizationInterrupt) ? { kind: 'awaiting_grant' } : { kind: 'awaiting_approval' })
@@ -308,7 +418,7 @@ function StylistSurface({
       />
       <MessageList streaming={running} onPickExample={(text) => { void send(text); }}>
         <InterruptCards
-          open={open}
+          open={cards}
           decided={decidedApprovals}
           inFlight={inFlight}
           messages={threadMessages}
@@ -334,14 +444,18 @@ export default function StylistPage() {
   const [rebuilt, setRebuilt] = useState<readonly OpenInterrupt[]>([]);
 
   /**
-   * Settles the cards the journal names but this surface never decided.
+   * Settles the approval cards the journal names but this surface never decided.
    *
-   * The approvals read is the reconciliation authority: an interrupt the run
-   * still names whose approval `GET /chat/approvals` no longer lists has been
-   * decided or expired elsewhere, so its card must not ask again.
+   * The approvals read is the reconciliation authority: an approval interrupt the
+   * run still names whose approval `GET /chat/approvals` no longer lists has been
+   * decided or expired elsewhere, so its card must not ask again. A credential
+   * park is a request for a fresh sign-in, never an entry in that list, so nothing
+   * here may infer it away — its card keeps asking for the `resume` that presents
+   * the new token.
    */
-  const reconcile = useCallback((read: ColdRebuild): void => {
+  const reconcile = useCallback((read: Pick<ColdRebuild, 'interrupts' | 'approvals'>): void => {
     for (const interrupt of openInterrupts(read.interrupts)) {
+      if (!isApprovalInterrupt(interrupt)) continue;
       const recorded = useChatStore.getState().decidedApprovals[interrupt.id];
       if (recorded !== undefined) continue;
       if (read.approvals.some((approval) => approval.id === interrupt.id)) continue;
@@ -400,6 +514,7 @@ export default function StylistPage() {
           onFailure={setFailure}
           rebuilt={rebuilt}
           onRebuilt={setRebuilt}
+          reconcile={reconcile}
           rebuild={rebuild}
         />
       </div>

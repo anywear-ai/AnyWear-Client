@@ -33,9 +33,9 @@ export { isTerminator };
 //     refusal — the agent emits the refusal versions at the top level of the body
 //     while `AnyWear-Service` nests them under `details`, and `parseClientVersionRefusal`
 //     recognises both placements through one parser.
-//   * The journal is the authority. The warm cursor advances only from an event
-//     the runtime applied, and a cold rebuild reads `after_seq=0` plus
-//     `GET /chat/approvals`, deduplicated by `metadata.anywear.seq`.
+//   * The live subscriber records positions before projection. Journal reads
+//     never move that cursor: the surface adopts the warm position after paint
+//     or the cold position after rebuilding from zero plus `GET /chat/approvals`.
 
 /** Where the agent's chat ingress sits on the shared API origin. */
 export const CHAT_PATH = '/chat';
@@ -98,7 +98,7 @@ export interface JournalRead {
 /** What one SSE replay/tail of the journal produced. */
 export interface JournalStream {
   readonly runId: string;
-  /** The committed events this read applied, in `seq` order, deduplicated. */
+  /** The committed events this read collected, in `seq` order, deduplicated. */
   readonly events: readonly JournalEvent[];
   /**
    * Whether the last applied event is `RUN_FINISHED` or `RUN_ERROR`. An earlier
@@ -123,9 +123,9 @@ export interface JournalStream {
  *     with `drainIdleMs` and takes what is committed.
  */
 export interface JournalStreamOptions {
-  /** Aborts the read; the caller keeps the events it already applied. */
+  /** Aborts the read; the caller keeps the events it already received. */
   readonly signal?: AbortSignal;
-  /** Called once per applied event, in order, as it arrives. */
+  /** Called once per collected event, in order, as it arrives. */
   readonly onEvent?: (event: JournalEvent) => void;
   /**
    * Resolve once no frame has arrived for this long, instead of following until
@@ -453,6 +453,7 @@ export class AnyWearChatAgent extends HttpAgent {
   readonly #latch: LatchBox;
   readonly #fetch: ChatFetch;
   #appliedSeq = 0;
+  #liveTextMessageId: string | undefined;
 
   constructor(config: AnyWearChatAgentConfig) {
     const latch = new LatchBox();
@@ -466,8 +467,8 @@ export class AnyWearChatAgent extends HttpAgent {
     this.#config = config;
     this.#latch = latch;
     this.#fetch = transport;
-    // The cursor advances only from an event the runtime applied. Every run,
-    // warm reattach or cold rebuild registers through this one subscriber.
+    // Live events arrive here before projection. The journal reader does not
+    // dispatch them a second time; its caller acknowledges the repaint.
     this.subscribe({
       onEvent: ({ event }) => {
         this.noteApplied(event);
@@ -524,7 +525,7 @@ export class AnyWearChatAgent extends HttpAgent {
   }
 
   /**
-   * The highest `metadata.anywear.seq` the runtime applied — the warm cursor.
+   * The highest live or explicitly adopted `metadata.anywear.seq`.
    *
    * It is the position a warm reattach names in `after_seq`, never a count.
    */
@@ -532,7 +533,7 @@ export class AnyWearChatAgent extends HttpAgent {
     return this.#appliedSeq;
   }
 
-  /** Advances the warm cursor from one applied event. Returns whether it moved. */
+  /** Advances the warm cursor from one live event. Returns whether it moved. */
   noteApplied(event: unknown): boolean {
     // A `RUN_STARTED` names the protocol run, `${durableRunId}#${attempt}`. The
     // durable run is what a reattach addresses, and the attempt is what makes the
@@ -541,11 +542,37 @@ export class AnyWearChatAgent extends HttpAgent {
       const runId = textOf(event.runId);
       const durableRunId = runId === null ? null : runId.split('#')[0];
       if (durableRunId !== null && durableRunId !== '') this.#config.onDurableRunId?.(durableRunId);
+      // A new attempt begins: the message the previous one painted is no longer
+      // the continuation point, even if a wire id were reused.
+      this.#liveTextMessageId = undefined;
     }
     const seq = seqOfEvent(event);
     if (seq === undefined || seq <= this.#appliedSeq) return false;
     this.#appliedSeq = seq;
+    // The runtime materializes no text part until the buffer trims non-empty
+    // (`run-message-snapshot.js`), so the eligibility below must match that
+    // projection rather than the raw delta: the Agent forwards whitespace-only
+    // deltas verbatim, and recording one would name a message that has no
+    // bubble. The fold still appends the raw text.
+    if (isRecord(event) && event.type === 'TEXT_MESSAGE_CONTENT') {
+      const paintedId = textOf(event.messageId);
+      const delta = textOf(event.delta);
+      if (paintedId !== null && paintedId !== '' && delta !== null && delta.trim() !== '') {
+        this.#liveTextMessageId = paintedId;
+      }
+    }
     return true;
+  }
+
+  /**
+   * The wire message whose text the live stream last painted, if any.
+   *
+   * A `TEXT_MESSAGE_START` applied live leaves no bubble, so a reattach needs
+   * this to know whether a replayed text row continues a visible message or
+   * opens a new one (#473 review).
+   */
+  get liveTextMessageId(): string | undefined {
+    return this.#liveTextMessageId;
   }
 
   /** Seeds the cursor from a journal read the caller already applied. */
@@ -557,6 +584,7 @@ export class AnyWearChatAgent extends HttpAgent {
   /** Forgets the cursor and the latch: a new conversation starts at zero. */
   reset(): void {
     this.#appliedSeq = 0;
+    this.#liveTextMessageId = undefined;
     this.#latch.set({ kind: 'idle' });
   }
 
@@ -582,11 +610,12 @@ export class AnyWearChatAgent extends HttpAgent {
    *
    * This is the read the design specifies for both reattaches (ADR-0045 §6,
    * `stylist_chat_frontend.md` §6.1): the committed events after `afterSeq` in
-   * `seq` order, each applied through the same cursor and dedupe the live run
-   * uses, then whatever the agent commits next. Both reads stop at EOF, success
-   * or `RUN_ERROR`. A warm reattach also stops at an interrupting `RUN_FINISHED`.
-   * The cold rebuild reads past it for any resumed attempt, stopping when the
-   * committed page has gone quiet for `drainIdleMs`.
+   * `seq` order, excluding duplicates and positions already applied by the live
+   * subscriber, then whatever the agent commits next. It never moves the cursor:
+   * the caller acknowledges only what it painted (#473). Both reads stop at EOF,
+   * success or `RUN_ERROR`. A warm reattach also stops at an interrupting
+   * `RUN_FINISHED`; the cold rebuild reads past it for any resumed attempt,
+   * stopping when the committed page has gone quiet for `drainIdleMs`.
    */
   async readJournalStream(
     durableRunId: string,
@@ -615,7 +644,7 @@ export class AnyWearChatAgent extends HttpAgent {
     const floor = this.#appliedSeq;
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
-    /** Applies one decoded payload. Returns false once the stream must stop. */
+    /** Collects one decoded payload. Returns false once the stream must stop. */
     const apply = (payload: string): boolean => {
       let parsed: unknown;
       try {
@@ -629,7 +658,6 @@ export class AnyWearChatAgent extends HttpAgent {
       seen.add(seq);
       const entry: JournalEvent = { seq, kind: parsed.type, payload: parsed as unknown as BaseEvent };
       events.push(entry);
-      this.noteApplied(parsed);
       options.onEvent?.(entry);
       if (!isTerminator(parsed.type)) return true;
       return options.continuePastInterrupts === true && isParkedPage(events);
@@ -696,12 +724,20 @@ export class AnyWearChatAgent extends HttpAgent {
   }
 
   /** The approvals reconciliation read. */
-  async readApprovals(): Promise<readonly PendingApproval[]> {
+  async readApprovals(options: { strict?: boolean } = {}): Promise<readonly PendingApproval[]> {
     const response = await this.#fetch(this.#url(APPROVALS_PATH), {
       headers: { Accept: 'application/json' },
     });
-    if (!response.ok) return [];
-    return parseApprovalsPage(await response.json());
+    if (!response.ok) {
+      if (options.strict) throw new Error(`The approvals read failed with status ${response.status}`);
+      return [];
+    }
+    const body: unknown = await response.json();
+    const approvals = parseApprovalsPage(body);
+    if (options.strict && (!isRecord(body) || !Array.isArray(body.approvals) || approvals.length !== body.approvals.length)) {
+      throw new Error('The approvals read returned an incomplete page');
+    }
+    return approvals;
   }
 
   /**

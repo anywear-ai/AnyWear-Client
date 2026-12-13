@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -271,7 +272,10 @@ function StylistSurface({
   // The interrupt card names the input the stream already delivered, so it reads
   // the thread's own parts rather than a copy this surface kept.
   const threadMessages = useAuiState((state) => state.thread.messages);
-  const composerHasDraft = useAuiState((state) => state.composer.text.trim() !== '');
+  const composerText = useAuiState((state) => state.composer.text);
+  const composerHasDraft = composerText.trim() !== '';
+  const pendingRejectedDraft = useRef<string | null>(null);
+  const previousFailureKind = useRef(failure.kind);
   const decidedApprovals = useChatStore((state) => state.decidedApprovals);
   const setDecidedApproval = useChatStore((state) => state.setDecidedApproval);
   const clearDecidedApprovals = useChatStore((state) => state.clearDecidedApprovals);
@@ -299,6 +303,18 @@ function StylistSurface({
     [cards, decidedApprovals, warmPark]);
   const parked = open.length > 0;
   const canSend = !running && !parked && !reconnecting && !blocksSend(failure);
+
+  useEffect(() => {
+    const previous = previousFailureKind.current;
+    previousFailureKind.current = failure.kind;
+    if (failure.kind !== 'invalid' || previous === 'invalid') return;
+
+    const draft = pendingRejectedDraft.current;
+    pendingRejectedDraft.current = null;
+    if (draft !== null && composerText === '') {
+      runtime.thread.composer.setText(draft);
+    }
+  }, [composerText, failure.kind, runtime]);
 
   const decide = useCallback(async (interruptId: string, decision: InterruptDecision): Promise<void> => {
     const nextChoices = { ...choices, [interruptId]: decision };
@@ -364,6 +380,7 @@ function StylistSurface({
       !canSend || reading.current || text.trim() === '' ||
       runtime.thread.getState().isRunning || runtime.unstable_getPendingInterrupts().length > 0
     ) return { ok: false };
+    pendingRejectedDraft.current = composerText || text;
     // A new turn replaces the previous answer, so the previous turn's settled
     // cards are no longer rendered and their record is forgotten.
     clearDecidedApprovals();
@@ -374,7 +391,7 @@ function StylistSurface({
     runtime.thread.composer.setText('');
     onFailure({ kind: 'none' });
     return { ok: true };
-  }, [agent, canSend, clearDecidedApprovals, onFailure, onRebuilt, runtime]);
+  }, [agent, canSend, clearDecidedApprovals, composerText, onFailure, onRebuilt, runtime]);
 
   /** Re-reads the run's journal and repaints the transcript from it. */
   const repaint = useCallback((): void => {

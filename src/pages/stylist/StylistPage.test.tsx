@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useAgUiRuntime } from '@assistant-ui/react-ag-ui';
 import { fetchAuthSession, signOut } from 'aws-amplify/auth';
 
@@ -388,6 +388,27 @@ describe('StylistPage — the carried #446 composer rule', () => {
 
     expect(field).toHaveValue('a second question');
     expect(fetchMock.mock.calls.length).toBe(before);
+  });
+
+  it('sends on Enter while leaving Shift+Enter available for a newline', async () => {
+    const fetchMock = mockFetch({ chat: successStream });
+    const { container } = render(<StylistPage />);
+
+    const field = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.change(field, { target: { value: 'first line\nsecond line' } });
+
+    // jsdom does not perform the textarea's native newline insertion. The
+    // unprevented event is the contract that lets browsers insert it.
+    const shiftEnter = createEvent.keyDown(field, { key: 'Enter', shiftKey: true });
+    fireEvent(field, shiftEnter);
+    expect(shiftEnter.defaultPrevented).toBe(false);
+    expect(field).toHaveValue('first line\nsecond line');
+    expect(requestsTo(fetchMock, '/chat').filter((request) => request.method === 'POST')).toHaveLength(0);
+
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(await screen.findByText('A warm coat.')).toBeInTheDocument();
+    expect(container.querySelector('[data-message-role="user"]')?.textContent).toBe('first line\nsecond line');
+    expect(requestsTo(fetchMock, '/chat').filter((request) => request.method === 'POST')).toHaveLength(1);
   });
 });
 
@@ -1158,8 +1179,73 @@ describe('StylistPage — assistant-ui composer and Markdown', () => {
     expect(assistantMessage).not.toBeNull();
     const markdown = assistantMessage?.querySelector('[data-chat-text] .aui-md');
     expect(markdown).toHaveClass('whitespace-pre-line');
-    expect(markdown?.textContent).toContain('\nfor rain.');
+    expect(markdown?.querySelector('p')?.textContent).toBe('A warm coat\nfor rain.');
     expect(markdown?.querySelector('script, img')).toBeNull();
+    expect(requestsTo(fetchMock, '/chat').filter((request) => request.method === 'POST')).toHaveLength(1);
+  });
+
+  it('keeps the draft when the Agent refuses the message with 422', async () => {
+    mockFetch({ chat: () => json({ error: 'invalid_request' }, 422) });
+    render(<StylistPage />);
+
+    const field = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.change(field, { target: { value: '  Please keep this draft\nwith the line break  ' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+
+    expect(await screen.findByText('The message could not be sent.')).toBeInTheDocument();
+    expect(field).toHaveValue('  Please keep this draft\nwith the line break  ');
+  });
+
+  it('shows the spinner while a reply is streaming, then restores the send arrow', async () => {
+    let finishStream: (() => void) | undefined;
+    const fetchMock = mockFetch({
+      chat: () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(1, {
+            type: 'RUN_STARTED',
+            threadId: THREAD,
+            runId: `${RUN}#1`,
+          }))}\n\n`));
+          finishStream = () => {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(2, {
+              type: 'TEXT_MESSAGE_START',
+              messageId: 'm1',
+              role: 'assistant',
+            }))}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(3, {
+              type: 'TEXT_MESSAGE_CONTENT',
+              messageId: 'm1',
+              delta: 'A warm coat.',
+            }))}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(4, {
+              type: 'TEXT_MESSAGE_END',
+              messageId: 'm1',
+            }))}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(5, {
+              type: 'RUN_FINISHED',
+              threadId: THREAD,
+              runId: `${RUN}#1`,
+              outcome: { type: 'success' },
+            }))}\n\n`));
+            controller.close();
+          };
+        },
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    });
+    render(<StylistPage />);
+
+    sendTurn('What should I wear?');
+
+    const send = screen.getByRole('button', { name: 'Send' });
+    await waitFor(() => expect(send).toHaveAttribute('aria-busy', 'true'));
+    expect(send.querySelector('[data-chat-send-spinner]')).not.toBeNull();
+    expect(send.querySelector('svg.lucide-arrow-up')).toBeNull();
+
+    await act(async () => finishStream?.());
+    expect(await screen.findByText('A warm coat.')).toBeInTheDocument();
+    await waitFor(() => expect(send).toHaveAttribute('aria-busy', 'false'));
+    expect(send.querySelector('[data-chat-send-spinner]')).toBeNull();
+    expect(send.querySelector('svg.lucide-arrow-up')).not.toBeNull();
     expect(requestsTo(fetchMock, '/chat').filter((request) => request.method === 'POST')).toHaveLength(1);
   });
 });

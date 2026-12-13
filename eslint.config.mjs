@@ -9,7 +9,16 @@ export default tseslint.config(
     // Orval output is validated by regeneration and TypeScript compilation.
     // `dist-smoke` and the Rust build target are build output, not source; a
     // Tauri codegen step emits a JS asset under `src-tauri/target`.
-    ignores: ['dist/**', 'dist-smoke/**', 'src-tauri/target/**', 'src/api/**'],
+    // Registry-owned primitives stay verbatim; lint the app-owned chat thread integration.
+    ignores: [
+      'dist/**',
+      'dist-smoke/**',
+      'src-tauri/target/**',
+      'src/api/**',
+      'src/components/ui/**',
+      'src/components/assistant-ui/**',
+      '!src/components/assistant-ui/elements/thread.aui.tsx',
+    ],
   },
   {
     files: ['**/*.{ts,tsx}'],

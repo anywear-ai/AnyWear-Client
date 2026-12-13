@@ -1,4 +1,4 @@
-﻿import { Input } from '@/components/ui/input';
+import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import {
@@ -366,7 +366,7 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                   ) : (
                     <div className="aspect-[4/5] w-full bg-muted" aria-hidden="true" />
                   )}
-                  <span className="absolute left-2 top-2 rounded-full bg-white/95 px-2 py-1 text-xs font-medium text-muted-foreground shadow-sm">
+                  <span className="absolute left-2 top-2 rounded-full bg-background/95 px-2 py-1 text-xs font-medium text-muted-foreground shadow-sm">
                     {kindLabel}{selectedPhotoId === photo.id ? ' · Selected' : ''}
                   </span>
                 </Button>

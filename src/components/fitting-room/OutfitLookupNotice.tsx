@@ -1,4 +1,4 @@
-﻿import CachedImage from '../CachedImage';
+import CachedImage from '../CachedImage';
 import { getOutfitLookImage } from '../../lib/image-utils';
 import type { GetOutfitsLookup200Outfit } from '../../api/model/getOutfitsLookup200Outfit';
 
@@ -33,7 +33,7 @@ export default function OutfitLookupNotice({ outfit, isLoading }: OutfitLookupNo
     <div
       data-testid="outfit-lookup-hit"
       role="status"
-      className="rounded-lg border border-primary bg-white/70 p-3"
+      className="rounded-lg border border-primary bg-background/70 p-3"
     >
       <div className="flex items-center gap-3">
         {lookImage ? (

@@ -36,7 +36,7 @@ describe('CreditDisplay', () => {
     expect(pill).toHaveTextContent('Credits unavailable');
     expect(pill).toHaveAttribute('aria-label', 'Daily credits unavailable');
     expect(pill).not.toHaveTextContent('0/10');
-    expect(pill.className).toContain('bg-gray-100');
+    expect(pill.className).toContain('bg-muted');
   });
 
   it('keeps the cached balance when a later refetch fails', () => {

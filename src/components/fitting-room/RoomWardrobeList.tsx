@@ -1,4 +1,4 @@
-﻿import { Input } from '@/components/ui/input';
+import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { useMemo, useState } from 'react';
 import { useGetWardrobe, useGetWardrobeCategories } from '../../api/endpoints/wardrobe/wardrobe';
@@ -151,7 +151,7 @@ export default function RoomWardrobeList({ onToggle, stagedIds, isMutating = fal
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder="Search your wardrobe..."
-          className="min-w-48 flex-1 rounded-md border border-border px-3 py-1.5 text-sm text-foreground placeholder-gray-400 focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring"
+          className="min-w-48 flex-1 placeholder:text-muted-foreground"
         />
         <FilterSelect
           id="room-wardrobe-color"

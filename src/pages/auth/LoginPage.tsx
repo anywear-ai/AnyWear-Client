@@ -1,5 +1,6 @@
-﻿import { Input } from '@/components/ui/input';
+import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { Field, FieldLabel } from '@/components/ui/field';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, Link, Navigate } from 'react-router-dom';
 import { signIn, fetchAuthSession } from 'aws-amplify/auth';
@@ -76,20 +77,20 @@ export default function LoginPage() {
         <p className="mt-1 text-sm text-muted-foreground">Welcome back to AnyWear</p>
       </div>
       <form onSubmit={handleSubmit} className="space-y-4">
-        <div>
-          <label htmlFor="login-email" className="block text-sm font-medium text-muted-foreground">Email</label>
+        <Field className="gap-1">
+          <FieldLabel htmlFor="login-email" className="text-sm font-medium text-muted-foreground">Email</FieldLabel>
           <Input
             id="login-email"
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
-            className="mt-1 block w-full border border-border rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-ring focus:border-primary sm:text-sm"
+            className="block w-full border border-border rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-ring focus:border-primary sm:text-sm"
           />
-        </div>
-        <div>
-          <label htmlFor="login-password" className="block text-sm font-medium text-muted-foreground">Password</label>
-          <div className="relative mt-1">
+        </Field>
+        <Field className="gap-1">
+          <FieldLabel htmlFor="login-password" className="text-sm font-medium text-muted-foreground">Password</FieldLabel>
+          <div className="relative">
             <Input
               id="login-password"
               type={showPassword ? "text" : "password"}
@@ -116,7 +117,7 @@ export default function LoginPage() {
               )}
             </Button>
           </div>
-        </div>
+        </Field>
 
         {authError ? (
           <div className="text-destructive text-sm">

@@ -1,4 +1,4 @@
-﻿import { useState, useCallback, useMemo, useLayoutEffect, useRef } from 'react';
+import { useState, useCallback, useMemo, useLayoutEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import FittingRoomErrorBoundary from '../../components/fitting-room/FittingRoomErrorBoundary';
 import CreditDisplay from '../../components/fitting-room/CreditDisplay';
@@ -504,7 +504,7 @@ export default function FittingRoomPage() {
               <p className="text-center text-xs text-destructive">Out of daily credits. Credits reset at midnight.</p>
             )}
             {notice && (
-              <p role="status" className="rounded-lg bg-white/70 px-3 py-2 text-center text-sm text-muted-foreground">{notice}</p>
+              <p role="status" className="rounded-lg bg-background/70 px-3 py-2 text-center text-sm text-muted-foreground">{notice}</p>
             )}
             {errorMessage && (
               <p role="alert" className="text-center text-sm text-destructive">{errorMessage}</p>

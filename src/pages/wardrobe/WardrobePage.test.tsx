@@ -904,6 +904,8 @@ describe('WardrobePage item creation under a category filter', () => {
 
     const topFilter = await screen.findByRole('button', { name: 'Top' });
     fireEvent.click(topFilter);
+    expect(topFilter).toHaveAttribute('data-pressed');
+    expect(screen.getByRole('button', { name: 'All' })).not.toHaveAttribute('data-pressed');
     await waitFor(() => expect(wardrobeRequests().some((config) => config.params?.category === 'Top')).toBe(true));
 
     const props = openAddItemDialog();
@@ -913,8 +915,12 @@ describe('WardrobePage item creation under a category filter', () => {
 
     // The filter is cleared before the refresh, so the created 'pending' item is
     // not excluded by the category the page was showing.
-    expect(screen.getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: 'Top' })).toHaveAttribute('aria-pressed', 'false');
+    const allFilter = screen.getByRole('button', { name: 'All' });
+    expect(allFilter).toHaveAttribute('aria-pressed', 'true');
+    expect(allFilter).toHaveAttribute('data-pressed');
+    const topFilterAfterReset = screen.getByRole('button', { name: 'Top' });
+    expect(topFilterAfterReset).toHaveAttribute('aria-pressed', 'false');
+    expect(topFilterAfterReset).not.toHaveAttribute('data-pressed');
     await waitFor(() => {
       const later = wardrobeRequests().slice(topRequestIndex + 1);
       expect(later.some((config) => Object.keys(config.params ?? {}).length === 0)).toBe(true);

@@ -156,7 +156,7 @@ function deniedJournal(): Response {
 }
 
 interface Routes {
-  readonly chat?: () => Response;
+  readonly chat?: () => Response | Promise<Response>;
   readonly events?: (url: string, init?: RequestInit) => Response | Promise<Response>;
   readonly approvals?: () => Response;
 }
@@ -590,6 +590,65 @@ describe('StylistPage — the warm reattach on a dropped stream', () => {
     });
     expect(screen.getByText('The reply failed.')).toBeInTheDocument();
     expect(agent.appliedSeq).toBe(6);
+  });
+
+  it('retains the retry draft across repeated 503s and dedupes presses within each pending attempt', async () => {
+    const retrySuccess = sse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}-retry#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'retry-reply', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-reply', delta: 'Recovered answer.' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'retry-reply' }),
+      event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}-retry#1`, outcome: { type: 'success' } }),
+    ]);
+    let resolveSecondFailure: (response: Response) => void = () => undefined;
+    const secondFailure = new Promise<Response>((resolve) => { resolveSecondFailure = resolve; });
+    let posts = 0;
+    const fetchMock = mockFetch({
+      chat: () => {
+        posts += 1;
+        if (posts === 2) return secondFailure;
+        return posts < 3 ? json({ error: 'unavailable' }, 503) : retrySuccess;
+      },
+    });
+    render(<StylistPage />);
+
+    sendTurn('Retry this request');
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+
+    const field = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.change(field, { target: { value: 'A separate draft' } });
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    await waitFor(() => expect(posts).toBe(2));
+    fireEvent.click(retry);
+    expect(posts).toBe(2);
+
+    await act(async () => { resolveSecondFailure(json({ error: 'unavailable' }, 503)); });
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('Recovered answer.')).toBeInTheDocument();
+    expect(field).toHaveValue('A separate draft');
+    const postsMade = requestsTo(fetchMock, '/chat')
+      .filter((request) => request.method === 'POST')
+      .map((request) => JSON.parse(String(request.body)) as {
+        readonly forwardedProps?: { readonly turnId?: string };
+        readonly messages?: readonly { readonly role?: string; readonly content?: string }[];
+      });
+    expect(postsMade).toHaveLength(3);
+    const turnIds = postsMade.map((post) => post.forwardedProps?.turnId);
+    expect(turnIds.every((turnId) => typeof turnId === 'string' && turnId.trim() !== '')).toBe(true);
+    expect(new Set(turnIds).size).toBe(3);
+    const latestPostedUserContent = postsMade.map((post) =>
+      [...(post.messages ?? [])].reverse().find((message) => message.role === 'user')?.content,
+    );
+    expect(latestPostedUserContent).toEqual([
+      'Retry this request',
+      'Retry this request',
+      'Retry this request',
+    ]);
+    expect(latestPostedUserContent).not.toContain('A separate draft');
   });
 
   it.each(['empty', 'no-op'])('does not paint or move the cursor on an %s suffix', async (kind) => {

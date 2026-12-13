@@ -253,13 +253,12 @@ describe('the account information session capabilities', () => {
     expect(screen.getByLabelText('New password')).toBeInTheDocument();
   });
 
-  it('opens the destructive delete dialog from its red button', async () => {
+  it('opens the destructive delete dialog from its destructive button', async () => {
     renderPage();
 
     const button = await screen.findByRole('button', { name: 'Delete account' });
-    expect(button.className).toContain('bg-red-600');
-    expect(button.className).toContain('hover:bg-red-700');
-    expect(button.className).toContain('text-white');
+    expect(button.className).toContain('bg-destructive');
+    expect(button.className).toContain('text-primary-foreground');
 
     fireEvent.click(button);
 

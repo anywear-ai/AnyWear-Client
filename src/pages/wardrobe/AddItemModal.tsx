@@ -1,5 +1,6 @@
 import { useState, useRef, useMemo, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
+import { Progress, ProgressLabel, ProgressValue } from '@/components/ui/progress';
 import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import MutedDialogContent from '@/components/wardrobe/MutedDialogContent';
 import { Input } from '@/components/ui/input';
@@ -220,6 +221,8 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
     && photos.every((photo) => photo.status === 'created' || photo.status === 'failed');
   const createdCount = photos.filter((photo) => photo.status === 'created').length;
   const failedCount = photos.filter((photo) => photo.status === 'failed').length;
+  const completedCount = createdCount + failedCount;
+  const progressValue = settled ? 100 : photos.length > 0 ? (completedCount / photos.length) * 100 : 0;
   const summary = settled && photos.length > 1
     ? `${createdCount} item${createdCount === 1 ? '' : 's'} added, ${failedCount} failed`
     : null;
@@ -370,6 +373,13 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
                         );
                       })}
                     </ul>
+                  )}
+
+                  {photos.length > 1 && (
+                    <Progress value={progressValue} aria-label="Photo processing progress" className="mt-4 gap-2">
+                      <ProgressLabel>{settled ? 'Photo processing complete' : 'Photos completed'}</ProgressLabel>
+                      <ProgressValue>{`${completedCount} of ${photos.length}`}</ProgressValue>
+                    </Progress>
                   )}
 
                   {summary && <p role="status" className="mt-2 text-sm text-muted-foreground">{summary}</p>}

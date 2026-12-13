@@ -35,7 +35,7 @@ describe('RatingWidget', () => {
 
     const firstStar = star('1 star');
     expect(firstStar).toHaveClass('focus-visible:ring-2');
-    expect(firstStar).toHaveClass('focus-visible:ring-indigo-500');
+    expect(firstStar).toHaveClass('focus-visible:ring-ring');
   });
 
   it('exposes a stored rating as the checked star and the single tab stop', () => {
@@ -57,8 +57,8 @@ describe('RatingWidget', () => {
     expect(star('4 stars')).toHaveAttribute('aria-checked', 'true');
 
     const buttons = stars();
-    buttons.slice(0, 4).forEach((button) => expect(button.querySelector('.text-indigo-500')).not.toBeNull());
-    expect(buttons[4].querySelector('.text-gray-300')).not.toBeNull();
+    buttons.slice(0, 4).forEach((button) => expect(button.querySelector('.text-primary')).not.toBeNull());
+    expect(buttons[4].querySelector('.text-muted-foreground')).not.toBeNull();
     expect(screen.getByText('4 of 5 selected')).toBeInTheDocument();
   });
 
@@ -116,8 +116,8 @@ describe('RatingWidget', () => {
     expect(starContainer).not.toBeNull();
     const starIcons = Array.from(starContainer?.children ?? []);
     expect(starIcons).toHaveLength(5);
-    starIcons.slice(0, 4).forEach((icon) => expect(icon).toHaveClass('text-indigo-500'));
-    expect(starIcons[4]).toHaveClass('text-gray-300');
+    starIcons.slice(0, 4).forEach((icon) => expect(icon).toHaveClass('text-primary'));
+    expect(starIcons[4]).toHaveClass('text-muted-foreground');
 
     expect(screen.getByText('Your rating: 4/5')).toHaveAttribute('aria-hidden', 'true');
     expect(screen.getByText('Your rating: 4 out of 5')).toBeInTheDocument();
@@ -132,7 +132,7 @@ describe('RatingWidget', () => {
     const { container, rerender } = render(<RatingWidget rating={0} onChange={() => {}} readonly />);
 
     expect(screen.getByText('Your rating: 0 out of 5')).toBeInTheDocument();
-    expect(container.querySelector('.text-indigo-500')).toBeNull();
+    expect(container.querySelector('.text-primary')).toBeNull();
 
     rerender(<RatingWidget rating={null} onChange={() => {}} readonly />);
 
@@ -150,8 +150,8 @@ describe('RatingWidget', () => {
 
     expect(star('2 stars')).toHaveAttribute('aria-checked', 'true');
     const buttons = stars();
-    buttons.slice(0, 2).forEach((button) => expect(button.querySelector('.text-indigo-500')).not.toBeNull());
-    buttons.slice(2).forEach((button) => expect(button.querySelector('.text-gray-300')).not.toBeNull());
+    buttons.slice(0, 2).forEach((button) => expect(button.querySelector('.text-primary')).not.toBeNull());
+    buttons.slice(2).forEach((button) => expect(button.querySelector('.text-muted-foreground')).not.toBeNull());
     expect(screen.getByText('Your rating: 2 out of 5')).toBeInTheDocument();
     expect(screen.queryByText('4 of 5 selected')).toBeNull();
   });
@@ -194,7 +194,7 @@ describe('RatingWidget', () => {
 
     fireEvent.mouseEnter(star('5 stars'));
 
-    stars().forEach((button) => expect(button.querySelector('.text-indigo-500')).not.toBeNull());
+    stars().forEach((button) => expect(button.querySelector('.text-primary')).not.toBeNull());
     expect(screen.queryAllByRole('radio', { checked: true })).toHaveLength(1);
     expect(star('2 stars')).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByText('Your rating: 2/5')).toBeInTheDocument();
@@ -203,8 +203,8 @@ describe('RatingWidget', () => {
     fireEvent.mouseLeave(star('5 stars'));
 
     const buttons = stars();
-    buttons.slice(0, 2).forEach((button) => expect(button.querySelector('.text-indigo-500')).not.toBeNull());
-    buttons.slice(2).forEach((button) => expect(button.querySelector('.text-gray-300')).not.toBeNull());
+    buttons.slice(0, 2).forEach((button) => expect(button.querySelector('.text-primary')).not.toBeNull());
+    buttons.slice(2).forEach((button) => expect(button.querySelector('.text-muted-foreground')).not.toBeNull());
   });
 
   it('moves focus to the read-only sentence when a successful save replaces the focused control', () => {

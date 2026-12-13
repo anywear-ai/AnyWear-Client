@@ -1,4 +1,4 @@
-﻿import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { NavLink } from 'react-router-dom';
 
 import { useAuthStore } from '../../store/authStore';
@@ -40,7 +40,11 @@ export default function AccountCluster() {
         <NavLink
           to="/settings"
           aria-label="Account settings"
-          className={({ isActive }) => `inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${isActive ? 'bg-accent text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2`}
+          className={({ isActive }) => buttonVariants({
+            variant: 'ghost',
+            size: 'icon-lg',
+            className: `h-11 w-11 shrink-0 rounded-full ${isActive ? 'bg-accent text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground'} focus-visible:ring-2 focus-visible:ring-offset-2`,
+          })}
         >
           <svg
             aria-hidden="true"
@@ -59,7 +63,7 @@ export default function AccountCluster() {
           type="button"
           onClick={() => { void handleLogout(); }}
           disabled={isSigningOut}
-          className="inline-flex h-11 flex-1 items-center justify-center rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+          className="h-11 flex-1 rounded-lg px-3 text-sm hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-offset-2"
         >
           {isSigningOut ? 'Signing out...' : 'Logout'}
         </Button>

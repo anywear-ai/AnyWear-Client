@@ -275,6 +275,9 @@ function StylistSurface({
   const composerText = useAuiState((state) => state.composer.text);
   const composerHasDraft = composerText.trim() !== '';
   const pendingRejectedDraft = useRef<string | null>(null);
+  const retryDraft = useRef<string | null>(null);
+  const retryInFlight = useRef(false);
+  const retrySawRunning = useRef(false);
   const previousFailureKind = useRef(failure.kind);
   const decidedApprovals = useChatStore((state) => state.decidedApprovals);
   const setDecidedApproval = useChatStore((state) => state.setDecidedApproval);
@@ -303,6 +306,30 @@ function StylistSurface({
     [cards, decidedApprovals, warmPark]);
   const parked = open.length > 0;
   const canSend = !running && !parked && !reconnecting && !blocksSend(failure);
+
+  // Keep retry dedupe separate from the submitted text. A failed retry releases
+  // the guard but retains the text for the next deliberate Retry; a completed
+  // run releases both. The terminal HTTP error path can settle without entering
+  // the runtime's running state, so it releases the guard from the failure too.
+  useEffect(() => {
+    if (!retryInFlight.current) return;
+    if (running) {
+      retrySawRunning.current = true;
+      return;
+    }
+
+    if (failure.kind === 'failed' || failure.kind === 'unavailable') {
+      retryInFlight.current = false;
+      retrySawRunning.current = false;
+      return;
+    }
+
+    if (retrySawRunning.current) {
+      retryInFlight.current = false;
+      retrySawRunning.current = false;
+      if (failure.kind === 'none') retryDraft.current = null;
+    }
+  }, [failure.kind, running]);
 
   useEffect(() => {
     const previous = previousFailureKind.current;
@@ -381,6 +408,7 @@ function StylistSurface({
       runtime.thread.getState().isRunning || runtime.unstable_getPendingInterrupts().length > 0
     ) return { ok: false };
     pendingRejectedDraft.current = composerText || text;
+    retryDraft.current = text;
     // A new turn replaces the previous answer, so the previous turn's settled
     // cards are no longer rendered and their record is forgotten.
     clearDecidedApprovals();
@@ -392,6 +420,26 @@ function StylistSurface({
     onFailure({ kind: 'none' });
     return { ok: true };
   }, [agent, canSend, clearDecidedApprovals, composerText, onFailure, onRebuilt, runtime]);
+
+  const retry = useCallback((): void => {
+    const text = retryDraft.current;
+    if (
+      (failure.kind !== 'failed' && failure.kind !== 'unavailable') || text === null ||
+      retryInFlight.current ||
+      !canSend || reading.current || runtime.thread.getState().isRunning ||
+      runtime.unstable_getPendingInterrupts().length > 0
+    ) return;
+
+    // The ref closes the same-tick double-press window before React can rerender.
+    // The submitted text remains available if this attempt fails again.
+    retryInFlight.current = true;
+    clearDecidedApprovals();
+    setChoices({});
+    onRebuilt([]);
+    agent.beginTurn();
+    runtime.thread.append(text);
+    onFailure({ kind: 'none' });
+  }, [agent, canSend, clearDecidedApprovals, failure.kind, onFailure, onRebuilt, runtime]);
 
   /** Re-reads the run's journal and repaints the transcript from it. */
   const repaint = useCallback((): void => {
@@ -490,9 +538,7 @@ function StylistSurface({
       <ChatErrorBanner
         failure={shown}
         onReattach={reattach}
-        onRetry={() => {
-          onFailure({ kind: 'none' });
-        }}
+        onRetry={retry}
         onReconnect={warmReattach}
         onContinueGrant={continueAfterGrant}
       />

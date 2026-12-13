@@ -1,4 +1,5 @@
-﻿import { NavLink, useLocation } from 'react-router-dom';
+import { buttonVariants } from '@/components/ui/button';
+import { NavLink, useLocation } from 'react-router-dom';
 
 import type { ShellRoot } from './shellRoutes';
 
@@ -49,7 +50,10 @@ export default function RootNavLink({ to, label, icon, end, variant }: RootNavLi
       to={to}
       end={end}
       aria-current={pathname === to ? 'page' : 'true'}
-      className={({ isActive }) => `${base} ${isActive ? active : idle} ${focus}`}
+      className={({ isActive }) => buttonVariants({
+        variant: 'ghost',
+        className: `${base} ${isActive ? active : idle} ${focus}`,
+      })}
     >
       {icon === undefined ? null : (
         <svg

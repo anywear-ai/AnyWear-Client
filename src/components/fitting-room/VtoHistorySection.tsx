@@ -1,4 +1,5 @@
-﻿import { Button } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useEffect, useRef, useState } from 'react';
 import useVtoHistory from '../../hooks/useVtoHistory';
 import useAccessibleDialog from '../../hooks/useAccessibleDialog';
@@ -164,21 +165,25 @@ export default function VtoHistorySection({
 
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-3 mb-4">
-        <select
-          value={filters.status ?? ''}
-          onChange={(e) => {
-            const val = e.target.value as GetVtoGenerationsStatus | '';
-            setFilters({ ...filters, status: val || undefined });
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <Select
+          value={filters.status ?? 'all'}
+          onValueChange={(value) => {
+            const status = value === 'all' ? undefined : value as GetVtoGenerationsStatus;
+            setFilters({ ...filters, status });
           }}
-          className="border border-border rounded-md px-3 py-1.5 text-sm text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
         >
-          <option value="">All Status</option>
-          <option value="Complete">Complete</option>
-          <option value="Failed">Failed</option>
-          <option value="Pending">Pending</option>
-          <option value="Processing">Processing</option>
-        </select>
+          <SelectTrigger aria-label="Filter try-on history by status" className="w-40 text-muted-foreground">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Status</SelectItem>
+            <SelectItem value="Complete">Complete</SelectItem>
+            <SelectItem value="Failed">Failed</SelectItem>
+            <SelectItem value="Pending">Pending</SelectItem>
+            <SelectItem value="Processing">Processing</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
 
       {blockedReason && (
@@ -273,7 +278,7 @@ export default function VtoHistorySection({
                               restoreDeleteFocusId.current = gen.id;
                               setConfirmDeleteId(null);
                             }}
-                            className="w-full text-xs bg-white/90 text-muted-foreground px-3 py-1.5 rounded hover:bg-background text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            className="w-full text-xs bg-background/90 text-muted-foreground px-3 py-1.5 rounded hover:bg-background text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
                             Cancel
                           </Button>
@@ -284,7 +289,7 @@ export default function VtoHistorySection({
                             <Button
                               type="button"
                               onClick={() => setViewImageUrl(imageUrl)}
-                              className="w-full text-xs bg-white/90 text-muted-foreground px-3 py-1.5 rounded hover:bg-background text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              className="w-full text-xs bg-background/90 text-muted-foreground px-3 py-1.5 rounded hover:bg-background text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
                               View Full
                             </Button>
@@ -293,7 +298,7 @@ export default function VtoHistorySection({
                             <Button
                               type="button"
                               onClick={() => onReuseOutfit(wearableItemIds)}
-                              className="w-full text-xs bg-white/90 text-muted-foreground px-3 py-1.5 rounded hover:bg-background text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              className="w-full text-xs bg-background/90 text-muted-foreground px-3 py-1.5 rounded hover:bg-background text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
                               Reuse Outfit
                             </Button>
@@ -304,7 +309,7 @@ export default function VtoHistorySection({
                               onClick={() => handleRetry(gen)}
                               aria-disabled={blockedReason || retryingId === gen.id ? 'true' : undefined}
                               aria-describedby={blockedReason ? RETRY_BLOCKED_REASON_ID : undefined}
-                              className={`w-full text-xs bg-white/90 text-muted-foreground px-3 py-1.5 rounded hover:bg-background text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                              className={`w-full text-xs bg-background/90 text-muted-foreground px-3 py-1.5 rounded hover:bg-background text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                                 blockedReason ? 'opacity-50 cursor-not-allowed' : ''
                               }`}
                             >

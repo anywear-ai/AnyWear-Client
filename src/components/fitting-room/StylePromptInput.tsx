@@ -1,4 +1,5 @@
-﻿import { Input } from '@/components/ui/input';
+import { Input } from '@/components/ui/input';
+
 interface StylePromptInputProps {
   value: string;
   onChange: (val: string) => void;
@@ -17,7 +18,7 @@ export default function StylePromptInput({ value, onChange }: StylePromptInputPr
         onChange={(e) => onChange(e.target.value)}
         maxLength={MAX_LENGTH}
         placeholder="e.g., Studio lighting, white background, editorial style"
-        className="w-full border border-border rounded-md px-3 py-2 text-foreground placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-ring focus:border-primary"
+        className="placeholder:text-muted-foreground"
       />
       <p id="fitting-room-style-prompt-count" className="mt-1 text-right text-xs text-muted-foreground">{value.length}/{MAX_LENGTH}</p>
     </div>

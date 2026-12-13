@@ -1,4 +1,5 @@
-﻿import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink, useLocation } from 'react-router-dom';
+import { buttonVariants } from '@/components/ui/button';
 
 import ChatEntry from './ChatEntry';
 import { topRowState } from './shellRoutes';
@@ -28,7 +29,10 @@ export default function ShellTopRow() {
             <NavLink
               key={tab.to}
               to={tab.to}
-              className={({ isActive }) => `inline-flex h-11 shrink-0 items-center border-b-2 px-3 text-sm font-medium ${isActive ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:border-border hover:text-foreground'} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring`}
+              className={({ isActive }) => buttonVariants({
+                variant: 'ghost',
+                className: `h-11 shrink-0 rounded-none border-b-2 px-3 ${isActive ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:border-border hover:text-foreground'} focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring`,
+              })}
             >
               {tab.label}
             </NavLink>

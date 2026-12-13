@@ -176,7 +176,7 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
   if (!outfit) return null;
 
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog open={isOpen} onOpenChange={(open) => { if (!open && !isPending) onClose(); }}>
       <MutedDialogContent
         className="max-h-[calc(100dvh-2rem)] max-w-[calc(100%-2rem)] overflow-y-auto bg-background p-5 sm:max-w-lg sm:p-6"
         showCloseButton={false}
@@ -185,7 +185,7 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
             <DialogTitle className="text-lg font-semibold text-foreground">
               Edit Outfit
             </DialogTitle>
-            <DialogClose render={<Button type="button" className="text-muted-foreground hover:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring" />}>
+            <DialogClose disabled={isPending} render={<Button type="button" className="text-muted-foreground hover:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring" />}>
               <span className="sr-only">Close</span>
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
@@ -251,12 +251,13 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
                 <div className="flex items-center gap-2">
                   <Button
                     onClick={handleDelete}
-                    disabled={isDeleting || tryOnIsRunning}
+                    disabled={isPending || tryOnIsRunning}
                     className="px-3 py-1.5 text-sm font-medium text-primary-foreground bg-destructive rounded-lg hover:bg-destructive focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {isDeleting ? 'Deleting...' : 'Confirm'}
                   </Button>
                   <Button
+                    disabled={isPending}
                     onClick={() => setShowDeleteConfirm(false)}
                     className="px-3 py-1.5 text-sm font-medium text-muted-foreground bg-muted rounded-lg hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring"
                   >
@@ -269,6 +270,7 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
               </div>
             ) : (
               <Button
+                disabled={isPending}
                 onClick={() => {
                   setDeleteFailure(null);
                   setShowDeleteConfirm(true);
@@ -279,7 +281,7 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
               </Button>
             )}
             <div className="flex gap-3">
-              <DialogClose render={<Button type="button" className="px-4 py-2 text-sm font-medium text-muted-foreground bg-muted rounded-lg hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring" />}>
+              <DialogClose disabled={isPending} render={<Button type="button" className="px-4 py-2 text-sm font-medium text-muted-foreground bg-muted rounded-lg hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring" />}>
                 Cancel
               </DialogClose>
               <Button

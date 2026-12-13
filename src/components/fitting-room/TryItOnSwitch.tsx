@@ -25,7 +25,7 @@ export default function TryItOnSwitch({ checked, onChange, disabled = false }: T
         checked={checked}
         aria-labelledby="try-it-on-now-label"
         disabled={disabled}
-        onCheckedChange={onChange}
+        onCheckedChange={(next) => onChange(next)}
       />
       <span id="try-it-on-now-label" className="text-sm font-medium text-foreground">
         {TRY_IT_ON_NOW_LABEL}

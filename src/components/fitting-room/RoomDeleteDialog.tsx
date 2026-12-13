@@ -1,5 +1,14 @@
-﻿import { Button } from '@/components/ui/button';
-import useAccessibleDialog from '../../hooks/useAccessibleDialog';
+import { AlertDialog as AlertDialogPrimitive } from '@base-ui/react/alert-dialog';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogOverlay,
+  AlertDialogPortal,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 
 interface RoomDeleteDialogProps {
   isOpen: boolean;
@@ -16,7 +25,7 @@ interface RoomDeleteDialogProps {
  * The question states exactly what the delete does: the room and its staged rows
  * go, the pieces stay in the wardrobe, and no other room changes. Nothing is sent
  * until the affirmative is pressed, and the cancel path returns focus to the
- * control that opened it through the shared dialog hook.
+ * control that opened it.
  */
 export default function RoomDeleteDialog({
   isOpen,
@@ -26,55 +35,41 @@ export default function RoomDeleteDialog({
   onCancel,
   onConfirm,
 }: RoomDeleteDialogProps) {
-  const dialogRef = useAccessibleDialog(onCancel, isOpen);
-
-  if (!isOpen) return null;
+  function cancel() {
+    if (!isSubmitting) onCancel();
+  }
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto">
-      <div className="flex min-h-screen items-center justify-center px-4">
-        <div className="fixed inset-0 bg-muted/75" onClick={onCancel} />
-        <div
-          ref={dialogRef}
-          role="dialog"
+    <AlertDialog open={isOpen} onOpenChange={(open) => { if (!open) cancel(); }}>
+      <AlertDialogPortal>
+        {/* AlertDialog suppresses outside presses. Compose its parts to keep
+            an idle backdrop click equivalent to Cancel, never to Confirm. */}
+        <AlertDialogOverlay className="bg-muted/75" onClick={cancel} />
+        <AlertDialogPrimitive.Popup
+          data-slot="alert-dialog-content"
           aria-modal="true"
-          aria-labelledby="room-delete-dialog-title"
-          aria-describedby="room-delete-dialog-description"
-          tabIndex={-1}
-          className="relative w-full max-w-md rounded-xl bg-background p-5 shadow-xl sm:p-6"
+          className="fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl bg-popover p-4 text-popover-foreground shadow-xl outline-none"
         >
-          <h2 id="room-delete-dialog-title" className="text-lg font-semibold text-foreground">
+          <AlertDialogTitle className="text-lg font-semibold">
             Delete {roomName || 'this room'}?
-          </h2>
-          <p id="room-delete-dialog-description" className="mt-2 text-sm text-muted-foreground">
+          </AlertDialogTitle>
+          <AlertDialogDescription>
             The room and the pieces staged in it are removed. The pieces stay in your wardrobe, and
             your other rooms are untouched. This cannot be undone.
-          </p>
+          </AlertDialogDescription>
 
           {errorMessage && (
-            <p role="alert" className="mt-3 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{errorMessage}</p>
+            <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{errorMessage}</p>
           )}
 
-          <div className="mt-5 flex justify-end gap-3">
-            <Button
-              type="button"
-              onClick={onCancel}
-              disabled={isSubmitting}
-              className="rounded-lg bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50"
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              onClick={onConfirm}
-              disabled={isSubmitting}
-              className="rounded-lg bg-destructive px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-destructive focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-            >
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isSubmitting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={onConfirm} disabled={isSubmitting}>
               {isSubmitting ? 'Deleting...' : 'Delete room'}
-            </Button>
-          </div>
-        </div>
-      </div>
-    </div>
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogPrimitive.Popup>
+      </AlertDialogPortal>
+    </AlertDialog>
   );
 }

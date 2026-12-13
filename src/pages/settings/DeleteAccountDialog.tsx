@@ -1,11 +1,11 @@
-﻿import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDeleteUsersMe } from '../../api/endpoints/users/users';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { getHttpStatus } from '../../lib/errors';
 import { useAuthStore } from '../../store/authStore';
-import useAccessibleDialog from '../../hooks/useAccessibleDialog';
 
 /** The word the person types, exactly, before the destructive action is offered. */
 const CONFIRMATION_WORD = 'DELETE';
@@ -56,7 +56,6 @@ function plural(count: number, singular: string, pluralForm: string): string {
  * whose files are still being cleaned, and a network failure proves nothing.
  */
 export default function DeleteAccountDialog({ onClose }: DeleteAccountDialogProps) {
-  const dialogRef = useAccessibleDialog(onClose);
   const navigate = useNavigate();
   const endDeletedSession = useAuthStore((state) => state.endDeletedSession);
   const deleteAccount = useDeleteUsersMe();
@@ -128,27 +127,19 @@ export default function DeleteAccountDialog({ onClose }: DeleteAccountDialogProp
   }
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto">
-      <div className="flex min-h-screen items-center justify-center px-4">
-        <div className="fixed inset-0 bg-muted/75" onClick={onClose} />
-        <div
-          ref={dialogRef}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="delete-account-dialog-title"
-          aria-describedby="delete-account-dialog-description"
-          tabIndex={-1}
-          className="relative w-full max-w-md rounded-xl bg-background p-5 shadow-xl sm:p-6"
-        >
-          <h2 id="delete-account-dialog-title" className="text-lg font-semibold text-foreground">
-            Delete account
-          </h2>
-          <p id="delete-account-dialog-description" className="mt-2 text-sm text-muted-foreground">
-            Your account, everything it holds and the login that reaches it are permanently removed.
-            This cannot be undone.
-          </p>
-
-          <label htmlFor="delete-account-confirmation" className="mt-4 block text-sm font-medium text-muted-foreground">
+    <Dialog open onOpenChange={(open) => { if (!open && !deleteAccount.isPending) onClose(); }}>
+      <DialogContent
+        aria-modal="true"
+        showCloseButton={false}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md"
+      >
+        <DialogTitle>Delete account</DialogTitle>
+        <DialogDescription>
+          Your account, everything it holds and the login that reaches it are permanently removed.
+          This cannot be undone.
+        </DialogDescription>
+        <div>
+          <label htmlFor="delete-account-confirmation" className="block text-sm font-medium text-muted-foreground">
             Type DELETE to confirm
           </label>
           <Input
@@ -157,45 +148,27 @@ export default function DeleteAccountDialog({ onClose }: DeleteAccountDialogProp
             value={confirmation}
             onChange={(event) => setConfirmation(event.target.value)}
             autoComplete="off"
-            className="mt-1 w-full rounded-lg border border-border px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring"
+            disabled={deleteAccount.isPending}
+            className="mt-1"
           />
-
-          {error && (
-            <p role="alert" className="mt-3 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              {error}
-            </p>
-          )}
-
-          <div className="mt-5 flex justify-end gap-3">
-            <Button
-              type="button"
-              onClick={onClose}
-              disabled={deleteAccount.isPending}
-              className="rounded-lg bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50"
-            >
-              Cancel
-            </Button>
-            {retryable && (
-              <Button
-                type="button"
-                onClick={requestDeletion}
-                disabled={deleteAccount.isPending}
-                className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Try again
-              </Button>
-            )}
-            <Button
-              type="button"
-              onClick={requestDeletion}
-              disabled={!confirmed || deleteAccount.isPending}
-              className="rounded-lg bg-destructive px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-destructive focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {deleteAccount.isPending ? 'Deleting...' : 'Delete account permanently'}
-            </Button>
-          </div>
         </div>
-      </div>
-    </div>
+        {error && (
+          <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <DialogFooter className="sm:flex-wrap">
+          <DialogClose disabled={deleteAccount.isPending} render={<Button variant="outline" />}>Cancel</DialogClose>
+          {retryable && (
+            <Button type="button" onClick={requestDeletion} disabled={deleteAccount.isPending}>
+              Try again
+            </Button>
+          )}
+          <Button type="button" variant="destructive" onClick={requestDeletion} disabled={!confirmed || deleteAccount.isPending}>
+            {deleteAccount.isPending ? 'Deleting...' : 'Delete account permanently'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

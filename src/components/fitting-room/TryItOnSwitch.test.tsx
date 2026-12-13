@@ -41,7 +41,7 @@ describe('TryItOnSwitch', () => {
     const control = screen.getByRole('switch', {
       name: TRY_IT_ON_NOW_LABEL,
     });
-    expect(control).toBeDisabled();
+    expect(control).toHaveAttribute('aria-disabled', 'true');
     fireEvent.click(control);
     expect(onChange).not.toHaveBeenCalled();
   });

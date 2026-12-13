@@ -1,8 +1,8 @@
-import { Button } from '@/components/ui/button';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useEffect, useRef, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import useVtoHistory from '../../hooks/useVtoHistory';
-import useAccessibleDialog from '../../hooks/useAccessibleDialog';
 import CachedImage from '../CachedImage';
 import RatingWidget from './RatingWidget';
 import { getErrorMessage } from '../../lib/errors';
@@ -405,42 +405,25 @@ interface VtoImageViewerProps {
   onClose: () => void;
 }
 
-/**
- * The full-image viewer as a modal dialog. It exists only while an image is
- * open, so the shared focus hook captures the View Full control that opened it
- * and restores focus there on close.
- */
 function VtoImageViewer({ url, onClose }: VtoImageViewerProps) {
-  const dialogRef = useAccessibleDialog(onClose);
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div
-        className="absolute inset-0 bg-foreground/80"
-        onClick={onClose}
-        data-testid="vto-viewer-backdrop"
-      />
-      <div
-        ref={dialogRef}
-        role="dialog"
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent
         aria-modal="true"
-        aria-labelledby="vto-viewer-title"
-        tabIndex={-1}
-        className="relative max-w-4xl max-h-[90vh]"
+        showCloseButton={false}
+        className="w-fit max-w-[calc(100%-2rem)] p-0 sm:max-w-[min(56rem,100%-2rem)]"
       >
-        <h2 id="vto-viewer-title" className="sr-only">Try-on full view</h2>
+        <DialogTitle className="sr-only">Try-on full view</DialogTitle>
         <img src={url} alt="Full view" className="max-w-full max-h-[90vh] object-contain rounded-lg" />
-        <Button
-          type="button"
-          onClick={onClose}
+        <DialogClose
           aria-label="Close full view"
-          className="absolute top-2 right-2 bg-background rounded-full p-1 shadow-lg hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          render={<Button variant="outline" size="icon" className="absolute top-2 right-2 rounded-full shadow-lg" />}
         >
-          <svg className="w-5 h-5 text-muted-foreground" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <svg className="size-5 text-muted-foreground" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
-        </Button>
-      </div>
-    </div>
+        </DialogClose>
+      </DialogContent>
+    </Dialog>
   );
 }

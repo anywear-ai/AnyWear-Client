@@ -1,5 +1,6 @@
-﻿import { Button } from '@/components/ui/button';
-import useAccessibleDialog from '../../hooks/useAccessibleDialog';
+import { useRef } from 'react';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog';
 import type { GetWardrobeItemsItemIdDependentOutfits200OutfitsItem } from '../../api/model/getWardrobeItemsItemIdDependentOutfits200OutfitsItem';
 
 interface DeleteItemDialogProps {
@@ -66,15 +67,7 @@ export default function DeleteItemDialog({
   onConfirm,
   onRetryPreview,
 }: DeleteItemDialogProps) {
-  // The hook owns Escape, the Tab trap, the counted body lock and focus return.
-  // The close callback is the guard for all four: a pending delete refuses to
-  // leave the panel.
-  const dialogRef = useAccessibleDialog(() => {
-    if (!isSubmitting) onCancel();
-  }, isOpen);
-
-  if (!isOpen) return null;
-
+  const cancelRef = useRef<HTMLButtonElement>(null);
   const label = itemLabel(itemName, itemCategory);
   const outfits = dependentOutfits ?? [];
   const total = dependentTotal ?? 0;
@@ -86,105 +79,81 @@ export default function DeleteItemDialog({
   const canConfirm = previewComplete && !runningTryOn && !isSubmitting;
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto">
-      <div className="flex min-h-screen items-center justify-center px-4">
-        <div
-          data-testid="delete-item-dialog-backdrop"
-          className="fixed inset-0 bg-muted/75"
-          onClick={() => {
-            if (!isSubmitting) onCancel();
-          }}
-        />
-        <div
-          ref={dialogRef}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="delete-item-dialog-title"
-          aria-describedby="delete-item-dialog-description"
-          tabIndex={-1}
-          className="relative w-full max-w-lg rounded-xl bg-background p-5 shadow-xl sm:p-6"
-        >
-          <h2 id="delete-item-dialog-title" className="text-lg font-semibold text-foreground">
-            Delete this item permanently?
-          </h2>
-          <p id="delete-item-dialog-description" className="mt-2 text-sm text-muted-foreground">
-            {previewFailed
-              ? `The outfits that use ${label} could not be listed, so this delete cannot continue.`
-              : previewComplete
-                ? total === 0
-                  ? `${label} will be removed from the Storage Box. This cannot be undone.`
-                  : confirmationCopy(label, total)
-                : `Reading the outfits that use ${label}...`}
-          </p>
+    <Dialog open={isOpen} onOpenChange={(open) => { if (!open && !isSubmitting) onCancel(); }}>
+      <DialogContent
+        aria-modal="true"
+        showCloseButton={false}
+        initialFocus={cancelRef}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+      >
+        <DialogTitle>Delete this item permanently?</DialogTitle>
+        <DialogDescription>
+          {previewFailed
+            ? `The outfits that use ${label} could not be listed, so this delete cannot continue.`
+            : previewComplete
+              ? total === 0
+                ? `${label} will be removed from the Storage Box. This cannot be undone.`
+                : confirmationCopy(label, total)
+              : `Reading the outfits that use ${label}...`}
+        </DialogDescription>
 
-          {previewFailed && (
-            <div className="mt-3 rounded-lg bg-destructive/10 px-3 py-2">
-              <p role="alert" className="text-sm text-destructive">
-                The affected outfits could not be read, so nothing can be deleted yet.
-              </p>
-              <Button
-                type="button"
-                onClick={onRetryPreview}
-                className="mt-2 rounded-lg bg-background px-3 py-1.5 text-sm font-medium text-destructive ring-1 ring-inset ring-destructive hover:bg-destructive/15 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring"
-              >
-                Try again
-              </Button>
-            </div>
-          )}
-
-          {previewComplete && outfits.length > 0 && (
-            <ul data-testid="dependent-outfits" className="mt-3 max-h-56 space-y-1 overflow-y-auto rounded-lg border border-border p-2">
-              {outfits.map((outfit) => (
-                <li key={outfit.id} data-testid="dependent-outfit" className="flex items-center justify-between gap-3 rounded-lg p-2 text-sm">
-                  <span className="min-w-0 flex-1 truncate text-foreground">{outfit.name || 'Untitled outfit'}</span>
-                  <span className="flex flex-shrink-0 items-center gap-2 text-xs text-muted-foreground">
-                    <span data-testid="dependent-outfit-record-count">
-                      {outfit.generationCount === 1 ? '1 try-on' : `${outfit.generationCount} try-ons`}
-                    </span>
-                    {outfit.hasActiveGeneration && (
-                      <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 font-medium text-muted-foreground">
-                        Running
-                      </span>
-                    )}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {runningTryOn && (
-            <p data-testid="running-try-on-notice" role="status" className="mt-3 rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground">
-              {runningTryOn.name || 'An outfit in this list'} has a try-on still running. Wait for it to
-              finish, then delete this item. There is no way to delete it now.
+        {previewFailed && (
+          <div className="rounded-lg bg-destructive/10 px-3 py-2">
+            <p role="alert" className="text-sm text-destructive">
+              The affected outfits could not be read, so nothing can be deleted yet.
             </p>
-          )}
-
-          {failureMessage && (
-            <p role="alert" className="mt-3 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              {failureMessage}
-            </p>
-          )}
-
-          <div className="mt-5 flex justify-end gap-3">
             <Button
               type="button"
-              onClick={onCancel}
+              onClick={onRetryPreview}
+              variant="outline"
               disabled={isSubmitting}
-              className="rounded-lg bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50"
+              className="mt-2 text-destructive"
             >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              onClick={onConfirm}
-              disabled={!canConfirm}
-              className="rounded-lg bg-destructive px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-destructive focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {isSubmitting ? 'Deleting...' : 'Delete permanently'}
+              Try again
             </Button>
           </div>
-        </div>
-      </div>
-    </div>
+        )}
+
+        {previewComplete && outfits.length > 0 && (
+          <ul data-testid="dependent-outfits" className="max-h-56 space-y-1 overflow-y-auto rounded-lg border border-border p-2">
+            {outfits.map((outfit) => (
+              <li key={outfit.id} data-testid="dependent-outfit" className="flex items-center justify-between gap-3 rounded-lg p-2 text-sm">
+                <span className="min-w-0 flex-1 truncate text-foreground">{outfit.name || 'Untitled outfit'}</span>
+                <span className="flex flex-shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                  <span data-testid="dependent-outfit-record-count">
+                    {outfit.generationCount === 1 ? '1 try-on' : `${outfit.generationCount} try-ons`}
+                  </span>
+                  {outfit.hasActiveGeneration && (
+                    <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 font-medium text-muted-foreground">
+                      Running
+                    </span>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {runningTryOn && (
+          <p data-testid="running-try-on-notice" role="status" className="rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground">
+            {runningTryOn.name || 'An outfit in this list'} has a try-on still running. Wait for it to
+            finish, then delete this item. There is no way to delete it now.
+          </p>
+        )}
+
+        {failureMessage && (
+          <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
+            {failureMessage}
+          </p>
+        )}
+
+        <DialogFooter>
+          <DialogClose ref={cancelRef} disabled={isSubmitting} render={<Button variant="outline" />}>Cancel</DialogClose>
+          <Button type="button" variant="destructive" onClick={onConfirm} disabled={!canConfirm}>
+            {isSubmitting ? 'Deleting...' : 'Delete permanently'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

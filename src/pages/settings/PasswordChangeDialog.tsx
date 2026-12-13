@@ -1,8 +1,8 @@
-﻿import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
 import { useState } from 'react';
 import { fetchAuthSession, updatePassword } from 'aws-amplify/auth';
-import useAccessibleDialog from '../../hooks/useAccessibleDialog';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { readAccountCapabilities, thirdPartyAccountNote } from '../../lib/account-capabilities';
 
 /** The pool's declared policy, stated verbatim when Cognito refuses a password. */
@@ -35,7 +35,6 @@ export default function PasswordChangeDialog({
   provider,
   onPasswordChanged,
 }: PasswordChangeDialogProps) {
-  const dialogRef = useAccessibleDialog(onClose);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [isPending, setIsPending] = useState(false);
@@ -97,98 +96,73 @@ export default function PasswordChangeDialog({
   }
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto">
-      <div className="flex min-h-screen items-center justify-center px-4">
-        <div className="fixed inset-0 bg-muted/75" onClick={onClose} />
-        <div
-          ref={dialogRef}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="password-change-dialog-title"
-          tabIndex={-1}
-          className="relative w-full max-w-md rounded-xl bg-background p-5 shadow-xl sm:p-6"
-        >
-          <h2 id="password-change-dialog-title" className="text-lg font-semibold text-foreground">
-            Change password
-          </h2>
+    <Dialog open onOpenChange={(open) => { if (!open && !isPending) onClose(); }}>
+      <DialogContent
+        aria-modal="true"
+        showCloseButton={false}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md"
+      >
+        <DialogTitle>Change password</DialogTitle>
+        {providerManaged ? (
+          <>
+            <DialogDescription>{thirdPartyAccountNote(noteProvider)}</DialogDescription>
+            <DialogFooter>
+              <DialogClose render={<Button variant="outline" />}>Close</DialogClose>
+            </DialogFooter>
+          </>
+        ) : (
+          <form onSubmit={(event) => { void handleSubmit(event); }} className="space-y-4">
+            <DialogDescription>
+              Enter your current password, then the new one. You stay signed in.
+            </DialogDescription>
 
-          {providerManaged ? (
-            <p className="mt-2 text-sm text-muted-foreground">{thirdPartyAccountNote(noteProvider)}</p>
-          ) : (
-            <form onSubmit={(event) => { void handleSubmit(event); }} className="mt-4 space-y-4">
-              <p className="text-sm text-muted-foreground">
-                Enter your current password, then the new one. You stay signed in.
-              </p>
-
-              <div>
-                <label htmlFor="password-change-current" className="block text-sm font-medium text-muted-foreground">
-                  Current password
-                </label>
-                <Input
-                  id="password-change-current"
-                  type="password"
-                  autoComplete="current-password"
-                  required
-                  value={currentPassword}
-                  onChange={(event) => setCurrentPassword(event.target.value)}
-                  className="mt-1 w-full rounded-lg border border-border px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="password-change-new" className="block text-sm font-medium text-muted-foreground">
-                  New password
-                </label>
-                <Input
-                  id="password-change-new"
-                  type="password"
-                  autoComplete="new-password"
-                  required
-                  value={newPassword}
-                  onChange={(event) => setNewPassword(event.target.value)}
-                  className="mt-1 w-full rounded-lg border border-border px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring"
-                />
-              </div>
-
-              {error && (
-                <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
-                  {error}
-                </p>
-              )}
-
-              <div className="flex justify-end gap-3">
-                <Button
-                  type="button"
-                  onClick={onClose}
-                  disabled={isPending}
-                  className="rounded-lg bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50"
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="submit"
-                  disabled={isPending}
-                  className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {isPending ? 'Saving...' : 'Save password'}
-                </Button>
-              </div>
-            </form>
-          )}
-
-          {providerManaged && (
-            <div className="mt-5 flex justify-end">
-              <Button
-                type="button"
-                onClick={onClose}
-                className="rounded-lg bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring"
-              >
-                Close
-              </Button>
+            <div>
+              <label htmlFor="password-change-current" className="block text-sm font-medium text-muted-foreground">
+                Current password
+              </label>
+              <Input
+                id="password-change-current"
+                type="password"
+                autoComplete="current-password"
+                required
+                value={currentPassword}
+                onChange={(event) => setCurrentPassword(event.target.value)}
+                disabled={isPending}
+                className="mt-1"
+              />
             </div>
-          )}
-        </div>
-      </div>
-    </div>
+
+            <div>
+              <label htmlFor="password-change-new" className="block text-sm font-medium text-muted-foreground">
+                New password
+              </label>
+              <Input
+                id="password-change-new"
+                type="password"
+                autoComplete="new-password"
+                required
+                value={newPassword}
+                onChange={(event) => setNewPassword(event.target.value)}
+                disabled={isPending}
+                className="mt-1"
+              />
+            </div>
+
+            {error && (
+              <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                {error}
+              </p>
+            )}
+
+            <DialogFooter>
+              <DialogClose disabled={isPending} render={<Button variant="outline" />}>Cancel</DialogClose>
+              <Button type="submit" disabled={isPending}>
+                {isPending ? 'Saving...' : 'Save password'}
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }

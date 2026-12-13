@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { buttonVariants } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 
 /**
  * The `Ask Stylist` action at the right end of the top row.
@@ -33,10 +34,11 @@ export default function ChatEntry() {
     <NavLink
       to="/stylist"
       aria-keyshortcuts="Control+/"
-      className={({ isActive }) => buttonVariants({
-        variant: 'outline',
-        className: `h-11 shrink-0 gap-2 rounded-lg border-border ${isActive ? 'bg-accent' : 'bg-background'} px-3 text-primary hover:bg-accent focus-visible:ring-2 focus-visible:ring-offset-2`,
-      })}
+      className={({ isActive }) => cn(
+        buttonVariants({ variant: 'outline' }),
+        'h-11 shrink-0 gap-2 px-3 text-primary hover:bg-accent focus-visible:ring-2 focus-visible:ring-offset-2',
+        isActive && 'bg-accent',
+      )}
     >
       {/* An outline speech bubble with its tail at the lower left and a small
           plus inside the bubble, at the same stroke weight as the Fitting Room
@@ -48,7 +50,7 @@ export default function ChatEntry() {
         viewBox="0 0 24 24"
         strokeWidth={1.5}
         stroke="currentColor"
-        className="h-5 w-5 shrink-0"
+        className="size-5 shrink-0"
       >
         <path
           strokeLinecap="round"

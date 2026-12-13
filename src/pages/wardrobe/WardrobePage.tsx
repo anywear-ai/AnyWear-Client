@@ -592,14 +592,15 @@ export default function WardrobePage() {
                   return (
                     <article
                       key={item.id}
-                      className="group relative overflow-hidden rounded-xl border border-border bg-background transition-shadow hover:shadow-md"
+                      className="group relative overflow-hidden rounded-xl bg-background ring-1 ring-border transition-shadow hover:shadow-md"
                     >
                       <Button
+                        variant="ghost"
                         type="button"
                         disabled={isProcessing}
                         aria-label={`View ${item.name || item.category || 'wardrobe item'} details`}
                         onClick={() => setSelectedItem(item)}
-                        className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default"
+                        className="block h-auto w-full rounded-none border-0 p-0 text-left whitespace-normal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default"
                       >
                         <div className="aspect-[4/5] bg-muted">
                           {gridImage ? (
@@ -711,9 +712,15 @@ export default function WardrobePage() {
               return (
                 <article
                   key={outfit.id}
-                  className="overflow-hidden rounded-xl border border-border bg-background transition-shadow hover:shadow-md"
+                  className="overflow-hidden rounded-xl bg-background ring-1 ring-border transition-shadow hover:shadow-md"
                 >
-                  <Button type="button" onClick={() => handleOutfitClick(outfit)} aria-label={`Edit ${outfit.name || 'outfit'}`} className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                  <Button
+                    variant="ghost"
+                    type="button"
+                    onClick={() => handleOutfitClick(outfit)}
+                    aria-label={`Edit ${outfit.name || 'outfit'}`}
+                    className="block h-auto w-full rounded-none border-0 p-0 text-left whitespace-normal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
                     <div className="aspect-[4/5] bg-muted">
                       {coverState === 'look' && lookImage ? (
                         <CachedImage

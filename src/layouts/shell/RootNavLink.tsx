@@ -1,6 +1,7 @@
-import { buttonVariants } from '@/components/ui/button';
 import { NavLink, useLocation } from 'react-router-dom';
 
+import { buttonVariants } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import type { ShellRoot } from './shellRoutes';
 
 export type RootNavVariant = 'column' | 'slot';
@@ -21,9 +22,9 @@ const COLUMN_FOCUS =
 // label needs 74.3px: at 390px the slot's content box must clear that (it is
 // 76px here) while at 320px it must stay narrower (62px) so the label wraps.
 const SLOT_BASE =
-  'flex min-h-11 min-w-0 flex-1 flex-col items-center justify-center gap-px px-px py-2 text-center text-xs leading-4';
+  'flex h-auto min-h-11 min-w-0 flex-1 flex-col items-center justify-center gap-px border-0 px-px py-2 text-center text-xs leading-4 whitespace-normal';
 const SLOT_ACTIVE = 'font-semibold text-primary';
-const SLOT_IDLE = 'text-muted-foreground';
+const SLOT_IDLE = 'font-normal text-muted-foreground';
 // Inset: a 64px slot would clip an offset ring.
 const SLOT_FOCUS =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset';
@@ -50,10 +51,7 @@ export default function RootNavLink({ to, label, icon, end, variant }: RootNavLi
       to={to}
       end={end}
       aria-current={pathname === to ? 'page' : 'true'}
-      className={({ isActive }) => buttonVariants({
-        variant: 'ghost',
-        className: `${base} ${isActive ? active : idle} ${focus}`,
-      })}
+      className={({ isActive }) => cn(buttonVariants({ variant: 'ghost' }), base, isActive ? active : idle, focus)}
     >
       {icon === undefined ? null : (
         <svg
@@ -63,7 +61,7 @@ export default function RootNavLink({ to, label, icon, end, variant }: RootNavLi
           viewBox="0 0 24 24"
           strokeWidth={1.5}
           stroke="currentColor"
-          className="h-5 w-5 shrink-0"
+          className="size-5 shrink-0"
         >
           <path strokeLinecap="round" strokeLinejoin="round" d={icon} />
         </svg>

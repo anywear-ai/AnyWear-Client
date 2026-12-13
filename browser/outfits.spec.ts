@@ -304,16 +304,23 @@ async function activeStopRing(page: Page) {
     // to the spread, so its own 2px shadow cannot stand in for the focus ring.
     const offset = style.getPropertyValue('--tw-ring-offset-width').trim() || '0px';
     const probe = document.createElement('div');
-    probe.style.boxShadow = `0 0 0 calc(2px + ${offset}) ${token}`;
     document.body.appendChild(probe);
-    const expectedShadow = getComputedStyle(probe).boxShadow;
+    // The local shadcn controls paint a 3px, half-opacity keyboard ring in
+    // addition to the dialogs' opaque 2px pointer/programmatic focus style.
+    const expectedShadows = [
+      `0 0 0 calc(2px + ${offset}) ${token}`,
+      `0 0 0 calc(3px + ${offset}) color-mix(in oklab, ${token} 50%, transparent)`,
+    ].map((shadow) => {
+      probe.style.boxShadow = shadow;
+      return getComputedStyle(probe).boxShadow;
+    });
     probe.remove();
 
     return {
       tag: active.tagName,
       name: active.getAttribute('aria-label') ?? active.textContent?.trim().slice(0, 48) ?? '',
       boxShadow: style.boxShadow,
-      expectedShadow,
+      expectedShadows,
     };
   });
 }
@@ -327,11 +334,11 @@ async function expectActiveStopRing(page: Page, context: string) {
       async () => {
         const ring = await activeStopRing(page);
         if (!ring) return 'nothing is focused';
-        return ring.expectedShadow !== 'none' && ring.boxShadow.includes(ring.expectedShadow)
+        return ring.expectedShadows.some((shadow) => shadow !== 'none' && ring.boxShadow.includes(shadow))
           ? 'ring'
-          : `${ring.tag} "${ring.name}" box-shadow: ${ring.boxShadow} (expected ${ring.expectedShadow})`;
+          : `${ring.tag} "${ring.name}" box-shadow: ${ring.boxShadow} (expected ${ring.expectedShadows.join(' or ')})`;
       },
-      { message: `${context}: the active stop never painted a 2px --ring focus indicator`, timeout: 2000 },
+      { message: `${context}: the active stop never painted a --ring focus indicator`, timeout: 2000 },
     )
     .toBe('ring');
 }
@@ -536,6 +543,8 @@ test.describe('Outfit Management (mocked Client integration)', () => {
       const itemButton = page.getByRole('button', { name: 'View T-Shirt details', exact: true });
       const outfitArticleLocator = outfitArticle(page, 'Weekend Casual');
       const outfitButton = outfitArticleLocator.getByRole('button', { name: 'Edit Weekend Casual', exact: true });
+      await expect(itemButton.locator('img')).toBeVisible();
+      await expect(outfitButton.locator('img')).toBeVisible();
       const measurements = await page.evaluate(() => {
         const measureCard = (button: HTMLButtonElement, article: HTMLElement) => {
           const image = button.querySelector('img');
@@ -663,6 +672,10 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     await page.getByPlaceholder('e.g. Weekend Casual').fill('Updated Name');
     await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Edit Outfit' })).not.toBeVisible();
+    const confirmation = page.getByRole('dialog', { name: 'Generate a look for Updated Name?', exact: true });
+    await expect(confirmation).toBeVisible();
+    await confirmation.getByRole('button', { name: 'Cancel' }).click();
+    await expect(confirmation).not.toBeVisible();
     await expect(page.getByRole('heading', { name: 'Updated Name', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Old Name', exact: true })).not.toBeVisible();
     expect(state.mutations).toEqual([{ method: 'PATCH', path: `/outfits/${OUTFIT_ID}`, body: { name: 'Updated Name' } }]);
@@ -824,7 +837,7 @@ test.describe('Outfit Management (mocked Client integration)', () => {
 
 // jsdom cannot scroll or paint, so the scroll lock and the focus treatment are
 // observed here: the wheel must not move a pre-scrolled page behind any dialog,
-// the offset must survive the close, and every stop must compute a 2px theme
+// the offset must survive the close, and every stop must paint a visible theme
 // ring even on the first programmatically focused stop after a pointer open.
 test.describe('Wardrobe dialog scroll lock and focus rings (mocked Client integration)', () => {
   test.beforeEach(async ({ page }) => {
@@ -863,7 +876,9 @@ test.describe('Wardrobe dialog scroll lock and focus rings (mocked Client integr
       await expect(panel).not.toBeVisible();
 
       // The offset survives the close before any further wheel, exactly.
-      expect(await page.evaluate(() => document.body.style.overflow), `${dialog.name}: body overflow after close`).toBe('');
+      await expect.poll(() => page.evaluate(() => document.body.style.overflow), {
+        message: `${dialog.name}: body overflow after the exit animation`,
+      }).toBe('');
       expect(await page.evaluate(() => window.scrollY), `${dialog.name}: closing moved the page`).toBe(before);
 
       await wheelOutsidePanel(page);
@@ -901,7 +916,7 @@ test.describe('Wardrobe dialog scroll lock and focus rings (mocked Client integr
 
     await lookDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(lookDialog).not.toBeVisible();
-    expect(await page.evaluate(() => document.body.style.overflow)).toBe('');
+    await expect.poll(() => page.evaluate(() => document.body.style.overflow)).toBe('');
     expect(await page.evaluate(() => window.scrollY)).toBe(before);
 
     await wheelOutsidePanel(page);

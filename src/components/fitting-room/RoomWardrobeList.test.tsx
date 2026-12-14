@@ -171,7 +171,7 @@ describe('RoomWardrobeList', () => {
 
     const staged = screen.getByRole('button', { name: 'Remove T-Shirt from try on' });
     expect(staged).toHaveAttribute('aria-pressed', 'true');
-    expect(staged).toHaveAttribute('data-slot', 'button');
+    expect(staged).toHaveAttribute('data-slot', 'item');
     // Colour is never the only carrier: the chip says so in words.
     expect(within(staged).getByText('Selected')).toBeInTheDocument();
     // The other card is untouched by the staged set.

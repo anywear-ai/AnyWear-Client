@@ -3,6 +3,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Empty } from '@/components/ui/empty';
 import {
   Dialog,
   DialogClose,
@@ -11,6 +12,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { Item, ItemMedia } from '@/components/ui/item';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -375,11 +377,11 @@ function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onReta
         <div>
           <div className="flex justify-center">
             {currentImageDisplay ? (
-              <CachedImage src={currentImageDisplay.src} cacheKey={currentImageDisplay.cacheKey} alt="Item" className="max-h-64 rounded-md object-contain" />
+              <CachedImage src={currentImageDisplay.src} cacheKey={currentImageDisplay.cacheKey} alt="Item" className="max-h-64 object-contain" />
             ) : (
-              <div className="flex h-48 w-full items-center justify-center rounded-md bg-muted text-muted-foreground">
-                No Image
-              </div>
+              <Empty>
+                <p className="text-sm text-muted-foreground">No Image</p>
+              </Empty>
             )}
           </div>
 
@@ -417,27 +419,32 @@ function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onReta
               {images.map((img, idx) => {
                 const thumbImage = getImageRendition(img, img.imageId, 'thumb');
                 return (
-                  <div key={idx} className="relative">
-                    <Button
-                      type="button"
-                      variant={idx === selectedImageIndex ? 'secondary' : 'outline'}
-                      aria-label={`Show image ${idx + 1}`}
-                      onClick={() => setSelectedImageIndex(idx)}
-                      className="h-16 w-16 overflow-hidden p-0"
-                    >
-                      {thumbImage ? (
-                        <CachedImage src={thumbImage.src} cacheKey={thumbImage.cacheKey} alt={`Image ${idx + 1}`} className="h-full w-full object-cover" />
-                      ) : (
-                        <div className="h-full w-full bg-muted" />
+                  <div key={idx} className="flex items-start gap-1">
+                    <Item
+                      variant={idx === selectedImageIndex ? 'muted' : 'outline'}
+                      render={(
+                        <button
+                          type="button"
+                          aria-label={`Show image ${idx + 1}`}
+                          aria-pressed={idx === selectedImageIndex}
+                          onClick={() => setSelectedImageIndex(idx)}
+                        />
                       )}
-                    </Button>
+                    >
+                      <ItemMedia variant="image">
+                        {thumbImage ? (
+                          <CachedImage src={thumbImage.src} cacheKey={thumbImage.cacheKey} alt={`Image ${idx + 1}`} />
+                        ) : (
+                          <span className="text-xs text-muted-foreground">No image</span>
+                        )}
+                      </ItemMedia>
+                    </Item>
                     <Button
                       type="button"
                       variant="destructive"
                       size="icon-xs"
                       aria-label={`Remove image ${idx + 1}`}
                       onClick={(e) => { e.stopPropagation(); handleRemoveImage(idx); }}
-                      className="absolute -right-1.5 -top-1.5"
                     >
                       <X aria-hidden="true" />
                     </Button>
@@ -471,23 +478,25 @@ function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onReta
               >
                 Take photo
               </Button>
-              <Input
-                ref={libraryInputRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                className="hidden"
-                onChange={handleAddImage}
-              />
-              <Input
-                ref={cameraInputRef}
-                type="file"
-                // `image/*` is the branch wry sends to ACTION_IMAGE_CAPTURE;
-                // with only JPEG/PNG/WebP listed it opens the file picker.
-                accept="image/*"
-                capture="environment"
-                className="hidden"
-                onChange={handleAddImage}
-              />
+              <div className="hidden">
+                <Input
+                  ref={libraryInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={handleAddImage}
+                />
+              </div>
+              <div className="hidden">
+                <Input
+                  ref={cameraInputRef}
+                  type="file"
+                  // `image/*` is the branch wry sends to ACTION_IMAGE_CAPTURE;
+                  // with only JPEG/PNG/WebP listed it opens the file picker.
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handleAddImage}
+                />
+              </div>
             </>
           ) : (
             <>
@@ -501,13 +510,14 @@ function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onReta
               >
                 <Plus aria-hidden="true" />
               </Button>
-              <Input
-                ref={libraryInputRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                className="hidden"
-                onChange={handleAddImage}
-              />
+              <div className="hidden">
+                <Input
+                  ref={libraryInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={handleAddImage}
+                />
+              </div>
             </>
           )}
         </div>

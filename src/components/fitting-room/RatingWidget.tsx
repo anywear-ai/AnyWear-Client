@@ -75,7 +75,6 @@ export default function RatingWidget({ rating, onChange, readonly, echoResetToke
     <div className="flex flex-wrap items-center gap-2">
       <RadioGroup
         aria-label="Rate this result"
-        className="flex w-auto flex-wrap items-center gap-3"
         value={current === null ? null : String(current)}
         onValueChange={(value) => {
           if (value === null) return;

@@ -1,6 +1,8 @@
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Separator } from '@/components/ui/separator';
 import { useEffect, useState } from 'react';
 import { fetchAuthSession } from 'aws-amplify/auth';
 import { useQueryClient } from '@tanstack/react-query';
@@ -154,14 +156,14 @@ export default function AccountInformationPage() {
       </div>
 
       {passwordChanged && (
-        <p role="status" className="rounded-lg bg-secondary px-3 py-2 text-sm text-secondary-foreground">
-          Your password was changed.
-        </p>
+        <Alert role="status">
+          <AlertDescription>Your password was changed.</AlertDescription>
+        </Alert>
       )}
       {saved && !editing && (
-        <p role="status" className="rounded-lg bg-secondary px-3 py-2 text-sm text-secondary-foreground">
-          Account details saved.
-        </p>
+        <Alert role="status">
+          <AlertDescription>Account details saved.</AlertDescription>
+        </Alert>
       )}
 
       {isLoading && (
@@ -169,13 +171,17 @@ export default function AccountInformationPage() {
       )}
 
       {isError && !isLoading && (
-        <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          Your account details could not be loaded. Check your connection and try again.
-        </p>
+        <Alert variant="destructive">
+          <AlertDescription>
+            Your account details could not be loaded. Check your connection and try again.
+          </AlertDescription>
+        </Alert>
       )}
 
       {user && (
-        <section aria-labelledby="account-summary-heading" className="bg-background shadow rounded-lg p-6">
+        <section aria-labelledby="account-summary-heading">
+          <Card>
+            <CardContent>
           <h2 id="account-summary-heading" className="text-lg font-semibold text-foreground mb-4">
             Your account
           </h2>
@@ -224,11 +230,15 @@ export default function AccountInformationPage() {
               </Button>
             </div>
           )}
+            </CardContent>
+          </Card>
         </section>
       )}
 
       {user && editing && (
-        <section aria-labelledby="account-edit-heading" className="bg-background shadow rounded-lg p-6">
+        <section aria-labelledby="account-edit-heading">
+          <Card>
+            <CardContent>
           <h2 id="account-edit-heading" className="text-lg font-semibold text-foreground mb-4">
             Edit account details
           </h2>
@@ -287,10 +297,14 @@ export default function AccountInformationPage() {
               </Button>
             </div>
           </form>
+            </CardContent>
+          </Card>
         </section>
       )}
 
-      <section aria-labelledby="account-security-heading" className="bg-background shadow rounded-lg p-6">
+      <section aria-labelledby="account-security-heading">
+        <Card>
+          <CardContent>
         <h2 id="account-security-heading" className="text-lg font-semibold text-foreground mb-4">
           Password and account
         </h2>
@@ -310,7 +324,8 @@ export default function AccountInformationPage() {
           <p className="text-sm text-muted-foreground">{thirdPartyAccountNote(provider)}</p>
         )}
 
-        <div className="mt-6 border-t border-border pt-6">
+        <div className="mt-6 space-y-4">
+          <Separator />
           <p className="text-sm text-muted-foreground">
             Deleting your account removes it, everything it holds and the login that reaches it. This
             cannot be undone.
@@ -323,6 +338,8 @@ export default function AccountInformationPage() {
             Delete account
           </Button>
         </div>
+          </CardContent>
+        </Card>
       </section>
 
       {passwordDialogOpen && (

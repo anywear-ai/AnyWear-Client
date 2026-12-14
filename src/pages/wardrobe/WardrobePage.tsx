@@ -2,6 +2,13 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
+import {
+  Item,
+  ItemContent,
+  ItemDescription,
+  ItemFooter,
+  ItemTitle,
+} from '@/components/ui/item';
 import { Spinner } from '@/components/ui/spinner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -509,6 +516,7 @@ export default function WardrobePage() {
 
       {/* Issue 332 — the two lifecycle layers. The Storage Box is the only view
           that offers a permanent delete; the active view offers Archive. */}
+      <div className="mb-5">
       <Tabs
         value={view}
         onValueChange={(nextView) => {
@@ -517,7 +525,6 @@ export default function WardrobePage() {
             setLifecycleFailure(null);
           }
         }}
-        className="mb-5"
       >
         <TabsList>
           <TabsTrigger value="active">
@@ -581,12 +588,14 @@ export default function WardrobePage() {
               </div>
             ) : wardrobeData.length === 0 ? (
               <Card>
-                <CardContent className="text-center">
-                <p className="text-muted-foreground">
-                  {view === 'storage'
-                    ? 'The Storage Box is empty. Archived items wait here until you restore or delete them.'
-                    : 'Your wardrobe is empty. Tap "Add Item" to get started.'}
-                </p>
+                <CardContent>
+                  <div className="text-center">
+                    <p className="text-muted-foreground">
+                      {view === 'storage'
+                        ? 'The Storage Box is empty. Archived items wait here until you restore or delete them.'
+                        : 'Your wardrobe is empty. Tap "Add Item" to get started.'}
+                    </p>
+                  </div>
                 </CardContent>
               </Card>
             ) : (
@@ -609,15 +618,18 @@ export default function WardrobePage() {
                       key={item.id}
                       className="relative"
                     >
-                      <Button
-                        variant="ghost"
-                        type="button"
-                        disabled={isProcessing}
-                        aria-label={`View ${item.name || item.category || 'wardrobe item'} details`}
-                        onClick={() => setSelectedItem(item)}
-                        className="block h-auto w-full p-0 text-left whitespace-normal"
+                      <Item
+                        variant="outline"
+                        render={(
+                          <button
+                            type="button"
+                            disabled={isProcessing}
+                            aria-label={`View ${item.name || item.category || 'wardrobe item'} details`}
+                            onClick={() => setSelectedItem(item)}
+                          />
+                        )}
                       >
-                        <div className="aspect-[4/5] bg-muted">
+                        <div className="aspect-[4/5] w-full bg-muted">
                           {gridImage ? (
                             <CachedImage
                               src={gridImage.src}
@@ -631,22 +643,24 @@ export default function WardrobePage() {
                             </div>
                           )}
                         </div>
-                        <div className="min-h-20 p-3">
+                        <ItemContent>
                           <div className="flex items-start justify-between gap-2">
-                            <h3 className="min-w-0 truncate text-sm font-medium text-foreground">
-                              {item.name || item.category || 'Unknown'}
-                            </h3>
+                            <ItemTitle>
+                              <h3 className="min-w-0 truncate">
+                                {item.name || item.category || 'Unknown'}
+                              </h3>
+                            </ItemTitle>
                             {statusBadge}
                           </div>
                           {(color || material) && (
-                            <p className="mt-1 text-xs text-muted-foreground">
+                            <ItemDescription>
                               {[color, material].filter(Boolean).join(' • ')}
-                            </p>
+                            </ItemDescription>
                           )}
-                        </div>
-                      </Button>
+                        </ItemContent>
+                      </Item>
                       {view === 'storage' ? (
-                        <div className="absolute right-2 top-2 flex gap-1">
+                        <div className="mt-1 flex justify-end gap-1">
                           <Button
                             type="button"
                             variant="outline"
@@ -672,20 +686,21 @@ export default function WardrobePage() {
                           </Button>
                         </div>
                       ) : (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void runLifecycle(item.id, 'archive');
-                          }}
-                          disabled={isArchiving || isRestoring}
-                          aria-label={`Archive ${item.name || item.category || 'wardrobe item'}`}
-                          className="absolute right-2 top-2"
-                        >
-                          Archive
-                        </Button>
+                        <div className="mt-1 flex justify-end">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void runLifecycle(item.id, 'archive');
+                            }}
+                            disabled={isArchiving || isRestoring}
+                            aria-label={`Archive ${item.name || item.category || 'wardrobe item'}`}
+                          >
+                            Archive
+                          </Button>
+                        </div>
                       )}
                     </article>
                   );
@@ -695,6 +710,7 @@ export default function WardrobePage() {
           </div>
         </TabsContent>
       </Tabs>
+      </div>
 
       {notice && (
         <div
@@ -734,14 +750,17 @@ export default function WardrobePage() {
                   key={outfit.id}
                   className="relative"
                 >
-                  <Button
-                    variant="ghost"
-                    type="button"
-                    onClick={() => handleOutfitClick(outfit)}
-                    aria-label={`Edit ${outfit.name || 'outfit'}`}
-                    className="block h-auto w-full p-0 text-left whitespace-normal"
+                  <Item
+                    variant="outline"
+                    render={(
+                      <button
+                        type="button"
+                        onClick={() => handleOutfitClick(outfit)}
+                        aria-label={`Edit ${outfit.name || 'outfit'}`}
+                      />
+                    )}
                   >
-                    <div className="aspect-[4/5] bg-muted">
+                    <div className="aspect-[4/5] w-full bg-muted">
                       {coverState === 'look' && lookImage ? (
                         <CachedImage
                           src={lookImage.src}
@@ -768,13 +787,15 @@ export default function WardrobePage() {
                         />
                       )}
                     </div>
-                    <div className="p-3">
-                      <h3 className="truncate text-sm font-medium text-foreground">{outfit.name || 'Untitled Outfit'}</h3>
-                      <p className="mt-1 text-xs text-muted-foreground">{outfit.wearableItems?.length ?? 0} items</p>
-                    </div>
-                  </Button>
+                    <ItemContent>
+                      <ItemTitle>
+                        <h3 className="truncate">{outfit.name || 'Untitled Outfit'}</h3>
+                      </ItemTitle>
+                      <ItemDescription>{outfit.wearableItems?.length ?? 0} items</ItemDescription>
+                    </ItemContent>
+                  </Item>
                   {/* Sibling of the edit button: a button cannot be nested inside another. */}
-                  <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2">
+                  <ItemFooter>
                     <OutfitLookBadge status={latestStatus} />
                     {isGenerating ? (
                       <span className="text-xs text-muted-foreground">Generating…</span>
@@ -789,7 +810,7 @@ export default function WardrobePage() {
                         {actionLabel}
                       </Button>
                     )}
-                  </div>
+                  </ItemFooter>
                 </article>
               );
             })}
@@ -798,17 +819,19 @@ export default function WardrobePage() {
       )}
 
       {outfits.length === 0 && (
-        <Card className="mt-8">
-          <CardContent>
-          {/* Issue 313 — the empty state names where outfits come from instead of
-              offering a second creation path beside the Fitting Room. */}
-          <p className="text-sm font-medium text-muted-foreground">No outfits yet</p>
-          <p className="text-xs text-muted-foreground">
-            Outfits are composed in the Fitting Room: stage pieces in a room, select up to five, then
-            try them on or save them as an outfit.
-          </p>
-          </CardContent>
-        </Card>
+        <div className="mt-8">
+          <Card>
+            <CardContent>
+            {/* Issue 313 — the empty state names where outfits come from instead of
+                offering a second creation path beside the Fitting Room. */}
+            <p className="text-sm font-medium text-muted-foreground">No outfits yet</p>
+            <p className="text-xs text-muted-foreground">
+              Outfits are composed in the Fitting Room: stage pieces in a room, select up to five, then
+              try them on or save them as an outfit.
+            </p>
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {isAddModalOpen && (

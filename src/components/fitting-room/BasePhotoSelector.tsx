@@ -4,6 +4,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { Item } from '@/components/ui/item';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import {
@@ -224,7 +225,7 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
     return (
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {[1, 2, 3].map((i) => (
-          <Skeleton key={i} className="aspect-[3/4]" />
+          <Skeleton key={i}><span className="block aspect-[3/4]" /></Skeleton>
         ))}
       </div>
     );
@@ -258,23 +259,25 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                 Take photo
               </Button>
             </div>
-            <Input
-              ref={libraryInputRef}
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              className="hidden"
-              onChange={handleFileChange}
-            />
-            <Input
-              ref={cameraInputRef}
-              type="file"
-              // `image/*` is the branch wry sends to ACTION_IMAGE_CAPTURE; with only
-              // JPEG/PNG/WebP listed it opens the system file picker instead.
-              accept="image/*"
-              capture="environment"
-              className="hidden"
-              onChange={handleFileChange}
-            />
+            <div className="hidden">
+              <Input
+                ref={libraryInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={handleFileChange}
+              />
+            </div>
+            <div className="hidden">
+              <Input
+                ref={cameraInputRef}
+                type="file"
+                // `image/*` is the branch wry sends to ACTION_IMAGE_CAPTURE; with only
+                // JPEG/PNG/WebP listed it opens the system file picker instead.
+                accept="image/*"
+                capture="environment"
+                onChange={handleFileChange}
+              />
+            </div>
           </>
         ) : (
           <>
@@ -286,13 +289,14 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
               <Plus data-icon="inline-start" />
               {isUploading ? 'Uploading...' : 'Upload'}
             </Button>
-            <Input
-              ref={libraryInputRef}
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              className="hidden"
-              onChange={handleFileChange}
-            />
+            <div className="hidden">
+              <Input
+                ref={libraryInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={handleFileChange}
+              />
+            </div>
           </>
         )}
         {photoList.length > 0 && (
@@ -307,9 +311,11 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
 
       {photoList.length === 0 ? (
         <Card>
-          <CardContent className="flex flex-col items-center gap-2 text-center">
-            <ImageIcon aria-hidden="true" className="text-muted-foreground" />
-            <p className="text-sm text-muted-foreground">Upload your first mannequin photo to get started</p>
+          <CardContent>
+            <div className="flex flex-col items-center gap-2 text-center">
+              <ImageIcon aria-hidden="true" className="text-muted-foreground" />
+              <p className="text-sm text-muted-foreground">Upload your first mannequin photo to get started</p>
+            </div>
           </CardContent>
         </Card>
       ) : (
@@ -341,29 +347,34 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                   setConfirmingId(null);
                 }}
               >
-                <Button
-                  type="button"
+                <Item
                   variant="outline"
-                  aria-pressed={selectedPhotoId === photo.id}
-                  aria-label={`${selectedPhotoId === photo.id ? 'Selected' : 'Select'} base photo ${index + 1}${photo.isDefault ? ', default' : ''}${isSystemPhoto ? ', shared system photo' : ''}`}
-                  onClick={() => onSelect(photo.id)}
-                  disabled={deletingId === photo.id}
-                  className="block h-auto w-full p-0 text-left whitespace-normal"
-                >
-                  {photo.url ? (
-                    <CachedImage
-                      src={photo.url}
-                      cacheKey={`vto-base-${photo.imageId}`}
-                      alt=""
-                      className="aspect-[4/5] w-full object-cover"
+                  render={(
+                    <button
+                      type="button"
+                      aria-pressed={selectedPhotoId === photo.id}
+                      aria-label={`${selectedPhotoId === photo.id ? 'Selected' : 'Select'} base photo ${index + 1}${photo.isDefault ? ', default' : ''}${isSystemPhoto ? ', shared system photo' : ''}`}
+                      onClick={() => onSelect(photo.id)}
+                      disabled={deletingId === photo.id}
                     />
-                  ) : (
-                    <div className="aspect-[4/5] w-full bg-muted" aria-hidden="true" />
                   )}
-                  <span className="absolute left-2 top-2">
-                    {kindLabel}{selectedPhotoId === photo.id ? ' · Selected' : ''}
-                  </span>
-                </Button>
+                >
+                  <div className="relative w-full">
+                    {photo.url ? (
+                      <CachedImage
+                        src={photo.url}
+                        cacheKey={`vto-base-${photo.imageId}`}
+                        alt=""
+                        className="aspect-[4/5] w-full object-cover"
+                      />
+                    ) : (
+                      <div className="aspect-[4/5] w-full bg-muted" aria-hidden="true" />
+                    )}
+                    <span className="absolute left-2 top-2">
+                      {kindLabel}{selectedPhotoId === photo.id ? ' · Selected' : ''}
+                    </span>
+                  </div>
+                </Item>
                 {photo.isDefault && (
                   <span className="sr-only">Default photo</span>
                 )}

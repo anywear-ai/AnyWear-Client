@@ -1,5 +1,7 @@
 import { useState, useCallback, useMemo, useLayoutEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Card, CardContent } from '@/components/ui/card';
 import FittingRoomErrorBoundary from '../../components/fitting-room/FittingRoomErrorBoundary';
 import CreditDisplay from '../../components/fitting-room/CreditDisplay';
 import BasePhotoSelector from '../../components/fitting-room/BasePhotoSelector';
@@ -418,61 +420,76 @@ export default function FittingRoomPage() {
         />
 
         {isRoomsError && (
-          <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
-            Your fitting rooms could not be loaded. Reload the app to try again.
-          </p>
+          <Alert variant="destructive">
+            <AlertDescription>
+              Your fitting rooms could not be loaded. Reload the app to try again.
+            </AlertDescription>
+          </Alert>
         )}
 
-        <section aria-labelledby="fitting-room-wardrobe-heading" className="rounded-xl border border-border bg-background p-4 shadow-sm sm:p-6">
-          <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Step 1</p>
-          <h2 id="fitting-room-wardrobe-heading" className="mt-1 text-lg font-semibold text-foreground">Wardrobe</h2>
-          <p className="mb-4 mt-1 text-sm text-muted-foreground">
-            Every piece you own. Click a piece's tile to stage it in To try on; click the tile again to take it out. Staging adds a piece — it does not try it on.
-          </p>
-          <RoomWardrobeList
-            onToggle={(itemId) => { void handleToggleStaged(itemId); }}
-            stagedIds={stagedIds}
-            isMutating={isStaging || isRemoving}
-          />
+        <section aria-labelledby="fitting-room-wardrobe-heading">
+          <Card>
+            <CardContent>
+              <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Step 1</p>
+              <h2 id="fitting-room-wardrobe-heading" className="mt-1 text-lg font-semibold text-foreground">Wardrobe</h2>
+              <p className="mb-4 mt-1 text-sm text-muted-foreground">
+                Every piece you own. Click a piece's tile to stage it in To try on; click the tile again to take it out. Staging adds a piece — it does not try it on.
+              </p>
+              <RoomWardrobeList
+                onToggle={(itemId) => { void handleToggleStaged(itemId); }}
+                stagedIds={stagedIds}
+                isMutating={isStaging || isRemoving}
+              />
+            </CardContent>
+          </Card>
         </section>
 
-        <section aria-labelledby="fitting-room-to-try-on-heading" className="rounded-xl border border-border bg-background p-4 shadow-sm sm:p-6">
-          <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Step 2</p>
-          <h2 id="fitting-room-to-try-on-heading" className="mt-1 text-lg font-semibold text-foreground">To try on</h2>
-          <p className="mb-4 mt-1 text-sm text-muted-foreground">
-            The pieces staged in this room. Click the tiles to choose up to {MAX_TICKED_ITEMS} for this try-on — the list itself can hold as many as you like. Remove takes a piece out of this room.
-          </p>
-          <ToTryOnList
-            items={stagedItems}
-            selectedIds={tickedInRoom}
-            onToggle={toggleTicked}
-            onRemove={(itemId) => { void handleRemoveFromTryOn(itemId); }}
-            isRemoving={isRemoving}
-          />
+        <section aria-labelledby="fitting-room-to-try-on-heading">
+          <Card>
+            <CardContent>
+              <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Step 2</p>
+              <h2 id="fitting-room-to-try-on-heading" className="mt-1 text-lg font-semibold text-foreground">To try on</h2>
+              <p className="mb-4 mt-1 text-sm text-muted-foreground">
+                The pieces staged in this room. Click the tiles to choose up to {MAX_TICKED_ITEMS} for this try-on — the list itself can hold as many as you like. Remove takes a piece out of this room.
+              </p>
+              <ToTryOnList
+                items={stagedItems}
+                selectedIds={tickedInRoom}
+                onToggle={toggleTicked}
+                onRemove={(itemId) => { void handleRemoveFromTryOn(itemId); }}
+                isRemoving={isRemoving}
+              />
+            </CardContent>
+          </Card>
         </section>
 
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-          <div className="rounded-xl border border-border bg-background p-4 shadow-sm sm:p-6">
-            <div className="mb-4">
-              <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Step 3</p>
-              <h2 className="mt-1 text-lg font-semibold text-foreground">Choose a base photo</h2>
-            </div>
-            <BasePhotoSelector
-              selectedPhotoId={selectedBasePhotoId}
-              onSelect={handleSelectBasePhoto}
-              onUploaded={handleUploadedBasePhoto}
-            />
-          </div>
+          <Card>
+            <CardContent>
+              <div className="mb-4">
+                <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Step 3</p>
+                <h2 className="mt-1 text-lg font-semibold text-foreground">Choose a base photo</h2>
+              </div>
+              <BasePhotoSelector
+                selectedPhotoId={selectedBasePhotoId}
+                onSelect={handleSelectBasePhoto}
+                onUploaded={handleUploadedBasePhoto}
+              />
+            </CardContent>
+          </Card>
 
-          <div className="rounded-xl border border-border bg-background p-4 shadow-sm sm:p-6">
-            <h2 className="mb-4 text-lg font-semibold text-foreground">
-              Style Prompt <span className="text-sm font-normal text-muted-foreground">(optional)</span>
-            </h2>
-            <StylePromptInput value={prompt} onChange={setPrompt} />
-          </div>
+          <Card>
+            <CardContent>
+              <h2 className="mb-4 text-lg font-semibold text-foreground">
+                Style Prompt <span className="text-sm font-normal text-muted-foreground">(optional)</span>
+              </h2>
+              <StylePromptInput value={prompt} onChange={setPrompt} />
+            </CardContent>
+          </Card>
         </div>
 
-        <div className="rounded-xl border border-primary bg-accent/40 p-4 sm:p-6">
+        <Card>
+          <CardContent>
           <div className="mb-4 flex items-start justify-between gap-3">
             <div>
               <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-primary">Step 4</p>
@@ -504,17 +521,24 @@ export default function FittingRoomPage() {
               <p className="text-center text-xs text-destructive">Out of daily credits. Credits reset at midnight.</p>
             )}
             {notice && (
-              <p role="status" className="rounded-lg bg-background/70 px-3 py-2 text-center text-sm text-muted-foreground">{notice}</p>
+              <Alert role="status">
+                <AlertDescription>{notice}</AlertDescription>
+              </Alert>
             )}
             {errorMessage && (
-              <p role="alert" className="text-center text-sm text-destructive">{errorMessage}</p>
+              <Alert variant="destructive">
+                <AlertDescription>{errorMessage}</AlertDescription>
+              </Alert>
             )}
           </div>
-        </div>
+          </CardContent>
+        </Card>
 
-        <section className="rounded-xl border border-border bg-background p-4 shadow-sm sm:p-6" aria-labelledby="fitting-room-result-heading">
-          <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Step 5</p>
-          <h2 id="fitting-room-result-heading" className="mb-4 mt-1 text-lg font-semibold text-foreground">Your try-on result</h2>
+        <section aria-labelledby="fitting-room-result-heading">
+          <Card>
+            <CardContent>
+              <p data-testid="step-label" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Step 5</p>
+              <h2 id="fitting-room-result-heading" className="mb-4 mt-1 text-lg font-semibold text-foreground">Your try-on result</h2>
           {/* Issue 350 — the lookup's answer is the result area's, not the compose
               card's: it belongs beside the try-on that would spend the credit, not
               above the control that starts it. */}
@@ -523,27 +547,31 @@ export default function FittingRoomPage() {
               <OutfitLookupNotice outfit={matchedOutfit} isLoading={isLookingUpOutfit} />
             </div>
           )}
-          <ResultArea
-            vtoId={vtoId}
-            result={result}
-            onRetry={handleGenerate}
-            onRate={(rating) => saveRating(vtoId, rating)}
-            ratingError={vtoId ? ratingFailures[vtoId] ?? null : null}
-            ratingEchoResetToken={vtoId ? ratingEchoResetTokens[vtoId] ?? 0 : 0}
-          />
+              <ResultArea
+                vtoId={vtoId}
+                result={result}
+                onRetry={handleGenerate}
+                onRate={(rating) => saveRating(vtoId, rating)}
+                ratingError={vtoId ? ratingFailures[vtoId] ?? null : null}
+                ratingEchoResetToken={vtoId ? ratingEchoResetTokens[vtoId] ?? 0 : 0}
+              />
+            </CardContent>
+          </Card>
         </section>
 
-        <div className="rounded-xl border border-border bg-background p-4 shadow-sm sm:p-6">
-          <h2 className="mb-4 text-lg font-semibold text-foreground">History</h2>
-          <VtoHistorySection
-            onReuseOutfit={(ids) => { void handleReuseOutfit(ids); }}
-            onRetryGeneration={handleRetryGeneration}
-            basePhotoId={selectedBasePhotoId}
-            credits={credits ?? null}
-            isGenerating={isStarting || isPolling}
-            settledStatus={isTerminal ? result : null}
-          />
-        </div>
+        <Card>
+          <CardContent>
+            <h2 className="mb-4 text-lg font-semibold text-foreground">History</h2>
+            <VtoHistorySection
+              onReuseOutfit={(ids) => { void handleReuseOutfit(ids); }}
+              onRetryGeneration={handleRetryGeneration}
+              basePhotoId={selectedBasePhotoId}
+              credits={credits ?? null}
+              isGenerating={isStarting || isPolling}
+              settledStatus={isTerminal ? result : null}
+            />
+          </CardContent>
+        </Card>
 
         <RoomNameDialog
           key={`${nameDialogMode}-${activeRoomId ?? 'none'}-${isNameDialogOpen ? 'open' : 'closed'}`}

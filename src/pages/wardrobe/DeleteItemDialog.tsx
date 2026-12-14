@@ -1,7 +1,9 @@
 import { useRef } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Item, ItemActions, ItemContent, ItemTitle } from '@/components/ui/item';
 import type { GetWardrobeItemsItemIdDependentOutfits200OutfitsItem } from '../../api/model/getWardrobeItemsItemIdDependentOutfits200OutfitsItem';
 
 interface DeleteItemDialogProps {
@@ -115,30 +117,34 @@ export default function DeleteItemDialog({
         )}
 
         {previewComplete && outfits.length > 0 && (
-          <ul data-testid="dependent-outfits" className="max-h-56 space-y-1 overflow-y-auto rounded-lg border border-border p-2">
+          <ul data-testid="dependent-outfits" className="max-h-56 space-y-1 overflow-y-auto">
             {outfits.map((outfit) => (
-              <li key={outfit.id} data-testid="dependent-outfit" className="flex items-center justify-between gap-3 rounded-lg p-2 text-sm">
-                <span className="min-w-0 flex-1 truncate text-foreground">{outfit.name || 'Untitled outfit'}</span>
-                <span className="flex flex-shrink-0 items-center gap-2 text-xs text-muted-foreground">
-                  <span data-testid="dependent-outfit-record-count">
-                    {outfit.generationCount === 1 ? '1 try-on' : `${outfit.generationCount} try-ons`}
-                  </span>
-                  {outfit.hasActiveGeneration && (
-                    <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 font-medium text-muted-foreground">
-                      Running
+              <li key={outfit.id} data-testid="dependent-outfit">
+                <Item variant="outline">
+                  <ItemContent>
+                    <ItemTitle>{outfit.name || 'Untitled outfit'}</ItemTitle>
+                  </ItemContent>
+                  <ItemActions>
+                    <span data-testid="dependent-outfit-record-count">
+                      {outfit.generationCount === 1 ? '1 try-on' : `${outfit.generationCount} try-ons`}
                     </span>
-                  )}
-                </span>
+                    {outfit.hasActiveGeneration && (
+                      <Badge variant="secondary">Running</Badge>
+                    )}
+                  </ItemActions>
+                </Item>
               </li>
             ))}
           </ul>
         )}
 
         {runningTryOn && (
-          <p data-testid="running-try-on-notice" role="status" className="rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground">
-            {runningTryOn.name || 'An outfit in this list'} has a try-on still running. Wait for it to
-            finish, then delete this item. There is no way to delete it now.
-          </p>
+          <Alert data-testid="running-try-on-notice" role="status">
+            <AlertDescription>
+              {runningTryOn.name || 'An outfit in this list'} has a try-on still running. Wait for it to
+              finish, then delete this item. There is no way to delete it now.
+            </AlertDescription>
+          </Alert>
         )}
 
         {failureMessage && (

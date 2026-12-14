@@ -46,9 +46,11 @@ function ResultAreaContent({ vtoId, result, onRetry, onRate, ratingError, rating
   if (!vtoId) {
     return (
       <Card>
-        <CardContent className="flex flex-col items-center gap-2 text-center">
-          <ImageIcon aria-hidden="true" className="text-muted-foreground" />
-          <p className="text-sm text-muted-foreground">Generate your first try-on above</p>
+        <CardContent>
+          <div className="flex flex-col items-center gap-2 text-center">
+            <ImageIcon aria-hidden="true" className="text-muted-foreground" />
+            <p className="text-sm text-muted-foreground">Generate your first try-on above</p>
+          </div>
         </CardContent>
       </Card>
     );
@@ -57,17 +59,19 @@ function ResultAreaContent({ vtoId, result, onRetry, onRate, ratingError, rating
   if (status === 'Pending' || status === 'Processing') {
     return (
       <Card role="status" aria-live="polite">
-        <CardContent className="flex flex-col gap-4">
-          <div className="flex flex-col gap-3">
-            <Skeleton className="h-64 w-full" />
-            <Skeleton className="h-4 w-3/4" />
-            <Skeleton className="h-4 w-1/2" />
-          </div>
-          <div className="flex items-center justify-center gap-2">
-            <Spinner aria-hidden="true" />
-            <span className="text-sm font-medium text-muted-foreground">
-              Creating your preview · {elapsedSeconds}s elapsed
-            </span>
+        <CardContent>
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-3">
+              <Skeleton><span className="block h-64 w-full" /></Skeleton>
+              <Skeleton><span className="block h-4 w-3/4" /></Skeleton>
+              <Skeleton><span className="block h-4 w-1/2" /></Skeleton>
+            </div>
+            <div className="flex items-center justify-center gap-2">
+              <Spinner aria-hidden="true" />
+              <span className="text-sm font-medium text-muted-foreground">
+                Creating your preview · {elapsedSeconds}s elapsed
+              </span>
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -95,23 +99,25 @@ function ResultAreaContent({ vtoId, result, onRetry, onRate, ratingError, rating
           alt="Try-on result"
           className="mx-auto max-h-[70vh] w-full object-contain"
         />
-        <CardContent className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <RatingWidget
-              rating={currentRating}
-              onChange={onRate}
-              echoResetToken={ratingEchoResetToken}
-            />
-            <Button variant="outline" size="sm" onClick={onRetry}>
-              <RotateCcw data-icon="inline-start" />
-              Retry
-            </Button>
+        <CardContent>
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <RatingWidget
+                rating={currentRating}
+                onChange={onRate}
+                echoResetToken={ratingEchoResetToken}
+              />
+              <Button variant="outline" size="sm" onClick={onRetry}>
+                <RotateCcw data-icon="inline-start" />
+                Retry
+              </Button>
+            </div>
+            {ratingError && (
+              <Alert variant="destructive" role="alert">
+                <AlertDescription>{ratingError}</AlertDescription>
+              </Alert>
+            )}
           </div>
-          {ratingError && (
-            <Alert variant="destructive" role="alert">
-              <AlertDescription>{ratingError}</AlertDescription>
-            </Alert>
-          )}
         </CardContent>
       </Card>
     );
@@ -119,9 +125,11 @@ function ResultAreaContent({ vtoId, result, onRetry, onRate, ratingError, rating
 
   return (
     <Card>
-      <CardContent className="flex flex-col items-center gap-2 text-center">
-        <Clock aria-hidden="true" className="text-muted-foreground" />
-        <p className="text-sm text-muted-foreground">Waiting for result...</p>
+      <CardContent>
+        <div className="flex flex-col items-center gap-2 text-center">
+          <Clock aria-hidden="true" className="text-muted-foreground" />
+          <p className="text-sm text-muted-foreground">Waiting for result...</p>
+        </div>
       </CardContent>
     </Card>
   );

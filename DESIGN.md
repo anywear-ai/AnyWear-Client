@@ -42,20 +42,29 @@ vendored. The `/stylist` page mounts the official `Thread` from
    `@/components/ui/<name>` or the vendored assistant-ui path and pass data and
    behaviour props. Do not edit, rename, re-implement, or wrap official
    components to change how they look.
-2. **No visual class overrides.** Variant and size choices use the component's
-   own props (`variant`, `size`). Do not add colour, border, shadow, radius,
-   typography, focus-ring, hover or transition utilities to an official
-   component. Page-level layout classes (grid, gap, width, responsive
-   structure, scroll containment) belong to application code.
+2. **No `className` on an official component.** Variant, size and orientation
+   choices use the component's own props (`variant`, `size`, `orientation`,
+   `data-slot`, …). Do not pass `className` to an official component at all,
+   including layout-looking utilities (`w-full`, `h-auto`, `p-*`, `text-center`,
+   `text-left`, `whitespace-normal`) or skeleton sizes. Put application layout
+   classes on plain wrapper elements around the official component, or let the
+   official primitive's own layout do the work (a flex-col parent stretches a
+   `Button`; `Item` with `render` is the clickable-row composition). The one
+   hidden file input path is a plain `hidden` wrapper around an unstyled
+   official `Input`.
 3. **No custom controls.** Production UI modules do not draw raw
    `<button>`, `<input>`, `<select>`, `<textarea>`, custom modals or custom SVG
    icons. Icons come from lucide. A native file input may stay in the DOM only
    as a hidden input opened by an official `Button`.
-4. **Official surfaces for app states.** Loading, empty, error and pending
-   surfaces use official `Card`, `Alert`, `Badge`, `Skeleton`, `Spinner`,
-   `Button`, `Progress`, `Empty`, `Field` and friends. Application error
-   banners compose official `Alert` with `AlertTitle`/`AlertDescription` and an
-   official `Button`; they add no overlay or custom tone.
+4. **Official surfaces for app states.** Loading, empty, error, pending, list,
+   settings-section and blocking surfaces use official `Card`, `Item`,
+   `Alert`, `Badge`, `Skeleton`, `Spinner`, `Button`, `Progress`, `Empty`,
+   `Field` and friends. Application error banners compose official `Alert`
+   with `AlertTitle`/`AlertDescription` and an official `Button`; they add no
+   overlay or custom tone. A `div`/`section`/`ul` with its own rounded border,
+   shadow, muted background or alert-like paint is not an accepted substitute
+   for `Card`, `Item`, `Alert` or `Badge`. The blocking update-required region
+   is layout-only around an official `Card` and `Field`.
 5. **Dialogs are official `Dialog` structures.** Use the controlled `open` /
    `onOpenChange` contract for close protection. The default close control,
    overlay, portal, width and geometry are accepted as shipped.
@@ -69,8 +78,11 @@ vendored. The `/stylist` page mounts the official `Thread` from
    adds `metadata.custom.agui.interrupts` on the Client only, filtered by the
    authoritative run status and the pending-only `GET /chat/approvals` read.
    The credential park banner and its empty-object `Continue this conversation`
-   resume stay app-owned. After a failed decision the authoritative state is
-   re-read and the history is reset/repainted.
+   resume stay app-owned. Expired gates and expired credential grants are
+   dropped before attachment/submission. After a failed or transport-lost
+   decision (lost ACK) the authoritative journal, run status and pending-only
+   approvals are re-read and the history is reset/repainted rather than keeping
+   an optimistic receipt or stale gate.
 8. **Official controls stay visible.** Official composer/message controls,
    attachments, reasoning and tool groups are not hidden with CSS. Their
    official labels and geometry are the contract; the old custom 1000-character

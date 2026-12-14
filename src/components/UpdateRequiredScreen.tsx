@@ -1,7 +1,17 @@
-import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
 import { useRef, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
+
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
 import { CLIENT_VERSION } from '../lib/client-version';
 import { isAndroidApp } from '../lib/platform';
 import { useClientVersionRefusalStore } from '../store/clientVersionRefusalStore';
@@ -24,6 +34,8 @@ type CopyHint = 'idle' | 'copied' | 'manual';
  * It is terminal for the document: it offers exactly one platform-appropriate
  * way to a newer build and no way to dismiss the state. Nothing here offers a
  * retry, a wait or a pending state, because none of them can change the build.
+ * The blocking layer is a layout-only fixed region; the message is official
+ * Card and Field composition.
  */
 export default function UpdateRequiredScreen() {
   const refusal = useClientVersionRefusalStore((state) => state.refusal);
@@ -70,61 +82,64 @@ export default function UpdateRequiredScreen() {
         : 'Select the address to copy it, then open the newest release in a browser.';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-muted px-4">
-      <div
-        role="alert"
-        className="w-full max-w-lg rounded-xl border border-border bg-background p-6 text-center shadow-sm"
-      >
-        <h1 className="text-xl font-semibold text-foreground">Update required</h1>
-        <p className="mt-3 text-sm text-muted-foreground">
-          {requiredVersion === null
-            ? 'This app requires a newer version than the one you have, and the Service did not say which.'
-            : `This app requires version ${requiredVersion}.`}
-        </p>
-        <p className="mt-1 text-sm text-muted-foreground">{`This build is version ${buildVersion}.`}</p>
-        {refusal.detailsReported && refusal.receivedClientVersion === null ? (
-          <p className="mt-1 text-sm text-muted-foreground">
-            The Service did not receive a usable version from this build.
-          </p>
-        ) : null}
-
-        {!inTauri ? (
-          <div className="mt-6">
-            <Button
-              type="button"
-              onClick={() => window.location.reload()}
-            >
-              Reload
-            </Button>
-          </div>
-        ) : (
-          <div className="mt-6 text-left">
-            {desktopApp ? (
-              <p className="mb-3 text-sm text-muted-foreground">
-                No desktop build is published for this platform.
-              </p>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="w-full max-w-lg" role="alert">
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              <h1>Update required</h1>
+            </CardTitle>
+            <CardDescription>
+              {requiredVersion === null
+                ? 'This app requires a newer version than the one you have, and the Service did not say which.'
+                : `This app requires version ${requiredVersion}.`}
+            </CardDescription>
+            <CardDescription>{`This build is version ${buildVersion}.`}</CardDescription>
+            {refusal.detailsReported && refusal.receivedClientVersion === null ? (
+              <CardDescription>
+                The Service did not receive a usable version from this build.
+              </CardDescription>
             ) : null}
-            <label htmlFor="client-version-releases" className="block text-sm font-medium text-foreground">
-              Releases page address
-            </label>
-            <div className="mt-1 flex items-center gap-2">
-              <Input
-                id="client-version-releases"
-                ref={addressField}
-                type="text"
-                readOnly
-                value={CLIENT_RELEASES_URL}
-              />
+          </CardHeader>
+
+          {!inTauri ? (
+            <CardFooter>
               <Button
                 type="button"
-                onClick={copyAddress}
+                onClick={() => window.location.reload()}
               >
-                Copy
+                Reload
               </Button>
-            </div>
-            <p className="mt-2 text-sm text-muted-foreground">{copyInstruction}</p>
-          </div>
-        )}
+            </CardFooter>
+          ) : (
+            <CardContent>
+              {desktopApp ? (
+                <p className="text-sm text-muted-foreground">
+                  No desktop build is published for this platform.
+                </p>
+              ) : null}
+              <Field>
+                <FieldLabel htmlFor="client-version-releases">Releases page address</FieldLabel>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="client-version-releases"
+                    ref={addressField}
+                    type="text"
+                    readOnly
+                    value={CLIENT_RELEASES_URL}
+                  />
+                  <Button
+                    type="button"
+                    onClick={copyAddress}
+                  >
+                    Copy
+                  </Button>
+                </div>
+                <FieldDescription>{copyInstruction}</FieldDescription>
+              </Field>
+            </CardContent>
+          )}
+        </Card>
       </div>
     </div>
   );

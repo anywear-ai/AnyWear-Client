@@ -2,8 +2,14 @@ import { ChevronRight } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button, buttonVariants } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemTitle,
+} from '@/components/ui/item';
 import { useAuthStore } from '../../store/authStore';
 import { SETTINGS_HUB_ENTRIES } from './hubRegistry';
 
@@ -43,45 +49,47 @@ export default function SettingsHubPage() {
         </Alert>
       ) : null}
 
-      <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-background shadow">
+      <ul className="flex flex-col gap-2">
         {SETTINGS_HUB_ENTRIES.map((entry) => (
           <li key={entry.id}>
             {entry.status === 'reserved' ? (
-              <div className="flex items-start justify-between gap-3 p-5">
-                <span className="min-w-0">
-                  <span className="block text-sm font-medium text-muted-foreground">{entry.title}</span>
-                  <span className="mt-0.5 block text-sm text-muted-foreground">{entry.description}</span>
-                </span>
-              </div>
+              <Item variant="muted">
+                <ItemContent>
+                  <ItemTitle>{entry.title}</ItemTitle>
+                  <ItemDescription>{entry.description}</ItemDescription>
+                </ItemContent>
+              </Item>
             ) : entry.kind === 'route' ? (
-              <Link
-                to={entry.to}
-                className={cn(
-                  buttonVariants({ variant: 'ghost' }),
-                  'h-auto w-full justify-between p-5 text-left whitespace-normal',
-                )}
+              <Item
+                variant="outline"
+                render={<Link to={entry.to} />}
               >
-                <span className="min-w-0">
-                  <span className="block text-sm font-semibold">{entry.title}</span>
-                  <span className="mt-0.5 block text-sm text-muted-foreground">{entry.description}</span>
-                </span>
-                <ChevronRight aria-hidden="true" />
-              </Link>
+                <ItemContent>
+                  <ItemTitle>{entry.title}</ItemTitle>
+                  <ItemDescription>{entry.description}</ItemDescription>
+                </ItemContent>
+                <ItemActions>
+                  <ChevronRight aria-hidden="true" />
+                </ItemActions>
+              </Item>
             ) : (
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => { void handleLogout(); }}
-                disabled={isSigningOut}
-                className="h-auto w-full justify-start p-5 text-left whitespace-normal"
-              >
-                <span className="min-w-0">
-                  <span className="block text-sm font-semibold text-foreground">
-                    {isSigningOut ? 'Signing out...' : entry.title}
-                  </span>
-                  <span className="mt-0.5 block text-sm text-muted-foreground">{entry.description}</span>
-                </span>
-              </Button>
+              <Item variant="outline">
+                <ItemContent>
+                  <ItemTitle>{entry.title}</ItemTitle>
+                  <ItemDescription>{entry.description}</ItemDescription>
+                </ItemContent>
+                <ItemActions>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => { void handleLogout(); }}
+                    disabled={isSigningOut}
+                  >
+                    {isSigningOut ? 'Signing out...' : 'Log out'}
+                  </Button>
+                </ItemActions>
+              </Item>
             )}
           </li>
         ))}

@@ -51,7 +51,6 @@ export default function ComposeActionButton({
         onClick={onClick}
         disabled={isDisabled}
         aria-busy={isLoading}
-        className="w-full"
       >
         {isLoading ? (
           <>

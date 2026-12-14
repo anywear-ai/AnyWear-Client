@@ -32,7 +32,8 @@ export default class FittingRoomErrorBoundary extends React.Component<
     if (this.state.hasError) {
       return (
         <div className="flex min-h-[60vh] items-center justify-center">
-          <Card className="w-full max-w-md">
+          <div className="w-full max-w-md">
+            <Card>
             <CardHeader>
               <CardTitle>Something went wrong</CardTitle>
               <CardDescription>
@@ -43,7 +44,8 @@ export default class FittingRoomErrorBoundary extends React.Component<
             <CardFooter>
               <Button onClick={() => window.location.reload()}>Try Again</Button>
             </CardFooter>
-          </Card>
+            </Card>
+          </div>
         </div>
       );
     }

@@ -215,12 +215,13 @@ async function setupOutfitMocks(page: Page, state: MockState) {
 }
 
 function outfitCard(page: Page, name: string) {
-  return page.getByRole('heading', { name, exact: true }).locator('..').locator('..');
+  // The official `Item` composes the clickable cover/content; scope to the whole
+  // card article (cover + action footer) instead of a DOM-depth guess.
+  return outfitArticle(page, name);
 }
 
 /**
- * The whole card article. `outfitCard` stops at the edit button, which does not
- * contain the action row; this scope reaches both the cover and its action.
+ * The whole card article: this scope reaches both the cover and its action.
  */
 function outfitArticle(page: Page, name: string) {
   return page.getByRole('article').filter({ has: page.getByRole('heading', { name, exact: true }) });

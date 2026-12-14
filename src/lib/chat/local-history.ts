@@ -110,7 +110,9 @@ export function withAuthoritativeInterrupts(
 ): readonly unknown[] {  const now = state.now ?? Date.now();
 
   if (state.status === 'awaiting_grant') {
-    const grants = state.interrupts.filter((interrupt) => interrupt.reason === AUTHORIZATION_REASON);
+    const grants = state.interrupts.filter((interrupt) => (
+      interrupt.reason === AUTHORIZATION_REASON && !isExpired(interrupt, now)
+    ));
     if (grants.length === 0) return messages;
     let trailing = -1;
     for (let index = messages.length - 1; index >= 0; index -= 1) {

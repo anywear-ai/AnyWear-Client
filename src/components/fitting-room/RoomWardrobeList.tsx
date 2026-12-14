@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -157,14 +158,15 @@ export default function RoomWardrobeList({ onToggle, stagedIds, isMutating = fal
     <div>
       <div className="mb-3 flex flex-wrap items-end gap-2">
         <label htmlFor="room-wardrobe-search" className="sr-only">Search wardrobe pieces</label>
-        <Input
-          id="room-wardrobe-search"
-          type="search"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search your wardrobe..."
-          className="min-w-48 flex-1"
-        />
+        <div className="min-w-48 flex-1">
+          <Input
+            id="room-wardrobe-search"
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search your wardrobe..."
+          />
+        </div>
         <FilterSelect
           id="room-wardrobe-color"
           label="Color"
@@ -210,17 +212,19 @@ export default function RoomWardrobeList({ onToggle, stagedIds, isMutating = fal
       {isLoading ? (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
           {[1, 2, 3, 4].map((index) => (
-            <Skeleton key={index} className="aspect-[4/5]" />
+            <Skeleton key={index}><span className="block aspect-[4/5]" /></Skeleton>
           ))}
         </div>
       ) : visibleItems.length === 0 ? (
         <Card>
-          <CardContent className="text-center">
-            <p className="text-sm text-muted-foreground">
-              {activeItems.length === 0
-                ? 'Your wardrobe is empty. Add pieces in the Wardrobe tab first.'
-                : 'No pieces match this search or filter.'}
-            </p>
+          <CardContent>
+            <div className="text-center">
+              <p className="text-sm text-muted-foreground">
+                {activeItems.length === 0
+                  ? 'Your wardrobe is empty. Add pieces in the Wardrobe tab first.'
+                  : 'No pieces match this search or filter.'}
+              </p>
+            </div>
           </CardContent>
         </Card>
       ) : (
@@ -237,41 +241,41 @@ export default function RoomWardrobeList({ onToggle, stagedIds, isMutating = fal
             const label = itemLabel(item);
             const staged = stagedIds.includes(item.id);
             return (
-              <Button
+              <Item
                 key={item.id}
-                type="button"
-                variant={staged ? 'secondary' : 'outline'}
-                onClick={() => onToggle(item.id)}
-                disabled={isMutating}
-                aria-pressed={staged}
-                aria-label={staged ? `Remove ${label} from try on` : `Add ${label} to try on`}
-                className="relative h-auto flex-col overflow-hidden p-0 text-left whitespace-normal"
+                variant={staged ? 'muted' : 'outline'}
+                render={(
+                  <button
+                    type="button"
+                    onClick={() => onToggle(item.id)}
+                    disabled={isMutating}
+                    aria-pressed={staged}
+                    aria-label={staged ? `Remove ${label} from try on` : `Add ${label} to try on`}
+                  />
+                )}
               >
-                <span className="block aspect-[4/5] w-full bg-muted">
+                <ItemMedia variant="image">
                   {tileImage ? (
                     <CachedImage
                       src={tileImage.src}
                       cacheKey={tileImage.cacheKey}
                       alt=""
-                      className="h-full w-full object-cover"
                     />
                   ) : (
-                    <span className="flex h-full items-center justify-center text-xs text-muted-foreground">No Image</span>
+                    <span className="text-xs text-muted-foreground">No Image</span>
                   )}
-                </span>
+                </ItemMedia>
+                <ItemContent>
+                  <ItemTitle>{label}</ItemTitle>
+                  <ItemDescription>{[item.category, itemColor, itemMaterial].filter(Boolean).join(' • ')}</ItemDescription>
+                </ItemContent>
                 {staged && (
-                  <span className="absolute right-2 top-2">
-                    <Badge>
-                      <Check aria-hidden="true" />
-                      Selected
-                    </Badge>
-                  </span>
+                  <Badge>
+                    <Check aria-hidden="true" />
+                    Selected
+                  </Badge>
                 )}
-                <span className="block p-2">
-                  <span className="block truncate text-xs font-medium">{label}</span>
-                  <span className="block truncate text-xs text-muted-foreground">{[item.category, itemColor, itemMaterial].filter(Boolean).join(' • ')}</span>
-                </span>
-              </Button>
+              </Item>
             );
           })}
         </div>

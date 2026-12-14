@@ -3,6 +3,7 @@ import { Check } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item';
 import CachedImage from '../CachedImage';
 import { getPrimaryImageRendition } from '../../lib/image-utils';
 import type { GetFittingRoomsFittingRoomId200ItemsItem } from '../../api/model/getFittingRoomsFittingRoomId200ItemsItem';
@@ -55,10 +56,12 @@ export default function ToTryOnList({
   if (items.length === 0) {
     return (
       <Card>
-        <CardContent className="text-center">
-          <p className="text-sm text-muted-foreground">
-            Nothing is staged yet. Click pieces in Wardrobe above to keep them here for this room.
-          </p>
+        <CardContent>
+          <div className="text-center">
+            <p className="text-sm text-muted-foreground">
+              Nothing is staged yet. Click pieces in Wardrobe above to keep them here for this room.
+            </p>
+          </div>
         </CardContent>
       </Card>
     );
@@ -80,50 +83,53 @@ export default function ToTryOnList({
           const tileImage = getPrimaryImageRendition(item.images, 'thumb');
           return (
             <li key={item.id} data-testid="to-try-on-row" className="flex flex-wrap items-center gap-3">
-              <Button
-                type="button"
-                variant={isSelected ? 'secondary' : 'outline'}
-                onClick={() => onToggle(item.id)}
-                disabled={isArchived}
-                aria-pressed={isSelected}
-                aria-label={`${isSelected ? 'Selected' : 'Select'} ${label}`}
-                className="h-auto min-w-0 flex-1 justify-start p-2 text-left whitespace-normal"
-              >
-                <span className="block size-12 shrink-0 overflow-hidden rounded-md bg-muted">
-                  {tileImage ? (
-                    <CachedImage
-                      src={tileImage.src}
-                      cacheKey={tileImage.cacheKey}
-                      alt=""
-                      className="h-full w-full object-cover"
+              <div className="min-w-0 flex-1">
+                <Item
+                  variant={isSelected ? 'muted' : 'outline'}
+                  render={(
+                    <button
+                      type="button"
+                      onClick={() => onToggle(item.id)}
+                      disabled={isArchived}
+                      aria-pressed={isSelected}
+                      aria-label={`${isSelected ? 'Selected' : 'Select'} ${label}`}
                     />
-                  ) : (
-                    <span className="flex h-full items-center justify-center text-[10px] text-muted-foreground">No Image</span>
                   )}
-                </span>
-
-                <span className="min-w-0 flex-1">
-                  <span className="flex flex-wrap items-center gap-2">
-                    <span className="truncate text-sm font-medium text-foreground">{label}</span>
+                >
+                  <ItemMedia variant="image">
+                    {tileImage ? (
+                      <CachedImage
+                        src={tileImage.src}
+                        cacheKey={tileImage.cacheKey}
+                        alt=""
+                      />
+                    ) : (
+                      <span className="text-[10px] text-muted-foreground">No Image</span>
+                    )}
+                  </ItemMedia>
+                  <ItemContent>
+                    <ItemTitle>
+                      <span>{label}</span>
+                      {isArchived && (
+                        <span data-testid="to-try-on-archived">
+                          <Badge variant="secondary">Archived</Badge>
+                        </span>
+                      )}
+                      {isSelected && (
+                        <Badge>
+                          <Check aria-hidden="true" />
+                          Selected
+                        </Badge>
+                      )}
+                    </ItemTitle>
                     {isArchived && (
-                      <span data-testid="to-try-on-archived">
-                        <Badge variant="secondary">Archived</Badge>
-                      </span>
+                      <ItemDescription>
+                        Restore this piece in the Storage Box to try it on again.
+                      </ItemDescription>
                     )}
-                    {isSelected && (
-                      <Badge>
-                        <Check aria-hidden="true" />
-                        Selected
-                      </Badge>
-                    )}
-                  </span>
-                  {isArchived && (
-                    <span className="mt-0.5 block text-xs text-muted-foreground">
-                      Restore this piece in the Storage Box to try it on again.
-                    </span>
-                  )}
-                </span>
-              </Button>
+                  </ItemContent>
+                </Item>
+              </div>
 
               <Button
                 type="button"

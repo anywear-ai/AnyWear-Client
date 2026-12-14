@@ -34,12 +34,13 @@ export default function RoomSwitcher({
 
   return (
     <Card>
-      <CardContent className="flex flex-wrap items-center justify-between gap-2">
-        <div
-          role="group"
-          aria-label="Fitting rooms"
-          className="flex flex-wrap items-center gap-2"
-        >
+      <CardContent>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            role="group"
+            aria-label="Fitting rooms"
+            className="flex flex-wrap items-center gap-2"
+          >
           {rooms.map((room) => {
             const isSelected = room.id === selectedRoomId;
             return (
@@ -57,9 +58,9 @@ export default function RoomSwitcher({
             );
           })}
           {!hasRooms && <p className="text-sm text-muted-foreground">No room yet. The next read creates a default one.</p>}
-        </div>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" onClick={onCreate} disabled={isBusy}>
             New room
           </Button>
@@ -81,6 +82,7 @@ export default function RoomSwitcher({
           >
             Delete
           </Button>
+          </div>
         </div>
       </CardContent>
     </Card>

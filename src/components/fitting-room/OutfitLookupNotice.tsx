@@ -1,3 +1,5 @@
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item';
 import CachedImage from '../CachedImage';
 import { getOutfitLookImage } from '../../lib/image-utils';
 import type { GetOutfitsLookup200Outfit } from '../../api/model/getOutfitsLookup200Outfit';
@@ -30,35 +32,28 @@ export default function OutfitLookupNotice({ outfit, isLoading }: OutfitLookupNo
   const name = outfit.name || 'This outfit';
 
   return (
-    <div
-      data-testid="outfit-lookup-hit"
-      role="status"
-      className="rounded-lg border border-primary bg-background/70 p-3"
-    >
-      <div className="flex items-center gap-3">
-        {lookImage ? (
-          <CachedImage
-            src={lookImage.src}
-            cacheKey={lookImage.cacheKey}
-            alt={`Latest look for ${name}`}
-            className="h-12 w-12 flex-shrink-0 rounded-lg object-cover"
-          />
-        ) : (
-          <div className="flex h-12 w-12 flex-shrink-0 items-center justify-center rounded-lg bg-muted text-[10px] text-muted-foreground">
-            No look
-          </div>
-        )}
-        <div className="min-w-0">
-          <p className="truncate text-sm font-medium text-foreground">{name}</p>
-          <p className="text-xs text-muted-foreground">
-            Saved outfit · {records}
-          </p>
-        </div>
-      </div>
-      <p className="mt-2 text-xs text-muted-foreground">
+    <Alert data-testid="outfit-lookup-hit" role="status">
+      <Item variant="muted">
+        <ItemMedia variant="image">
+          {lookImage ? (
+            <CachedImage
+              src={lookImage.src}
+              cacheKey={lookImage.cacheKey}
+              alt={`Latest look for ${name}`}
+            />
+          ) : (
+            <span className="text-[10px] text-muted-foreground">No look</span>
+          )}
+        </ItemMedia>
+        <ItemContent>
+          <ItemTitle>{name}</ItemTitle>
+          <ItemDescription>Saved outfit · {records}</ItemDescription>
+        </ItemContent>
+      </Item>
+      <AlertDescription>
         These items already make up a saved outfit. Generating adds another record to it — no new
         outfit is created, and no credit is spent until you press Generate try-on.
-      </p>
-    </div>
+      </AlertDescription>
+    </Alert>
   );
 }

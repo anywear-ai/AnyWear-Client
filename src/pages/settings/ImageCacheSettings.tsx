@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -70,7 +71,9 @@ export default function ImageCacheSettings() {
   };
 
   return (
-    <section aria-labelledby="image-cache-heading" className="bg-background shadow rounded-lg p-6">
+    <section aria-labelledby="image-cache-heading">
+      <Card>
+        <CardContent>
       <h2 id="image-cache-heading" className="text-lg font-semibold text-foreground mb-1">
         Image cache
       </h2>
@@ -152,6 +155,8 @@ export default function ImageCacheSettings() {
           {isClearing ? 'Clearing…' : 'Clear cached images'}
         </Button>
       </div>
+        </CardContent>
+      </Card>
     </section>
   );
 }

@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/dialog';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { Item, ItemContent, ItemTitle } from '@/components/ui/item';
 import { useState } from 'react';
 import { usePatchOutfitsId, useDeleteOutfitsId } from '../../api/endpoints/outfits/outfits';
 import type { GetOutfits200OutfitsItem } from '../../api/model/getOutfits200OutfitsItem';
@@ -215,19 +216,23 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
             </p>
             <ul
               aria-labelledby="outfit-dialog-members-label"
-              className="max-h-64 overflow-y-auto space-y-1 border border-border rounded-lg p-2"
+              className="max-h-64 overflow-y-auto space-y-1"
             >
               {members.length === 0 ? (
                 <li className="py-4 text-center text-sm text-muted-foreground">This outfit has no items.</li>
               ) : (
                 members.map((item) => (
-                  <li key={item.id} data-testid="outfit-member" className="flex items-center gap-3 rounded-lg p-2 text-sm">
-                    <span className="min-w-0 flex-1 truncate">{item.name || item.category || 'Unknown'}</span>
-                    {item.archivedAt && (
-                      <span data-testid="outfit-member-archived">
-                        <Badge variant="secondary">Archived</Badge>
-                      </span>
-                    )}
+                  <li key={item.id} data-testid="outfit-member">
+                    <Item variant="outline">
+                      <ItemContent>
+                        <ItemTitle>{item.name || item.category || 'Unknown'}</ItemTitle>
+                      </ItemContent>
+                      {item.archivedAt && (
+                        <span data-testid="outfit-member-archived">
+                          <Badge variant="secondary">Archived</Badge>
+                        </span>
+                      )}
+                    </Item>
                   </li>
                 ))
               )}

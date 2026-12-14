@@ -392,6 +392,31 @@ describe('StylistPage — credential park (Path A keeps the app banner)', () => 
     expect(body.resume).toEqual([{ interruptId: 'grant-1', status: 'resolved', payload: {} }]);
     expect(await screen.findByText('Welcome back.')).toBeInTheDocument();
   });
+
+  it('does not attach or submit an expired credential grant', async () => {
+    seedRun();
+    const expiredGrant = { ...GRANT, expiresAt: '2000-01-01T00:00:00.000Z' };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') throw new Error('an expired grant must not be submitted');
+      const url = String(input);
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          return parkedJournal([], [expiredGrant]);
+        }
+        return json({ run_id: RUN, status: 'awaiting_grant', terminal: false, last_seq: 3, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    expect(await screen.findByText('Let me check.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Continue this conversation' })).toBeNull();
+    expect(screen.queryByText('This conversation is waiting for you to sign in again.')).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Message input' })).not.toBeDisabled();
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);
+  });
 });
 
 describe('StylistPage — authoritative reset after failures', () => {
@@ -423,6 +448,70 @@ describe('StylistPage — authoritative reset after failures', () => {
     expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
     expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Approve|Deny on the card/ })).toBeNull();
+  });
+
+  it('re-reads and repaints an applied approval when the resume response is lost in transport (lost ACK)', async () => {
+    let posts = 0;
+    let journalReads = 0;
+    let statusReads = 0;
+    let approvalsReads = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts += 1;
+        if (posts === 1) return parkStream();
+        // The server may already have applied the approval, but the response
+        // never reaches this client: the fetch itself rejects.
+        throw new TypeError('Failed to fetch');
+      }
+      const url = String(input);
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          journalReads += 1;
+          // After the ambiguous POST the authoritative journal is the applied,
+          // settled run: the old pending gate and its snapshot are gone.
+          return posts >= 2 ? successStream(20, 'The coat is on its way.') : parkedJournal();
+        }
+        statusReads += 1;
+        return posts >= 2
+          ? json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: 24, events: [] })
+          : json({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 3, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) {
+        approvalsReads += 1;
+        // Pending-only: after the applied approval there is nothing pending.
+        return json({ approvals: posts >= 2 ? [] : [approval()] });
+      }
+      throw new Error(`unexpected ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('Try that coat on.');
+    fireEvent.click(await screen.findByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(posts).toBe(2));
+
+    const bodies = fetchMock.mock.calls
+      .filter(([, init]) => init?.method === 'POST')
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies[1].resume).toEqual([
+      { interruptId: 'approval-1', status: 'resolved', payload: { approved: true } },
+    ]);
+
+    // The ambiguous outcome is repaired from the authoritative reads, not from
+    // an optimistic Allowed/Denied receipt or the stale gate it replaced.
+    expect(await screen.findByText('The coat is on its way.')).toBeInTheDocument();
+    await waitFor(() => expect(statusReads).toBeGreaterThanOrEqual(1));
+    expect(journalReads).toBeGreaterThanOrEqual(1);
+    expect(approvalsReads).toBeGreaterThanOrEqual(1);
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    expect(screen.queryByText('Allowed')).toBeNull();
+    expect(screen.queryByText('Denied')).toBeNull();
+    expect(screen.queryByText(
+      'A tool call in this reply needs your approval; choose Allow or Deny on the tool call to continue.',
+    )).toBeNull();
   });
 
   it('shows Reattach for a 409 and repaints from the named run journal', async () => {

@@ -24,7 +24,7 @@ import ChatErrorBanner from '../../components/stylist/ChatErrorBanner';
 import type { ColdRebuild, JournalEvent } from '../../lib/chat/agent-adapter';
 import { interruptsInJournal } from '../../lib/chat/agent-adapter';
 import { applyJournalEvent, isParkedPage, type JournalMessageState } from '../../lib/chat/journal-page';
-import { AUTHORIZATION_INTERRUPT_REASON } from '../../lib/chat/interrupts';
+import { AUTHORIZATION_INTERRUPT_REASON, isExpired as isInterruptExpired, openInterrupt } from '../../lib/chat/interrupts';
 import { settleUnattachedActionState, withAuthoritativeInterrupts } from '../../lib/chat/local-history';
 import { blocksSend, failureFor, type ChatFailure } from '../../lib/chat/failure';
 import { useChatStore } from '../../store/chatStore';
@@ -341,7 +341,8 @@ export default function StylistPage() {
   /** The credential park's Continue action: an empty-object authorization resume. */
   const continueAfterGrant = useCallback((): void => {
     const grants = runtime.unstable_getPendingInterrupts().filter(
-      (interrupt) => interrupt.reason === AUTHORIZATION_INTERRUPT_REASON,
+      (interrupt) => interrupt.reason === AUTHORIZATION_INTERRUPT_REASON
+        && !isInterruptExpired(openInterrupt(interrupt)),
     );
     if (grants.length === 0) {
       setFailure({ kind: 'none' });
@@ -374,7 +375,7 @@ export default function StylistPage() {
           onReconnect={() => { void warmReattach(); }}
           onContinueGrant={continueAfterGrant}
         />
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-background ring-1 ring-foreground/10">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <Thread autoFocus={false} />
         </div>
       </div>

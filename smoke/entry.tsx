@@ -249,9 +249,9 @@ function dashboardContentPresent(): boolean {
     && findExactText('Explore your wardrobe') !== null;
 }
 
-// A prerequisite needs an immediate failure on timeout. The last page can
-// instead publish its actual state and CSP events for the runner to assert.
-function waitFor(condition: () => boolean, timeoutMs: number, description?: string): Promise<void> {
+// Every prerequisite fails loudly on timeout: the runner must never read a
+// silently resolved wait as a successful observation.
+function waitFor(condition: () => boolean, timeoutMs: number, description: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const deadline = Date.now() + timeoutMs;
     const check = () => {
@@ -265,8 +265,7 @@ function waitFor(condition: () => boolean, timeoutMs: number, description?: stri
         return;
       }
       if (Date.now() >= deadline) {
-        if (description) reject(new Error(description));
-        else resolve();
+        reject(new Error(description));
         return;
       }
       window.setTimeout(check, 50);
@@ -293,8 +292,8 @@ function dashboardFacts() {
 function stylistFacts() {
   return {
     stylistLocationAfterClick: window.location.pathname,
-    chatMessageVisible: isVisible(document.querySelector('main textarea[aria-label="Chat message"]')),
-    sendButtonVisible: isVisible(document.querySelector('main button[aria-label="Send"]')),
+    chatMessageVisible: isVisible(document.querySelector('main textarea[aria-label="Message input"]')),
+    sendButtonVisible: isVisible(document.querySelector('main button[aria-label="Send message"]')),
   };
 }
 
@@ -367,7 +366,7 @@ async function run(): Promise<void> {
       await waitFor(() => {
         const { stylistLocationAfterClick, chatMessageVisible, sendButtonVisible } = stylistFacts();
         return stylistLocationAfterClick === '/stylist' && chatMessageVisible && sendButtonVisible;
-      }, NAVIGATION_TIMEOUT_MS);
+      }, NAVIGATION_TIMEOUT_MS, 'the Stylist surface did not render its official composer after clicking Ask Stylist');
     }
     const stylist = stylistFacts();
     await flushViolationEvents();

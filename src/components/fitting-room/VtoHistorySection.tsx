@@ -218,13 +218,15 @@ export default function VtoHistorySection({
       {isLoading ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
           {[1, 2, 3, 4].map((i) => (
-            <Skeleton key={i} className="aspect-[3/4]" />
+            <Skeleton key={i}><span className="block aspect-[3/4]" /></Skeleton>
           ))}
         </div>
       ) : generations.length === 0 ? (
         <Card>
-          <CardContent className="text-center">
-            <p className="text-sm text-muted-foreground">No try-on sessions yet. Select your base photo and wearable items above to get started.</p>
+          <CardContent>
+            <div className="text-center">
+              <p className="text-sm text-muted-foreground">No try-on sessions yet. Select your base photo and wearable items above to get started.</p>
+            </div>
           </CardContent>
         </Card>
       ) : (
@@ -259,7 +261,7 @@ export default function VtoHistorySection({
                         image and never covers the card body. */}
                     <div
                       data-testid="vto-history-actions"
-                      className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-3"
+                      className="absolute inset-0 flex flex-col justify-center gap-2 p-3"
                     >
                       {confirmDeleteId === gen.id ? (
                         <>
@@ -273,7 +275,6 @@ export default function VtoHistorySection({
                               deleteGeneration(gen.id);
                               setConfirmDeleteId(null);
                             }}
-                            className="w-full"
                           >
                             Yes, Delete
                           </Button>
@@ -286,7 +287,6 @@ export default function VtoHistorySection({
                               restoreDeleteFocusId.current = gen.id;
                               setConfirmDeleteId(null);
                             }}
-                            className="w-full"
                           >
                             Cancel
                           </Button>
@@ -299,7 +299,6 @@ export default function VtoHistorySection({
                               variant="outline"
                               size="sm"
                               onClick={() => setViewImageUrl(imageUrl)}
-                              className="w-full"
                             >
                               View Full
                             </Button>
@@ -310,7 +309,6 @@ export default function VtoHistorySection({
                               variant="outline"
                               size="sm"
                               onClick={() => onReuseOutfit(wearableItemIds)}
-                              className="w-full"
                             >
                               Reuse Outfit
                             </Button>
@@ -323,7 +321,6 @@ export default function VtoHistorySection({
                               onClick={() => handleRetry(gen)}
                               aria-disabled={blockedReason || retryingId === gen.id ? 'true' : undefined}
                               aria-describedby={blockedReason ? RETRY_BLOCKED_REASON_ID : undefined}
-                              className="w-full"
                             >
                               {retryingId === gen.id ? 'Retrying…' : 'Retry'}
                             </Button>
@@ -340,7 +337,6 @@ export default function VtoHistorySection({
                               restoreDeleteFocusId.current = null;
                               setConfirmDeleteId(gen.id);
                             }}
-                            className="w-full"
                           >
                             Delete
                           </Button>
@@ -425,7 +421,7 @@ function VtoImageViewer({ url, onClose }: VtoImageViewerProps) {
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent>
-        <DialogTitle className="sr-only">Try-on full view</DialogTitle>
+        <DialogTitle><span className="sr-only">Try-on full view</span></DialogTitle>
         <img src={url} alt="Full view" className="max-h-[90vh] max-w-full object-contain" />
       </DialogContent>
     </Dialog>

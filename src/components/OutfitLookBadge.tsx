@@ -1,29 +1,32 @@
-﻿interface OutfitLookBadgeProps {
+import { Badge } from '@/components/ui/badge';
+
+interface OutfitLookBadgeProps {
   status: string | null | undefined;
 }
 
-const BADGE_STYLES: Record<string, { label: string; className: string }> = {
-  Pending: { label: 'Pending', className: 'bg-accent text-primary' },
-  Processing: { label: 'Processing', className: 'bg-muted text-muted-foreground' },
-  Failed: { label: 'Failed', className: 'bg-destructive/15 text-destructive' },
+const BADGE_VARIANTS: Record<string, { label: string; variant: 'secondary' | 'outline' | 'destructive' }> = {
+  Pending: { label: 'Pending', variant: 'secondary' },
+  Processing: { label: 'Processing', variant: 'outline' },
+  Failed: { label: 'Failed', variant: 'destructive' },
 };
 
 /**
  * The live state of an outfit's generation, shared by the Wardrobe card and the
  * Fitting Room's try-on. Complete is expressed by the look image itself,
- * so it renders no badge; Pending, Processing and Failed stay distinguishable.
+ * so it renders no badge; Pending, Processing and Failed stay distinguishable
+ * through the official Badge variants only.
  */
 export default function OutfitLookBadge({ status }: OutfitLookBadgeProps) {
   if (!status) return null;
-  const badge = BADGE_STYLES[status];
+  const badge = BADGE_VARIANTS[status];
   if (!badge) return null;
 
   return (
-    <span
+    <Badge
       data-testid={`outfit-look-badge-${badge.label.toLowerCase()}`}
-      className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${badge.className}`}
+      variant={badge.variant}
     >
       {badge.label}
-    </span>
+    </Badge>
   );
 }

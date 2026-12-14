@@ -3,6 +3,8 @@ import { Camera, ImagePlus, X } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Empty } from '@/components/ui/empty';
+import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from '@/components/ui/item';
 import { Progress, ProgressLabel, ProgressValue } from '@/components/ui/progress';
 import {
   Dialog,
@@ -256,7 +258,7 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div>
             <div className="text-sm font-medium">Image</div>
-            <div className="flex justify-center rounded-md border border-dashed p-6">
+            <Empty>
               <div className="flex flex-col items-center gap-2 text-center">
                 <ImagePlus aria-hidden="true" className="size-12 text-muted-foreground" />
                 <div className="flex flex-wrap justify-center gap-2">
@@ -280,34 +282,36 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
                         <Camera data-icon="inline-start" />
                         <span>Take photo</span>
                       </Button>
-                      <Input
-                        ref={libraryInputRef}
-                        id="add-item-image"
-                        type="file"
-                        multiple
-                        disabled={isRunning}
-                        accept="image/jpeg,image/png,image/webp"
-                        className="hidden"
-                        onChange={(e) => {
-                          addFiles(e.target.files);
-                          e.target.value = '';
-                        }}
-                      />
-                      <Input
-                        ref={cameraInputRef}
-                        id="add-item-camera"
-                        type="file"
-                        disabled={isRunning}
-                        // `image/*` is what makes wry take the camera branch:
-                        // with only JPEG/PNG/WebP listed it opens the file picker.
-                        accept="image/*"
-                        capture="environment"
-                        className="hidden"
-                        onChange={(e) => {
-                          addFiles(e.target.files);
-                          e.target.value = '';
-                        }}
-                      />
+                      <div className="hidden">
+                        <Input
+                          ref={libraryInputRef}
+                          id="add-item-image"
+                          type="file"
+                          multiple
+                          disabled={isRunning}
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={(e) => {
+                            addFiles(e.target.files);
+                            e.target.value = '';
+                          }}
+                        />
+                      </div>
+                      <div className="hidden">
+                        <Input
+                          ref={cameraInputRef}
+                          id="add-item-camera"
+                          type="file"
+                          disabled={isRunning}
+                          // `image/*` is what makes wry take the camera branch:
+                          // with only JPEG/PNG/WebP listed it opens the file picker.
+                          accept="image/*"
+                          capture="environment"
+                          onChange={(e) => {
+                            addFiles(e.target.files);
+                            e.target.value = '';
+                          }}
+                        />
+                      </div>
                     </>
                   ) : (
                     <>
@@ -320,25 +324,26 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
                         <ImagePlus data-icon="inline-start" />
                         <span>Upload a file or take a photo</span>
                       </Button>
-                      <Input
-                        ref={libraryInputRef}
-                        id="add-item-image"
-                        type="file"
-                        multiple
-                        disabled={isRunning}
-                        accept="image/jpeg,image/png,image/webp"
-                        className="hidden"
-                        onChange={(e) => {
-                          addFiles(e.target.files);
-                          e.target.value = '';
-                        }}
-                      />
+                      <div className="hidden">
+                        <Input
+                          ref={libraryInputRef}
+                          id="add-item-image"
+                          type="file"
+                          multiple
+                          disabled={isRunning}
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={(e) => {
+                            addFiles(e.target.files);
+                            e.target.value = '';
+                          }}
+                        />
+                      </div>
                     </>
                   )}
                 </div>
                 <p className="text-xs text-muted-foreground">PNG, JPG or WebP up to 30MB</p>
               </div>
-            </div>
+            </Empty>
 
             {boundMessage && <p className="mt-2 text-sm text-muted-foreground">{boundMessage}</p>}
             {duplicateMessage && <p className="mt-1 text-sm text-muted-foreground">{duplicateMessage}</p>}
@@ -351,37 +356,39 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
                     ? taggingLabel(photo.taggingStatus, liveItem)
                     : null;
                   return (
-                    <li
-                      key={photo.id}
-                      data-status={photo.status}
-                      className="flex items-start justify-between gap-2 rounded-md border px-3 py-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate text-sm text-muted-foreground">{photo.file.name}</p>
-                        <p className="mt-1 flex flex-wrap items-center gap-2">
-                          <Badge variant={statusBadgeVariant(photo.status)}>{statusLabel(photo.status)}</Badge>
-                          {photo.status === 'created' && photo.itemId && (
-                            <span className="break-all text-xs text-muted-foreground">Item {photo.itemId}</span>
-                          )}
-                          {tagStatus && <span className="text-xs text-muted-foreground">{tagStatus}</span>}
-                        </p>
-                        {photo.status === 'failed' && photo.error && (
-                          <p className="mt-1 text-xs text-destructive">{photo.error}</p>
-                        )}
-                      </div>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        onClick={() => removePhoto(photo.id)}
-                        // While the batch runs, every row is one of the run's
-                        // targets; removing it would leave the run uploading a
-                        // photo the list no longer shows.
-                        disabled={isRunning || photo.status === 'created'}
-                        aria-label={`Remove ${photo.file.name}`}
-                      >
-                        <X aria-hidden="true" />
-                      </Button>
+                    <li key={photo.id} data-status={photo.status}>
+                      <Item variant="outline">
+                        <ItemContent>
+                          <ItemTitle>{photo.file.name}</ItemTitle>
+                          <ItemDescription>
+                            <span className="flex flex-wrap items-center gap-2">
+                              <Badge variant={statusBadgeVariant(photo.status)}>{statusLabel(photo.status)}</Badge>
+                              {photo.status === 'created' && photo.itemId && (
+                                <span>Item {photo.itemId}</span>
+                              )}
+                              {tagStatus && <span>{tagStatus}</span>}
+                            </span>
+                            {photo.status === 'failed' && photo.error && (
+                              <span className="block text-destructive">{photo.error}</span>
+                            )}
+                          </ItemDescription>
+                        </ItemContent>
+                        <ItemActions>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            onClick={() => removePhoto(photo.id)}
+                            // While the batch runs, every row is one of the run's
+                            // targets; removing it would leave the run uploading a
+                            // photo the list no longer shows.
+                            disabled={isRunning || photo.status === 'created'}
+                            aria-label={`Remove ${photo.file.name}`}
+                          >
+                            <X aria-hidden="true" />
+                          </Button>
+                        </ItemActions>
+                      </Item>
                     </li>
                   );
                 })}

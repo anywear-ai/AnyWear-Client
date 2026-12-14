@@ -133,6 +133,17 @@ describe('withAuthoritativeInterrupts — Client local history metadata (D22)', 
     }));
     expect(interruptsOf(annotated, 1)).toEqual([GRANT]);
   });
+
+  it('drops an expired credential grant instead of attaching it for Continue', () => {
+    const annotated = withAuthoritativeInterrupts(MESSAGES, state({
+      status: 'awaiting_grant',
+      interrupts: [{ ...GRANT, expiresAt: '2000-01-01T00:00:00.000Z' }],
+      approvals: [],
+      now: Date.parse('2026-12-15T00:00:00Z'),
+    }));
+    expect(annotated).toEqual(MESSAGES);
+    expect(interruptsOf(annotated, 1)).toBeUndefined();
+  });
 });
 
 describe('settleUnattachedActionState — no local approval controls without an authoritative gate', () => {

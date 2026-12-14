@@ -1,5 +1,8 @@
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Item, ItemContent, ItemDescription, ItemTitle } from '@/components/ui/item';
+import { Separator } from '@/components/ui/separator';
 import { useState, useCallback } from 'react';
 import { useGetUsersMe, usePutUsersProfile } from '../../api/endpoints/users/users';
 import { useGetWeatherCityLookup, useGetWeatherTopCities } from '../../api/endpoints/weather/weather';
@@ -133,7 +136,8 @@ export default function LocationSettingsPage() {
         </p>
       </div>
 
-      <div className="bg-background shadow rounded-lg p-6">
+      <Card>
+        <CardContent>
         <h2 className="text-lg font-semibold text-foreground mb-4">Current location</h2>
 
         {/* Current location display */}
@@ -145,13 +149,14 @@ export default function LocationSettingsPage() {
 
         {/* Auto-detect button */}
         <div className="mb-6">
-          <Button
-            onClick={handleAutoDetect}
-            disabled={geoStatus === 'loading' || updateProfile.isPending}
-            className="w-full"
-          >
-            {geoStatus === 'loading' ? 'Detecting...' : 'Auto-Detect My Location'}
-          </Button>
+          <div className="grid">
+            <Button
+              onClick={handleAutoDetect}
+              disabled={geoStatus === 'loading' || updateProfile.isPending}
+            >
+              {geoStatus === 'loading' ? 'Detecting...' : 'Auto-Detect My Location'}
+            </Button>
+          </div>
           {geoStatus === 'success' && (
             <p role="status" className="mt-2 text-sm text-secondary-foreground">Location updated successfully.</p>
           )}
@@ -161,13 +166,10 @@ export default function LocationSettingsPage() {
         </div>
 
         {/* Divider */}
-        <div className="relative mb-6">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-border" />
-          </div>
-          <div className="relative flex justify-center text-sm">
-            <span className="px-2 bg-background text-muted-foreground">or search manually</span>
-          </div>
+        <div className="mb-6 flex items-center gap-2">
+          <Separator />
+          <span className="text-sm text-muted-foreground">or search manually</span>
+          <Separator />
         </div>
 
         {/* Top Cities Quick Select */}
@@ -195,17 +197,18 @@ export default function LocationSettingsPage() {
         {/* City search form */}
         <form onSubmit={handleCitySearch} className="mb-4 flex flex-wrap gap-2 sm:flex-nowrap">
           <label htmlFor="settings-city-search" className="sr-only">Search for a city</label>
-          <Input
-            id="settings-city-search"
-            type="text"
-            value={cityQuery}
-            onChange={(e) => {
-              setCityQuery(e.target.value);
-              setSearchEnabled(false);
-            }}
-            placeholder="Search for a city..."
-            className="min-w-0 flex-1"
-          />
+          <div className="min-w-0 flex-1">
+            <Input
+              id="settings-city-search"
+              type="text"
+              value={cityQuery}
+              onChange={(e) => {
+                setCityQuery(e.target.value);
+                setSearchEnabled(false);
+              }}
+              placeholder="Search for a city..."
+            />
+          </div>
           <Button
             type="submit"
             disabled={cityQuery.length < 2}
@@ -219,20 +222,23 @@ export default function LocationSettingsPage() {
           <p className="text-sm text-muted-foreground">Searching...</p>
         )}
         {cityResults?.locations && cityResults.locations.length > 0 && (
-          <ul className="divide-y divide-border border border-border rounded-md max-h-60 overflow-y-auto">
+          <ul className="flex max-h-60 flex-col gap-1 overflow-y-auto">
             {cityResults.locations.map((city) => (
               <li key={city.id}>
-                <Button
-                  variant="ghost"
-                  onClick={() => handleSelectCity(city)}
-                  disabled={updateProfile.isPending}
-                  className="h-auto w-full justify-start p-4 text-left whitespace-normal"
+                <Item
+                  render={(
+                    <button
+                      type="button"
+                      onClick={() => handleSelectCity(city)}
+                      disabled={updateProfile.isPending}
+                    />
+                  )}
                 >
-                  <span className="font-medium text-foreground">{city.name}</span>
-                  <span className="text-muted-foreground ml-1">
-                    {city.adm1}, {city.country}
-                  </span>
-                </Button>
+                  <ItemContent>
+                    <ItemTitle>{city.name}</ItemTitle>
+                    <ItemDescription>{city.adm1}, {city.country}</ItemDescription>
+                  </ItemContent>
+                </Item>
               </li>
             ))}
           </ul>
@@ -240,7 +246,8 @@ export default function LocationSettingsPage() {
         {searchEnabled && cityResults?.locations?.length === 0 && (
           <p className="text-sm text-muted-foreground">No cities found. Try a different search.</p>
         )}
-      </div>
+        </CardContent>
+      </Card>
     </div>
   );
 }

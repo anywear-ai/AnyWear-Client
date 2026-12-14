@@ -18,8 +18,10 @@ export default function ShellTopRow() {
 
   return (
     <header className="sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 border-b bg-background px-4">
-      <SidebarTrigger className="-ml-1" />
-      <Separator orientation="vertical" className="mr-1 h-4" />
+      <SidebarTrigger />
+      <div className="flex h-4 items-center">
+        <Separator orientation="vertical" />
+      </div>
       {state.kind === 'tabs' ? (
         <nav
           aria-label="Section navigation"

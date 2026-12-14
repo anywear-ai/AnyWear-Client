@@ -1,5 +1,3 @@
-import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
 import { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import {
   useGetVtoBasePhotos,
@@ -219,7 +217,7 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
     return (
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
         {[1, 2, 3].map((i) => (
-          <div key={i} className="animate-pulse bg-muted rounded-lg aspect-[3/4]" />
+          <div key={i} className="animate-pulse bg-gray-200 rounded-lg aspect-[3/4]" />
         ))}
       </div>
     );
@@ -236,38 +234,38 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
         {android ? (
           <>
             <div className="flex flex-wrap items-center gap-2">
-              <Button
+              <button
                 type="button"
                 onClick={() => libraryInputRef.current?.click()}
                 disabled={isUploading}
-                className="inline-flex items-center px-3 py-1.5 border border-border text-sm font-medium rounded-md text-muted-foreground bg-background hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-ring disabled:opacity-50"
+                className="inline-flex items-center px-3 py-1.5 border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-indigo-500 disabled:opacity-50"
               >
                 <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
                 </svg>
                 {isUploading ? 'Uploading...' : 'Choose from library'}
-              </Button>
-              <Button
+              </button>
+              <button
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
                 disabled={isUploading}
-                className="inline-flex items-center px-3 py-1.5 border border-border text-sm font-medium rounded-md text-muted-foreground bg-background hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-ring disabled:opacity-50"
+                className="inline-flex items-center px-3 py-1.5 border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-indigo-500 disabled:opacity-50"
               >
                 <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 9a2 2 0 012-2h.93a2 2 0 001.66-.9l.82-1.2A2 2 0 0110.07 4h3.86a2 2 0 011.66.9l.82 1.2a2 2 0 001.66.9H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
                 </svg>
                 Take photo
-              </Button>
+              </button>
             </div>
-            <Input
+            <input
               ref={libraryInputRef}
               type="file"
               accept="image/jpeg,image/png,image/webp"
               className="hidden"
               onChange={handleFileChange}
             />
-            <Input
+            <input
               ref={cameraInputRef}
               type="file"
               // `image/*` is the branch wry sends to ACTION_IMAGE_CAPTURE; with only
@@ -280,18 +278,18 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
           </>
         ) : (
           <>
-            <Button
+            <button
               type="button"
               onClick={() => libraryInputRef.current?.click()}
               disabled={isUploading}
-              className="inline-flex items-center px-3 py-1.5 border border-border text-sm font-medium rounded-md text-muted-foreground bg-background hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-ring disabled:opacity-50"
+              className="inline-flex items-center px-3 py-1.5 border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-indigo-500 disabled:opacity-50"
             >
               <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
               </svg>
               {isUploading ? 'Uploading...' : 'Upload'}
-            </Button>
-            <Input
+            </button>
+            <input
               ref={libraryInputRef}
               type="file"
               accept="image/jpeg,image/png,image/webp"
@@ -301,19 +299,19 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
           </>
         )}
         {photoList.length > 0 && (
-          <span className="text-xs text-muted-foreground">{photoList.length} photo{photoList.length !== 1 ? 's' : ''}</span>
+          <span className="text-xs text-gray-500">{photoList.length} photo{photoList.length !== 1 ? 's' : ''}</span>
         )}
       </div>
       {uploadError && (
-        <p className="mb-3 text-sm text-destructive" role="alert">{uploadError}</p>
+        <p className="mb-3 text-sm text-red-600" role="alert">{uploadError}</p>
       )}
 
       {photoList.length === 0 ? (
-        <div className="bg-muted rounded-lg border-2 border-dashed border-border p-6 text-center">
-          <svg className="mx-auto h-10 w-10 text-muted-foreground" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <div className="bg-gray-50 rounded-lg border-2 border-dashed border-gray-300 p-6 text-center">
+          <svg className="mx-auto h-10 w-10 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
           </svg>
-          <p className="mt-2 text-sm text-muted-foreground">Upload your first mannequin photo to get started</p>
+          <p className="mt-2 text-sm text-gray-500">Upload your first mannequin photo to get started</p>
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -329,8 +327,8 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
               key={photo.id}
               className={`relative group overflow-hidden rounded-xl border transition-colors ${
                 selectedPhotoId === photo.id
-                  ? 'border-primary ring-1 ring-ring'
-                  : 'border-border hover:border-border'
+                  ? 'border-indigo-600 ring-1 ring-indigo-600'
+                  : 'border-gray-200 hover:border-gray-400'
               }`}
             >
               {/* The image and its action overlay share one positioned wrapper, so
@@ -348,13 +346,13 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                   setConfirmingId(null);
                 }}
               >
-                <Button
+                <button
                   type="button"
                   aria-pressed={selectedPhotoId === photo.id}
                   aria-label={`${selectedPhotoId === photo.id ? 'Selected' : 'Select'} base photo ${index + 1}${photo.isDefault ? ', default' : ''}${isSystemPhoto ? ', shared system photo' : ''}`}
                   onClick={() => onSelect(photo.id)}
                   disabled={deletingId === photo.id}
-                  className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed"
+                  className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-600 disabled:cursor-not-allowed"
                 >
                   {photo.url ? (
                     <CachedImage
@@ -364,12 +362,12 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                       className="aspect-[4/5] w-full object-cover"
                     />
                   ) : (
-                    <div className="aspect-[4/5] w-full bg-muted" aria-hidden="true" />
+                    <div className="aspect-[4/5] w-full bg-gray-100" aria-hidden="true" />
                   )}
-                  <span className="absolute left-2 top-2 rounded-full bg-background/95 px-2 py-1 text-xs font-medium text-muted-foreground shadow-sm">
+                  <span className="absolute left-2 top-2 rounded-full bg-white/95 px-2 py-1 text-xs font-medium text-gray-800 shadow-sm">
                     {kindLabel}{selectedPhotoId === photo.id ? ' · Selected' : ''}
                   </span>
-                </Button>
+                </button>
                 {photo.isDefault && (
                   <span className="sr-only">Default photo</span>
                 )}
@@ -377,46 +375,46 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                   data-testid="base-photo-actions"
                   className={`absolute inset-x-0 bottom-0 p-2 transition-opacity ${
                     confirming
-                      ? 'bg-foreground/60 opacity-100'
-                      : 'bg-gradient-to-t from-foreground/60 to-transparent opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
+                      ? 'bg-black/60 opacity-100'
+                      : 'bg-gradient-to-t from-black/60 to-transparent opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
                   }`}
                 >
                   {confirming ? (
                     <div className="flex flex-col gap-1">
-                      <p className="text-center text-xs font-medium text-primary-foreground">Delete this base photo?</p>
-                      <Button
+                      <p className="text-center text-xs font-medium text-white">Delete this base photo?</p>
+                      <button
                         type="button"
                         onClick={() => handleConfirmDelete(photo.id)}
                         disabled={deletePending}
-                        className="w-full rounded bg-destructive px-2 py-1 text-xs text-primary-foreground hover:bg-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-background disabled:cursor-not-allowed disabled:opacity-50"
+                        className="w-full rounded bg-red-700 px-2 py-1 text-xs text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {deletingId === photo.id ? 'Removing…' : 'Yes, Delete'}
-                      </Button>
-                      <Button
+                      </button>
+                      <button
                         type="button"
                         ref={cancelButtonRef}
                         onClick={() => handleCancelConfirm(photo.id)}
                         disabled={deletePending}
-                        className="w-full rounded bg-background px-2 py-1 text-xs text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                        className="w-full rounded bg-white px-2 py-1 text-xs text-gray-800 hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         Cancel
-                      </Button>
+                      </button>
                     </div>
                   ) : (
                     <div className="flex justify-center gap-1">
                       {!photo.isDefault && (
-                        <Button
+                        <button
                           type="button"
                           onClick={(e) => { e.stopPropagation(); handleSetDefault(photo.id); }}
                           disabled={deletingId === photo.id}
                           aria-label="Set this photo as default"
-                          className="rounded bg-background px-2 py-1 text-xs text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                          className="rounded bg-white px-2 py-1 text-xs text-gray-800 hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           Set Default
-                        </Button>
+                        </button>
                       )}
                       {!isSystemPhoto && (
-                        <Button
+                        <button
                           type="button"
                           ref={(node) => {
                             if (node) deleteButtonRefs.current.set(photo.id, node);
@@ -425,20 +423,20 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                           onClick={(e) => { e.stopPropagation(); handleStartConfirm(photo.id); }}
                           disabled={deletePending}
                           aria-label="Delete this base photo"
-                          className="rounded bg-destructive px-2 py-1 text-xs text-primary-foreground hover:bg-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-background disabled:cursor-not-allowed disabled:opacity-50"
+                          className="rounded bg-red-700 px-2 py-1 text-xs text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           <svg className="w-3 h-3 inline mr-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                           </svg>
                           Delete
-                        </Button>
+                        </button>
                       )}
                     </div>
                   )}
                 </div>
               </div>
               {deleteFailure?.photoId === photo.id && (
-                <p role="alert" className="px-2 py-1.5 text-xs text-destructive">{deleteFailure.message}</p>
+                <p role="alert" className="px-2 py-1.5 text-xs text-red-500">{deleteFailure.message}</p>
               )}
             </article>
             );

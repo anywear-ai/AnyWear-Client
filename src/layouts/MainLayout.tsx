@@ -1,4 +1,4 @@
-﻿import { Suspense } from 'react';
+import { Suspense } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import ProfileSyncStatus from '../components/ProfileSyncStatus';
 import RouteErrorBoundary from '../components/RouteErrorBoundary';
@@ -20,7 +20,7 @@ export default function MainLayout() {
   const location = useLocation();
 
   return (
-    <div className="min-h-screen bg-muted sm:flex">
+    <div className="min-h-screen bg-gray-100 sm:flex">
       <RootNavigation />
 
       <div className="flex min-w-0 flex-1 flex-col">

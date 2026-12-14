@@ -95,23 +95,7 @@ describe('UpdateRequiredScreen', () => {
 describe('the web action', () => {
   it('is one Reload control that reloads the document exactly once', () => {
     const reload = vi.fn();
-    const realWindow = window;
-    const realLocation = realWindow.location;
-    const mockedLocation = new Proxy({}, {
-      get(_target, property) {
-        if (property === 'reload') return reload;
-        const value = Reflect.get(realLocation, property, realLocation);
-        return typeof value === 'function' ? value.bind(realLocation) : value;
-      },
-    }) as Location;
-    const mockedWindow = new Proxy(Object.create(Window.prototype) as Window, {
-      get(_target, property) {
-        if (property === 'location') return mockedLocation;
-        const value = Reflect.get(realWindow, property, realWindow);
-        return typeof value === 'function' ? value.bind(realWindow) : value;
-      },
-    });
-    vi.stubGlobal('window', mockedWindow);
+    vi.stubGlobal('window', { location: { reload } });
     latch(9, 8);
     stubPlatform('web');
 

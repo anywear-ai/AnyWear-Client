@@ -1,5 +1,3 @@
-﻿import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
 import { useEffect, useState } from 'react';
 import { fetchAuthSession } from 'aws-amplify/auth';
 import { useQueryClient } from '@tanstack/react-query';
@@ -146,65 +144,65 @@ export default function AccountInformationPage() {
   return (
     <div className="mx-auto max-w-lg space-y-8">
       <div>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">Account information</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
+        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-gray-900">Account information</h1>
+        <p className="mt-1 text-sm text-gray-500">
           What the platform recorded about you, shown with the sensitive parts masked.
         </p>
       </div>
 
       {passwordChanged && (
-        <p role="status" className="rounded-lg bg-secondary px-3 py-2 text-sm text-secondary-foreground">
+        <p role="status" className="rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800">
           Your password was changed.
         </p>
       )}
       {saved && !editing && (
-        <p role="status" className="rounded-lg bg-secondary px-3 py-2 text-sm text-secondary-foreground">
+        <p role="status" className="rounded-lg bg-green-50 px-3 py-2 text-sm text-green-800">
           Account details saved.
         </p>
       )}
 
       {isLoading && (
-        <p role="status" className="text-sm text-muted-foreground">Loading your account...</p>
+        <p role="status" className="text-sm text-gray-500">Loading your account...</p>
       )}
 
       {isError && !isLoading && (
-        <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
+        <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
           Your account details could not be loaded. Check your connection and try again.
         </p>
       )}
 
       {user && (
-        <section aria-labelledby="account-summary-heading" className="bg-background shadow rounded-lg p-6">
-          <h2 id="account-summary-heading" className="text-lg font-semibold text-foreground mb-4">
+        <section aria-labelledby="account-summary-heading" className="bg-white shadow rounded-lg p-6">
+          <h2 id="account-summary-heading" className="text-lg font-semibold text-gray-900 mb-4">
             Your account
           </h2>
 
           <dl className="space-y-3">
             <div>
-              <dt className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Display name</dt>
-              <dd className="mt-0.5 text-sm text-foreground">{user.displayName ?? 'Not set'}</dd>
+              <dt className="text-xs font-medium text-gray-500 uppercase tracking-wider">Display name</dt>
+              <dd className="mt-0.5 text-sm text-gray-900">{user.displayName ?? 'Not set'}</dd>
             </div>
             <div>
-              <dt className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Email</dt>
-              <dd className="mt-0.5 text-sm text-foreground">{maskEmail(user.email)}</dd>
+              <dt className="text-xs font-medium text-gray-500 uppercase tracking-wider">Email</dt>
+              <dd className="mt-0.5 text-sm text-gray-900">{maskEmail(user.email)}</dd>
             </div>
             {phone !== null && (
               <div>
-                <dt className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Phone number</dt>
-                <dd className="mt-0.5 text-sm text-foreground">{maskPhone(phone)}</dd>
+                <dt className="text-xs font-medium text-gray-500 uppercase tracking-wider">Phone number</dt>
+                <dd className="mt-0.5 text-sm text-gray-900">{maskPhone(phone)}</dd>
               </div>
             )}
           </dl>
 
           <div className="mt-6">
-            <h3 className="text-sm font-semibold text-foreground">Linked accounts</h3>
+            <h3 className="text-sm font-semibold text-gray-900">Linked accounts</h3>
             {capabilities.linkedAccounts.length === 0 ? (
-              <p className="mt-1 text-sm text-muted-foreground">No third-party account is linked to this account.</p>
+              <p className="mt-1 text-sm text-gray-600">No third-party account is linked to this account.</p>
             ) : (
               <ul className="mt-1 space-y-1">
                 {capabilities.linkedAccounts.map((account) => (
-                  <li key={`${account.provider}:${account.handle}`} className="text-sm text-muted-foreground">
-                    <span className="font-medium text-foreground">{account.provider}</span>
+                  <li key={`${account.provider}:${account.handle}`} className="text-sm text-gray-600">
+                    <span className="font-medium text-gray-900">{account.provider}</span>
                     {' · '}
                     {maskHandle(account.handle)}
                   </li>
@@ -215,116 +213,116 @@ export default function AccountInformationPage() {
 
           {!editing && (
             <div className="mt-6">
-              <Button
+              <button
                 type="button"
                 onClick={openEditForm}
-                className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring"
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
               >
                 Edit account details
-              </Button>
+              </button>
             </div>
           )}
         </section>
       )}
 
       {user && editing && (
-        <section aria-labelledby="account-edit-heading" className="bg-background shadow rounded-lg p-6">
-          <h2 id="account-edit-heading" className="text-lg font-semibold text-foreground mb-4">
+        <section aria-labelledby="account-edit-heading" className="bg-white shadow rounded-lg p-6">
+          <h2 id="account-edit-heading" className="text-lg font-semibold text-gray-900 mb-4">
             Edit account details
           </h2>
           <form onSubmit={saveAccountDetails} className="space-y-4">
             <div>
-              <label htmlFor="account-display-name" className="block text-sm font-medium text-muted-foreground">
+              <label htmlFor="account-display-name" className="block text-sm font-medium text-gray-700">
                 Display name
               </label>
-              <Input
+              <input
                 id="account-display-name"
                 type="text"
                 value={nameDraft}
                 onChange={(event) => setNameDraft(event.target.value)}
-                className="mt-1 w-full rounded-lg border border-border px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring"
+                className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
-              <p className="mt-1 text-xs text-muted-foreground">
+              <p className="mt-1 text-xs text-gray-500">
                 {MAX_DISPLAY_NAME_LENGTH} characters at most. This is the name other people see.
               </p>
             </div>
 
             <div>
-              <label htmlFor="account-phone-number" className="block text-sm font-medium text-muted-foreground">
+              <label htmlFor="account-phone-number" className="block text-sm font-medium text-gray-700">
                 Phone number
               </label>
-              <Input
+              <input
                 id="account-phone-number"
                 type="tel"
                 value={phoneDraft}
                 onChange={(event) => setPhoneDraft(event.target.value)}
                 autoComplete="tel"
-                className="mt-1 w-full rounded-lg border border-border px-3 py-2 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring"
+                className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
-              <p className="mt-1 text-xs text-muted-foreground">
+              <p className="mt-1 text-xs text-gray-500">
                 Optional. {MIN_PHONE_LENGTH}–{MAX_PHONE_LENGTH} characters. Leave it empty to remove it.
               </p>
             </div>
 
             {formError && (
-              <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
                 {formError}
               </p>
             )}
 
             <div className="flex justify-end gap-3">
-              <Button
+              <button
                 type="button"
                 onClick={cancelEditForm}
                 disabled={updateProfile.isPending}
-                className="rounded-lg bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50"
+                className="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50"
               >
                 Cancel
-              </Button>
-              <Button
+              </button>
+              <button
                 type="submit"
                 disabled={updateProfile.isPending}
-                className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {updateProfile.isPending ? 'Saving...' : 'Save changes'}
-              </Button>
+              </button>
             </div>
           </form>
         </section>
       )}
 
-      <section aria-labelledby="account-security-heading" className="bg-background shadow rounded-lg p-6">
-        <h2 id="account-security-heading" className="text-lg font-semibold text-foreground mb-4">
+      <section aria-labelledby="account-security-heading" className="bg-white shadow rounded-lg p-6">
+        <h2 id="account-security-heading" className="text-lg font-semibold text-gray-900 mb-4">
           Password and account
         </h2>
 
         {capabilities.canChangePassword ? (
           <div>
-            <p className="text-sm text-muted-foreground">Change your password by confirming the current one.</p>
-            <Button
+            <p className="text-sm text-gray-600">Change your password by confirming the current one.</p>
+            <button
               type="button"
               onClick={() => setPasswordDialogOpen(true)}
-              className="mt-3 rounded-lg bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring"
+              className="mt-3 rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
             >
               Change password
-            </Button>
+            </button>
           </div>
         ) : (
-          <p className="text-sm text-muted-foreground">{thirdPartyAccountNote(provider)}</p>
+          <p className="text-sm text-gray-600">{thirdPartyAccountNote(provider)}</p>
         )}
 
-        <div className="mt-6 border-t border-border pt-6">
-          <p className="text-sm text-muted-foreground">
+        <div className="mt-6 border-t border-gray-100 pt-6">
+          <p className="text-sm text-gray-600">
             Deleting your account removes it, everything it holds and the login that reaches it. This
             cannot be undone.
           </p>
-          <Button
+          <button
             type="button"
             onClick={() => setDeleteDialogOpen(true)}
-            className="mt-3 rounded-md bg-destructive hover:bg-destructive text-primary-foreground px-4 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-destructive"
+            className="mt-3 rounded-md bg-red-600 hover:bg-red-700 text-white px-4 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500"
           >
             Delete account
-          </Button>
+          </button>
         </div>
       </section>
 

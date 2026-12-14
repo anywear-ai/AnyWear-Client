@@ -1,4 +1,4 @@
-﻿import RootNavLink from './RootNavLink';
+import RootNavLink from './RootNavLink';
 import { SHELL_ROOTS } from './shellRoutes';
 
 /**
@@ -16,7 +16,7 @@ export default function MobileRootNavigation() {
   return (
     <nav
       aria-label="Mobile navigation"
-      className="flex fixed inset-x-0 bottom-0 w-full border-t border-border bg-background sm:hidden"
+      className="flex fixed inset-x-0 bottom-0 w-full border-t border-gray-200 bg-white sm:hidden"
     >
       <RootNavLink {...dashboard} variant="slot" />
       <RootNavLink {...wardrobe} variant="slot" />
@@ -24,7 +24,7 @@ export default function MobileRootNavigation() {
           viewport; the missing vertical padding is what lets it stretch to the
           row's height instead of deciding it. */}
       <div aria-hidden="true" className="flex min-w-0 flex-1 items-center justify-center px-px">
-        <span className="h-11 w-11 shrink-0 rounded-full border border-dashed border-border bg-muted" />
+        <span className="h-11 w-11 shrink-0 rounded-full border border-dashed border-gray-300 bg-gray-50" />
       </div>
       <RootNavLink {...fittingRoom} variant="slot" />
       <RootNavLink {...settings} variant="slot" />

@@ -646,7 +646,7 @@ describe('BasePhotoSelector', () => {
       expect(media.nextElementSibling).toBe(alert);
       expect(alert.closest('article')).toBe(media.closest('article'));
       expect(alert.className).toContain('text-xs');
-      expect(alert.className).toContain('text-destructive');
+      expect(alert.className).toContain('text-red-500');
     });
   });
 

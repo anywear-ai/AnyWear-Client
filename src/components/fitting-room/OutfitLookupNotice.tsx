@@ -33,7 +33,7 @@ export default function OutfitLookupNotice({ outfit, isLoading }: OutfitLookupNo
     <div
       data-testid="outfit-lookup-hit"
       role="status"
-      className="rounded-lg border border-primary bg-background/70 p-3"
+      className="rounded-lg border border-indigo-200 bg-white/70 p-3"
     >
       <div className="flex items-center gap-3">
         {lookImage ? (
@@ -44,18 +44,18 @@ export default function OutfitLookupNotice({ outfit, isLoading }: OutfitLookupNo
             className="h-12 w-12 flex-shrink-0 rounded-lg object-cover"
           />
         ) : (
-          <div className="flex h-12 w-12 flex-shrink-0 items-center justify-center rounded-lg bg-muted text-[10px] text-muted-foreground">
+          <div className="flex h-12 w-12 flex-shrink-0 items-center justify-center rounded-lg bg-gray-100 text-[10px] text-gray-400">
             No look
           </div>
         )}
         <div className="min-w-0">
-          <p className="truncate text-sm font-medium text-foreground">{name}</p>
-          <p className="text-xs text-muted-foreground">
+          <p className="truncate text-sm font-medium text-gray-900">{name}</p>
+          <p className="text-xs text-gray-600">
             Saved outfit · {records}
           </p>
         </div>
       </div>
-      <p className="mt-2 text-xs text-muted-foreground">
+      <p className="mt-2 text-xs text-gray-600">
         These items already make up a saved outfit. Generating adds another record to it — no new
         outfit is created, and no credit is spent until you press Generate try-on.
       </p>

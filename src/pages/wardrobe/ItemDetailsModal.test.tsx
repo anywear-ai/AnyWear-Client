@@ -66,7 +66,7 @@ const FIELD_NAMES = [
 function expectRingTokens(element: HTMLElement, state = 'focus:') {
   const tokens = element.className.split(/\s+/);
   expect(tokens, `${element.tagName} is missing ${state}ring-2`).toContain(`${state}ring-2`);
-  expect(tokens, `${element.tagName} is missing ${state}ring-ring`).toContain(`${state}ring-ring`);
+  expect(tokens, `${element.tagName} is missing ${state}ring-indigo-500`).toContain(`${state}ring-indigo-500`);
 }
 
 function expectEveryStopRings(dialog: HTMLElement) {
@@ -137,6 +137,7 @@ describe('ItemDetailsModal', () => {
   beforeEach(() => {
     cleanup();
     vi.clearAllMocks();
+    document.body.style.overflow = '';
     vi.mocked(usePatchWardrobeItemsId).mockReturnValue({ mutateAsync: vi.fn(), isPending: false } as any);
     vi.mocked(usePostWardrobeItemsItemIdArchive).mockReturnValue({ mutateAsync: vi.fn(), isPending: false } as any);
     vi.mocked(usePostWardrobeItemsItemIdRestore).mockReturnValue({ mutateAsync: vi.fn(), isPending: false } as any);
@@ -149,6 +150,7 @@ describe('ItemDetailsModal', () => {
 
   afterEach(() => {
     cleanup();
+    document.body.style.overflow = '';
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -188,7 +190,7 @@ describe('ItemDetailsModal', () => {
 
   it('offers one Add image tile and one narrow file input, with no camera entry', () => {
     const { container } = renderModal(makeItem());
-    const inputs = Array.from(container.ownerDocument.body.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+    const inputs = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="file"]'));
 
     expect(inputs).toHaveLength(1);
     expect(inputs[0]).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp');
@@ -199,7 +201,7 @@ describe('ItemDetailsModal', () => {
 
   it('narrows the add-image picker and shows the HEIC guidance inline before any network call', async () => {
     const { container } = renderModal(makeItem());
-    const input = container.ownerDocument.body.querySelector<HTMLInputElement>('input[type="file"]');
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]');
 
     expect(input).not.toBeNull();
     expect(input).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp');
@@ -225,7 +227,7 @@ describe('ItemDetailsModal', () => {
       });
 
     const { container } = renderModal(makeItem());
-    const inputs = Array.from(container.ownerDocument.body.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+    const inputs = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="file"]'));
     expect(inputs).toHaveLength(1);
 
     expect(screen.getByRole('button', { name: 'Add image' })).toBeInTheDocument();
@@ -261,7 +263,7 @@ describe('ItemDetailsModal', () => {
       });
 
     const { container } = renderModal(makeItem());
-    const input = container.ownerDocument.body.querySelector<HTMLInputElement>('input[type="file"]');
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]');
     fireEvent.change(input!, {
       target: { files: [new File(['bytes'], 'photo.jpg', { type: 'image/jpeg' })] },
     });
@@ -333,7 +335,7 @@ describe('ItemDetailsModal', () => {
     expect(screen.getByRole('button', { name: 'Add image' })).toBeInTheDocument();
   });
 
-  it('paints the 2px semantic ring tokens on every focus stop in the dialog', () => {
+  it('paints the 2px indigo ring tokens on every focus stop in the dialog', () => {
     renderModal(makeItem());
 
     expectEveryStopRings(screen.getByRole('dialog', { name: 'Item Details' }));
@@ -362,7 +364,7 @@ describe('ItemDetailsModal', () => {
   it('shows a decode failure inline and says nothing when a chooser is cancelled', async () => {
     vi.mocked(prepareImageForUpload).mockRejectedValueOnce(new Error('Could not process this image'));
     const { container } = renderModal(makeItem());
-    const libraryInput = container.ownerDocument.body.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const libraryInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
 
     fireEvent.change(libraryInput, { target: { files: [] } });
     expect(screen.queryByRole('alert')).toBeNull();
@@ -378,20 +380,20 @@ describe('ItemDetailsModal', () => {
     expect(screen.getByRole('button', { name: 'Add image' })).toBeInTheDocument();
   });
 
-  it('locks page scrolling while open and restores it on unmount', async () => {
+  it('locks the body while open and restores it on unmount', () => {
     const { unmount } = renderModal(makeItem());
-    await waitFor(() => expect([document.documentElement.style.overflowY, document.body.style.overflowY]).toContain('hidden'));
+    expect(document.body.style.overflow).toBe('hidden');
 
     unmount();
-    await waitFor(() => expect([document.documentElement.style.overflowY, document.body.style.overflowY]).not.toContain('hidden'));
+    expect(document.body.style.overflow).toBe('');
   });
 
   it('locks nothing while closed or without an item', () => {
     const { rerender } = render(modalElement(makeItem(), false));
-    expect([document.documentElement.style.overflowY, document.body.style.overflowY]).not.toContain('hidden');
+    expect(document.body.style.overflow).toBe('');
 
     rerender(modalElement(null, true));
-    expect([document.documentElement.style.overflowY, document.body.style.overflowY]).not.toContain('hidden');
+    expect(document.body.style.overflow).toBe('');
   });
 
 });

@@ -1,11 +1,4 @@
-import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogClose,
-  DialogDescription,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import MutedDialogContent from '@/components/wardrobe/MutedDialogContent';
+import useAccessibleDialog from '../../hooks/useAccessibleDialog';
 
 interface GenerateLookDialogProps {
   isOpen: boolean;
@@ -31,45 +24,56 @@ export default function GenerateLookDialog({
   onCancel,
   onConfirm,
 }: GenerateLookDialogProps) {
+  const dialogRef = useAccessibleDialog(onCancel, isOpen);
+
+  if (!isOpen) return null;
+
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => { if (!open && !isSubmitting) onCancel(); }}>
-      <MutedDialogContent
-        aria-modal="true"
-        showCloseButton={false}
-        className="max-h-[calc(100dvh-2rem)] max-w-[calc(100%-2rem)] overflow-y-auto bg-background p-5 sm:max-w-md sm:p-6"
-      >
-        <div>
-          <DialogTitle className="text-lg font-semibold text-foreground">
+    <div className="fixed inset-0 z-50 overflow-y-auto">
+      <div className="flex min-h-screen items-center justify-center px-4">
+        <div className="fixed inset-0 bg-gray-500/75" onClick={onCancel} />
+        <div
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="generate-look-dialog-title"
+          aria-describedby="generate-look-dialog-description"
+          tabIndex={-1}
+          className="relative w-full max-w-md rounded-xl bg-white p-5 shadow-xl sm:p-6"
+        >
+          <h2 id="generate-look-dialog-title" className="text-lg font-semibold text-gray-900">
             Generate a look for {outfitName || 'this outfit'}?
-          </DialogTitle>
-          <DialogDescription className="mt-2 text-sm text-muted-foreground">
+          </h2>
+          <p id="generate-look-dialog-description" className="mt-2 text-sm text-gray-600">
             This uses 1 of your daily credits. The Wardrobe shows the result when it is ready.
-          </DialogDescription>
-        </div>
-
-        {errorMessage && (
-          <p role="alert" className="mt-3 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
-            {errorMessage}
           </p>
-        )}
 
-        <div className="mt-5 flex justify-end gap-3">
-          <DialogClose
-            disabled={isSubmitting}
-            render={<Button type="button" className="rounded-lg bg-muted px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50" />}
-          >
-            Cancel
-          </DialogClose>
-          <Button
-            type="button"
-            onClick={onConfirm}
-            disabled={isSubmitting}
-            className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {isSubmitting ? 'Starting...' : 'Generate look (1 credit)'}
-          </Button>
+          {errorMessage && (
+            <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
+              {errorMessage}
+            </p>
+          )}
+
+          <div className="mt-5 flex justify-end gap-3">
+            <button
+              type="button"
+              onClick={onCancel}
+              disabled={isSubmitting}
+              className="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={onConfirm}
+              disabled={isSubmitting}
+              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {isSubmitting ? 'Starting...' : 'Generate look (1 credit)'}
+            </button>
+          </div>
         </div>
-      </MutedDialogContent>
-    </Dialog>
+      </div>
+    </div>
   );
 }

@@ -1,4 +1,3 @@
-﻿import { Button } from '@/components/ui/button';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
 import { SETTINGS_HUB_ENTRIES } from './hubRegistry';
@@ -27,34 +26,34 @@ export default function SettingsHubPage() {
   return (
     <div className="mx-auto max-w-lg space-y-8">
       <div>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">Settings</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Choose what to review or change.</p>
+        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-gray-900">Settings</h1>
+        <p className="mt-1 text-sm text-gray-500">Choose what to review or change.</p>
       </div>
 
       {logoutError ? (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-sm text-red-600">
           Sign-out failed: {logoutError}. Your session was cleared on this device.
         </p>
       ) : null}
 
-      <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-background shadow">
+      <ul className="divide-y divide-gray-100 overflow-hidden rounded-lg border border-gray-200 bg-white shadow">
         {SETTINGS_HUB_ENTRIES.map((entry) => (
           <li key={entry.id}>
             {entry.status === 'reserved' ? (
               <div className="flex items-start justify-between gap-3 p-5">
                 <span className="min-w-0">
-                  <span className="block text-sm font-medium text-muted-foreground">{entry.title}</span>
-                  <span className="mt-0.5 block text-sm text-muted-foreground">{entry.description}</span>
+                  <span className="block text-sm font-medium text-gray-500">{entry.title}</span>
+                  <span className="mt-0.5 block text-sm text-gray-400">{entry.description}</span>
                 </span>
               </div>
             ) : entry.kind === 'route' ? (
               <Link
                 to={entry.to}
-                className="flex items-start justify-between gap-3 p-5 transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                className="flex items-start justify-between gap-3 p-5 transition-colors hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-600"
               >
                 <span className="min-w-0">
-                  <span className="block text-sm font-semibold text-foreground">{entry.title}</span>
-                  <span className="mt-0.5 block text-sm text-muted-foreground">{entry.description}</span>
+                  <span className="block text-sm font-semibold text-gray-900">{entry.title}</span>
+                  <span className="mt-0.5 block text-sm text-gray-500">{entry.description}</span>
                 </span>
                 <svg
                   aria-hidden="true"
@@ -63,25 +62,25 @@ export default function SettingsHubPage() {
                   viewBox="0 0 24 24"
                   strokeWidth={1.5}
                   stroke="currentColor"
-                  className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground"
+                  className="mt-0.5 h-5 w-5 shrink-0 text-gray-400"
                 >
                   <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
                 </svg>
               </Link>
             ) : (
-              <Button
+              <button
                 type="button"
                 onClick={() => { void handleLogout(); }}
                 disabled={isSigningOut}
-                className="flex w-full items-start justify-between gap-3 p-5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex w-full items-start justify-between gap-3 p-5 text-left transition-colors hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <span className="min-w-0">
-                  <span className="block text-sm font-semibold text-foreground">
+                  <span className="block text-sm font-semibold text-gray-900">
                     {isSigningOut ? 'Signing out...' : entry.title}
                   </span>
-                  <span className="mt-0.5 block text-sm text-muted-foreground">{entry.description}</span>
+                  <span className="mt-0.5 block text-sm text-gray-500">{entry.description}</span>
                 </span>
-              </Button>
+              </button>
             )}
           </li>
         ))}

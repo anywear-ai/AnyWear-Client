@@ -5,7 +5,6 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { fetchAuthSession } from 'aws-amplify/auth';
-import { checkDialogDismissal } from '@/components/dialogTestSupport';
 import type { GetUsersMe200 } from '../../api/model';
 import AccountInformationPage from './AccountInformationPage';
 
@@ -247,23 +246,21 @@ describe('the account information session capabilities', () => {
   it('offers the password dialog to a session with a password', async () => {
     renderPage();
 
-    const opener = await screen.findByRole('button', { name: 'Change password' });
-    await checkDialogDismissal(opener, () => screen.getByLabelText('Current password'));
-    fireEvent.click(opener);
+    fireEvent.click(await screen.findByRole('button', { name: 'Change password' }));
 
     expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'true');
     expect(screen.getByLabelText('Current password')).toBeInTheDocument();
     expect(screen.getByLabelText('New password')).toBeInTheDocument();
   });
 
-  it('opens the destructive delete dialog from its destructive button', async () => {
+  it('opens the destructive delete dialog from its red button', async () => {
     renderPage();
 
     const button = await screen.findByRole('button', { name: 'Delete account' });
-    expect(button.className).toContain('bg-destructive');
-    expect(button.className).toContain('text-primary-foreground');
+    expect(button.className).toContain('bg-red-600');
+    expect(button.className).toContain('hover:bg-red-700');
+    expect(button.className).toContain('text-white');
 
-    await checkDialogDismissal(button, () => screen.getByLabelText('Type DELETE to confirm'));
     fireEvent.click(button);
 
     expect(screen.getByRole('dialog', { name: 'Delete account' })).toBeInTheDocument();

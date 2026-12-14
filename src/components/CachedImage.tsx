@@ -1,4 +1,4 @@
-﻿import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { peekImage, holdImage, resolveImage, forgetImageEntry } from '../lib/imageCache';
 
 interface CachedImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
@@ -81,7 +81,7 @@ export default function CachedImage({ src, cacheKey, onError, ...props }: Cached
     [cacheKey, src, onError],
   );
 
-  if (!imgSrc) return <div className={`animate-pulse bg-muted ${props.className || ''}`}></div>;
+  if (!imgSrc) return <div className={`animate-pulse bg-gray-200 ${props.className || ''}`}></div>;
 
   return <img src={imgSrc} {...props} onError={handleError} />;
 }

@@ -2,7 +2,6 @@
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
-import { checkPendingDialog } from '@/components/dialogTestSupport';
 import OutfitModal from '../../pages/wardrobe/OutfitModal';
 import { resetImageCacheForTests, resolveImage } from '../../lib/imageCache';
 import { setImageCacheStoreForTests } from '../../lib/imageCacheStore';
@@ -114,8 +113,7 @@ describe('frozen members', () => {
   });
 
   it('saves only the name', async () => {
-    const outfit = makeOutfit();
-    const { rerender } = render(<OutfitModal {...defaultProps} outfit={outfit} />);
+    render(<OutfitModal {...defaultProps} outfit={makeOutfit()} />);
 
     fireEvent.change(screen.getByPlaceholderText('e.g. Weekend Casual'), { target: { value: 'Renamed' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
@@ -126,13 +124,6 @@ describe('frozen members', () => {
     ));
     const payload = updateOutfit.mock.calls[0][0] as { data: Record<string, unknown> };
     expect(Object.keys(payload.data)).toEqual(['name']);
-    vi.mocked(usePatchOutfitsId).mockReturnValue({ mutate: updateOutfit, isPending: true } as never);
-    rerender(<OutfitModal {...defaultProps} outfit={outfit} />);
-    expect(screen.getByRole('button', { name: 'Delete Outfit' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Saving...' })).toBeDisabled();
-    checkPendingDialog(screen.getByRole('dialog'));
-    expect(defaultProps.onClose).not.toHaveBeenCalled();
   });
 
   it('shows the frozen-membership sentence when the save is refused with 400', async () => {

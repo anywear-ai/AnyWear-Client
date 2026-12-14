@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -51,11 +50,6 @@ const clientVersion = readClientVersion();
 export default defineConfig({
   root: 'smoke',
   plugins: [react(), tailwindcss()],
-  resolve: {
-    alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url)),
-    },
-  },
   define: {
     __CLIENT_VERSION__: JSON.stringify(clientVersion),
     'import.meta.env.VITE_API_BASE_URL': JSON.stringify(

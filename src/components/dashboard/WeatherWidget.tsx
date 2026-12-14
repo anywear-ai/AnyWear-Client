@@ -1,5 +1,3 @@
-import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import { useGetWeatherCurrent } from '../../api/endpoints/weather/weather';
 import type { GetWeatherCurrent200 } from '../../api/model';
 import { useNavigate } from 'react-router-dom';
@@ -21,27 +19,27 @@ function weatherIconEmoji(iconCode: string): string {
 
 function WeatherWidgetSkeleton() {
   return (
-    <Card role="status" className="gap-0 p-6 shadow-sm">
-      <p className="mb-4 text-sm font-medium text-muted-foreground">Loading weather...</p>
+    <div role="status" className="bg-white shadow rounded-lg p-6">
+      <p className="mb-4 text-sm font-medium text-gray-600">Loading weather...</p>
       <div aria-hidden="true" className="animate-pulse">
         <div className="flex items-center justify-between mb-4">
-          <div className="h-4 bg-muted rounded w-40" />
-          <div className="h-3 bg-muted rounded w-24" />
+          <div className="h-4 bg-gray-200 rounded w-40" />
+          <div className="h-3 bg-gray-200 rounded w-24" />
         </div>
         <div className="flex items-center gap-6 mb-4">
-          <div className="h-16 w-16 bg-muted rounded-full" />
+          <div className="h-16 w-16 bg-gray-200 rounded-full" />
           <div className="space-y-2">
-            <div className="h-8 bg-muted rounded w-20" />
-            <div className="h-4 bg-muted rounded w-32" />
+            <div className="h-8 bg-gray-200 rounded w-20" />
+            <div className="h-4 bg-gray-200 rounded w-32" />
           </div>
         </div>
         <div className="flex gap-4 mb-4">
-          <div className="h-4 bg-muted rounded w-16" />
-          <div className="h-4 bg-muted rounded w-24" />
+          <div className="h-4 bg-gray-200 rounded w-16" />
+          <div className="h-4 bg-gray-200 rounded w-24" />
         </div>
-        <div className="h-16 bg-muted rounded w-full" />
+        <div className="h-16 bg-gray-100 rounded w-full" />
       </div>
-    </Card>
+    </div>
   );
 }
 
@@ -49,46 +47,46 @@ function WeatherWidgetEmpty() {
   const navigate = useNavigate();
 
   return (
-    <Card className="gap-0 p-6 text-center shadow-sm">
-      <p className="text-muted-foreground text-sm mb-3">
+    <div className="bg-white shadow rounded-lg p-6 text-center">
+      <p className="text-gray-500 text-sm mb-3">
         Set your location to see today&apos;s weather and clothing recommendations.
       </p>
-      <Button
+      <button
         onClick={() => navigate('/settings/location')}
-        className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-primary-foreground bg-primary hover:bg-primary focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring"
+        className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
       >
         Set Location
-      </Button>
-    </Card>
+      </button>
+    </div>
   );
 }
 
 function WeatherWidgetError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <Card className="gap-0 p-6 text-center shadow-sm">
-      <p className="text-destructive text-sm">{message}</p>
-      <Button
+    <div className="bg-white shadow rounded-lg p-6 text-center">
+      <p className="text-red-500 text-sm">{message}</p>
+      <button
         type="button"
         onClick={onRetry}
-        className="mt-3 inline-flex items-center rounded-md border border-transparent bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-sm hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+        className="mt-3 inline-flex items-center rounded-md border border-transparent bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
       >
         Retry
-      </Button>
-    </Card>
+      </button>
+    </div>
   );
 }
 
 function WeatherWidgetContent({ data }: { data: GetWeatherCurrent200 }) {
   return (
-    <Card className="gap-0 p-6 shadow-sm">
+    <div className="bg-white shadow rounded-lg p-6">
       {/* Header: location + stale indicator */}
       <div className="flex items-center justify-between mb-4">
-        <span className="text-sm font-medium text-muted-foreground">
+        <span className="text-sm font-medium text-gray-600">
           {data.locationName}
         </span>
-        <span className="text-xs text-muted-foreground">
+        <span className="text-xs text-gray-400">
           {data.stale && (
-            <span className="text-muted-foreground mr-2" title="Data may be outdated">
+            <span className="text-amber-500 mr-2" title="Data may be outdated">
               Outdated
             </span>
           )}
@@ -104,31 +102,31 @@ function WeatherWidgetContent({ data }: { data: GetWeatherCurrent200 }) {
           {weatherIconEmoji(data.icon)}
         </span>
         <div>
-          <p className="text-4xl font-bold text-foreground">{data.temperature}&deg;C</p>
-          <p className="text-sm text-muted-foreground">
+          <p className="text-4xl font-bold text-gray-900">{data.temperature}&deg;C</p>
+          <p className="text-sm text-gray-500">
             {data.conditionText} &middot; Feels like {data.feelsLike}&deg;C
           </p>
         </div>
       </div>
 
       {/* Secondary info */}
-      <div className="flex gap-4 text-xs text-muted-foreground mb-4">
+      <div className="flex gap-4 text-xs text-gray-500 mb-4">
         <span>Humidity {data.humidity}%</span>
         <span>{data.windDir} Lv.{data.windScale}</span>
       </div>
 
       {/* Clothing suggestion — the key value-add */}
       {data.clothingIndex && (
-        <div className="bg-accent border border-border rounded-md p-4">
-          <p className="text-xs font-semibold text-primary mb-1">
+        <div className="bg-blue-50 border border-blue-100 rounded-md p-4">
+          <p className="text-xs font-semibold text-blue-700 mb-1">
             Clothing Suggestion
           </p>
-          <p className="text-sm text-primary leading-relaxed line-clamp-2">
+          <p className="text-sm text-blue-900 leading-relaxed line-clamp-2">
             {data.clothingIndex.suggestion}
           </p>
         </div>
       )}
-    </Card>
+    </div>
   );
 }
 

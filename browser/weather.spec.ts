@@ -296,9 +296,7 @@ test.describe('Weather Integration', () => {
     await page.goto('/dashboard');
 
     // 3. Verify widget content
-    const widget = page.locator('[data-slot="card"]').filter({
-      has: page.getByRole('img', { name: 'weather icon', exact: true }),
-    });
+    const widget = page.locator('div.bg-white.shadow.rounded-lg.p-6').first();
     await expect(widget.getByText('Hangzhou, Zhejiang')).toBeVisible();
     await expect(widget.getByText('22°C')).toBeVisible();
     await expect(widget.getByText('Sunny')).toBeVisible();

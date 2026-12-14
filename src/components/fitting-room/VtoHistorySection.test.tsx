@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { clickDialogOverlay } from '@/components/dialogTestSupport';
+import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 
 vi.mock('../../hooks/useVtoHistory', () => ({ default: vi.fn() }));
 
@@ -221,17 +220,17 @@ describe('VtoHistorySection action reveal', () => {
     }
   });
 
-  it('uses semantic focus rings for non-destructive and destructive actions', () => {
+  it('gives the non-destructive actions an indigo focus ring and the destructive ones a white ring', () => {
     renderSection();
 
     for (const name of ['View Full', 'Reuse Outfit', 'Retry']) {
       const control = screen.getByRole('button', { name });
       expect(control.className).toContain('focus-visible:ring-2');
-      expect(control.className).toContain('focus-visible:ring-ring');
+      expect(control.className).toContain('focus-visible:ring-indigo-600');
     }
     const deleteControl = screen.getByRole('button', { name: 'Delete' });
     expect(deleteControl.className).toContain('focus-visible:ring-2');
-    expect(deleteControl.className).toContain('focus-visible:ring-background');
+    expect(deleteControl.className).toContain('focus-visible:ring-white');
   });
 
   it('keeps the overlay visible while the delete confirmation is open', () => {
@@ -505,13 +504,13 @@ describe('VtoHistorySection full-image viewer', () => {
 
   function openViewer() {
     const viewFull = screen.getByRole('button', { name: 'View Full' });
-    // Move focus first so the dialog can capture and restore its opener.
+    // Move focus first: the hook captures the opener at mount and restores it.
     viewFull.focus();
     fireEvent.click(viewFull);
     return viewFull;
   }
 
-  it('opens a labelled modal dialog with focus on the close control', async () => {
+  it('opens a labelled modal dialog with focus on the close control', () => {
     renderSection();
     openViewer();
 
@@ -519,23 +518,26 @@ describe('VtoHistorySection full-image viewer', () => {
     expect(dialog).toHaveAttribute('aria-modal', 'true');
     expect(screen.getByAltText('Full view')).toBeInTheDocument();
     const close = screen.getByRole('button', { name: 'Close full view' });
-    await waitFor(() => expect(close).toHaveFocus());
+    expect(document.activeElement).toBe(close);
   });
 
-  it('traps Tab inside the dialog at both focus boundaries', async () => {
+  it('traps Tab inside the dialog by cancelling the boundary move', () => {
     renderSection();
     openViewer();
-    const dialog = screen.getByRole('dialog', { name: 'Try-on full view' });
     const close = screen.getByRole('button', { name: 'Close full view' });
-    await waitFor(() => expect(close).toHaveFocus());
+    expect(document.activeElement).toBe(close);
 
-    // jsdom does not navigate on Tab. Simulate the browser reaching each
-    // focus guard; the primitive must redirect back to the sole tab stop.
-    for (const guard of [dialog.nextElementSibling, dialog.previousElementSibling]) {
-      expect(guard).toHaveAttribute('tabindex', '0');
-      act(() => (guard as HTMLElement).focus());
-      await waitFor(() => expect(close).toHaveFocus());
-    }
+    // jsdom performs no Tab navigation, so the trap is proven by the cancelled
+    // default: an unimpeded Tab would leave the dialog.
+    const forward = createEvent.keyDown(document, { key: 'Tab' });
+    fireEvent(document, forward);
+    expect(forward.defaultPrevented).toBe(true);
+
+    const backward = createEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+    fireEvent(document, backward);
+    expect(backward.defaultPrevented).toBe(true);
+
+    expect(document.activeElement).toBe(close);
   });
 
   it('does not close when the image is clicked', () => {
@@ -546,36 +548,31 @@ describe('VtoHistorySection full-image viewer', () => {
     expect(screen.getByRole('dialog', { name: 'Try-on full view' })).toBeInTheDocument();
   });
 
-  it('closes on the backdrop and restores focus to View Full', async () => {
+  it('closes on the backdrop and restores focus to View Full', () => {
     renderSection();
     const viewFull = openViewer();
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Close full view' })).toHaveFocus());
 
-    clickDialogOverlay();
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    await waitFor(() => expect(viewFull).toHaveFocus());
+    fireEvent.click(screen.getByTestId('vto-viewer-backdrop'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(viewFull);
   });
 
-  it('closes on the close control and restores focus to View Full', async () => {
+  it('closes on the close control and restores focus to View Full', () => {
     renderSection();
     const viewFull = openViewer();
-    const close = screen.getByRole('button', { name: 'Close full view' });
-    await waitFor(() => expect(close).toHaveFocus());
 
-    fireEvent.click(close);
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    await waitFor(() => expect(viewFull).toHaveFocus());
+    fireEvent.click(screen.getByRole('button', { name: 'Close full view' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(viewFull);
   });
 
-  it('closes on Escape and restores focus to View Full', async () => {
+  it('closes on Escape and restores focus to View Full', () => {
     renderSection();
     const viewFull = openViewer();
-    const close = screen.getByRole('button', { name: 'Close full view' });
-    await waitFor(() => expect(close).toHaveFocus());
 
-    fireEvent.keyDown(close, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    await waitFor(() => expect(viewFull).toHaveFocus());
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(viewFull);
   });
 });
 

@@ -1,7 +1,5 @@
 import { NavLink, useLocation } from 'react-router-dom';
 
-import { buttonVariants } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
 import type { ShellRoot } from './shellRoutes';
 
 export type RootNavVariant = 'column' | 'slot';
@@ -13,21 +11,21 @@ interface RootNavLinkProps extends ShellRoot {
 
 const COLUMN_BASE =
   'flex h-11 items-center gap-2 whitespace-nowrap rounded-md px-3 text-sm font-medium';
-const COLUMN_ACTIVE = 'bg-accent font-semibold text-primary';
-const COLUMN_IDLE = 'text-muted-foreground hover:bg-muted hover:text-foreground';
+const COLUMN_ACTIVE = 'bg-indigo-50 font-semibold text-indigo-700';
+const COLUMN_IDLE = 'text-gray-600 hover:bg-gray-50 hover:text-gray-900';
 const COLUMN_FOCUS =
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2';
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2';
 
 // The horizontal padding is 1px rather than 2px because the 12px `Fitting Room`
 // label needs 74.3px: at 390px the slot's content box must clear that (it is
 // 76px here) while at 320px it must stay narrower (62px) so the label wraps.
 const SLOT_BASE =
-  'flex h-auto min-h-11 min-w-0 flex-1 flex-col items-center justify-center gap-px border-0 px-px py-2 text-center text-xs leading-4 whitespace-normal';
-const SLOT_ACTIVE = 'font-semibold text-primary';
-const SLOT_IDLE = 'font-normal text-muted-foreground';
+  'flex min-h-11 min-w-0 flex-1 flex-col items-center justify-center gap-px px-px py-2 text-center text-xs leading-4';
+const SLOT_ACTIVE = 'font-semibold text-indigo-700';
+const SLOT_IDLE = 'text-gray-600';
 // Inset: a 64px slot would clip an offset ring.
 const SLOT_FOCUS =
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset';
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-inset';
 
 /**
  * One root destination in either presentation.
@@ -51,7 +49,7 @@ export default function RootNavLink({ to, label, icon, end, variant }: RootNavLi
       to={to}
       end={end}
       aria-current={pathname === to ? 'page' : 'true'}
-      className={({ isActive }) => cn(buttonVariants({ variant: 'ghost' }), base, isActive ? active : idle, focus)}
+      className={({ isActive }) => `${base} ${isActive ? active : idle} ${focus}`}
     >
       {icon === undefined ? null : (
         <svg
@@ -61,7 +59,7 @@ export default function RootNavLink({ to, label, icon, end, variant }: RootNavLi
           viewBox="0 0 24 24"
           strokeWidth={1.5}
           stroke="currentColor"
-          className="size-5 shrink-0"
+          className="h-5 w-5 shrink-0"
         >
           <path strokeLinecap="round" strokeLinejoin="round" d={icon} />
         </svg>

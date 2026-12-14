@@ -1,4 +1,3 @@
-import '../src/lib/zod-jitless';
 import { createRoot } from 'react-dom/client';
 import { appDataDir, join } from '@tauri-apps/api/path';
 import { exists, writeFile } from '@tauri-apps/plugin-fs';
@@ -28,9 +27,6 @@ import './smoke.css';
 // navigation stayed visible, and no `securitypolicyviolation` was recorded during
 // the navigation phase.
 //
-// Phase 3 clicks the visible Ask Stylist link and records CSP violations from
-// that click through the first visible Chat message field and Send button.
-//
 // The same result object is published twice, through two independent channels:
 //
 // - `window.__smoke`, read by WebDriver `execute/sync` on a non-elevated runner
@@ -46,7 +42,7 @@ const RESULT_FILE = 'smoke-result.json';
 const MOUNT_TIMEOUT_MS = 30_000;
 const APP_MOUNT_TIMEOUT_MS = 30_000;
 const NAVIGATION_TIMEOUT_MS = 30_000;
-const WATCHDOG_TIMEOUT_MS = 180_000;
+const WATCHDOG_TIMEOUT_MS = 150_000;
 
 // Recorded at entry start and persisted in `sessionStorage`, which survives a
 // document reload but starts empty on a fresh app launch. A plain `window` field
@@ -87,11 +83,6 @@ interface SmokeResult {
   dashboardLinkDisplay: string;
   settingUpWardrobeAfterClick: boolean;
   navigationViolations: CapturedViolation[];
-  stylistLinkVisibleBeforeClick: boolean;
-  stylistLocationAfterClick: string;
-  chatMessageVisible: boolean;
-  sendButtonVisible: boolean;
-  stylistViolations: CapturedViolation[];
 }
 
 interface SmokeFailure {
@@ -197,12 +188,6 @@ async function probeFetchBlocked(): Promise<boolean> {
   }
 }
 
-// The browser queues securitypolicyviolation events separately from the work
-// that caused them. Drain them before ending each observation window.
-function flushViolationEvents(): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, 100));
-}
-
 // --- phase 2: the real app tree -------------------------------------------
 
 function isVisible(element: Element | null): boolean {
@@ -249,9 +234,7 @@ function dashboardContentPresent(): boolean {
     && findExactText('Explore your wardrobe') !== null;
 }
 
-// A prerequisite needs an immediate failure on timeout. The last page can
-// instead publish its actual state and CSP events for the runner to assert.
-function waitFor(condition: () => boolean, timeoutMs: number, description?: string): Promise<void> {
+function waitFor(condition: () => boolean, timeoutMs: number, description: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const deadline = Date.now() + timeoutMs;
     const check = () => {
@@ -265,8 +248,7 @@ function waitFor(condition: () => boolean, timeoutMs: number, description?: stri
         return;
       }
       if (Date.now() >= deadline) {
-        if (description) reject(new Error(description));
-        else resolve();
+        reject(new Error(description));
         return;
       }
       window.setTimeout(check, 50);
@@ -290,14 +272,6 @@ function dashboardFacts() {
   };
 }
 
-function stylistFacts() {
-  return {
-    stylistLocationAfterClick: window.location.pathname,
-    chatMessageVisible: isVisible(document.querySelector('main textarea[aria-label="Chat message"]')),
-    sendButtonVisible: isVisible(document.querySelector('main button[aria-label="Send"]')),
-  };
-}
-
 async function run(): Promise<void> {
   try {
     const appData = await appDataDir();
@@ -315,8 +289,10 @@ async function run(): Promise<void> {
 
     const snapshot = [...violations];
     const fetchBlocked = await probeFetchBlocked();
-    // Keep the intentional blocked fetch out of the navigation measurements.
-    await flushViolationEvents();
+    // The blocked probe queues a `securitypolicyviolation` event that dispatches
+    // after the fetch promise settles. Flush it before the phase boundary so the
+    // navigation phase can only contain violations the app itself caused.
+    await new Promise((resolve) => setTimeout(resolve, 100));
     const navigationViolationStart = violations.length;
 
     // Phase 2 — replace the image root with the real app tree.
@@ -356,21 +332,6 @@ async function run(): Promise<void> {
     const dashboardLinkVisibleAfterClick = isVisible(findTopDashboardLink());
     const settingUpWardrobeAfterClick = document.body.textContent
       ?.includes('Setting up your wardrobe...') ?? false;
-    await flushViolationEvents();
-
-    // Phase 3 starts before the click so lazy module loads are included.
-    const stylistLink = [...document.querySelectorAll<HTMLAnchorElement>('a[href="/stylist"]')]
-      .find((link) => isVisible(link) && link.innerText.trim() === 'Ask Stylist');
-    const stylistViolationStart = violations.length;
-    if (stylistLink) {
-      stylistLink.click();
-      await waitFor(() => {
-        const { stylistLocationAfterClick, chatMessageVisible, sendButtonVisible } = stylistFacts();
-        return stylistLocationAfterClick === '/stylist' && chatMessageVisible && sendButtonVisible;
-      }, NAVIGATION_TIMEOUT_MS);
-    }
-    const stylist = stylistFacts();
-    await flushViolationEvents();
 
     const result: SmokeResult = {
       schema_version: 1,
@@ -399,10 +360,7 @@ async function run(): Promise<void> {
       dashboardLinkVisibleAfterClick,
       dashboardLinkDisplay,
       settingUpWardrobeAfterClick,
-      navigationViolations: violations.slice(navigationViolationStart, stylistViolationStart),
-      stylistLinkVisibleBeforeClick: stylistLink !== undefined,
-      ...stylist,
-      stylistViolations: violations.slice(stylistViolationStart),
+      navigationViolations: violations.slice(navigationViolationStart),
     };
 
     // File channel first, so a partially written file is never published as a

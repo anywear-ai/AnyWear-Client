@@ -4,14 +4,13 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { signOut } from 'aws-amplify/auth';
-import { checkPendingDialog } from '@/components/dialogTestSupport';
 import { useAuthStore } from '../../store/authStore';
 import DeleteAccountDialog from './DeleteAccountDialog';
 
-const deletion = vi.hoisted(() => ({ mutate: vi.fn(), isPending: false }));
+const deletion = vi.hoisted(() => ({ mutate: vi.fn() }));
 
 vi.mock('../../api/endpoints/users/users', () => ({
-  useDeleteUsersMe: () => deletion,
+  useDeleteUsersMe: () => ({ isPending: false, mutate: deletion.mutate }),
 }));
 
 vi.mock('aws-amplify/auth', () => ({ signOut: vi.fn() }));
@@ -61,7 +60,6 @@ function confirmDeletion() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  deletion.isPending = false;
   localStorage.clear();
   for (const key of PERSISTED_KEYS) localStorage.setItem(key, 'persisted');
   localStorage.setItem('unrelated.setting', 'kept');
@@ -171,21 +169,12 @@ describe('the delete account dialog', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Could not reach the server.');
   });
 
-  it('closes from Cancel only when idle, without sending the request', () => {
+  it('closes from Cancel without sending the request', () => {
     const { onClose } = renderDialog();
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(deletion.mutate).not.toHaveBeenCalled();
-
-    cleanup();
-    deletion.isPending = true;
-    const pending = renderDialog();
-    expect(screen.getByLabelText('Type DELETE to confirm')).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Deleting...' })).toBeDisabled();
-    checkPendingDialog(screen.getByRole('dialog', { name: 'Delete account' }));
-    expect(pending.onClose).not.toHaveBeenCalled();
     expect(deletion.mutate).not.toHaveBeenCalled();
   });
 });

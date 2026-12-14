@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 
 vi.mock('../../api/endpoints/wardrobe/wardrobe', () => ({
   usePatchWardrobeItemsId: vi.fn(),
@@ -114,6 +114,16 @@ function renderModal(item: GetWardrobe200Item, options: ModalOptions = {}) {
   return render(modalElement(item, true, options));
 }
 
+afterEach(async () => {
+  cleanup();
+  await act(async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
 describe('ItemDetailsModal', () => {
   beforeEach(() => {
     cleanup();
@@ -126,12 +136,6 @@ describe('ItemDetailsModal', () => {
     vi.mocked(prepareImageForUpload).mockImplementation(
       async (file: File) => new File([file], file.name, { type: 'image/jpeg' }),
     );
-  });
-
-  afterEach(() => {
-    cleanup();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
   });
 
   it('paints the display rendition in the gallery and the thumb rendition in the strip', () => {

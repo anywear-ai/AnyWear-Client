@@ -3,6 +3,7 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { checkDialogDismissal, checkPendingDialog } from '@/components/dialogTestSupport';
 
 vi.mock('../../api/endpoints/fitting-rooms/fitting-rooms', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/endpoints/fitting-rooms/fitting-rooms')>();
@@ -790,14 +791,22 @@ describe('FittingRoomPage room actions', () => {
   });
 
 
-  it('creates a room with the typed name', async () => {
-    renderPage();
-
-    fireEvent.click(screen.getByRole('button', { name: 'New room' }));
+  it('creates a room with the typed name only on submission', async () => {
+    const { rerenderPage } = renderPage();
+    const opener = screen.getByRole('button', { name: 'New room' });
+    await checkDialogDismissal(opener, () => screen.getByLabelText('Room name'));
+    expect(createRoom).not.toHaveBeenCalled();
+    fireEvent.click(opener);
     fireEvent.change(screen.getByLabelText('Room name'), { target: { value: '  Dressing  ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create room' }));
 
-    await waitFor(() => expect(createRoom).toHaveBeenCalledWith({ data: { name: 'Dressing' } }));
+    expect(createRoom).toHaveBeenCalledWith({ data: { name: 'Dressing' } });
+    vi.mocked(usePostFittingRooms).mockReturnValue({ mutateAsync: createRoom, isPending: true } as never);
+    rerenderPage();
+    expect(screen.getByLabelText('Room name')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Creating...' })).toBeDisabled();
+    checkPendingDialog(screen.getByRole('dialog', { name: 'New fitting room' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
   it('creates a room with no name at all, which the Service stores as Untitled Fitting Room', async () => {
@@ -831,16 +840,23 @@ describe('FittingRoomPage room actions', () => {
   });
 
   it('deletes a room only after the confirmation and says what the delete does', async () => {
-    renderPage();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    const { rerenderPage } = renderPage();
+    const opener = screen.getByRole('button', { name: 'Delete' });
+    await checkDialogDismissal(opener, () => screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(opener);
     const dialog = screen.getByRole('dialog', { name: 'Delete Studio?' });
     expect(dialog).toHaveTextContent('The pieces stay in your wardrobe');
     expect(dialog).toHaveTextContent('your other rooms are untouched');
     expect(deleteRoom).not.toHaveBeenCalled();
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete room' }));
-    await waitFor(() => expect(deleteRoom).toHaveBeenCalledWith({ fittingRoomId: ROOM_ID }));
+    expect(deleteRoom).toHaveBeenCalledWith({ fittingRoomId: ROOM_ID });
+    vi.mocked(useDeleteFittingRoomsFittingRoomId).mockReturnValue({ mutateAsync: deleteRoom, isPending: true } as never);
+    rerenderPage();
+    expect(within(dialog).getByRole('button', { name: 'Deleting...' })).toBeDisabled();
+    checkPendingDialog(dialog);
+    expect(deleteRoom).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
   it('removes a staged piece from the room and untints it', async () => {

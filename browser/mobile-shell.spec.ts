@@ -45,7 +45,7 @@ async function setupMocks(page: Page) {
   });
 }
 
-test('the 390 px shell clears the bottom navigation and carries the touch layer', async ({ page }) => {
+test('the 390 px shell uses the official Sidebar Sheet and carries the touch layer', async ({ page }) => {
   await setupMocks(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/wardrobe');
@@ -55,16 +55,19 @@ test('the 390 px shell clears the bottom navigation and carries the touch layer'
   // (MainActivity padding), so CSS has no `env(safe-area-inset-*)` duplicate.
   await expect(page.locator('meta[name="viewport"]')).toHaveAttribute('content', /viewport-fit=cover/);
 
-  // Main content reserves at least the fixed bottom bar's height below the last
-  // card, so nothing is trapped underneath it.
-  const paddingBottom = await page
-    .locator('main')
-    .evaluate((element) => Number.parseFloat(getComputedStyle(element).paddingBottom));
-  const navHeight = await page
-    .getByRole('navigation', { name: 'Mobile navigation' })
-    .evaluate((element) => element.getBoundingClientRect().height);
-  expect(navHeight).toBeGreaterThan(0);
-  expect(paddingBottom).toBeGreaterThanOrEqual(navHeight);
+  // D14: the five-slot bottom bar is retired. Below `md` the official Sidebar
+  // renders as a Sheet opened by the official `.SidebarTrigger`; when closed
+  // there is no navigation landmark in the document.
+  await expect(page.locator('nav[aria-label="Mobile navigation"]')).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: 'Primary navigation' })).toBeHidden();
+  await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Sidebar' });
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByRole('navigation', { name: 'Primary navigation' })).toBeVisible();
+  await expect(sheet.getByRole('link', { name: 'Wardrobe', exact: true }))
+    .toHaveAttribute('aria-current', 'page');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
 
   // Controls drop the double-tap zoom and the tap delay.
   await expect

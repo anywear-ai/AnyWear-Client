@@ -1,0 +1,402 @@
+{
+  "schemaVersion": 1,
+  "generator": {
+    "package": "shadcn",
+    "version": "4.24.1",
+    "style": "base-nova",
+    "baseColor": "neutral",
+    "cssVariables": true,
+    "iconLibrary": "lucide"
+  },
+  "assistantUi": {
+    "package": "@assistant-ui/react",
+    "version": "0.15.40",
+    "reactAgUi": "0.1.15",
+    "reactMarkdown": "0.14.27",
+    "core": "0.3.40",
+    "sourceCommit": "49576871e4c83e55296ea9513da8532d8b50f76b",
+    "sourceTag": "@assistant-ui/react@0.15.40",
+    "registryClosure": {
+      "item": "thread",
+      "items": 18,
+      "fileEntries": 21,
+      "uniqueFiles": 20
+    },
+    "excluded": [
+      "elements/approval-card",
+      "elements/receipt-focus"
+    ]
+  },
+  "registrySnapshot": {
+    "shadcn": {
+      "path": "vendor/official-ui/shadcn-base-nova.generated.json",
+      "sha256": "16c8d9a5d1914b0633719082da405ef46992a5eb272f312c7b71fc4efbed7f0a"
+    },
+    "assistantUi": {
+      "path": "vendor/official-ui/assistant-ui-thread-registry.json",
+      "sha256": "44d870800e4b30bb01140677f971fe0b7153245a65d5a5adb90bc04e79a3f49a"
+    }
+  },
+  "materializer": {
+    "script": "scripts/vendor-official-ui.mjs",
+    "manifest": "vendor/official-ui/official-ui-manifest.json"
+  },
+  "counts": {
+    "total": 55,
+    "shadcnUiComponents": 33,
+    "shadcnHooksAndUtils": 2,
+    "assistantUiUniqueFiles": 20
+  },
+  "files": [
+    {
+      "path": "src/components/ui/alert.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/alert.tsx",
+      "sha256": "f253568242c1c69b343f12474002fdbe229f603158171c59e21c491ab79f2e6e"
+    },
+    {
+      "path": "src/components/ui/avatar.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/avatar.tsx",
+      "sha256": "782659d874d45f3c886a7243353f8635f6a87991988947a1e37fe9a0f3483b42"
+    },
+    {
+      "path": "src/components/ui/badge.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/badge.tsx",
+      "sha256": "d9fb280e266119c4b62a4c518e63152de27b094c68d3e5f8929d05bfb0c1bc6c"
+    },
+    {
+      "path": "src/components/ui/breadcrumb.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/breadcrumb.tsx",
+      "sha256": "cbd2b85e7a0097438855ff1bba8ac0cc3d1229e4c94bda3d52176fd22ea2ac62"
+    },
+    {
+      "path": "src/components/ui/button.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/button.tsx",
+      "sha256": "313353436d0fcc8e44ab470adb614b9fd013d28626f624328ea0d66d41a6c81b"
+    },
+    {
+      "path": "src/components/ui/card.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/card.tsx",
+      "sha256": "7620e0f122bb5aa0a422254909bd11d5b088bb368eb60e6ba28010c332163cc0"
+    },
+    {
+      "path": "src/components/ui/checkbox.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/checkbox.tsx",
+      "sha256": "d1b341a2b439da009e42388cde8a829adcf55ecb0d447449271aacad752e73ba"
+    },
+    {
+      "path": "src/components/ui/collapsible.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/collapsible.tsx",
+      "sha256": "3de60b605e64c835588cecc189fbcf907eb602b0158f970d614b067e868b491e"
+    },
+    {
+      "path": "src/components/ui/dialog.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/dialog.tsx",
+      "sha256": "715536e56196579e1203204d6a6fa7ceb31b3c37d60431da7bcd3bf0243175b1"
+    },
+    {
+      "path": "src/components/ui/dropdown-menu.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/dropdown-menu.tsx",
+      "sha256": "ffd69006ed9c79e16ffefffbf8a9ebbf1c34ca38f40cb9939c946a71943127d7"
+    },
+    {
+      "path": "src/components/ui/empty.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/empty.tsx",
+      "sha256": "e339e4d7659e7225968edc5c2cea047eb6946e723ea0591cde93877000bc1808"
+    },
+    {
+      "path": "src/components/ui/field.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/field.tsx",
+      "sha256": "8e54d2838051eeb741f6925863b690c98928b25bbb26f3cd26a5b75121d06acb"
+    },
+    {
+      "path": "src/components/ui/input.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/input.tsx",
+      "sha256": "dab990dfefa0ba78854ab6602ad074270dba9d7d1262184d9bfbb62bd990903b"
+    },
+    {
+      "path": "src/components/ui/input-group.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/input-group.tsx",
+      "sha256": "b63ef7ac356ea560dcd1585cbf31685ab30e5d264f84f764ab393d0b68fcd4c9"
+    },
+    {
+      "path": "src/components/ui/item.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/item.tsx",
+      "sha256": "454afc1c01cb353f69bb6214501ebdc7c911d1ac8c2ebfdd71d2a88808125e71"
+    },
+    {
+      "path": "src/components/ui/kbd.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/kbd.tsx",
+      "sha256": "d17724eb15923ea4f0432cd1cf22538addb14a386f4f9326661efcce7f97e33b"
+    },
+    {
+      "path": "src/components/ui/label.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/label.tsx",
+      "sha256": "86232709f634da7f357a8aaec0e815f3f562604bb67202c88997fae97659b450"
+    },
+    {
+      "path": "src/components/ui/navigation-menu.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/navigation-menu.tsx",
+      "sha256": "ff6d85222a27ffa54ce6a20ec3203e293b04e188ac05d28fc43f28dc1aaa175e"
+    },
+    {
+      "path": "src/components/ui/popover.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/popover.tsx",
+      "sha256": "b6bc5045e7b67414816f813788b5f699d0cc5e4a23debe76c89a6ddb68079c26"
+    },
+    {
+      "path": "src/components/ui/progress.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/progress.tsx",
+      "sha256": "bae4a2c7eded93a8da9e3237042011743572ac42b526b1be3054d95dc6626cc1"
+    },
+    {
+      "path": "src/components/ui/radio-group.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/radio-group.tsx",
+      "sha256": "f779542f2370b82fcbb91278fb94f7ad4af59d0f36512633492604b27da48e8d"
+    },
+    {
+      "path": "src/components/ui/scroll-area.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/scroll-area.tsx",
+      "sha256": "6befabe60becf093bb0740e172e50447c2ae70d757abb08fa2d479b4f2a511ff"
+    },
+    {
+      "path": "src/components/ui/select.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/select.tsx",
+      "sha256": "4ba225fb838887a2493a8908774f1294ffbc2030af1e372425c6de76f598f0eb"
+    },
+    {
+      "path": "src/components/ui/separator.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/separator.tsx",
+      "sha256": "8a1d9397433ccf70631104f377b0e778754582a74c93a57cf13a2f2dcba778bf"
+    },
+    {
+      "path": "src/components/ui/sheet.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/sheet.tsx",
+      "sha256": "0bc113277c4c1e2be0ed94a9bb2ba305fa6df38bdf3205575e932978f5b0d129"
+    },
+    {
+      "path": "src/components/ui/sidebar.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/sidebar.tsx",
+      "sha256": "29f85b8b5997eeab0ee5efe54f853a7acfdd22a7f64f0e86cb384b2668786e71"
+    },
+    {
+      "path": "src/components/ui/skeleton.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/skeleton.tsx",
+      "sha256": "4c2af7fa9c645358a0fb188779deab6f0b981733b62befc25e18aaebea1350dc"
+    },
+    {
+      "path": "src/components/ui/sonner.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/sonner.tsx",
+      "sha256": "2dd975ad2170ba2570b00e58713dcbda90f26a7fffdaceb1ef7255f450c2d2a6"
+    },
+    {
+      "path": "src/components/ui/spinner.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/spinner.tsx",
+      "sha256": "6916679a40ad1c7624520de5eaa7b337635e81f9a76413201267f8619844646f"
+    },
+    {
+      "path": "src/components/ui/switch.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/switch.tsx",
+      "sha256": "367ad27cfe2f4ce5648fd3941410d3c3504876ee23e4360a220f1e6cd05f5c2d"
+    },
+    {
+      "path": "src/components/ui/tabs.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/tabs.tsx",
+      "sha256": "958b817b256cffae986d046168b70dd0153d542b4c521ee8bbdda349010011ef"
+    },
+    {
+      "path": "src/components/ui/textarea.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/textarea.tsx",
+      "sha256": "82601c91ffc6c727d924162c78d7cb853114bcced4e2eb922a68ca12d4239c0f"
+    },
+    {
+      "path": "src/components/ui/tooltip.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/tooltip.tsx",
+      "sha256": "100101631756e1bebc1f1831e1642b26cd11a6a6c4affb6c638c42001dc14e83"
+    },
+    {
+      "path": "src/hooks/use-mobile.ts",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/hooks/use-mobile.ts",
+      "sha256": "ad0936f84f1df79d3697bfbff9c18f8ad58431c1cbaf2359c6a853b0fcc9f28b"
+    },
+    {
+      "path": "src/lib/utils.ts",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/lib/utils.ts",
+      "sha256": "14300d758170c270c75b057f38fedb3793a5920ea872f0477e29fb131185e8a7"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/thread.aui.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/styles/base-nova/thread.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/thread.aui.tsx",
+      "sha256": "1d3255723f28c6da642503caeaf06bede02330f8e8b3a5f90ed5bab9f8bda302"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/attachment.aui.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/attachment.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/attachment.aui.tsx",
+      "sha256": "b43780a4181380553ac7936d66454c9d549253e86fcb2547eeb8b7abee2c23ae"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/attachment.shared.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/attachment.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/attachment.shared.tsx",
+      "sha256": "52b18d6a87724b56e8f59dfa372824c4f8b7fdf3e10e976549c0825c7ba5289e"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/file.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/file.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/file.tsx",
+      "sha256": "03db319989d1b9245d822cfe4cf56c2e60c98e642f633f88d5f666a8eb9b2b20"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/follow-up-suggestions.aui.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/follow-up-suggestions.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/follow-up-suggestions.aui.tsx",
+      "sha256": "94a06d0f4699cd388ba1f4c738575714363f7823a9f99dc7ec05f8922fbceec2"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/image.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/image.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/image.tsx",
+      "sha256": "2e71b04a674c7464924013d2974672dd4aff89d17c9e8e0eee25651f734f017f"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/markdown-text.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/markdown-text.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/markdown-text.tsx",
+      "sha256": "c37b0e82a9faf4b7b7f273a8bf97fd8b9d757a691518256547ec275e012830ee"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/reasoning.aui.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/reasoning.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/reasoning.aui.tsx",
+      "sha256": "cdf65ab7aacb18a64fcd3b36734302c09047336f64dff13ce40a691744e6dae0"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/tooltip-icon-button.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/tooltip-icon-button.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/tooltip-icon-button.tsx",
+      "sha256": "98580531a6f5a213cccd6964c0c75fd097d97b77bcca05f904df562512273363"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/tool-fallback.aui.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/tool-fallback.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/tool-fallback.aui.tsx",
+      "sha256": "0a4e1975c2d89fe90979269a4156156b33a944fac4bac88a84f6541799e7b33c"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/tool-group.aui.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/tool-group.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/tool-group.aui.tsx",
+      "sha256": "8901dcd9b6ed9ea71186bb05693538b5c7842483dfd96dc0365168e351942a0c"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/attachment-state.ts",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/elements-attachment-state.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/attachment-state.ts",
+      "sha256": "8718cfac67e6afff2cc21981ebd934ea40c02abcf96c6d74be441a11dc37709d"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/media-player.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/elements-media-player.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/media-player.tsx",
+      "sha256": "fe3cff978355bef59a7ab5590d53e8aa9d2d9e363248a6cd60d8dbc8db283378"
+    },
+    {
+      "path": "src/components/assistant-ui/utils/href.ts",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/elements-href.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/utils/href.ts",
+      "sha256": "915088cb77476dbe92be4bc635a9b487f602d7e0456baa6ed22d7edb133707af"
+    },
+    {
+      "path": "src/hooks/use-copy-to-clipboard.ts",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/use-copy-to-clipboard.json",
+      "sourcePath": "packages/ui/src/hooks/use-copy-to-clipboard.ts",
+      "sha256": "1f3b8a1bab79cef961f62eb25d6b58a0d16c957d63ba1faf086ad09c99712c0a"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/reasoning.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/elements-reasoning.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/reasoning.tsx",
+      "sha256": "9bf0aec673afb1d3fec0089b84c3ea4a886521a1c417671d6c654bbf0f8a17e5"
+    },
+    {
+      "path": "src/components/assistant-ui/utils/useIsomorphicLayoutEffect.ts",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/elements-reasoning.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/utils/useIsomorphicLayoutEffect.ts",
+      "sha256": "8db117d730e640655e5099e086af4e00d545c283839d9ef5885ca93419d51893"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/collapsible-root.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/elements-collapsible-root.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/collapsible-root.tsx",
+      "sha256": "6d3e6d9a776ac9db13448606627c2ef51e5605cacb2f805379ada9b58abe4565"
+    },
+    {
+      "path": "src/hooks/use-attachment-src.ts",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/use-attachment-src.json",
+      "sourcePath": "packages/ui/src/hooks/use-attachment-src.ts",
+      "sha256": "dfb621f1a18f4013994aa29815beddb436020105164526ab7c86b0b0a32040a1"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/surfaces.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/base/elements-surfaces.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/surfaces.tsx",
+      "sha256": "2b14eaf93589ff65b2458878c88345f1aa94b18dc826ca7b8158fcbc664234d9"
+    }
+  ]
+}

@@ -1,6 +1,17 @@
+import { useNavigate } from 'react-router-dom';
+
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useGetWeatherCurrent } from '../../api/endpoints/weather/weather';
 import type { GetWeatherCurrent200 } from '../../api/model';
-import { useNavigate } from 'react-router-dom';
 import { getHttpStatus } from '../../lib/errors';
 
 /**
@@ -19,27 +30,28 @@ function weatherIconEmoji(iconCode: string): string {
 
 function WeatherWidgetSkeleton() {
   return (
-    <div role="status" className="bg-white shadow rounded-lg p-6">
-      <p className="mb-4 text-sm font-medium text-gray-600">Loading weather...</p>
-      <div aria-hidden="true" className="animate-pulse">
-        <div className="flex items-center justify-between mb-4">
-          <div className="h-4 bg-gray-200 rounded w-40" />
-          <div className="h-3 bg-gray-200 rounded w-24" />
-        </div>
-        <div className="flex items-center gap-6 mb-4">
-          <div className="h-16 w-16 bg-gray-200 rounded-full" />
-          <div className="space-y-2">
-            <div className="h-8 bg-gray-200 rounded w-20" />
-            <div className="h-4 bg-gray-200 rounded w-32" />
+    <Card role="status">
+      <CardHeader>
+        <CardTitle>Loading weather...</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div aria-hidden="true" className="flex flex-col gap-4">
+          <div className="flex items-center justify-between">
+            <Skeleton><span className="block h-4 w-40" /></Skeleton>
+            <Skeleton><span className="block h-3 w-24" /></Skeleton>
           </div>
+          <div className="flex items-center gap-6">
+            <Skeleton><span className="block size-16" /></Skeleton>
+            <div className="flex flex-col gap-2">
+              <Skeleton><span className="block h-8 w-20" /></Skeleton>
+              <Skeleton><span className="block h-4 w-32" /></Skeleton>
+            </div>
+          </div>
+          <Skeleton><span className="block h-4 w-40" /></Skeleton>
+          <Skeleton><span className="block h-16 w-full" /></Skeleton>
         </div>
-        <div className="flex gap-4 mb-4">
-          <div className="h-4 bg-gray-200 rounded w-16" />
-          <div className="h-4 bg-gray-200 rounded w-24" />
-        </div>
-        <div className="h-16 bg-gray-100 rounded w-full" />
-      </div>
-    </div>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -47,86 +59,83 @@ function WeatherWidgetEmpty() {
   const navigate = useNavigate();
 
   return (
-    <div className="bg-white shadow rounded-lg p-6 text-center">
-      <p className="text-gray-500 text-sm mb-3">
-        Set your location to see today&apos;s weather and clothing recommendations.
-      </p>
-      <button
-        onClick={() => navigate('/settings/location')}
-        className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
-      >
-        Set Location
-      </button>
-    </div>
+    <Card>
+      <CardContent>
+        <div className="flex flex-col items-center gap-4 text-center">
+          <p className="text-sm text-muted-foreground">
+            Set your location to see today&apos;s weather and clothing recommendations.
+          </p>
+          <Button onClick={() => navigate('/settings/location')}>Set Location</Button>
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 
 function WeatherWidgetError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <div className="bg-white shadow rounded-lg p-6 text-center">
-      <p className="text-red-500 text-sm">{message}</p>
-      <button
-        type="button"
-        onClick={onRetry}
-        className="mt-3 inline-flex items-center rounded-md border border-transparent bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
-      >
-        Retry
-      </button>
-    </div>
+    <Card>
+      <CardContent>
+        <div className="flex flex-col items-center gap-4 text-center">
+          <p className="text-sm text-destructive">{message}</p>
+          <Button type="button" onClick={onRetry}>
+            Retry
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 
 function WeatherWidgetContent({ data }: { data: GetWeatherCurrent200 }) {
   return (
-    <div className="bg-white shadow rounded-lg p-6">
-      {/* Header: location + stale indicator */}
-      <div className="flex items-center justify-between mb-4">
-        <span className="text-sm font-medium text-gray-600">
-          {data.locationName}
-        </span>
-        <span className="text-xs text-gray-400">
-          {data.stale && (
-            <span className="text-amber-500 mr-2" title="Data may be outdated">
-              Outdated
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>{data.locationName}</span>
+            <span className="flex items-center gap-2 text-xs font-normal text-muted-foreground">
+              {data.stale && <Badge variant="secondary">Outdated</Badge>}
+              {data.obsTime
+                ? new Date(data.obsTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                : ''}
             </span>
+          </div>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="flex flex-col gap-4">
+          {/* Main weather display */}
+          <div className="flex items-center gap-6">
+            <span className="text-5xl" role="img" aria-label="weather icon">
+              {weatherIconEmoji(data.icon)}
+            </span>
+            <div>
+              <p className="text-4xl font-bold text-foreground">{data.temperature}&deg;C</p>
+              <p className="text-sm text-muted-foreground">
+                {data.conditionText} &middot; Feels like {data.feelsLike}&deg;C
+              </p>
+            </div>
+          </div>
+
+          {/* Secondary info */}
+          <div className="flex gap-4 text-xs text-muted-foreground">
+            <span>Humidity {data.humidity}%</span>
+            <span>{data.windDir} Lv.{data.windScale}</span>
+          </div>
+
+          {/* Clothing suggestion — the key value-add */}
+          {data.clothingIndex && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Clothing Suggestion</CardTitle>
+                <CardDescription>{data.clothingIndex.suggestion}</CardDescription>
+              </CardHeader>
+            </Card>
           )}
-          {data.obsTime
-            ? new Date(data.obsTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            : ''}
-        </span>
-      </div>
-
-      {/* Main weather display */}
-      <div className="flex items-center gap-6 mb-4">
-        <span className="text-5xl" role="img" aria-label="weather icon">
-          {weatherIconEmoji(data.icon)}
-        </span>
-        <div>
-          <p className="text-4xl font-bold text-gray-900">{data.temperature}&deg;C</p>
-          <p className="text-sm text-gray-500">
-            {data.conditionText} &middot; Feels like {data.feelsLike}&deg;C
-          </p>
         </div>
-      </div>
-
-      {/* Secondary info */}
-      <div className="flex gap-4 text-xs text-gray-500 mb-4">
-        <span>Humidity {data.humidity}%</span>
-        <span>{data.windDir} Lv.{data.windScale}</span>
-      </div>
-
-      {/* Clothing suggestion — the key value-add */}
-      {data.clothingIndex && (
-        <div className="bg-blue-50 border border-blue-100 rounded-md p-4">
-          <p className="text-xs font-semibold text-blue-700 mb-1">
-            Clothing Suggestion
-          </p>
-          <p className="text-sm text-blue-900 leading-relaxed line-clamp-2">
-            {data.clothingIndex.suggestion}
-          </p>
-        </div>
-      )}
-    </div>
+      </CardContent>
+    </Card>
   );
 }
 

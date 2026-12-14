@@ -6,79 +6,87 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import ChatErrorBanner from './ChatErrorBanner';
 import type { ChatFailure } from '../../lib/chat/failure';
 
-afterEach(cleanup);
-
 function renderBanner(failure: ChatFailure) {
-  const onRetry = vi.fn();
-  const onReconnect = vi.fn();
-  const onReattach = vi.fn();
-  const onContinueGrant = vi.fn();
-  const view = render(
-    <ChatErrorBanner
-      failure={failure}
-      onReattach={onReattach}
-      onRetry={onRetry}
-      onReconnect={onReconnect}
-      onContinueGrant={onContinueGrant}
-    />,
-  );
-  return { view, onRetry, onReconnect, onReattach, onContinueGrant };
+  const handlers = {
+    onReattach: vi.fn(),
+    onRetry: vi.fn(),
+    onReconnect: vi.fn(),
+    onContinueGrant: vi.fn(),
+  };
+  render(<ChatErrorBanner failure={failure} {...handlers} />);
+  return handlers;
 }
 
-describe('ChatErrorBanner', () => {
-  it('renders nothing when nothing failed', () => {
-    const { view } = renderBanner({ kind: 'none' });
-    expect(view.container).toBeEmptyDOMElement();
+describe('ChatErrorBanner — official Alert + Button (D12)', () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
   });
 
-  it('offers Reattach for the run a 409 named', () => {
-    const { onReattach } = renderBanner({ kind: 'conflict', runId: 'run-2' });
-
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'Another reply is already running in this conversation.',
+  it('renders nothing for none', () => {
+    const { container } = render(
+      <ChatErrorBanner
+        failure={{ kind: 'none' }}
+        onReattach={() => {}}
+        onRetry={() => {}}
+        onReconnect={() => {}}
+        onContinueGrant={() => {}}
+      />,
     );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('uses the default Alert (role=status) and Reattach for a conflict', () => {
+    const handlers = renderBanner({ kind: 'conflict', runId: 'run-7' });
+    const alert = screen.getByRole('status');
+    expect(alert).toHaveAttribute('data-slot', 'alert');
+    expect(alert).toHaveTextContent('Another reply is already running in this conversation.');
     fireEvent.click(screen.getByRole('button', { name: 'Reattach' }));
-    expect(onReattach).toHaveBeenCalledTimes(1);
+    expect(handlers.onReattach).toHaveBeenCalledTimes(1);
   });
 
-  it('states the client-version refusal with both versions and offers no action', () => {
-    renderBanner({ kind: 'refusal', minimum: 21, received: 20 });
-
-    const alert = screen.getByRole('alert');
-    expect(alert).toHaveTextContent('This version of the app can no longer use the stylist.');
-    expect(alert).toHaveTextContent('It requires version 21; this build is 20.');
-    expect(screen.queryByRole('button')).toBeNull();
+  it.each<[ChatFailure, string]>([
+    [{ kind: 'refusal', minimum: 22, received: 21 }, 'This version of the app can no longer use the stylist. It requires version 22; this build is 21.'],
+    [{ kind: 'unauthorized' }, 'Your session ended. Sign in again.'],
+    [{ kind: 'invalid' }, 'The message could not be sent.'],
+  ])('uses the destructive Alert (role=alert) with no action for %o', (failure, message) => {
+    renderBanner(failure);
+    expect(screen.getByRole('alert')).toHaveTextContent(message);
+    expect(screen.queryAllByRole('button')).toHaveLength(0);
   });
 
-  it('states the approval park and offers no second control', () => {
-    renderBanner({ kind: 'awaiting_approval' });
-
-    // The interrupt card owns `Approve` and `Deny`, so the banner only states
-    // what the run is waiting for. This is the #446 rule: no banner action.
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'A tool call in this reply needs your approval; press Approve or Deny on the card to continue.',
-    );
-    expect(screen.queryByRole('button')).toBeNull();
-  });
-
-  it('offers the grant continuation for a credential park', () => {
-    const { onContinueGrant } = renderBanner({ kind: 'awaiting_grant' });
-
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'This conversation is waiting for you to sign in again.',
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Continue this conversation' }));
-    expect(onContinueGrant).toHaveBeenCalledTimes(1);
-  });
-
-  it('offers Reconnect for a dropped stream and Retry for a failed reply', () => {
-    const reconnect = renderBanner({ kind: 'disconnected' });
-    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
-    expect(reconnect.onReconnect).toHaveBeenCalledTimes(1);
+  it('offers Retry for a failed reply and an unavailable service', () => {
+    const failed = renderBanner({ kind: 'failed' });
+    expect(screen.getByRole('alert')).toHaveTextContent('The reply failed.');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(failed.onRetry).toHaveBeenCalledTimes(1);
     cleanup();
 
-    const retry = renderBanner({ kind: 'failed' });
+    const unavailable = renderBanner({ kind: 'unavailable' });
+    expect(screen.getByRole('alert')).toHaveTextContent('The stylist is not available right now.');
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(retry.onRetry).toHaveBeenCalledTimes(1);
+    expect(unavailable.onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers Reconnect for a dropped stream', () => {
+    const handlers = renderBanner({ kind: 'disconnected' });
+    expect(screen.getByRole('alert')).toHaveTextContent('Connection lost.');
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(handlers.onReconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('states an approval wait with no approval action, naming the official Allow/Deny controls (D12)', () => {
+    renderBanner({ kind: 'awaiting_approval' });
+    const alert = screen.getByRole('status');
+    expect(alert).toHaveTextContent('A tool call in this reply needs your approval; choose Allow or Deny on the tool call to continue.');
+    expect(alert).not.toHaveTextContent(/card/);
+    expect(screen.queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it('offers Continue this conversation for a credential park', () => {
+    const handlers = renderBanner({ kind: 'awaiting_grant' });
+    expect(screen.getByRole('status')).toHaveTextContent('This conversation is waiting for you to sign in again.');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue this conversation' }));
+    expect(handlers.onContinueGrant).toHaveBeenCalledTimes(1);
   });
 });

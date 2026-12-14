@@ -487,6 +487,10 @@ export class AnyWearChatAgent extends HttpAgent {
    */
   protected override prepareRunAgentInput(parameters?: RunAgentParameters): RunAgentInput {
     const input = super.prepareRunAgentInput(parameters);
+    // D21/D22: the official composer has no `onNew` hook, so the turn key is
+    // minted here, before a new run starts, and never on a resume: a resume
+    // continues the run the same `turnId` already dedups.
+    if ((parameters?.resume?.length ?? 0) === 0) this.beginTurn();
     const threadId = this.#config.getThreadId();
     const turnId = this.#config.getTurnId();
     return {
@@ -795,18 +799,18 @@ export class AnyWearChatAgent extends HttpAgent {
     const approvals = await this.readApprovals();
     const replayed = events.length === 0 ? null : events[events.length - 1].seq;
 
-    // A park already supplies a terminator, even if a live resume follows it.
-    let status = 'unknown';
-    let terminal = false;
-    if (!events.some((event) => isTerminator(event.payload.type))) {
-      try {
-        const state = await this.readTerminalState(runId, replayed ?? 0);
-        status = state.status;
-        terminal = state.terminal;
-      } catch {
-        status = 'unknown';
-        terminal = false;
-      }
+    // The run row is the authoritative status (D22): a park, a running reply
+    // and a settled run are told apart by the server, never inferred from the
+    // presence of a terminator or from the local resume attempt.
+    let status: string;
+    let terminal: boolean;
+    try {
+      const state = await this.readTerminalState(runId, replayed ?? 0);
+      status = state.status;
+      terminal = state.terminal;
+    } catch {
+      status = 'unknown';
+      terminal = false;
     }
     const lastSeq = replayed === null ? 0 : replayed;
     return {

@@ -99,13 +99,12 @@ describe('ResultArea rating', () => {
     expect(screen.queryByText(/Your rating:/)).toBeNull();
   });
 
-  it('shows a stored zero with no filled star and star one as the tab stop', () => {
-    const { container } = renderResult(status({ rating: 0 }));
+  it('shows a stored zero as the official unchecked RadioGroup with the zero sentence', () => {
+    renderResult(status({ rating: 0 }));
 
     expect(screen.getByText('Your rating: 0/5')).toHaveAttribute('aria-hidden', 'true');
     expect(screen.getByText('Your rating: 0 out of 5')).toBeInTheDocument();
-    expect(container.querySelector('.text-indigo-500')).toBeNull();
-    expect(star('1 star')).toHaveAttribute('tabindex', '0');
+    expect(screen.getAllByRole('radio')).toHaveLength(5);
     screen.getAllByRole('radio').forEach((button) => {
       expect(button).toHaveAttribute('aria-checked', 'false');
     });

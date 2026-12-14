@@ -116,7 +116,7 @@ describe('ToTryOnList', () => {
 
     const tile = screen.getByRole('button', { name: 'Selected T-Shirt' });
     expect(tile).toHaveAttribute('aria-pressed', 'true');
-    expect(tile).toHaveClass('border-indigo-600', 'ring-1', 'ring-indigo-600');
+    expect(tile).toHaveAttribute('data-slot', 'item');
     expect(within(tile).getByText('Selected')).toBeInTheDocument();
     // No text Select/Deselect control survives beside the row.
     expect(screen.queryByRole('button', { name: 'Deselect T-Shirt' })).toBeNull();

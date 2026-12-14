@@ -1,3 +1,26 @@
+import { Plus, X } from 'lucide-react';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Empty } from '@/components/ui/empty';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Item, ItemMedia } from '@/components/ui/item';
+import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { useState, useRef } from 'react';
 import { usePatchWardrobeItemsId, usePostWardrobeItemsItemIdArchive, usePostWardrobeItemsItemIdRestore, usePostWardrobeItemsItemIdRetag } from '../../api/endpoints/wardrobe/wardrobe';
 import { GetWardrobe200Item } from '../../api/model/getWardrobe200Item';
@@ -10,7 +33,6 @@ import { prepareImageForUpload } from '../../lib/imagePreparation';
 import { getErrorMessage } from '../../lib/errors';
 import { describeWardrobeItemLifecycleFailure } from '../../lib/wardrobeItemDeleteFailure';
 import { getImageRendition, type ImageUrls } from '../../lib/image-utils';
-import useAccessibleDialog from '../../hooks/useAccessibleDialog';
 import { isAndroidApp } from '../../lib/platform';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
 
@@ -100,12 +122,13 @@ const ATTRIBUTE_FIELDS: { key: keyof StyleAttributeFields; label: string; placeh
 const VIEW_OPTIONS = ['', 'front', 'back', 'side', 'detail', 'tag'];
 
 export default function ItemDetailsModal({ item, isOpen, onClose, onSuccess, onDeleted, onRetagStarted }: Props) {
-  if (!isOpen || !item) return null;
+  if (!item) return null;
 
   return (
     <ItemDetailsEditor
       key={item.id}
       item={item}
+      isOpen={isOpen}
       onClose={onClose}
       onSuccess={onSuccess}
       onDeleted={onDeleted}
@@ -116,13 +139,14 @@ export default function ItemDetailsModal({ item, isOpen, onClose, onSuccess, onD
 
 interface ItemDetailsEditorProps {
   item: GetWardrobe200Item;
+  isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
   onDeleted: (outcome: 'deleted' | 'already-gone') => void;
   onRetagStarted: () => void;
 }
 
-function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted }: ItemDetailsEditorProps) {
+function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onRetagStarted }: ItemDetailsEditorProps) {
   const [name, setName] = useState(item.name || '');
   const [category, setCategory] = useState(item.category || '');
   const [attrs, setAttrs] = useState<StyleAttributeFields>(() => parseStyleAttributes(item.styleAttributes));
@@ -161,8 +185,6 @@ function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted
     if (isArchiving || isRestoring) return;
     onClose();
   };
-
-  const dialogRef = useAccessibleDialog(requestClose);
 
   const currentImage = images[selectedImageIndex];
   // Item detail is a detail-sized surface: the display rendition, or the
@@ -330,250 +352,245 @@ function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted
   const android = isAndroidApp();
 
   return (
-    <div className="fixed inset-0 z-10 overflow-y-auto">
-      <div className="flex items-center justify-center min-h-screen px-4 pt-4 pb-20 text-center sm:p-0">
-        <div className="fixed inset-0 transition-opacity bg-gray-500/75" onClick={requestClose} />
+    <Dialog open={isOpen} onOpenChange={(open) => { if (!open) requestClose(); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Item Details</DialogTitle>
+        </DialogHeader>
 
-        <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="item-details-title" tabIndex={-1} className="relative inline-block px-4 pt-5 pb-4 overflow-hidden text-left align-bottom transition-all transform bg-white rounded-xl shadow-xl sm:my-8 sm:align-middle sm:max-w-lg sm:w-full sm:p-6">
-          <div className="absolute top-0 right-0 pt-4 pr-4">
-            <button onClick={requestClose} disabled={isArchiving || isRestoring} className="text-gray-400 bg-white rounded-md hover:text-gray-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50">
-              <span className="sr-only">Close</span>
-              <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {item.taggingStatus === 'failed' && (
+            <Badge variant="destructive">Tagging Failed</Badge>
+          )}
+          {isProcessing && (
+            <Badge variant="secondary">Analyzing...</Badge>
+          )}
+        </div>
+
+        {isUnsupportedFormatFailure && item.taggingErrorMessage && (
+          <Alert variant="destructive">
+            <AlertDescription>{item.taggingErrorMessage}</AlertDescription>
+          </Alert>
+        )}
+
+        {/* Image gallery */}
+        <div>
+          <div className="flex justify-center">
+            {currentImageDisplay ? (
+              <CachedImage src={currentImageDisplay.src} cacheKey={currentImageDisplay.cacheKey} alt="Item" className="max-h-64 object-contain" />
+            ) : (
+              <Empty>
+                <p className="text-sm text-muted-foreground">No Image</p>
+              </Empty>
+            )}
           </div>
 
-          <div className="sm:flex sm:items-start">
-            <div className="w-full mt-3 text-center sm:mt-0 sm:text-left">
-              <div className="flex items-center justify-between">
-                <h3 id="item-details-title" className="text-lg font-medium leading-6 text-gray-900">Item Details</h3>
-                {item.taggingStatus === 'failed' && (
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800">
-                    Tagging Failed
-                  </span>
-                )}
-                {isProcessing && (
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">
-                    Analyzing...
-                  </span>
-                )}
+          {/* Per-image controls: view + primary */}
+          {currentImage && (
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-3 text-xs">
+              <Label htmlFor="item-details-view">View</Label>
+              <Select
+                value={currentImage.view || 'none'}
+                onValueChange={(value) => handleViewChange(selectedImageIndex, value === 'none' ? '' : (value ?? ''))}
+              >
+                <SelectTrigger id="item-details-view">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {VIEW_OPTIONS.map((v) => (
+                    <SelectItem key={v} value={v || 'none'}>{v || '(no view)'}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <div className="flex items-center gap-1">
+                <Checkbox
+                  id="item-details-primary"
+                  checked={currentImage.isPrimary === true}
+                  onCheckedChange={() => handleSetPrimary(selectedImageIndex)}
+                />
+                <Label htmlFor="item-details-primary">Primary</Label>
               </div>
+            </div>
+          )}
 
-              {isUnsupportedFormatFailure && item.taggingErrorMessage && (
-                <p className="mt-2 text-sm text-red-600" role="alert">{item.taggingErrorMessage}</p>
-              )}
-
-              {/* Image gallery */}
-              <div className="mt-4">
-                <div className="flex justify-center">
-                  {currentImageDisplay ? (
-                    <CachedImage src={currentImageDisplay.src} cacheKey={currentImageDisplay.cacheKey} alt="Item" className="max-h-64 object-contain rounded-md" />
-                  ) : (
-                    <div className="flex items-center justify-center h-48 w-full bg-gray-100 text-gray-400 rounded-md">
-                      No Image
-                    </div>
-                  )}
-                </div>
-
-                {/* Per-image controls: view + primary */}
-                {currentImage && (
-                  <div className="mt-2 flex items-center gap-3 justify-center text-xs">
-                    <label htmlFor="item-details-view" className="text-gray-600">View</label>
-                    <select
-                      id="item-details-view"
-                      value={currentImage.view || ''}
-                      onChange={(e) => handleViewChange(selectedImageIndex, e.target.value)}
-                      className="border border-gray-300 rounded px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+          {/* Thumbnail row */}
+          {images.length > 0 && (
+            <div className="mt-3 flex justify-center gap-2">
+              {images.map((img, idx) => {
+                const thumbImage = getImageRendition(img, img.imageId, 'thumb');
+                return (
+                  <div key={idx} className="flex items-start gap-1">
+                    <Item
+                      variant={idx === selectedImageIndex ? 'muted' : 'outline'}
+                      render={(
+                        <button
+                          type="button"
+                          aria-label={`Show image ${idx + 1}`}
+                          aria-pressed={idx === selectedImageIndex}
+                          onClick={() => setSelectedImageIndex(idx)}
+                        />
+                      )}
                     >
-                      {VIEW_OPTIONS.map((v) => (
-                        <option key={v} value={v}>{v || '(no view)'}</option>
-                      ))}
-                    </select>
-                    <label className="flex items-center gap-1 text-gray-600 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={currentImage.isPrimary === true}
-                        onChange={() => handleSetPrimary(selectedImageIndex)}
-                        className="rounded focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                      />
-                      Primary
-                    </label>
+                      <ItemMedia variant="image">
+                        {thumbImage ? (
+                          <CachedImage src={thumbImage.src} cacheKey={thumbImage.cacheKey} alt={`Image ${idx + 1}`} />
+                        ) : (
+                          <span className="text-xs text-muted-foreground">No image</span>
+                        )}
+                      </ItemMedia>
+                    </Item>
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="icon-xs"
+                      aria-label={`Remove image ${idx + 1}`}
+                      onClick={(e) => { e.stopPropagation(); handleRemoveImage(idx); }}
+                    >
+                      <X aria-hidden="true" />
+                    </Button>
                   </div>
-                )}
+                );
+              })}
+            </div>
+          )}
+        </div>
 
-                {/* Thumbnail row */}
-                {images.length > 0 && (
-                  <div className="mt-3 flex gap-2 justify-center">
-                    {images.map((img, idx) => {
-                      const thumbImage = getImageRendition(img, img.imageId, 'thumb');
-                      return (
-                        <div key={idx} className="relative">
-                          <button
-                            type="button"
-                            aria-label={`Show image ${idx + 1}`}
-                            onClick={() => setSelectedImageIndex(idx)}
-                            className={`w-16 h-16 rounded border-2 overflow-hidden flex-shrink-0 transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 ${idx === selectedImageIndex ? 'border-indigo-500' : 'border-gray-200 hover:border-gray-400'}`}
-                          >
-                            {thumbImage ? (
-                              <CachedImage src={thumbImage.src} cacheKey={thumbImage.cacheKey} alt={`Image ${idx + 1}`} className="w-full h-full object-cover" />
-                            ) : (
-                              <div className="w-full h-full bg-gray-100" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Remove image ${idx + 1}`}
-                            onClick={(e) => { e.stopPropagation(); handleRemoveImage(idx); }}
-                            className="absolute -top-1.5 -right-1.5 bg-red-500 text-white rounded-full w-4 h-4 flex items-center justify-center text-[10px] leading-none hover:bg-red-600 transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
-                          >
-                            ×
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+        {/* The platform decides the entry row: the web build and the desktop
+            client keep one `+` tile, Android keeps its pair. The tile sits
+            outside the gallery list, so an item with no images can still
+            gain its first one. */}
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {android ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => libraryInputRef.current?.click()}
+                disabled={isAddingImage}
+              >
+                {isAddingImage ? 'Uploading...' : 'Choose from library'}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => cameraInputRef.current?.click()}
+                disabled={isAddingImage}
+              >
+                Take photo
+              </Button>
+              <div className="hidden">
+                <Input
+                  ref={libraryInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={handleAddImage}
+                />
               </div>
-
-              {/* The platform decides the entry row: the web build and the desktop
-                  client keep one `+` tile, Android keeps its pair. The tile sits
-                  outside the gallery list, so an item with no images can still
-                  gain its first one. */}
-              <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-                {android ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => libraryInputRef.current?.click()}
-                      disabled={isAddingImage}
-                      className="inline-flex justify-center rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 shadow-sm hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50"
-                    >
-                      {isAddingImage ? 'Uploading...' : 'Choose from library'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => cameraInputRef.current?.click()}
-                      disabled={isAddingImage}
-                      className="inline-flex justify-center rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 shadow-sm hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50"
-                    >
-                      Take photo
-                    </button>
-                    <input
-                      ref={libraryInputRef}
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      className="hidden"
-                      onChange={handleAddImage}
-                    />
-                    <input
-                      ref={cameraInputRef}
-                      type="file"
-                      // `image/*` is the branch wry sends to ACTION_IMAGE_CAPTURE;
-                      // with only JPEG/PNG/WebP listed it opens the file picker.
-                      accept="image/*"
-                      capture="environment"
-                      className="hidden"
-                      onChange={handleAddImage}
-                    />
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      aria-label="Add image"
-                      onClick={() => libraryInputRef.current?.click()}
-                      disabled={isAddingImage}
-                      className="w-16 h-16 rounded border-2 border-dashed border-gray-300 flex items-center justify-center text-gray-400 hover:border-gray-500 hover:text-gray-600 transition flex-shrink-0 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
-                    >
-                      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4" />
-                      </svg>
-                    </button>
-                    <input
-                      ref={libraryInputRef}
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      className="hidden"
-                      onChange={handleAddImage}
-                    />
-                  </>
-                )}
+              <div className="hidden">
+                <Input
+                  ref={cameraInputRef}
+                  type="file"
+                  // `image/*` is the branch wry sends to ACTION_IMAGE_CAPTURE;
+                  // with only JPEG/PNG/WebP listed it opens the file picker.
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handleAddImage}
+                />
               </div>
-              {addImageError && (
-                <p className="mt-2 text-sm text-red-600" role="alert">{addImageError}</p>
-              )}
+            </>
+          ) : (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                aria-label="Add image"
+                onClick={() => libraryInputRef.current?.click()}
+                disabled={isAddingImage}
+              >
+                <Plus aria-hidden="true" />
+              </Button>
+              <div className="hidden">
+                <Input
+                  ref={libraryInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={handleAddImage}
+                />
+              </div>
+            </>
+          )}
+        </div>
+        {addImageError && (
+          <Alert variant="destructive">
+            <AlertDescription>{addImageError}</AlertDescription>
+          </Alert>
+        )}
 
-              <form onSubmit={handleUpdate} className="mt-4 space-y-3 max-h-[50vh] overflow-y-auto">
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="item-details-name" className="block text-xs font-medium text-gray-700">Name</label>
-                    <input type="text" id="item-details-name" value={name} onChange={(e) => setName(e.target.value)}
-                      placeholder="e.g. My favorite hoodie"
-                      className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1.5 px-2 text-sm focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 focus:border-indigo-500" />
-                  </div>
-                  <div>
-                    <label htmlFor="item-details-category" className="block text-xs font-medium text-gray-700">Category<span aria-hidden="true"> *</span></label>
-                    <input type="text" id="item-details-category" value={category} onChange={(e) => setCategory(e.target.value)}
-                      placeholder="e.g. Top"
-                      className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1.5 px-2 text-sm focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 focus:border-indigo-500" />
-                  </div>
-                </div>
-
-                {ATTRIBUTE_FIELDS.map(({ key, label, placeholder }) => (
-                  <div key={key}>
-                    <label htmlFor={`item-details-attr-${key}`} className="block text-xs font-medium text-gray-700">
-                      {label}{(key === 'color' || key === 'material') && <span aria-hidden="true"> *</span>}
-                    </label>
-                    <input type="text" id={`item-details-attr-${key}`} value={attrs[key]} onChange={(e) => setAttrs((prev) => ({ ...prev, [key]: e.target.value }))}
-                      placeholder={placeholder}
-                      className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1.5 px-2 text-sm focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 focus:border-indigo-500" />
-                  </div>
-                ))}
-
-                <div>
-                  <label htmlFor="item-details-weather-tags" className="block text-xs font-medium text-gray-700">Weather Tags</label>
-                  <input type="text" id="item-details-weather-tags" value={weatherTagsInput}
-                    onChange={(e) => setWeatherTagsInput(e.target.value)}
-                    placeholder="e.g. Cold, Windy, Warm"
-                    className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1.5 px-2 text-sm focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 focus:border-indigo-500" />
-                  <p className="mt-0.5 text-xs text-gray-400">Comma-separated</p>
-                </div>
-
-                {actionError && (
-                  <p role="alert" className="mt-2 text-sm text-red-600">{actionError}</p>
-                )}
-
-                <div className="flex flex-wrap gap-2 pt-3 border-t">
-                  <button type="submit" disabled={isUpdating || isProcessing}
-                    className="inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-indigo-600 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 disabled:opacity-50">
-                    {isUpdating ? 'Saving...' : 'Save Changes'}
-                  </button>
-                  {!isUnsupportedFormatFailure && (
-                    <button type="button" disabled={isRetagging || isProcessing}
-                      onClick={handleRetag}
-                      className="inline-flex justify-center rounded-md border border-gray-300 shadow-sm px-4 py-2 bg-white text-sm font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 disabled:opacity-50">
-                      {isRetagging ? 'Re-tagging...' : 'Re-tag'}
-                    </button>
-                  )}
-                  <button ref={deleteButtonRef} type="button" disabled={isArchiving || isRestoring}
-                    data-testid="item-lifecycle-action"
-                    onClick={handleArchiveToggle}
-                    className="inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-gray-800 text-sm font-medium text-white hover:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 disabled:opacity-50">
-                    {isArchiving ? 'Archiving...' : isRestoring ? 'Restoring...' : item.archivedAt ? 'Restore' : 'Archive'}
-                  </button>
-                  {lifecycleFailure && (
-                    <p role="alert" className="text-sm text-red-700">{lifecycleFailure}</p>
-                  )}                  <button type="button" onClick={requestClose}
-                    className="inline-flex justify-center rounded-md border border-gray-300 shadow-sm px-4 py-2 bg-white text-sm font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500">
-                    Cancel
-                  </button>
-                </div>
-              </form>
+        <form onSubmit={handleUpdate} className="flex max-h-[50vh] flex-col gap-3 overflow-y-auto">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="item-details-name">Name</Label>
+              <Input type="text" id="item-details-name" value={name} onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. My favorite hoodie" />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="item-details-category">Category<span aria-hidden="true"> *</span></Label>
+              <Input type="text" id="item-details-category" value={category} onChange={(e) => setCategory(e.target.value)}
+                placeholder="e.g. Top" />
             </div>
           </div>
-        </div>
-      </div>
-    </div>
+
+          {ATTRIBUTE_FIELDS.map(({ key, label, placeholder }) => (
+            <div key={key} className="flex flex-col gap-1">
+              <Label htmlFor={`item-details-attr-${key}`}>
+                {label}{(key === 'color' || key === 'material') && <span aria-hidden="true"> *</span>}
+              </Label>
+              <Input type="text" id={`item-details-attr-${key}`} value={attrs[key]} onChange={(e) => setAttrs((prev) => ({ ...prev, [key]: e.target.value }))}
+                placeholder={placeholder} />
+            </div>
+          ))}
+
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="item-details-weather-tags">Weather Tags</Label>
+            <Input type="text" id="item-details-weather-tags" value={weatherTagsInput}
+              onChange={(e) => setWeatherTagsInput(e.target.value)}
+              placeholder="e.g. Cold, Windy, Warm" />
+            <p className="mt-0.5 text-xs text-muted-foreground">Comma-separated</p>
+          </div>
+
+          {actionError && (
+            <Alert variant="destructive">
+              <AlertDescription>{actionError}</AlertDescription>
+            </Alert>
+          )}
+
+          <div className="flex flex-wrap gap-2 border-t pt-3">
+            <Button type="submit" disabled={isUpdating || isProcessing}>
+              {isUpdating ? 'Saving...' : 'Save Changes'}
+            </Button>
+            {!isUnsupportedFormatFailure && (
+              <Button type="button" variant="outline" disabled={isRetagging || isProcessing}
+                onClick={handleRetag}>
+                {isRetagging ? 'Re-tagging...' : 'Re-tag'}
+              </Button>
+            )}
+            <Button ref={deleteButtonRef} type="button" variant="outline" disabled={isArchiving || isRestoring}
+              data-testid="item-lifecycle-action"
+              onClick={handleArchiveToggle}>
+              {isArchiving ? 'Archiving...' : isRestoring ? 'Restoring...' : item.archivedAt ? 'Restore' : 'Archive'}
+            </Button>
+            {lifecycleFailure && (
+              <Alert variant="destructive">
+                <AlertDescription>{lifecycleFailure}</AlertDescription>
+              </Alert>
+            )}
+            <DialogClose disabled={isArchiving || isRestoring} render={<Button type="button" variant="outline" />}>
+              Cancel
+            </DialogClose>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

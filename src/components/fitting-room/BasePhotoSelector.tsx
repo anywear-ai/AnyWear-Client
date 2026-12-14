@@ -1,3 +1,11 @@
+import { Camera, Image as ImageIcon, Plus, Trash2 } from 'lucide-react';
+
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Item } from '@/components/ui/item';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import {
   useGetVtoBasePhotos,
@@ -215,9 +223,9 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
 
   if (isLoading) {
     return (
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {[1, 2, 3].map((i) => (
-          <div key={i} className="animate-pulse bg-gray-200 rounded-lg aspect-[3/4]" />
+          <Skeleton key={i}><span className="block aspect-[3/4]" /></Skeleton>
         ))}
       </div>
     );
@@ -234,85 +242,82 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
         {android ? (
           <>
             <div className="flex flex-wrap items-center gap-2">
-              <button
+              <Button
                 type="button"
                 onClick={() => libraryInputRef.current?.click()}
                 disabled={isUploading}
-                className="inline-flex items-center px-3 py-1.5 border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-indigo-500 disabled:opacity-50"
               >
-                <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                </svg>
+                <Plus data-icon="inline-start" />
                 {isUploading ? 'Uploading...' : 'Choose from library'}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
                 disabled={isUploading}
-                className="inline-flex items-center px-3 py-1.5 border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-indigo-500 disabled:opacity-50"
               >
-                <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 9a2 2 0 012-2h.93a2 2 0 001.66-.9l.82-1.2A2 2 0 0110.07 4h3.86a2 2 0 011.66.9l.82 1.2a2 2 0 001.66.9H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
-                </svg>
+                <Camera data-icon="inline-start" />
                 Take photo
-              </button>
+              </Button>
             </div>
-            <input
-              ref={libraryInputRef}
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              className="hidden"
-              onChange={handleFileChange}
-            />
-            <input
-              ref={cameraInputRef}
-              type="file"
-              // `image/*` is the branch wry sends to ACTION_IMAGE_CAPTURE; with only
-              // JPEG/PNG/WebP listed it opens the system file picker instead.
-              accept="image/*"
-              capture="environment"
-              className="hidden"
-              onChange={handleFileChange}
-            />
+            <div className="hidden">
+              <Input
+                ref={libraryInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={handleFileChange}
+              />
+            </div>
+            <div className="hidden">
+              <Input
+                ref={cameraInputRef}
+                type="file"
+                // `image/*` is the branch wry sends to ACTION_IMAGE_CAPTURE; with only
+                // JPEG/PNG/WebP listed it opens the system file picker instead.
+                accept="image/*"
+                capture="environment"
+                onChange={handleFileChange}
+              />
+            </div>
           </>
         ) : (
           <>
-            <button
+            <Button
               type="button"
               onClick={() => libraryInputRef.current?.click()}
               disabled={isUploading}
-              className="inline-flex items-center px-3 py-1.5 border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-indigo-500 disabled:opacity-50"
             >
-              <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-              </svg>
+              <Plus data-icon="inline-start" />
               {isUploading ? 'Uploading...' : 'Upload'}
-            </button>
-            <input
-              ref={libraryInputRef}
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              className="hidden"
-              onChange={handleFileChange}
-            />
+            </Button>
+            <div className="hidden">
+              <Input
+                ref={libraryInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={handleFileChange}
+              />
+            </div>
           </>
         )}
         {photoList.length > 0 && (
-          <span className="text-xs text-gray-500">{photoList.length} photo{photoList.length !== 1 ? 's' : ''}</span>
+          <span className="text-xs text-muted-foreground">{photoList.length} photo{photoList.length !== 1 ? 's' : ''}</span>
         )}
       </div>
       {uploadError && (
-        <p className="mb-3 text-sm text-red-600" role="alert">{uploadError}</p>
+        <Alert variant="destructive">
+          <AlertDescription>{uploadError}</AlertDescription>
+        </Alert>
       )}
 
       {photoList.length === 0 ? (
-        <div className="bg-gray-50 rounded-lg border-2 border-dashed border-gray-300 p-6 text-center">
-          <svg className="mx-auto h-10 w-10 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-          </svg>
-          <p className="mt-2 text-sm text-gray-500">Upload your first mannequin photo to get started</p>
-        </div>
+        <Card>
+          <CardContent>
+            <div className="flex flex-col items-center gap-2 text-center">
+              <ImageIcon aria-hidden="true" className="text-muted-foreground" />
+              <p className="text-sm text-muted-foreground">Upload your first mannequin photo to get started</p>
+            </div>
+          </CardContent>
+        </Card>
       ) : (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
           {photoList.map((photo, index) => {
@@ -325,11 +330,7 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
             return (
             <article
               key={photo.id}
-              className={`relative group overflow-hidden rounded-xl border transition-colors ${
-                selectedPhotoId === photo.id
-                  ? 'border-indigo-600 ring-1 ring-indigo-600'
-                  : 'border-gray-200 hover:border-gray-400'
-              }`}
+              className="relative overflow-hidden"
             >
               {/* The image and its action overlay share one positioned wrapper, so
                   the overlay's box ends with the image. The refusal sentence is a
@@ -346,76 +347,83 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                   setConfirmingId(null);
                 }}
               >
-                <button
-                  type="button"
-                  aria-pressed={selectedPhotoId === photo.id}
-                  aria-label={`${selectedPhotoId === photo.id ? 'Selected' : 'Select'} base photo ${index + 1}${photo.isDefault ? ', default' : ''}${isSystemPhoto ? ', shared system photo' : ''}`}
-                  onClick={() => onSelect(photo.id)}
-                  disabled={deletingId === photo.id}
-                  className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-600 disabled:cursor-not-allowed"
-                >
-                  {photo.url ? (
-                    <CachedImage
-                      src={photo.url}
-                      cacheKey={`vto-base-${photo.imageId}`}
-                      alt=""
-                      className="aspect-[4/5] w-full object-cover"
+                <Item
+                  variant="outline"
+                  render={(
+                    <button
+                      type="button"
+                      aria-pressed={selectedPhotoId === photo.id}
+                      aria-label={`${selectedPhotoId === photo.id ? 'Selected' : 'Select'} base photo ${index + 1}${photo.isDefault ? ', default' : ''}${isSystemPhoto ? ', shared system photo' : ''}`}
+                      onClick={() => onSelect(photo.id)}
+                      disabled={deletingId === photo.id}
                     />
-                  ) : (
-                    <div className="aspect-[4/5] w-full bg-gray-100" aria-hidden="true" />
                   )}
-                  <span className="absolute left-2 top-2 rounded-full bg-white/95 px-2 py-1 text-xs font-medium text-gray-800 shadow-sm">
-                    {kindLabel}{selectedPhotoId === photo.id ? ' · Selected' : ''}
-                  </span>
-                </button>
+                >
+                  <div className="relative w-full">
+                    {photo.url ? (
+                      <CachedImage
+                        src={photo.url}
+                        cacheKey={`vto-base-${photo.imageId}`}
+                        alt=""
+                        className="aspect-[4/5] w-full object-cover"
+                      />
+                    ) : (
+                      <div className="aspect-[4/5] w-full bg-muted" aria-hidden="true" />
+                    )}
+                    <span className="absolute left-2 top-2">
+                      {kindLabel}{selectedPhotoId === photo.id ? ' · Selected' : ''}
+                    </span>
+                  </div>
+                </Item>
                 {photo.isDefault && (
                   <span className="sr-only">Default photo</span>
                 )}
                 <div
                   data-testid="base-photo-actions"
-                  className={`absolute inset-x-0 bottom-0 p-2 transition-opacity ${
-                    confirming
-                      ? 'bg-black/60 opacity-100'
-                      : 'bg-gradient-to-t from-black/60 to-transparent opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
-                  }`}
+                  className="absolute inset-x-0 bottom-0 flex flex-col gap-1 p-2"
                 >
                   {confirming ? (
                     <div className="flex flex-col gap-1">
-                      <p className="text-center text-xs font-medium text-white">Delete this base photo?</p>
-                      <button
+                      <p className="text-center text-xs font-medium text-primary-foreground">Delete this base photo?</p>
+                      <Button
                         type="button"
+                        variant="destructive"
+                        size="sm"
                         onClick={() => handleConfirmDelete(photo.id)}
                         disabled={deletePending}
-                        className="w-full rounded bg-red-700 px-2 py-1 text-xs text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {deletingId === photo.id ? 'Removing…' : 'Yes, Delete'}
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         type="button"
                         ref={cancelButtonRef}
+                        variant="outline"
+                        size="sm"
                         onClick={() => handleCancelConfirm(photo.id)}
                         disabled={deletePending}
-                        className="w-full rounded bg-white px-2 py-1 text-xs text-gray-800 hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         Cancel
-                      </button>
+                      </Button>
                     </div>
                   ) : (
                     <div className="flex justify-center gap-1">
                       {!photo.isDefault && (
-                        <button
+                        <Button
                           type="button"
+                          variant="outline"
+                          size="sm"
                           onClick={(e) => { e.stopPropagation(); handleSetDefault(photo.id); }}
                           disabled={deletingId === photo.id}
                           aria-label="Set this photo as default"
-                          className="rounded bg-white px-2 py-1 text-xs text-gray-800 hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           Set Default
-                        </button>
+                        </Button>
                       )}
                       {!isSystemPhoto && (
-                        <button
+                        <Button
                           type="button"
+                          variant="destructive"
+                          size="sm"
                           ref={(node) => {
                             if (node) deleteButtonRefs.current.set(photo.id, node);
                             else deleteButtonRefs.current.delete(photo.id);
@@ -423,20 +431,19 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                           onClick={(e) => { e.stopPropagation(); handleStartConfirm(photo.id); }}
                           disabled={deletePending}
                           aria-label="Delete this base photo"
-                          className="rounded bg-red-700 px-2 py-1 text-xs text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          <svg className="w-3 h-3 inline mr-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                          </svg>
+                          <Trash2 data-icon="inline-start" />
                           Delete
-                        </button>
+                        </Button>
                       )}
                     </div>
                   )}
                 </div>
               </div>
               {deleteFailure?.photoId === photo.id && (
-                <p role="alert" className="px-2 py-1.5 text-xs text-red-500">{deleteFailure.message}</p>
+                <Alert variant="destructive">
+                  <AlertDescription>{deleteFailure.message}</AlertDescription>
+                </Alert>
               )}
             </article>
             );

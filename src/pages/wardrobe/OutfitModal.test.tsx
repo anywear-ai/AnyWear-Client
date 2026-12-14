@@ -2,6 +2,7 @@
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { checkPendingDialog } from '@/components/dialogTestSupport';
 import OutfitModal from '../../pages/wardrobe/OutfitModal';
 import { resetImageCacheForTests, resolveImage } from '../../lib/imageCache';
 import { setImageCacheStoreForTests } from '../../lib/imageCacheStore';
@@ -73,8 +74,8 @@ describe('no creation mode', () => {
     expect(screen.getByRole('heading', { name: 'Edit Outfit' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Delete Outfit' })).toBeInTheDocument();
-    // No member picker: the list is text, not a group of toggles.
-    expect(screen.queryByRole('group')).toBeNull();
+    // No member picker: the list is text, not a set of toggles.
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
     expect(screen.queryByText(/selected/)).toBeNull();
   });
 });
@@ -113,7 +114,8 @@ describe('frozen members', () => {
   });
 
   it('saves only the name', async () => {
-    render(<OutfitModal {...defaultProps} outfit={makeOutfit()} />);
+    const outfit = makeOutfit();
+    const { rerender } = render(<OutfitModal {...defaultProps} outfit={outfit} />);
 
     fireEvent.change(screen.getByPlaceholderText('e.g. Weekend Casual'), { target: { value: 'Renamed' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
@@ -124,6 +126,17 @@ describe('frozen members', () => {
     ));
     const payload = updateOutfit.mock.calls[0][0] as { data: Record<string, unknown> };
     expect(Object.keys(payload.data)).toEqual(['name']);
+    vi.mocked(usePatchOutfitsId).mockReturnValue({ mutate: updateOutfit, isPending: true } as never);
+    rerender(<OutfitModal {...defaultProps} outfit={outfit} />);
+    expect(screen.getByRole('button', { name: 'Delete Outfit' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Saving...' })).toBeDisabled();
+    // The official default Close stays present; the controlled open guard keeps
+    // the pending dialog open when it is pressed.
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.getByRole('dialog', { name: 'Edit Outfit' })).toBeInTheDocument();
+    expect(defaultProps.onClose).not.toHaveBeenCalled();
+    checkPendingDialog(screen.getByRole('dialog'));
+    expect(defaultProps.onClose).not.toHaveBeenCalled();
   });
 
   it('shows the frozen-membership sentence when the save is refused with 400', async () => {

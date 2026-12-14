@@ -1,3 +1,4 @@
+import { Switch } from '@/components/ui/switch';
 interface TryItOnSwitchProps {
   /** The option's state. On means the primary action renders a look and spends 1 credit. */
   checked: boolean;
@@ -20,30 +21,15 @@ export const TRY_IT_ON_NOW_LABEL = 'Try it on now (1 credit)';
 export default function TryItOnSwitch({ checked, onChange, disabled = false }: TryItOnSwitchProps) {
   return (
     <div className="flex items-center justify-between gap-3">
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-label={TRY_IT_ON_NOW_LABEL}
+      <Switch
+        checked={checked}
+        aria-labelledby="try-it-on-now-label"
         disabled={disabled}
-        onClick={() => onChange(!checked)}
-        className="group inline-flex items-center gap-2 rounded-lg px-1 py-1 text-left text-sm font-medium text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-      >
-        <span
-          aria-hidden="true"
-          className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors ${
-            checked ? 'bg-indigo-600' : 'bg-gray-300'
-          }`}
-        >
-          <span
-            aria-hidden="true"
-            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-              checked ? 'translate-x-4' : 'translate-x-0.5'
-            }`}
-          />
-        </span>
-        <span>{TRY_IT_ON_NOW_LABEL}</span>
-      </button>
+        onCheckedChange={(next) => onChange(next)}
+      />
+      <span id="try-it-on-now-label" className="text-sm font-medium text-foreground">
+        {TRY_IT_ON_NOW_LABEL}
+      </span>
     </div>
   );
 }

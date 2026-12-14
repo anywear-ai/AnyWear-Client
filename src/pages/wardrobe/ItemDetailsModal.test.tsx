@@ -43,8 +43,6 @@ import type { GetWardrobe200Item } from '../../api/model/getWardrobe200Item';
 
 const postMock = vi.mocked(AXIOS_INSTANCE.post);
 
-const FOCUSABLE = 'a[href], button, input:not([type="hidden"]), select, textarea, [tabindex]:not([tabindex="-1"])';
-
 const FIELD_NAMES = [
   'Name',
   'Category',
@@ -61,23 +59,6 @@ const FIELD_NAMES = [
   'Brand',
   'Weather Tags',
 ];
-
-/** The tokens jsdom cannot paint: both the width and the colour must be authored. */
-function expectRingTokens(element: HTMLElement, state = 'focus:') {
-  const tokens = element.className.split(/\s+/);
-  expect(tokens, `${element.tagName} is missing ${state}ring-2`).toContain(`${state}ring-2`);
-  expect(tokens, `${element.tagName} is missing ${state}ring-indigo-500`).toContain(`${state}ring-indigo-500`);
-}
-
-function expectEveryStopRings(dialog: HTMLElement) {
-  const stops = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE))
-    .filter((element) => !element.classList.contains('hidden'));
-  expect(stops.length).toBeGreaterThan(0);
-
-  for (const stop of stops) {
-    expectRingTokens(stop);
-  }
-}
 
 function makeItem(overrides: Partial<GetWardrobe200Item> = {}): GetWardrobe200Item {
   return {
@@ -137,7 +118,6 @@ describe('ItemDetailsModal', () => {
   beforeEach(() => {
     cleanup();
     vi.clearAllMocks();
-    document.body.style.overflow = '';
     vi.mocked(usePatchWardrobeItemsId).mockReturnValue({ mutateAsync: vi.fn(), isPending: false } as any);
     vi.mocked(usePostWardrobeItemsItemIdArchive).mockReturnValue({ mutateAsync: vi.fn(), isPending: false } as any);
     vi.mocked(usePostWardrobeItemsItemIdRestore).mockReturnValue({ mutateAsync: vi.fn(), isPending: false } as any);
@@ -150,7 +130,6 @@ describe('ItemDetailsModal', () => {
 
   afterEach(() => {
     cleanup();
-    document.body.style.overflow = '';
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -190,7 +169,7 @@ describe('ItemDetailsModal', () => {
 
   it('offers one Add image tile and one narrow file input, with no camera entry', () => {
     const { container } = renderModal(makeItem());
-    const inputs = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+    const inputs = Array.from(container.ownerDocument.body.querySelectorAll<HTMLInputElement>('input[type="file"]'));
 
     expect(inputs).toHaveLength(1);
     expect(inputs[0]).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp');
@@ -201,7 +180,7 @@ describe('ItemDetailsModal', () => {
 
   it('narrows the add-image picker and shows the HEIC guidance inline before any network call', async () => {
     const { container } = renderModal(makeItem());
-    const input = container.querySelector<HTMLInputElement>('input[type="file"]');
+    const input = container.ownerDocument.body.querySelector<HTMLInputElement>('input[type="file"]');
 
     expect(input).not.toBeNull();
     expect(input).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp');
@@ -227,7 +206,7 @@ describe('ItemDetailsModal', () => {
       });
 
     const { container } = renderModal(makeItem());
-    const inputs = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+    const inputs = Array.from(container.ownerDocument.body.querySelectorAll<HTMLInputElement>('input[type="file"]'));
     expect(inputs).toHaveLength(1);
 
     expect(screen.getByRole('button', { name: 'Add image' })).toBeInTheDocument();
@@ -263,7 +242,7 @@ describe('ItemDetailsModal', () => {
       });
 
     const { container } = renderModal(makeItem());
-    const input = container.querySelector<HTMLInputElement>('input[type="file"]');
+    const input = container.ownerDocument.body.querySelector<HTMLInputElement>('input[type="file"]');
     fireEvent.change(input!, {
       target: { files: [new File(['bytes'], 'photo.jpg', { type: 'image/jpeg' })] },
     });
@@ -335,36 +314,38 @@ describe('ItemDetailsModal', () => {
     expect(screen.getByRole('button', { name: 'Add image' })).toBeInTheDocument();
   });
 
-  it('paints the 2px indigo ring tokens on every focus stop in the dialog', () => {
+  it('renders its visible controls as official shadcn components (D13)', () => {
     renderModal(makeItem());
 
-    expectEveryStopRings(screen.getByRole('dialog', { name: 'Item Details' }));
+    const dialog = screen.getByRole('dialog', { name: 'Item Details' });
+    expect(within(dialog).getByLabelText('Name')).toHaveAttribute('data-slot', 'input');
+    expect(within(dialog).getByRole('combobox', { name: 'View' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('checkbox', { name: 'Primary' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Save Changes' })).toHaveAttribute('data-slot', 'button');
   });
 
-  it('keeps the ring tokens on the disabled save control while a save is in flight', () => {
+  it('keeps the official disabled save control while a save is in flight', () => {
     vi.mocked(usePatchWardrobeItemsId).mockReturnValue({ mutateAsync: vi.fn(), isPending: true } as any);
     renderModal(makeItem());
 
     const save = screen.getByRole('button', { name: 'Saving...' });
     expect(save).toBeDisabled();
-    expectRingTokens(save);
-    expectEveryStopRings(screen.getByRole('dialog', { name: 'Item Details' }));
+    expect(save).toHaveAttribute('data-slot', 'button');
   });
 
-  it('still rings every remaining stop when the item has no images', () => {
+  it('still offers the official add-image entry when the item has no images', () => {
     renderModal(makeItem({ images: [] }));
 
     expect(screen.queryByRole('button', { name: /Show image/ })).toBeNull();
     expect(screen.queryByRole('combobox', { name: 'View' })).toBeNull();
     // The one add entry stays on screen even with an empty gallery.
     expect(screen.getByRole('button', { name: 'Add image' })).toBeInTheDocument();
-    expectEveryStopRings(screen.getByRole('dialog', { name: 'Item Details' }));
   });
 
   it('shows a decode failure inline and says nothing when a chooser is cancelled', async () => {
     vi.mocked(prepareImageForUpload).mockRejectedValueOnce(new Error('Could not process this image'));
     const { container } = renderModal(makeItem());
-    const libraryInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const libraryInput = container.ownerDocument.body.querySelector<HTMLInputElement>('input[type="file"]')!;
 
     fireEvent.change(libraryInput, { target: { files: [] } });
     expect(screen.queryByRole('alert')).toBeNull();
@@ -380,20 +361,20 @@ describe('ItemDetailsModal', () => {
     expect(screen.getByRole('button', { name: 'Add image' })).toBeInTheDocument();
   });
 
-  it('locks the body while open and restores it on unmount', () => {
+  it('locks page scrolling while open and restores it on unmount', async () => {
     const { unmount } = renderModal(makeItem());
-    expect(document.body.style.overflow).toBe('hidden');
+    await waitFor(() => expect([document.documentElement.style.overflowY, document.body.style.overflowY]).toContain('hidden'));
 
     unmount();
-    expect(document.body.style.overflow).toBe('');
+    await waitFor(() => expect([document.documentElement.style.overflowY, document.body.style.overflowY]).not.toContain('hidden'));
   });
 
   it('locks nothing while closed or without an item', () => {
     const { rerender } = render(modalElement(makeItem(), false));
-    expect(document.body.style.overflow).toBe('');
+    expect([document.documentElement.style.overflowY, document.body.style.overflowY]).not.toContain('hidden');
 
     rerender(modalElement(null, true));
-    expect(document.body.style.overflow).toBe('');
+    expect([document.documentElement.style.overflowY, document.body.style.overflowY]).not.toContain('hidden');
   });
 
 });

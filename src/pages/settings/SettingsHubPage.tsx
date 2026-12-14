@@ -1,4 +1,15 @@
+import { ChevronRight } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
+
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemTitle,
+} from '@/components/ui/item';
 import { useAuthStore } from '../../store/authStore';
 import { SETTINGS_HUB_ENTRIES } from './hubRegistry';
 
@@ -26,61 +37,59 @@ export default function SettingsHubPage() {
   return (
     <div className="mx-auto max-w-lg space-y-8">
       <div>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-gray-900">Settings</h1>
-        <p className="mt-1 text-sm text-gray-500">Choose what to review or change.</p>
+        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">Settings</h1>
+        <p className="mt-1 text-sm text-muted-foreground">Choose what to review or change.</p>
       </div>
 
       {logoutError ? (
-        <p role="alert" className="text-sm text-red-600">
-          Sign-out failed: {logoutError}. Your session was cleared on this device.
-        </p>
+        <Alert variant="destructive">
+          <AlertDescription>
+            Sign-out failed: {logoutError}. Your session was cleared on this device.
+          </AlertDescription>
+        </Alert>
       ) : null}
 
-      <ul className="divide-y divide-gray-100 overflow-hidden rounded-lg border border-gray-200 bg-white shadow">
+      <ul className="flex flex-col gap-2">
         {SETTINGS_HUB_ENTRIES.map((entry) => (
           <li key={entry.id}>
             {entry.status === 'reserved' ? (
-              <div className="flex items-start justify-between gap-3 p-5">
-                <span className="min-w-0">
-                  <span className="block text-sm font-medium text-gray-500">{entry.title}</span>
-                  <span className="mt-0.5 block text-sm text-gray-400">{entry.description}</span>
-                </span>
-              </div>
+              <Item variant="muted">
+                <ItemContent>
+                  <ItemTitle>{entry.title}</ItemTitle>
+                  <ItemDescription>{entry.description}</ItemDescription>
+                </ItemContent>
+              </Item>
             ) : entry.kind === 'route' ? (
-              <Link
-                to={entry.to}
-                className="flex items-start justify-between gap-3 p-5 transition-colors hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-600"
+              <Item
+                variant="outline"
+                render={<Link to={entry.to} />}
               >
-                <span className="min-w-0">
-                  <span className="block text-sm font-semibold text-gray-900">{entry.title}</span>
-                  <span className="mt-0.5 block text-sm text-gray-500">{entry.description}</span>
-                </span>
-                <svg
-                  aria-hidden="true"
-                  xmlns="http://www.w3.org/2000/svg"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  strokeWidth={1.5}
-                  stroke="currentColor"
-                  className="mt-0.5 h-5 w-5 shrink-0 text-gray-400"
-                >
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
-                </svg>
-              </Link>
+                <ItemContent>
+                  <ItemTitle>{entry.title}</ItemTitle>
+                  <ItemDescription>{entry.description}</ItemDescription>
+                </ItemContent>
+                <ItemActions>
+                  <ChevronRight aria-hidden="true" />
+                </ItemActions>
+              </Item>
             ) : (
-              <button
-                type="button"
-                onClick={() => { void handleLogout(); }}
-                disabled={isSigningOut}
-                className="flex w-full items-start justify-between gap-3 p-5 text-left transition-colors hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <span className="min-w-0">
-                  <span className="block text-sm font-semibold text-gray-900">
-                    {isSigningOut ? 'Signing out...' : entry.title}
-                  </span>
-                  <span className="mt-0.5 block text-sm text-gray-500">{entry.description}</span>
-                </span>
-              </button>
+              <Item variant="outline">
+                <ItemContent>
+                  <ItemTitle>{entry.title}</ItemTitle>
+                  <ItemDescription>{entry.description}</ItemDescription>
+                </ItemContent>
+                <ItemActions>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => { void handleLogout(); }}
+                    disabled={isSigningOut}
+                  >
+                    {isSigningOut ? 'Signing out...' : 'Log out'}
+                  </Button>
+                </ItemActions>
+              </Item>
             )}
           </li>
         ))}

@@ -12,8 +12,9 @@ interface ViewportCase {
   layout: 'top' | 'mobile';
 }
 
-// No viewport shows both navigation surfaces: the top link bar hides below
-// `sm` (640 px) and the Mobile navigation bar hides at `sm` and above.
+// Above `md` the official shadcn `Sidebar` is the permanent navigation column;
+// below it the same sidebar is the official `Sheet` opened from the sidebar
+// trigger (D14 — the former mobile bottom bar is retired).
 const VIEWPORTS: ViewportCase[] = [
   { name: '1280x720', width: 1280, height: 720, layout: 'top' },
   { name: '375x667', width: 375, height: 667, layout: 'mobile' },
@@ -23,17 +24,17 @@ function topDashboardLink(page: Page) {
   return page.locator('nav').first().getByRole('link', { name: 'Dashboard', exact: true });
 }
 
-function mobileNav(page: Page) {
-  return page.getByRole('navigation', { name: 'Mobile navigation' });
-}
-
 async function expectLayoutNavigation(page: Page, layout: ViewportCase['layout']) {
   if (layout === 'top') {
     await expect(topDashboardLink(page)).toBeVisible();
-    await expect(mobileNav(page)).toBeHidden();
   } else {
-    await expect(mobileNav(page)).toBeVisible();
     await expect(topDashboardLink(page)).toBeHidden();
+    await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
+    const sheet = page.getByRole('dialog', { name: 'Sidebar' });
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByRole('link', { name: 'Dashboard', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
   }
 }
 

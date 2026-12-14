@@ -52,6 +52,15 @@ function wardrobeItem(overrides: Partial<GetWardrobe200Item> = {}): GetWardrobe2
 
 const onToggle = vi.fn();
 
+/** Officially rendered shadcn Select: open the trigger, choose the option. */
+function chooseFilter(label: string, option: string) {
+  fireEvent.click(screen.getByLabelText(label));
+  const item = screen.getByRole('option', { name: option });
+  fireEvent.pointerDown(item);
+  fireEvent.mouseUp(item);
+  fireEvent.click(item);
+}
+
 describe('RoomWardrobeList', () => {
   beforeEach(() => {
     cleanup();
@@ -78,10 +87,10 @@ describe('RoomWardrobeList', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Top' }));
     expect(useGetWardrobe).toHaveBeenLastCalledWith({ category: 'Top' });
 
-    fireEvent.change(screen.getByLabelText('Color'), { target: { value: 'Blue' } });
+    chooseFilter('Color', 'Blue');
     expect(useGetWardrobe).toHaveBeenLastCalledWith({ category: 'Top', color: 'Blue' });
 
-    fireEvent.change(screen.getByLabelText('Material'), { target: { value: 'Cotton' } });
+    chooseFilter('Material', 'Cotton');
     const calls = vi.mocked(useGetWardrobe).mock.calls;
     const params = calls[calls.length - 1][0] as Record<string, unknown>;
     expect(params).toEqual({ category: 'Top', color: 'Blue', material: 'Cotton' });
@@ -162,7 +171,7 @@ describe('RoomWardrobeList', () => {
 
     const staged = screen.getByRole('button', { name: 'Remove T-Shirt from try on' });
     expect(staged).toHaveAttribute('aria-pressed', 'true');
-    expect(staged).toHaveClass('border-indigo-600', 'ring-1', 'ring-indigo-600');
+    expect(staged).toHaveAttribute('data-slot', 'item');
     // Colour is never the only carrier: the chip says so in words.
     expect(within(staged).getByText('Selected')).toBeInTheDocument();
     // The other card is untouched by the staged set.

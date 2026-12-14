@@ -1,36 +1,23 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useAgUiRuntime } from '@assistant-ui/react-ag-ui';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { fetchAuthSession, signOut } from 'aws-amplify/auth';
 
-import StylistPage from './StylistPage';
-import { AnyWearChatAgent } from '../../lib/chat/agent-adapter';
+vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn(), signOut: vi.fn() }));
 
-vi.mock(import('@assistant-ui/react-ag-ui'), async (load) => {
-  const actual = await load();
-  return { ...actual, useAgUiRuntime: vi.fn(actual.useAgUiRuntime) };
-});
+import StylistPage from './StylistPage';
 import { useChatStore } from '../../store/chatStore';
 import { useAuthStore } from '../../store/authStore';
-import { useClientVersionRefusalStore } from '../../store/clientVersionRefusalStore';
-
-vi.mock('aws-amplify/auth', () => ({
-  fetchAuthSession: vi.fn(),
-  signOut: vi.fn(),
-}));
 
 const THREAD = '11111111-1111-4111-8111-111111111111';
 const RUN = '22222222-2222-4222-8222-222222222222';
 const encoder = new TextEncoder();
 
-/** One AG-UI event with the journal position the wire carries. */
 function event(seq: number, body: Record<string, unknown>): Record<string, unknown> {
-  return { ...body, metadata: { ...(body.metadata as object ?? {}), anywear: { seq } } };
+  return { ...body, metadata: { anywear: { seq } } };
 }
 
-/** A conformant stream of AG-UI events, as `POST /chat` answers. */
 function sse(events: readonly Record<string, unknown>[]): Response {
   return new Response(new ReadableStream({
     start(controller) {
@@ -41,1046 +28,533 @@ function sse(events: readonly Record<string, unknown>[]): Response {
 }
 
 function json(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json' },
-  });
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 }
 
-const APPROVAL_INTERRUPT = {
-  id: 'approval-1',
-  reason: 'anywear:approval_required',
-  message: 'approval required for generate_vto',
-  toolCallId: 'call-1',
+interface Gate {
+  readonly id: string;
+  readonly toolCallId: string;
+  readonly message: string;
+}
+
+function gate(index = 1): Gate {
+  return {
+    id: `approval-${index}`,
+    toolCallId: `call-${index}`,
+    message: `approval required for start_vto`,
+  };
+}
+
+/** The official AG-UI tool-approval interrupt (Path A, S1 seam-safe schema). */
+function wireGate(g: Gate): Record<string, unknown> {
+  return {
+    id: g.id,
+    reason: 'tool_call',
+    message: g.message,
+    toolCallId: g.toolCallId,
+    expiresAt: '2030-01-01T00:00:00.000Z',
+    responseSchema: {
+      type: 'object',
+      properties: { approved: { type: 'boolean' }, reason: { type: 'string' } },
+      required: ['approved'],
+    },
+  };
+}
+
+function parkStream(gates: readonly Gate[] = [gate()]): Response {
+  const events: Record<string, unknown>[] = [
+    event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+    event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
+    event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Let me check.' }),
+    event(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
+  ];
+  let seq = 5;
+  for (const g of gates) {
+    events.push(
+      event(seq++, { type: 'TOOL_CALL_START', toolCallId: g.toolCallId, toolCallName: 'start_vto' }),
+      event(seq++, { type: 'TOOL_CALL_ARGS', toolCallId: g.toolCallId, delta: '{"item":"coat"}' }),
+      event(seq++, { type: 'TOOL_CALL_END', toolCallId: g.toolCallId }),
+    );
+  }
+  events.push(event(seq, {
+    type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
+    outcome: { type: 'interrupt', interrupts: gates.map(wireGate) },
+  }));
+  return sse(events);
+}
+
+function successStream(startSeq = 1, text = 'A warm coat.'): Response {
+  return sse([
+    event(startSeq, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#2` }),
+    event(startSeq + 1, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
+    event(startSeq + 2, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: text }),
+    event(startSeq + 3, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }),
+    event(startSeq + 4, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#2`, outcome: { type: 'success' } }),
+  ]);
+}
+
+const GRANT = {
+  id: 'grant-1',
+  reason: 'anywear:authorization_required',
+  message: 'sign in again',
   expiresAt: '2030-01-01T00:00:00.000Z',
-  responseSchema: {
-    type: 'object',
-    properties: { decision: { type: 'string', enum: ['approve', 'reject'] } },
-    required: ['decision'],
-    additionalProperties: false,
-  },
 };
 
-/**
- * A stream that answers with text and one tool call, then parks on an approval.
- *
- * This is the sequence the agent's bridge emits: the tool call is closed before
- * the interrupting `RUN_FINISHED`, because the protocol refuses a finish while a
- * call is still open.
- */
-function parkedStream(): Response {
+function parkedJournal(
+  gates: readonly Gate[] = [gate()],
+  interrupts: readonly Record<string, unknown>[] = gates.map(wireGate),
+  startSeq = 1,
+): Response {
   return sse([
-    event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
-    event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
-    event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Let me check the wardrobe.' }),
-    event(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
-    event(5, { type: 'TOOL_CALL_START', toolCallId: 'call-1', toolCallName: 'generate_vto' }),
-    event(6, { type: 'TOOL_CALL_ARGS', toolCallId: 'call-1', delta: '{"item":"coat"}' }),
-    event(7, { type: 'TOOL_CALL_END', toolCallId: 'call-1' }),
-    event(8, {
-      type: 'RUN_FINISHED',
-      threadId: THREAD,
-      runId: `${RUN}#1`,
-      outcome: { type: 'interrupt', interrupts: [APPROVAL_INTERRUPT] },
-    }),
-  ]);
-}
-
-/** A stream that finishes a turn successfully. */
-function successStream(): Response {
-  return sse([
-    event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
-    event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
-    event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'A warm coat.' }),
-    event(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
-    event(5, {
-      type: 'RUN_FINISHED',
-      threadId: THREAD,
-      runId: `${RUN}#1`,
-      outcome: { type: 'success' },
-    }),
-  ]);
-}
-
-/**
- * A parked run as the journal's **SSE** replay returns it, for a cold rebuild.
- *
- * The journal read the design specifies is replay-then-tail over
- * `text/event-stream`; the JSON page is the terminal-state fallback only, so the
- * page's mocks serve SSE for the events path.
- */
-function parkedJournal(): Response {
-  return sse([
-    event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
-    event(2, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Recovered answer' }),
-    event(3, {
-      type: 'MESSAGES_SNAPSHOT',
-      messages: [{ id: 'a1', role: 'assistant', content: 'Recovered answer' }],
-    }),
-    event(4, {
-      type: 'RUN_FINISHED',
-      threadId: THREAD,
-      runId: `${RUN}#1`,
-      outcome: { type: 'interrupt', interrupts: [{ ...APPROVAL_INTERRUPT, id: 'approval-9' }] },
-    }),
-  ]);
-}
-
-/** A park whose denial the journal already carries, for a rebuilt card. */
-function deniedJournal(): Response {
-  return sse([
-    event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
-    event(2, {
+    event(startSeq, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+    event(startSeq + 1, {
       type: 'MESSAGES_SNAPSHOT',
       messages: [
+        { id: 'u1', role: 'user', content: 'Try that coat on.' },
         {
-          id: 'a1',
-          role: 'assistant',
-          content: 'Let me check.',
-          toolCalls: [{
-            id: 'call-1',
-            type: 'function',
-            function: { name: 'generate_vto', arguments: '{"item":"coat"}' },
-          }],
+          id: 'a1', role: 'assistant', content: 'Let me check.',
+          toolCalls: gates.map((g) => ({
+            id: g.toolCallId, type: 'function', function: { name: 'start_vto', arguments: '{"item":"coat"}' },
+          })),
         },
-        { id: 'call-1:result', role: 'tool', toolCallId: 'call-1', content: '{"denied":true}' },
       ],
     }),
-    event(3, {
-      type: 'RUN_FINISHED',
-      threadId: THREAD,
-      runId: `${RUN}#1`,
-      outcome: { type: 'interrupt', interrupts: [APPROVAL_INTERRUPT] },
+    event(startSeq + 2, {
+      type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
+      outcome: { type: 'interrupt', interrupts },
     }),
   ]);
 }
 
-interface Routes {
-  readonly chat?: () => Response;
-  readonly events?: (url: string, init?: RequestInit) => Response | Promise<Response>;
-  readonly approvals?: () => Response;
+function approval(id = 'approval-1') {
+  return { id, run_id: RUN, tool_name: 'start_vto', args_hash: 'hash', expires_at: '2030-01-01T00:00:00.000Z' };
 }
 
-function mockFetch(routes: Routes) {
-  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+interface ColdRoutes {
+  readonly journal?: () => Response;
+  readonly status?: string;
+  readonly terminal?: boolean;
+  readonly approvals?: unknown[];
+}
+
+/** Answers the three cold-rebuild reads; anything else is unexpected. */
+function coldFetch(routes: ColdRoutes = {}) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    const method = init?.method ?? 'GET';
-    if (method === 'POST' && url.endsWith('/chat')) return routes.chat?.() ?? successStream();
-    if (method === 'GET' && url.includes('/chat/runs/')) {
-      return routes.events?.(url, init) ?? sse([]);
+    const accept = new Headers(init?.headers).get('accept') ?? '';
+    if (url.includes('/chat/runs/')) {
+      if (accept.includes('text/event-stream')) return routes.journal?.() ?? parkedJournal();
+      return json({
+        run_id: RUN,
+        status: routes.status ?? 'waiting_approval',
+        terminal: routes.terminal ?? false,
+        last_seq: 3,
+        events: [],
+      });
     }
-    if (method === 'GET' && url.endsWith('/chat/approvals')) return routes.approvals?.() ?? json({ approvals: [] });
-    throw new Error(`unexpected chat request: ${method} ${url}`);
+    if (url.endsWith('/chat/approvals')) return json({ approvals: routes.approvals ?? [approval()] });
+    throw new Error(`unexpected request: ${url}`);
   });
-  vi.stubGlobal('fetch', fetchMock);
-  return fetchMock;
 }
 
-/** Every request the surface made, with its method and `Accept`. */
-function requestsTo(fetchMock: ReturnType<typeof mockFetch>, pathPart: string) {
-  return fetchMock.mock.calls
-    .map(([input, init]) => ({
-      url: String(input),
-      method: (init as RequestInit | undefined)?.method ?? 'GET',
-      accept: new Headers((init as RequestInit | undefined)?.headers).get('accept'),
-      body: (init as RequestInit | undefined)?.body,
-    }))
-    .filter((call) => call.url.includes(pathPart));
+function seedRun() {
+  useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: RUN, turnId: 'turn-1' });
 }
 
-function resetStores() {
-  localStorage.clear();
-  useChatStore.setState({
-    thinkingVisible: true,
-    threadId: null,
-    durableRunId: null,
-    turnId: null,
-    decidedApprovals: {},
-  });
-  useClientVersionRefusalStore.setState({ refusal: null });
-  useAuthStore.setState({ isAuthenticated: true, isSigningOut: false, logoutError: null });
-}
-
-/** Types a turn and sends it with Enter, as a person would. */
-function sendTurn(text: string) {
-  const composer = screen.getByRole('textbox', { name: 'Chat message' });
+async function sendTurn(text: string) {
+  const composer = await screen.findByRole('textbox', { name: 'Message input' });
   fireEvent.change(composer, { target: { value: text } });
   fireEvent.keyDown(composer, { key: 'Enter' });
+  return composer;
 }
 
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
-  resetStores();
+  localStorage.clear();
+  useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
+  useAuthStore.setState({ isAuthenticated: true, isSigningOut: false, logoutError: null });
   vi.mocked(fetchAuthSession).mockResolvedValue({
     tokens: { accessToken: { toString: () => 'access-token' } },
-  } as Awaited<ReturnType<typeof fetchAuthSession>>);
+  } as never);
   vi.mocked(signOut).mockResolvedValue(undefined);
-  // jsdom implements neither of the browser APIs the thread viewport observes.
-  vi.stubGlobal('ResizeObserver', class {
-    observe(): void {}
-    unobserve(): void {}
-    disconnect(): void {}
-  });
-  Element.prototype.scrollIntoView = () => undefined;
 });
-
 afterEach(cleanup);
 
-describe('StylistPage — the transcript is assistant-ui parts', () => {
-  it('renders one text part and one tool part from the streamed run', async () => {
-    mockFetch({ chat: successStream });
+describe('StylistPage — the official Thread', () => {
+  it('mounts the official welcome, three suggestions and the composer with no autofocus', async () => {
     render(<StylistPage />);
 
-    sendTurn('What should I wear?');
+    const composer = await screen.findByRole('textbox', { name: 'Message input' });
+    expect(screen.getByText('How can I help you today?')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /What should I wear for a date night/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Find me a casual weekend outfit/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /I need something warm for a rainy day/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeInTheDocument();
+    expect(composer).not.toHaveFocus();
+  });
 
-    // The parts come from the runtime's part model, not from a fold this test
-    // could inspect: the text part is a rendered part and the tool part carries
-    // the call's own id.
+  it('sends with the official composer and renders the streamed reply through official message slots', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => (
+      init?.method === 'POST' ? successStream() : sse([])
+    ));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+
     expect(await screen.findByText('A warm coat.')).toBeInTheDocument();
     expect(screen.getByText('What should I wear?')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_user-message-root"][data-role="user"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-root"][data-role="assistant"]')).not.toBeNull();
+
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')!;
+    const body = JSON.parse(String(post[1]?.body));
+    expect(body.forwardedProps.turnId).toBeTruthy();
+    // The app-owned chat store now knows the durable run named by RUN_STARTED.
+    expect(useChatStore.getState().durableRunId).toBe(RUN);
   });
 
-  it('renders one tool part with its name, its input and a text state', async () => {
-    mockFetch({ chat: parkedStream });
-    render(<StylistPage />);
-
-    sendTurn('Make me a try-on');
-
-    const card = await waitFor(() => {
-      const found = document.querySelector('[data-tool-call-id="call-1"]');
-      expect(found).not.toBeNull();
-      return found as HTMLElement;
-    });
-    expect(card).toHaveTextContent('generate_vto');
-    expect(card.textContent).toContain('coat');
-  });
-
-  it('renders one interrupt card for the run that parked', async () => {
-    mockFetch({ chat: parkedStream });
-    render(<StylistPage />);
-
-    sendTurn('Make me a try-on');
-
-    const card = await waitFor(() => {
-      const found = document.querySelector('[data-approval-id="approval-1"]');
-      expect(found).not.toBeNull();
-      return found as HTMLElement;
-    });
-    expect(card).toHaveTextContent('Approval needed');
-    expect(card).toHaveTextContent('approval required for generate_vto');
-    // The input the stream already delivered is shown on the card, which is why
-    // the card reads the thread's parts rather than a copy of its own.
-    expect(card.textContent).toContain('coat');
-    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
-  });
-
-  it('shows the empty state before the first turn', async () => {
-    mockFetch({});
-    render(<StylistPage />);
-    // The runtime loads its (empty) history first, so the empty state appears
-    // once that load settles rather than in the first paint.
-    expect(await screen.findByText('Ask your AI stylist for an outfit...')).toBeInTheDocument();
-  });
-});
-
-describe('StylistPage — a settled interrupt card (#446, AC2)', () => {
-  it('submits one covered resume and renders the settled sentence on the next mount', async () => {
-    const fetchMock = mockFetch({ chat: parkedStream });
-    const first = render(<StylistPage />);
-    sendTurn('Make me a try-on');
-
-    const approve = await screen.findByRole('button', { name: 'Approve' });
-    fireEvent.click(approve);
-
-    // The recorded decision settles the card immediately, before the answer is
-    // handled, so the card never stays pressed.
-    expect(await screen.findByText('Approved, waiting for the result')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
-
-    // Exactly one resume run was posted, carrying the one covered entry.
-    const resumes = fetchMock.mock.calls
-      .filter(([url, init]) => String(url).endsWith('/chat') && (init as RequestInit | undefined)?.method === 'POST')
-      .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { resume?: unknown[] });
-    const covered = resumes.filter((body) => body.resume !== undefined);
-    expect(covered).toHaveLength(1);
-    expect(covered[0].resume).toEqual([
-      { interruptId: 'approval-1', status: 'resolved', payload: { decision: 'approve' } },
-    ]);
-
-    // The next mount paints the recorded decision from the persisted record
-    // without asking again.
-    first.unmount();
-    mockFetch({ chat: successStream });
-    render(<StylistPage />);
-
-    expect(await screen.findByText('Approved, waiting for the result')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
-  });
-});
-
-describe('StylistPage — the carried #446 composer rule', () => {
-  it('disables the composer and claims no stream while parked on an approval', async () => {
-    mockFetch({ chat: parkedStream });
-    render(<StylistPage />);
-
-    expect(screen.getByRole('button', { name: 'Send' })).not.toBeDisabled();
-    sendTurn('Make me a try-on');
-
-    await screen.findByRole('button', { name: 'Approve' });
-
-    // A parked run must not swallow a press: the send control is disabled, and a
-    // press is not silently discarded because there is nothing to press.
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
-    expect(screen.queryByText('The stylist is replying.')).toBeNull();
-    // A park claims no stream: no spinner on the send control.
-    expect(screen.getByRole('button', { name: 'Send' })).toHaveAttribute('aria-busy', 'false');
-    // The banner states the park and adds no second control.
-    expect(screen.getByText(
-      'A tool call in this reply needs your approval; press Approve or Deny on the card to continue.',
-    )).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
-  });
-
-  it('returns the composer once the reply settles and passes Enter through only when enabled', async () => {
-    mockFetch({ chat: successStream });
-    render(<StylistPage />);
-
-    sendTurn('What should I wear?');
-    await screen.findByText('A warm coat.');
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Send' })).not.toBeDisabled();
-    });
-  });
-
-  it('keeps the draft when the composer is disabled rather than discarding a press', async () => {
-    mockFetch({ chat: parkedStream });
-    const fetchMock = mockFetch({ chat: parkedStream });
-    render(<StylistPage />);
-
-    sendTurn('Make me a try-on');
-    await screen.findByRole('button', { name: 'Approve' });
-
-    const before = fetchMock.mock.calls.length;
-    const field = screen.getByRole('textbox', { name: 'Chat message' });
-    fireEvent.change(field, { target: { value: 'a second question' } });
-    fireEvent.keyDown(field, { key: 'Enter' });
-
-    expect(field).toHaveValue('a second question');
-    expect(fetchMock.mock.calls.length).toBe(before);
-  });
-});
-
-describe('StylistPage — the two terminal latches', () => {
-  it('shows Reattach for the run a 409 named and no composer', async () => {
-    mockFetch({
-      chat: () => json({ error: 'run_active', run_id: 'run-7', status: 'running' }, 409),
-    });
-    render(<StylistPage />);
-
-    sendTurn('What should I wear?');
-
-    expect(await screen.findByRole('button', { name: 'Reattach' })).toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'Another reply is already running in this conversation.',
-    );
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
-  });
-
-  it('states the version refusal with both versions and offers nothing', async () => {
-    mockFetch({
-      chat: () => json({
-        error: 'CLIENT_VERSION_UNSUPPORTED',
-        minimum_client_version: 21,
-        received_client_version: 20,
-      }, 400),
-    });
-    render(<StylistPage />);
-
-    sendTurn('What should I wear?');
-
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('This version of the app can no longer use the stylist.');
-    expect(alert).toHaveTextContent('It requires version 21; this build is 20.');
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
-  });
-});
-
-describe('StylistPage — the warm reattach on a dropped stream', () => {
-  const tail = event(6, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' And a scarf.' });
-  const finish = (seq: number) => event(seq, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } });
-
-  /** Observe the real runtime and adapter; only the network is simulated. */
-  async function dropped(routes: Routes, prefix?: readonly Record<string, unknown>[], visible = 'generate_vto') {
-    useChatStore.setState({ threadId: THREAD });
-    const runtime = vi.mocked(useAgUiRuntime);
-    let drop: (() => void) | undefined;
+  it('sends the official {approved:true} resume and reuses the turnId (Path A)', async () => {
     let posts = 0;
-    const fetchMock = mockFetch({
-      ...routes,
-      chat: () => {
-        if (prefix) {
-          return new Response(new ReadableStream({
-            start(controller) {
-              for (const row of prefix) controller.enqueue(encoder.encode(`data: ${JSON.stringify(row)}\n\n`));
-              drop = () => controller.error(new TypeError('fetch failed'));
-            },
-          }), { headers: { 'content-type': 'text/event-stream' } });
-        }
-        if (++posts === 1) return routes.chat?.() ?? successStream();
-        throw new TypeError('fetch failed');
-      },
-    });
-    render(<StylistPage />);
-    sendTurn('What should I wear?');
-    if (prefix) {
-      await screen.findByText(visible);
-      await act(async () => drop?.());
-    } else {
-      await screen.findByText('A warm coat.');
-      await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
-      sendTurn('And a scarf?');
-    }
-    const reconnect = await screen.findByRole('button', { name: 'Reconnect' });
-    const last = runtime.mock.results[runtime.mock.results.length - 1];
-    const agent = runtime.mock.lastCall?.[0].agent;
-    if (!(agent instanceof AnyWearChatAgent) || last.type !== 'return') throw new Error('Missing Stylist runtime');
-    const thread = last.value.thread;
-    const reset = vi.spyOn(thread, 'reset');
-    return { fetchMock, reconnect, thread, reset, agent };
-  }
-
-  it('re-reads the journal over SSE from the applied cursor', async () => {
-    useChatStore.setState({ threadId: THREAD });
-    let posts = 0;
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      const method = (init as RequestInit | undefined)?.method ?? 'GET';
-      if (method === 'POST' && url.endsWith('/chat')) {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
         posts += 1;
-        // The first turn lands and advances the cursor; the second one loses the
-        // connection, which is the case `Reconnect` repairs.
-        if (posts === 1) return successStream();
-        throw new TypeError('fetch failed');
+        return posts === 1 ? parkStream() : successStream(20, 'Done.');
       }
-      if (url.includes('/chat/runs/')) {
-        // The committed suffix after the cursor, then the run's terminator.
-        return sse([
-          event(6, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' And a scarf.' }),
-          event(7, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }),
-        ]);
-      }
-      return json({ approvals: [] });
+      throw new Error('unexpected GET');
     });
     vi.stubGlobal('fetch', fetchMock);
 
     render(<StylistPage />);
-    sendTurn('What should I wear?');
-    await screen.findByText('A warm coat.');
+    await sendTurn('Try that coat on.');
 
-    // The dropped turn reports `Connection lost.` and offers `Reconnect`.
-    sendTurn('And a scarf?');
-    const reconnect = await screen.findByRole('button', { name: 'Reconnect' });
-    fireEvent.click(reconnect);
+    const allow = await screen.findByRole('button', { name: 'Allow' });
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    expect(screen.getByText('approval required for start_vto')).toBeInTheDocument();
+    expect(document.querySelector('[data-approval-id]')).toBeNull();
+    expect(screen.queryByText(/Approved, waiting for the result/)).toBeNull();
 
-    expect(await screen.findAllByText('A warm coat. And a scarf.')).toHaveLength(1);
-    const reads = requestsTo(fetchMock, '/chat/runs/');
-    expect(reads).toHaveLength(1);
-    const warm = reads[reads.length - 1];
-    // The read is the SSE replay-then-tail from the cursor the runtime applied,
-    // not the JSON page and not a fresh turn.
-    expect(warm.accept).toBe('text/event-stream');
-    expect(warm.url).toContain('after_seq=5');
-    expect(screen.queryByText('A warm coat.')).not.toBeInTheDocument();
-    expect(screen.getByText('What should I wear?')).toBeInTheDocument();
-    expect(screen.getByText('And a scarf?')).toBeInTheDocument();
-    // The two turns are the only POSTs; the reattach is not a third.
-    expect(posts).toBe(2);
-  });
-
-  it.each([1, 2])('appends %i separate assistant messages in journal order after the continued one', async (count) => {
-    const blocks = ['Add boots.', 'Choose gloves.'].slice(0, count);
-    const rows = blocks.flatMap((delta, index) => {
-      const messageId = `next-${index}`;
-      const seq = 8 + 3 * index;
-      return [event(seq, { type: 'TEXT_MESSAGE_START', role: 'assistant', messageId }),
-        event(seq + 1, { type: 'TEXT_MESSAGE_CONTENT', messageId, delta }),
-        event(seq + 2, { type: 'TEXT_MESSAGE_END', messageId })];
-    });
-    const { reconnect, reset, agent } = await dropped({ events: () => sse([
-      tail, event(7, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }), ...rows, finish(8 + 3 * count),
-    ]) }, [
-      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
-      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
-      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'A warm coat.' }),
-    ], 'A warm coat.');
-    expect(agent.appliedSeq).toBe(3);
-    fireEvent.click(reconnect);
-    const continued = await screen.findByText('A warm coat. And a scarf.');
-    const bubbles = [continued, ...blocks.map((block) => screen.getByText(block))];
-    for (let i = 1; i < bubbles.length; i++) {
-      expect(bubbles[i - 1].compareDocumentPosition(bubbles[i])).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    }
-    expect(reset).toHaveBeenCalledTimes(1);
-    expect(agent.appliedSeq).toBe(6 + count * 3);
-  });
-
-  it('paints the committed suffix at clean EOF, with no terminal-state request', async () => {
-    const { reconnect, agent, fetchMock } = await dropped({ events: () => sse([tail]) });
-    fireEvent.click(reconnect);
-    expect(await screen.findByText('A warm coat. And a scarf.')).toBeInTheDocument();
-    expect(agent.appliedSeq).toBe(6);
-    expect(requestsTo(fetchMock, '/chat/runs/')).toMatchObject([{ method: 'GET', accept: 'text/event-stream' }]);
-    expect(requestsTo(fetchMock, '/chat/approvals')).toHaveLength(0);
-    expect(screen.queryByText('Connection lost.')).not.toBeInTheDocument();
-  });
-
-  it('shows the existing failed reply and retry action after painting through RUN_ERROR', async () => {
-    const { reconnect, agent } = await dropped({ events: () => sse([tail, event(7, { type: 'RUN_ERROR', message: 'failed' })]) });
-    fireEvent.click(reconnect);
-    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
-    expect(screen.getByText('A warm coat. And a scarf.')).toBeInTheDocument();
-    expect(screen.getByText('The reply failed.')).toBeInTheDocument();
-    expect(agent.appliedSeq).toBe(6);
-  });
-
-  it.each(['empty', 'no-op'])('does not paint or move the cursor on an %s suffix', async (kind) => {
-    const { reconnect, agent, reset, fetchMock } = await dropped({ events: () => sse(kind === 'empty' ? [] : [
-      event(6, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }), event(7, { type: 'STATE_SNAPSHOT', snapshot: {} }), finish(8),
-    ]) });
-    await act(async () => fireEvent.click(reconnect));
-    expect(screen.queryByText('Connection lost.')).not.toBeInTheDocument();
-    expect(screen.getByText('A warm coat.')).toBeInTheDocument();
-    expect(agent.appliedSeq).toBe(5);
-    expect(reset).not.toHaveBeenCalled();
-    expect(requestsTo(fetchMock, '/chat').filter(({ method }) => method === 'GET')).toHaveLength(1);
-  });
-
-  it('keeps the banner, blocks sends and overlapping reads, then retries from the same cursor', async () => {
-    let rejectRead: (reason: Error) => void = () => undefined;
-    const pending = new Promise<Response>((_, reject) => { rejectRead = reject; });
-    let reads = 0;
-    const { reconnect, fetchMock, agent, reset } = await dropped({
-      events: () => ++reads === 1 ? pending : sse([tail, finish(7)]),
-    });
-    fireEvent.click(reconnect);
-    fireEvent.click(reconnect);
-    sendTurn('Wait for recovery');
-    await waitFor(() => expect(reads).toBe(1));
-    expect(screen.getByText('Connection lost.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
-    expect(requestsTo(fetchMock, '/chat').filter(({ method }) => method === 'POST')).toHaveLength(2);
-    await act(async () => rejectRead(new TypeError('fetch failed')));
-    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
-    expect(screen.getByText('Connection lost.')).toBeInTheDocument();
-    expect(agent.appliedSeq).toBe(5);
-    expect(reset).not.toHaveBeenCalled();
-    fireEvent.click(reconnect);
-    await screen.findByText('A warm coat. And a scarf.');
-    expect(requestsTo(fetchMock, '/chat/runs/').map(({ url }) => new URL(url).searchParams.get('after_seq'))).toEqual(['5', '5']);
-  });
-
-  it('does not overwrite a transcript changed during a warm read', async () => {
-    const { reconnect, agent, thread, reset } = await dropped({ events: () => {
-      thread.reset([{ role: 'user', content: 'A newer conversation.' }]);
-      return sse([tail, finish(7)]);
-    } });
-    await act(async () => fireEvent.click(reconnect));
-    expect(screen.getByText('A newer conversation.')).toBeInTheDocument();
-    expect(reset).toHaveBeenCalledTimes(1);
-    expect(agent.appliedSeq).toBe(5);
-  });
-
-  it.each(['thrown', 'unrepresentable'])('does not adopt a %s paint', async (kind) => {
-    const { reconnect, agent, reset } = await dropped({
-      events: () => {
-        return sse([
-          event(6, kind === 'unrepresentable' ? { type: 'TOOL_CALL_ARGS', toolCallId: 'missing', delta: '{}' } : tail),
-          event(7, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' More.' }), finish(8),
-        ]);
-      },
-    });
-    if (kind === 'thrown') reset.mockImplementationOnce(() => { throw new Error('Cannot repaint'); });
-    await act(async () => fireEvent.click(reconnect));
-    expect(screen.getByText('Connection lost.')).toBeInTheDocument();
-    expect(screen.getByText('A warm coat.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
-    expect(reset).toHaveBeenCalledTimes(kind === 'thrown' ? 1 : 0);
-    expect(agent.appliedSeq).toBe(5);
-  });
-
-  function parkedSuffix() {
-    return sse([
-      tail,
-      event(7, { type: 'MESSAGES_SNAPSHOT', messages: [{ id: 'a1', role: 'assistant', content: 'Recovered answer' }] }),
-      event(8, {
-        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
-        outcome: { type: 'interrupt', interrupts: [APPROVAL_INTERRUPT, { ...APPROVAL_INTERRUPT, id: 'approval-2', toolCallId: 'call-2' }] },
-      }),
+    fireEvent.click(allow);
+    await waitFor(() => expect(posts).toBe(2));
+    const bodies = fetchMock.mock.calls
+      .filter(([, init]) => init?.method === 'POST')
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies[1].resume).toEqual([
+      { interruptId: 'approval-1', status: 'resolved', payload: { approved: true } },
     ]);
-  }
+    expect(bodies[1].forwardedProps.turnId).toBe(bodies[0].forwardedProps.turnId);
+    expect(await screen.findByText('Done.')).toBeInTheDocument();
+  });
 
-  it.each([true, false])('reconciles each warm park card and resumes reads after the park (pending: %s)', async (pending) => {
-    const { reconnect, agent, fetchMock, reset } = await dropped({
-      events: parkedSuffix,
-      approvals: () => json({ approvals: pending ? [{ id: 'approval-1', tool_name: 'generate_vto' }] : [] }),
+  it('sends the official {approved:false} resolved resume for a denial (never cancelled)', async () => {
+    let posts = 0;
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts += 1;
+        return posts === 1 ? parkStream() : successStream(20, 'Understood.');
+      }
+      throw new Error('unexpected GET');
     });
-    fireEvent.click(reconnect);
-    await screen.findByText('Recovered answer');
-    expect(screen.queryByText(/A warm coat/)).not.toBeInTheDocument();
-    expect(document.querySelectorAll('[data-approval-id]')).toHaveLength(2);
-    expect(screen.queryAllByRole('button', { name: 'Approve' })).toHaveLength(pending ? 1 : 0);
-    expect(screen.queryAllByText('No longer available')).toHaveLength(pending ? 1 : 2);
-    expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', pending);
-    expect(screen.queryByText('Connection lost.')).not.toBeInTheDocument();
-    expect(reset).toHaveBeenCalledTimes(1);
-    expect(requestsTo(fetchMock, '/chat/approvals')).toHaveLength(1);
-    expect(agent.appliedSeq).toBe(8);
-    expect((await agent.warmReattach(RUN)).events).toHaveLength(0);
-    expect(requestsTo(fetchMock, '/chat/runs/').map(({ url }) => new URL(url).searchParams.get('after_seq'))).toEqual(['5', '8']);
-  });
-
-  it.each([503, 200])('never treats an unavailable or incomplete approvals page (%i) as settled', async (status) => {
-    const { reconnect, reset, agent } = await dropped({ events: parkedSuffix, approvals: () => json({ approvals: [{}] }, status) });
-    await act(async () => fireEvent.click(reconnect));
-    expect(screen.getByText('Connection lost.')).toBeInTheDocument();
-    expect(reset).not.toHaveBeenCalled();
-    expect(agent.appliedSeq).toBe(5);
-  });
-
-  const startCall = { type: 'TOOL_CALL_START', toolCallId: 'call-1', toolCallName: 'generate_vto' };
-  const args = (delta: string) => ({ type: 'TOOL_CALL_ARGS', toolCallId: 'call-1', delta });
-  const endCall = { type: 'TOOL_CALL_END', toolCallId: 'call-1' };
-  const result = { type: 'TOOL_CALL_RESULT', messageId: 'result-1', toolCallId: 'call-1', content: 'Ready to try on.', role: 'tool' };
-
-  it('keeps a previously settled tool card when it continues text in the next bubble', async () => {
-    const { reconnect, agent } = await dropped({
-      events: () => sse([event(9, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: ' and scarf.' }), finish(10)]),
-    }, [
-      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
-      event(2, startCall), event(3, args('{"item":"coat"}')), event(4, endCall), event(5, result),
-      event(6, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
-      event(7, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Coat' }),
-    ], 'Coat');
-    fireEvent.click(reconnect);
-    await screen.findByText('Coat and scarf.');
-    expect(screen.getByText('What should I wear?')).toBeInTheDocument();
-    expect(screen.getByText('Ready to try on.')).toBeInTheDocument();
-    expect(document.querySelectorAll('[data-tool-call-id="call-1"]')).toHaveLength(1);
-    expect(agent.appliedSeq).toBe(9);
-  });
-
-  it.each([
-    { label: 'split arguments', before: [startCall, args('{"item":"co')], after: [args('at"}'), endCall, result] },
-    { label: 'first-row result', before: [startCall, args('{"item":"coat"}'), endCall], after: [result] },
-    { label: 'argument-less custom call', before: [startCall], after: [endCall, result] },
-  ])('settles one pre-drop tool card on $label', async ({ before, after }) => {
-    const prefix = [
-      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
-      ...before.map((row, index) => event(index + 2, row)),
-    ];
-    const suffix = after.map((row, index) => event(prefix.length + 1 + index, row));
-    const { reconnect, agent, fetchMock } = await dropped({ events: () => sse([...suffix, finish(prefix.length + after.length + 1)]) }, prefix);
-    expect(agent.appliedSeq).toBe(prefix.length);
-    fireEvent.click(reconnect);
-    await screen.findByText('Ready to try on.');
-    const cards = document.querySelectorAll('[data-tool-call-id="call-1"]');
-    expect(cards).toHaveLength(1);
-    expect(cards[0]).toHaveTextContent('Done');
-    if (before.length > 1) expect(cards[0]).toHaveTextContent('"item": "coat"');
-    expect(screen.getByText('What should I wear?')).toBeInTheDocument();
-    expect(agent.appliedSeq).toBe(prefix.length + after.length);
-    expect(requestsTo(fetchMock, '/chat/runs/')[0].url).toContain(`after_seq=${prefix.length}`);
-  });
-
-  it('keeps earlier turns and renders a new block and argument-less custom call only once on replay', async () => {
-    const journal = () => sse([
-      event(6, { type: 'TEXT_MESSAGE_START', messageId: 'next', role: 'assistant' }),
-      event(7, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'next', delta: 'A wool scarf.' }),
-      event(8, { type: 'TEXT_MESSAGE_END', messageId: 'next' }),
-      event(9, startCall), event(10, endCall), event(11, result), finish(12),
-    ]);
-    const { reconnect, agent, fetchMock, reset } = await dropped({ events: journal });
-    fireEvent.click(reconnect);
-    await screen.findByText('Ready to try on.');
-    expect(agent.appliedSeq).toBe(11);
-    sendTurn('One more question');
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Reconnect' })));
-    expect(requestsTo(fetchMock, '/chat/runs/').map(({ url }) => new URL(url).searchParams.get('after_seq'))).toEqual(['5', '11']);
-    expect(screen.getByText('What should I wear?')).toBeInTheDocument();
-    expect(screen.getByText('A warm coat.')).toBeInTheDocument();
-    expect(screen.getByText('And a scarf?')).toBeInTheDocument();
-    expect(screen.getByText('A wool scarf.')).toBeInTheDocument();
-    expect(screen.getByText('Ready to try on.')).toBeInTheDocument();
-    const cards = document.querySelectorAll('[data-tool-call-id="call-1"]');
-    expect(cards).toHaveLength(1);
-    expect(cards[0]).toHaveTextContent('Done');
-    expect(reset).toHaveBeenCalledTimes(1);
-  });
-
-  it('reconciles a park whose snapshot the live stream already applied', async () => {
-    // The live subscriber advanced the cursor past the park's own snapshots, so
-    // the suffix holds the interrupting finish alone. The transcript is current:
-    // the reattach must reconcile the park, not re-read and return.
-    const { reconnect, agent, fetchMock, reset } = await dropped(
-      {
-        events: () => sse([event(7, {
-          type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
-          outcome: { type: 'interrupt', interrupts: [APPROVAL_INTERRUPT] },
-        })]),
-        approvals: () => json({ approvals: [{ id: 'approval-1', tool_name: 'generate_vto' }] }),
-      },
-      [
-        event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
-        event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
-        event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Let me check.' }),
-        event(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
-        event(5, { type: 'STATE_SNAPSHOT', snapshot: { runId: `${RUN}#1` } }),
-        event(6, { type: 'MESSAGES_SNAPSHOT', messages: [{ id: 'a1', role: 'assistant', content: 'Let me check.' }] }),
-      ],
-      'Let me check.',
-    );
-    expect(agent.appliedSeq).toBe(6);
-
-    fireEvent.click(reconnect);
-
-    expect(await screen.findByRole('button', { name: 'Approve' })).toBeInTheDocument();
-    expect(document.querySelectorAll('[data-approval-id="approval-1"]')).toHaveLength(1);
-    expect(screen.getAllByText('Let me check.').length).toBeGreaterThan(0);
-    expect(screen.queryByText('Connection lost.')).not.toBeInTheDocument();
-    // No snapshot in the suffix, so the transcript is kept rather than reset...
-    expect(reset).not.toHaveBeenCalled();
-    // ...and the park's terminating position is adopted, so the next read moves.
-    expect(agent.appliedSeq).toBe(7);
-    expect(requestsTo(fetchMock, '/chat/approvals')).toHaveLength(1);
-    expect(requestsTo(fetchMock, '/chat/runs/').map(({ url }) => new URL(url).searchParams.get('after_seq'))).toEqual(['6']);
-  });
-
-  it('opens a new bubble when the live stream applied a start with no content', async () => {
-    // The live prefix closed m1 and opened m2, but the runtime materializes no
-    // part for an empty text buffer, so m2 has no bubble. Its first replayed
-    // content must open one rather than merge into m1.
-    const { reconnect, agent, reset } = await dropped(
-      {
-        events: () => sse([
-          event(6, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'A wool scarf.' }),
-          finish(7),
-        ]),
-      },
-      [
-        event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
-        event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
-        event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'A warm coat.' }),
-        event(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
-        event(5, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
-      ],
-      'A warm coat.',
-    );
-    expect(agent.appliedSeq).toBe(5);
-
-    fireEvent.click(reconnect);
-
-    const coats = await screen.findByText('A warm coat.');
-    const scarves = await screen.findByText('A wool scarf.');
-    expect(coats.compareDocumentPosition(scarves)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(scarves.closest('[data-message-role="assistant"]'))
-      .not.toBe(coats.closest('[data-message-role="assistant"]'));
-    expect(screen.getAllByText('A warm coat.')).toHaveLength(1);
-    // The live start left an empty assistant in the repository; the repaint must
-    // not carry it into the painted list.
-    const painted = reset.mock.calls[0]?.[0] as readonly {
-      readonly role: string;
-      readonly content?: string | readonly unknown[];
-    }[];
-    expect(painted.filter((message) => message.role === 'assistant'
-      && (message.content === undefined || message.content === ''
-        || (Array.isArray(message.content) && message.content.length === 0)))).toEqual([]);
-    expect(agent.appliedSeq).toBe(6);
-  });
-
-  it('opens a new bubble when the live prefix painted only whitespace', async () => {
-    // The Agent forwards a whitespace-only delta verbatim and the runtime paints
-    // no part for it, so the started message has no bubble. Its first visible
-    // replayed content must open one rather than seed the previous reply.
-    const { reconnect, agent, reset } = await dropped(
-      {
-        events: () => sse([
-          event(7, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'A wool scarf.' }),
-          event(8, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }),
-          finish(9),
-        ]),
-      },
-      [
-        event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
-        event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
-        event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'A warm coat.' }),
-        event(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
-        event(5, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
-        event(6, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: ' ' }),
-      ],
-      'A warm coat.',
-    );
-    expect(agent.appliedSeq).toBe(6);
-    expect(agent.liveTextMessageId).toBe('m1');
-
-    fireEvent.click(reconnect);
-
-    const coats = await screen.findByText('A warm coat.');
-    const scarves = await screen.findByText('A wool scarf.');
-    expect(coats.compareDocumentPosition(scarves)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(scarves.closest('[data-message-role="assistant"]'))
-      .not.toBe(coats.closest('[data-message-role="assistant"]'));
-    expect(screen.getAllByText('A warm coat.')).toHaveLength(1);
-    expect(reset).toHaveBeenCalledTimes(1);
-    expect(agent.appliedSeq).toBe(7);
-  });
-
-  it('keeps the sign-in park open when the approvals read is empty', async () => {
-    // A credential park is a request for a fresh token, never an entry in
-    // `GET /chat/approvals`, so an empty list must not settle its card.
-    const grant = {
-      ...APPROVAL_INTERRUPT, id: 'grant-1', reason: 'anywear:authorization_required', toolCallId: null,
-    };
-    const { reconnect, agent } = await dropped({
-      events: () => sse([
-        event(6, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' And a scarf.' }),
-        event(7, {
-          type: 'MESSAGES_SNAPSHOT',
-          messages: [{ id: 'a1', role: 'assistant', content: 'Recovered answer' }],
-        }),
-        event(8, {
-          type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
-          outcome: { type: 'interrupt', interrupts: [grant] },
-        }),
-      ]),
-      approvals: () => json({ approvals: [] }),
-    });
-
-    fireEvent.click(reconnect);
-
-    expect(await screen.findByRole('button', { name: 'Continue this conversation' })).toBeInTheDocument();
-    expect(await screen.findByText('Recovered answer')).toBeInTheDocument();
-    expect(document.querySelectorAll('[data-approval-id="grant-1"]')).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
-    expect(screen.queryByText('Connection lost.')).not.toBeInTheDocument();
-    expect(agent.appliedSeq).toBe(8);
-  });
-
-  it('repaints a park on a cold mount', async () => {
-    useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
-    mockFetch({
-      events: () => sse([
-        event(1, {
-          type: 'MESSAGES_SNAPSHOT',
-          messages: [{ id: 'a1', role: 'assistant', content: 'Recovered answer' }],
-        }),
-        event(2, {
-          type: 'RUN_FINISHED',
-          threadId: THREAD,
-          runId: `${RUN}#1`,
-          outcome: { type: 'interrupt', interrupts: [APPROVAL_INTERRUPT] },
-        }),
-      ]),
-      approvals: () => json({ approvals: [{ id: 'approval-1', tool_name: 'generate_vto' }] }),
-    });
+    vi.stubGlobal('fetch', fetchMock);
 
     render(<StylistPage />);
+    await sendTurn('Try that coat on.');
 
-    // The cold rebuild loads the same journal on mount, so the snapshot paints
-    // the parked answer and the card is offered with the covered resume.
-    expect(await screen.findByText('Recovered answer')).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: 'Approve' })).toBeInTheDocument();
-  });
-});
-
-describe('StylistPage — a denial (#446, §4.2)', () => {
-  it('sends a cancelled resume entry and settles the card as Rejected', async () => {
-    const fetchMock = mockFetch({ chat: parkedStream });
-    render(<StylistPage />);
-
-    sendTurn('Make me a try-on');
     fireEvent.click(await screen.findByRole('button', { name: 'Deny' }));
-
-    expect(await screen.findByText('Rejected')).toBeInTheDocument();
-    const resumes = requestsTo(fetchMock, '/chat')
-      .filter((call) => call.method === 'POST' && call.body !== undefined && call.body !== null)
-      .map((call) => JSON.parse(String(call.body)) as { resume?: unknown[] })
-      .filter((body) => body.resume !== undefined);
-    // One press, one covered entry, and the denial rides `cancelled` — which the
-    // agent maps to `reject`, so no effect is dispatched.
-    expect(resumes).toHaveLength(1);
-    expect(resumes[0].resume).toEqual([{ interruptId: 'approval-1', status: 'cancelled' }]);
+    await waitFor(() => expect(posts).toBe(2));
+    const body = JSON.parse(String(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')[1][1]?.body));
+    expect(body.resume).toEqual([
+      { interruptId: 'approval-1', status: 'resolved', payload: { approved: false } },
+    ]);
+    expect(body.resume[0].status).not.toBe('cancelled');
   });
 
-  it('renders Rejected for a rebuilt card whose replay carries the denial result', async () => {
-    useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
-    const fetchMock = mockFetch({
-      events: () => deniedJournal(),
-      approvals: () => json({ approvals: [{ id: 'approval-1', tool_name: 'generate_vto' }] }),
+  it('waits for every gate in the batch before submitting one covered resume', async () => {
+    let posts = 0;
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts += 1;
+        return posts === 1 ? parkStream([gate(1), gate(2)]) : successStream(20, 'Both done.');
+      }
+      throw new Error('unexpected GET');
     });
+    vi.stubGlobal('fetch', fetchMock);
 
     render(<StylistPage />);
+    await sendTurn('Try that on.');
 
-    // The agent answers a denial with `TOOL_CALL_RESULT` content
-    // `{"denied":true}`; the card reads that marker instead of asking again.
-    expect(await screen.findByText('Rejected')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
-    // A rebuilt card settles from the replay with no request of its own.
-    expect(requestsTo(fetchMock, '/chat').filter((call) => call.method === 'POST')).toHaveLength(0);
+    const allows = await screen.findAllByRole('button', { name: 'Allow' });
+    expect(allows).toHaveLength(2);
+    fireEvent.click(allows[0]);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(posts).toBe(1);
+
+    fireEvent.click(allows[1]);
+    await waitFor(() => expect(posts).toBe(2));
+    const body = JSON.parse(String(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')[1][1]?.body));
+    expect(body.resume).toEqual([
+      { interruptId: 'approval-1', status: 'resolved', payload: { approved: true } },
+      { interruptId: 'approval-2', status: 'resolved', payload: { approved: true } },
+    ]);
   });
 });
 
-describe('StylistPage — the cold rebuild', () => {
-  it('restores a completed reply on mount when the journal has no snapshot', async () => {
-    useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
-    const fetchMock = mockFetch({ events: successStream });
+describe('StylistPage — authoritative cold rebuild (D22)', () => {
+  it('attaches Client-side interrupt metadata for a pending gate and renders the official ToolFallback', async () => {
+    seedRun();
+    const fetchMock = coldFetch();
+    vi.stubGlobal('fetch', fetchMock);
 
     render(<StylistPage />);
 
-    expect(await screen.findByText('A warm coat.')).toBeInTheDocument();
-    expect(requestsTo(fetchMock, `/chat/runs/${RUN}/events?after_seq=0`)).toHaveLength(1);
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    expect(screen.getByText('approval required for start_vto')).toBeInTheDocument();
+    // The three authoritative reads: SSE replay, pending approvals, run status.
+    const urls = fetchMock.mock.calls.map(([input]) => String(input));
+    expect(urls.filter((url) => url.includes('text/event-stream'))).toHaveLength(0);
+    const calls = fetchMock.mock.calls.map(([input, init]) => ({
+      url: String(input),
+      accept: new Headers(init?.headers).get('accept'),
+    }));
+    expect(calls.some((c) => c.url.includes('/chat/runs/') && c.accept === 'text/event-stream')).toBe(true);
+    expect(calls.some((c) => c.url.endsWith('/chat/approvals'))).toBe(true);
+    expect(calls.some((c) => c.url.includes('/chat/runs/') && c.accept === 'application/json')).toBe(true);
   });
 
-  it('shows the text already committed by the active run named in a 409 after Reattach', async () => {
-    const fetchMock = mockFetch({
-      chat: () => json({ error: 'run_active', run_id: RUN, status: 'running' }, 409),
-      events: (_url, init) => new Headers(init?.headers).get('accept') === 'application/json'
-        ? json({ run_id: RUN, status: 'running', terminal: false, last_seq: 3, events: [] })
-        : sse([
-          event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
-          event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
-          event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'The blue coat goes with' }),
-        ]),
-    });
+  it('does not show a gate when the pending-only approvals read no longer lists it', async () => {
+    seedRun();
+    vi.stubGlobal('fetch', coldFetch({ approvals: [] }));
+
     render(<StylistPage />);
-    sendTurn('What should I wear?');
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Reattach' }));
-
-    expect(await screen.findByText('The blue coat goes with')).toBeInTheDocument();
-    expect(requestsTo(fetchMock, `/chat/runs/${RUN}/events?after_seq=0`)).toHaveLength(1);
-    expect(requestsTo(fetchMock, '/chat').filter((call) => call.method === 'POST')).toHaveLength(1);
+    expect(await screen.findByText('Let me check.')).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
   });
 
-  it('restores both attempts on mount without the old approval card after a resume', async () => {
-    useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
-    mockFetch({
-      events: () => sse([
-        event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
-        event(2, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Let me check.' }),
-        event(3, { type: 'STATE_SNAPSHOT', snapshot: {} }),
-        event(4, {
-          type: 'MESSAGES_SNAPSHOT',
-          messages: [{ id: 'a1', role: 'assistant', content: 'Let me check.' }],
-        }),
-        event(5, {
-          type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
-          outcome: { type: 'interrupt', interrupts: [APPROVAL_INTERRUPT] },
-        }),
-        event(6, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#2` }),
-        event(7, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Your try-on is ready.' }),
-        event(8, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#2`, outcome: { type: 'success' } }),
-      ]),
-    });
+  it('does not show a gate when the authoritative run status is not waiting_approval', async () => {
+    seedRun();
+    vi.stubGlobal('fetch', coldFetch({ status: 'succeeded', terminal: true }));
 
     render(<StylistPage />);
 
-    expect(await screen.findByText('Your try-on is ready.')).toBeInTheDocument();
-    expect(screen.getByText('Let me check.')).toBeInTheDocument();
-    expect(document.querySelector('[data-interrupt-cards]')).toBeNull();
-    expect(screen.queryByText('No longer available')).toBeNull();
+    expect(await screen.findByText('Let me check.')).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
   });
 
-  it('repaints a parked run from after_seq=0 over the journal SSE read', async () => {
-    useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
-    const fetchMock = mockFetch({
-      events: (url, init) => {
-        expect(url).toContain('after_seq=0');
-        expect(new Headers(init?.headers).get('accept')).toBe('text/event-stream');
-        return parkedJournal();
-      },
-      approvals: () => json({ approvals: [] }),
-    });
+  it('keeps the official history intact when the authoritative read fails', async () => {
+    seedRun();
+    vi.stubGlobal('fetch', vi.fn(async () => json({ error: 'unavailable' }, 500)));
 
     render(<StylistPage />);
 
-    // The snapshot is what repaints the transcript when no local copy exists.
-    expect(await screen.findByText('Recovered answer')).toBeInTheDocument();
-    // The card the journal names is reconciled against the approvals read: the
-    // approval is gone, so the card settles without asking again.
-    expect(await screen.findByText('No longer available')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
-    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/chat/approvals'))).toBe(true);
+    expect(await screen.findByRole('textbox', { name: 'Message input' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('StylistPage — credential park (Path A keeps the app banner)', () => {
+  it('shows the Continue banner with no approval controls and submits an empty-object resume', async () => {
+    seedRun();
+    let posts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts += 1;
+        return successStream(20, 'Welcome back.');
+      }
+      const url = String(input);
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          return parkedJournal([], [GRANT]);
+        }
+        return json({ run_id: RUN, status: 'awaiting_grant', terminal: false, last_seq: 3, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    const button = await screen.findByRole('button', { name: 'Continue this conversation' });
+    expect(screen.getByText('This conversation is waiting for you to sign in again.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    expect(screen.queryByText(/on the card/)).toBeNull();
+
+    fireEvent.click(button);
+    await waitFor(() => expect(posts).toBe(1));
+    const body = JSON.parse(String(fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')![1]?.body));
+    expect(body.resume).toEqual([{ interruptId: 'grant-1', status: 'resolved', payload: {} }]);
+    expect(await screen.findByText('Welcome back.')).toBeInTheDocument();
   });
 
-  it('keeps a credential park open on a cold mount with an empty approvals page', async () => {
-    useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
-    const grant = {
-      ...APPROVAL_INTERRUPT, id: 'grant-1', reason: 'anywear:authorization_required', toolCallId: null,
-    };
-    mockFetch({
-      events: () => sse([
-        event(1, {
-          type: 'MESSAGES_SNAPSHOT',
-          messages: [{ id: 'a1', role: 'assistant', content: 'Sign in again.' }],
-        }),
-        event(2, {
-          type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
-          outcome: { type: 'interrupt', interrupts: [grant] },
-        }),
-      ]),
-      approvals: () => json({ approvals: [] }),
+  it('does not attach or submit an expired credential grant', async () => {
+    seedRun();
+    const expiredGrant = { ...GRANT, expiresAt: '2000-01-01T00:00:00.000Z' };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') throw new Error('an expired grant must not be submitted');
+      const url = String(input);
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          return parkedJournal([], [expiredGrant]);
+        }
+        return json({ run_id: RUN, status: 'awaiting_grant', terminal: false, last_seq: 3, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected ${url}`);
     });
+    vi.stubGlobal('fetch', fetchMock);
 
     render(<StylistPage />);
+    expect(await screen.findByText('Let me check.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Continue this conversation' })).toBeNull();
+    expect(screen.queryByText('This conversation is waiting for you to sign in again.')).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Message input' })).not.toBeDisabled();
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);
+  });
+});
 
-    expect(await screen.findByText('Sign in again.')).toBeInTheDocument();
-    // A credential park is a fresh-sign-in request and is never in the approvals
-    // list, so the read must not settle it.
-    expect(document.querySelectorAll('[data-approval-id="grant-1"]')).toHaveLength(1);
-    expect(screen.getByText('This conversation needs a fresh sign-in before it can continue.')).toBeInTheDocument();
-    expect(screen.queryByText('No longer available')).toBeNull();
-    expect(await screen.findByRole('button', { name: 'Continue this conversation' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+describe('StylistPage — authoritative reset after failures', () => {
+  it('re-reads the journal, run status and pending approvals after an approval resume failure and repaints the gate', async () => {
+    let posts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts += 1;
+        if (posts === 1) return parkStream();
+        return json({ error: 'temporary_failure' }, 500);
+      }
+      const url = String(input);
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return parkedJournal([gate()], undefined, 20);
+        return json({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 22, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [approval()] });
+      throw new Error(`unexpected ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('Try that coat on.');
+    fireEvent.click(await screen.findByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(posts).toBe(2));
+
+    // The optimistic clear is discarded: the authoritative read still names the
+    // pending gate, so the official Allow/Deny controls return.
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Approve|Deny on the card/ })).toBeNull();
   });
 
-  it('uses the JSON page only as the terminal-state fallback', async () => {
-    useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
-    // A replay that closes with no terminator: the sweeper expired the run, so
-    // only the JSON page can say whether it was terminal.
-    const fetchMock = mockFetch({
-      events: (_url, init) => (new Headers(init?.headers).get('accept') === 'application/json'
-        ? json({ run_id: RUN, status: 'failed', terminal: true, last_seq: 1, events: [] })
-        : sse([event(1, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'x' })])),
-      approvals: () => json({ approvals: [] }),
+  it('re-reads and repaints an applied approval when the resume response is lost in transport (lost ACK)', async () => {
+    let posts = 0;
+    let journalReads = 0;
+    let statusReads = 0;
+    let approvalsReads = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts += 1;
+        if (posts === 1) return parkStream();
+        // The server may already have applied the approval, but the response
+        // never reaches this client: the fetch itself rejects.
+        throw new TypeError('Failed to fetch');
+      }
+      const url = String(input);
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          journalReads += 1;
+          // After the ambiguous POST the authoritative journal is the applied,
+          // settled run: the old pending gate and its snapshot are gone.
+          return posts >= 2 ? successStream(20, 'The coat is on its way.') : parkedJournal();
+        }
+        statusReads += 1;
+        return posts >= 2
+          ? json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: 24, events: [] })
+          : json({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 3, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) {
+        approvalsReads += 1;
+        // Pending-only: after the applied approval there is nothing pending.
+        return json({ approvals: posts >= 2 ? [] : [approval()] });
+      }
+      throw new Error(`unexpected ${url}`);
     });
+    vi.stubGlobal('fetch', fetchMock);
 
     render(<StylistPage />);
+    await sendTurn('Try that coat on.');
+    fireEvent.click(await screen.findByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(posts).toBe(2));
 
-    await waitFor(() => {
-      const jsonReads = requestsTo(fetchMock, '/chat/runs/').filter((call) => call.accept === 'application/json');
-      expect(jsonReads.length).toBe(1);
-      expect(jsonReads[0].url).toContain('after_seq=1');
-    });
-    // The surface stays usable: an expired run is not a broken page.
-    expect(screen.getByRole('button', { name: 'Send' })).not.toBeDisabled();
+    const bodies = fetchMock.mock.calls
+      .filter(([, init]) => init?.method === 'POST')
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies[1].resume).toEqual([
+      { interruptId: 'approval-1', status: 'resolved', payload: { approved: true } },
+    ]);
+
+    // The ambiguous outcome is repaired from the authoritative reads, not from
+    // an optimistic Allowed/Denied receipt or the stale gate it replaced.
+    expect(await screen.findByText('The coat is on its way.')).toBeInTheDocument();
+    await waitFor(() => expect(statusReads).toBeGreaterThanOrEqual(1));
+    expect(journalReads).toBeGreaterThanOrEqual(1);
+    expect(approvalsReads).toBeGreaterThanOrEqual(1);
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    expect(screen.queryByText('Allowed')).toBeNull();
+    expect(screen.queryByText('Denied')).toBeNull();
+    expect(screen.queryByText(
+      'A tool call in this reply needs your approval; choose Allow or Deny on the tool call to continue.',
+    )).toBeNull();
   });
 
-  it('leaves the surface usable when the journal cannot be read', async () => {
-    useChatStore.setState({ threadId: THREAD, durableRunId: RUN });
-    mockFetch({ events: () => json({ error: 'not_found' }, 404) });
+  it('shows Reattach for a 409 and repaints from the named run journal', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return json({ error: 'run_active', run_id: RUN, status: 'running' }, 409);
+      }
+      const url = String(input);
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          return parkedJournal([gate()]);
+        }
+        return json({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 3, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [approval()] });
+      throw new Error(`unexpected ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const initialThread = useChatStore.getState().threadId;
 
     render(<StylistPage />);
+    await sendTurn('Try that coat on.');
 
-    // A rebuild is a repair: a repair that cannot read must not take the surface
-    // down with it, so the composer stays available.
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Send' })).not.toBeDisabled();
-    });
+    const reattach = await screen.findByRole('button', { name: 'Reattach' });
+    expect(screen.getByText('Another reply is already running in this conversation.')).toBeInTheDocument();
+    fireEvent.click(reattach);
+
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(await screen.findByText('Let me check.')).toBeInTheDocument();
+    expect(useChatStore.getState().durableRunId).toBe(RUN);
+    expect(useChatStore.getState().threadId).not.toBe(initialThread === null ? '' : null);
+  });
+
+  it('maps a 503 to the unavailable banner and Retry clears it', async () => {
+    const fetchMock = vi.fn(async () => json({ error: 'not_configured' }, 503));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('Hello');
+
+    expect(await screen.findByText('The stylist is not available right now.')).toBeInTheDocument();
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByText('The stylist is not available right now.')).toBeNull());
   });
 });

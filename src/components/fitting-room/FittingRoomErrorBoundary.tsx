@@ -1,5 +1,15 @@
 import React from 'react';
 
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+
 interface FittingRoomErrorBoundaryState {
   hasError: boolean;
   error: Error | null;
@@ -21,18 +31,20 @@ export default class FittingRoomErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-[60vh] flex items-center justify-center">
-          <div className="bg-white shadow rounded-lg p-8 max-w-md w-full text-center">
-            <h2 className="text-xl font-semibold text-gray-900">Something went wrong</h2>
-            <p className="mt-2 text-sm text-gray-600">
-              {this.state.error?.message || 'An unexpected error occurred.'}
-            </p>
-            <button
-              onClick={() => window.location.reload()}
-              className="mt-6 inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
-            >
-              Try Again
-            </button>
+        <div className="flex min-h-[60vh] items-center justify-center">
+          <div className="w-full max-w-md">
+            <Card>
+            <CardHeader>
+              <CardTitle>Something went wrong</CardTitle>
+              <CardDescription>
+                {this.state.error?.message || 'An unexpected error occurred.'}
+              </CardDescription>
+            </CardHeader>
+            <CardContent />
+            <CardFooter>
+              <Button onClick={() => window.location.reload()}>Try Again</Button>
+            </CardFooter>
+            </Card>
           </div>
         </div>
       );

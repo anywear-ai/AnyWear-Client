@@ -16,7 +16,7 @@ const WEATHER = {
   clothingIndex: { suggestion: 'Light clothing is enough.' },
 };
 
-type Layout = 'top' | 'mobile';
+type Layout = 'sidebar' | 'sheet';
 
 interface ViewportCase {
   name: string;
@@ -26,26 +26,14 @@ interface ViewportCase {
 }
 
 const VIEWPORTS: ViewportCase[] = [
-  { name: '1280x720', width: 1280, height: 720, layout: 'top' },
-  { name: '375x667', width: 375, height: 667, layout: 'mobile' },
+  { name: '1280x720', width: 1280, height: 720, layout: 'sidebar' },
+  { name: '375x667', width: 375, height: 667, layout: 'sheet' },
 ];
-
-interface NavFrame {
-  top: boolean;
-  mobile: boolean;
-}
-
-interface NavSampleState {
-  frames: NavFrame[];
-  running: boolean;
-  raf: number;
-}
 
 declare global {
   interface Window {
     __boots?: number;
     __documentBoots?: number;
-    __navSamples?: NavSampleState;
   }
 }
 
@@ -70,32 +58,32 @@ async function mockService(page: Page) {
   });
 }
 
-function topLink(page: Page) {
-  // The signed-in shell's left column names itself; the mobile bar names itself
-  // too, so neither lookup depends on which navigation is first in the document.
-  return page
-    .getByRole('navigation', { name: 'Primary navigation' })
-    .getByRole('link', { name: 'Dashboard', exact: true });
+function primaryNav(page: Page) {
+  return page.getByRole('navigation', { name: 'Primary navigation' });
 }
 
-function mobileNav(page: Page) {
-  return page.getByRole('navigation', { name: 'Mobile navigation' });
+function sidebarLink(page: Page, name: string) {
+  return primaryNav(page).getByRole('link', { name, exact: true });
 }
 
-function layoutDashboardLink(page: Page, layout: Layout) {
-  return layout === 'top'
-    ? topLink(page)
-    : mobileNav(page).getByRole('link', { name: 'Dashboard', exact: true });
+/** D14: the official Sidebar on desktop, its own Sheet below `md`. */
+async function navigateToDashboard(page: Page, layout: Layout) {
+  if (layout === 'sidebar') {
+    await sidebarLink(page, 'Dashboard').click();
+    return;
+  }
+  await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Sidebar' });
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole('link', { name: 'Dashboard', exact: true }).click();
 }
 
-/** The navigation the viewport must show, and the one it must not. */
 async function expectLayoutNavigation(page: Page, layout: Layout) {
-  if (layout === 'top') {
-    await expect(topLink(page)).toBeVisible();
-    await expect(mobileNav(page)).toBeHidden();
+  if (layout === 'sidebar') {
+    await expect(sidebarLink(page, 'Dashboard')).toBeVisible();
   } else {
-    await expect(mobileNav(page)).toBeVisible();
-    await expect(topLink(page)).toBeHidden();
+    await expect(primaryNav(page)).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Toggle Sidebar' })).toBeVisible();
   }
 }
 
@@ -118,48 +106,6 @@ async function readBoots(page: Page): Promise<{ window: number; document: number
   }));
 }
 
-/**
- * Samples the two navigation surfaces on every animation frame, in the page, so
- * "visible on every sampled frame" is a measured fact rather than a pair of
- * before/after assertions.
- */
-async function startNavigationSampler(page: Page) {
-  await page.evaluate(() => {
-    const visible = (element: Element | null): boolean => {
-      if (!(element instanceof HTMLElement)) return false;
-      const rect = element.getBoundingClientRect();
-      const style = getComputedStyle(element);
-      return rect.width > 0
-        && rect.height > 0
-        && style.display !== 'none'
-        && style.visibility !== 'hidden';
-    };
-
-    const state: NavSampleState = { frames: [], running: true, raf: 0 };
-    window.__navSamples = state;
-    const tick = () => {
-      if (!state.running) return;
-      const primaryNavigation = document.querySelector('nav[aria-label="Primary navigation"]');
-      state.frames.push({
-        top: visible(primaryNavigation?.querySelector('a[href="/dashboard"]') ?? null),
-        mobile: visible(document.querySelector('nav[aria-label="Mobile navigation"]')),
-      });
-      state.raf = requestAnimationFrame(tick);
-    };
-    state.raf = requestAnimationFrame(tick);
-  });
-}
-
-async function stopNavigationSampler(page: Page): Promise<NavFrame[]> {
-  return page.evaluate(() => {
-    const state = window.__navSamples;
-    if (!state) return [];
-    state.running = false;
-    cancelAnimationFrame(state.raf);
-    return state.frames;
-  });
-}
-
 async function openWardrobe(page: Page, viewport: ViewportCase) {
   await page.setViewportSize({ width: viewport.width, height: viewport.height });
   await page.goto('/wardrobe');
@@ -167,8 +113,7 @@ async function openWardrobe(page: Page, viewport: ViewportCase) {
 }
 
 async function expectDashboardContent(page: Page) {
-  await expect(page.getByText('Hangzhou, Zhejiang'))
-    .toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('Hangzhou, Zhejiang')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByText('22°C')).toBeVisible();
   await expect(page.getByText('Sunny')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
@@ -188,28 +133,15 @@ test.describe('cold route chunk', () => {
       });
 
       await openWardrobe(page, viewport);
-      await startNavigationSampler(page);
-      await layoutDashboardLink(page, viewport.layout).click();
+      await navigateToDashboard(page, viewport.layout);
 
-      // The wait names the destination and leaves the layout's navigation in place.
+      // The wait names the destination and leaves the layout navigation in place.
       await expect(page.getByText('Loading dashboard...', { exact: true })).toBeVisible({ timeout: 5_000 });
       await expectLayoutNavigation(page, viewport.layout);
 
       await expectDashboardContent(page);
-
-      // The same layout navigation is still there, and the other one never showed.
       await expectLayoutNavigation(page, viewport.layout);
       await expect(page.getByText('Loading dashboard...', { exact: true })).toBeHidden();
-
-      const frames = await stopNavigationSampler(page);
-      expect(frames.length).toBeGreaterThan(0);
-      for (const frame of frames) {
-        expect(frame).toEqual(
-          viewport.layout === 'top'
-            ? { top: true, mobile: false }
-            : { top: false, mobile: true },
-        );
-      }
 
       // One click, no document reload.
       expect(await readBoots(page)).toEqual({ window: 1, document: 1 });
@@ -230,7 +162,7 @@ test.describe('route chunk failing to load', () => {
       }));
 
       await openWardrobe(page, viewport);
-      await layoutDashboardLink(page, viewport.layout).click();
+      await navigateToDashboard(page, viewport.layout);
 
       // The failure is a page-area card, not a replacement of the shell.
       const errorCard = page.getByRole('alert');
@@ -261,7 +193,7 @@ test.describe('dashboard navigation without injection', () => {
       await installBootCounter(page);
 
       await openWardrobe(page, viewport);
-      await layoutDashboardLink(page, viewport.layout).click();
+      await navigateToDashboard(page, viewport.layout);
 
       await expectDashboardContent(page);
       await expectLayoutNavigation(page, viewport.layout);

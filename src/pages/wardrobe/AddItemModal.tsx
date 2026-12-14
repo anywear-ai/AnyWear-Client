@@ -1,4 +1,19 @@
 import { useState, useRef, useMemo, useEffect } from 'react';
+import { Camera, ImagePlus, X } from 'lucide-react';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Progress, ProgressLabel, ProgressValue } from '@/components/ui/progress';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { usePostWardrobeUploadUrl, usePostWardrobeUpload } from '../../api/endpoints/wardrobe/wardrobe';
 import { uploadImageWithSignedPost, resolveImageContentType } from '../../lib/imageUpload';
 import {
@@ -10,7 +25,6 @@ import {
   type BatchUploadDeps,
   type BatchRun,
 } from '../../lib/batchUpload';
-import useAccessibleDialog from '../../hooks/useAccessibleDialog';
 import { isAndroidApp } from '../../lib/platform';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
 
@@ -28,20 +42,19 @@ interface Props {
   onItemsCreated?: () => void;
 }
 
-function statusBadgeClass(status: BatchPhotoStatus): string {
-  const pill = 'inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium';
+function statusBadgeVariant(status: BatchPhotoStatus): 'default' | 'secondary' | 'destructive' {
   switch (status) {
     case 'queued':
-      return `${pill} bg-blue-100 text-blue-800`;
+      return 'default';
     case 'preparing':
     case 'reserving':
     case 'uploading':
     case 'confirming':
-      return `${pill} bg-yellow-100 text-yellow-800`;
+      return 'secondary';
     case 'created':
-      return `${pill} bg-gray-100 text-gray-700`;
+      return 'secondary';
     case 'failed':
-      return `${pill} bg-red-100 text-red-800`;
+      return 'destructive';
   }
 }
 
@@ -87,7 +100,8 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
   const [uploadFailure, setUploadFailure] = useState<string | null>(null);
   const runRef = useRef<BatchRun | null>(null);
   const onItemsCreatedRef = useRef(onItemsCreated);
-  const dialogRef = useAccessibleDialog(handleClose, isOpen);
+  const libraryInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
 
   const { mutateAsync: getUploadUrl } = usePostWardrobeUploadUrl();
   const { mutateAsync: confirmUpload } = usePostWardrobeUpload();
@@ -113,7 +127,6 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
     return map;
   }, [items]);
 
-  if (!isOpen) return null;
   // The platform, never the window width, decides whether the dialog offers the
   // Android pair or the web build's one upload entry.
   const android = isAndroidApp();
@@ -219,6 +232,8 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
     && photos.every((photo) => photo.status === 'created' || photo.status === 'failed');
   const createdCount = photos.filter((photo) => photo.status === 'created').length;
   const failedCount = photos.filter((photo) => photo.status === 'failed').length;
+  const completedCount = createdCount + failedCount;
+  const progressValue = settled ? 100 : photos.length > 0 ? (completedCount / photos.length) * 100 : 0;
   const summary = settled && photos.length > 1
     ? `${createdCount} item${createdCount === 1 ? '' : 's'} added, ${failedCount} failed`
     : null;
@@ -228,190 +243,190 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
     : photos.length > 1
       ? `Add ${photos.length} items`
       : 'Upload & Auto-Tag';
-  // A disabled input refuses the picker, and its wrapping label carries the busy
-  // affordance because a label has no disabled state of its own. The
-  // `focus-within:` ring tokens stay unconditional: every focusable stop in the
-  // dialog keeps the ring, disabled controls included.
-  const fileInputLabelClass = `relative bg-white rounded-md font-medium text-indigo-600 hover:text-indigo-500 focus-within:outline-none focus-within:ring-2 focus-within:ring-offset-2 focus-within:ring-indigo-500 ${isRunning ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`;
-
   return (
-    <div className="fixed inset-0 z-10 overflow-y-auto">
-      <div className="flex items-center justify-center min-h-screen px-4 pt-4 pb-20 text-center sm:p-0">
-        <div className="fixed inset-0 transition-opacity bg-gray-500/75" onClick={handleClose} />
+    <Dialog open={isOpen} onOpenChange={(open) => { if (!open) handleClose(); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Add Wardrobe Item</DialogTitle>
+          <DialogDescription>
+            Upload a photo and AI will automatically tag the item with category, color, material, and more.
+          </DialogDescription>
+        </DialogHeader>
 
-        <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="add-item-title" tabIndex={-1} className="relative inline-block px-4 pt-5 pb-4 overflow-hidden text-left align-bottom transition-all transform bg-white rounded-xl shadow-xl sm:my-8 sm:align-middle sm:max-w-lg sm:w-full sm:p-6">
-          <div className="absolute top-0 right-0 pt-4 pr-4">
-            <button
-              onClick={handleClose}
-              className="text-gray-400 bg-white rounded-md hover:text-gray-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
-            >
-              <span className="sr-only">Close</span>
-              <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
+        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+          <div>
+            <div className="text-sm font-medium">Image</div>
+            <div className="flex justify-center rounded-md border border-dashed p-6">
+              <div className="flex flex-col items-center gap-2 text-center">
+                <ImagePlus aria-hidden="true" className="size-12 text-muted-foreground" />
+                <div className="flex flex-wrap justify-center gap-2">
+                  {android ? (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={isRunning}
+                        onClick={() => libraryInputRef.current?.click()}
+                      >
+                        <ImagePlus data-icon="inline-start" />
+                        <span>Choose from library</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={isRunning}
+                        onClick={() => cameraInputRef.current?.click()}
+                      >
+                        <Camera data-icon="inline-start" />
+                        <span>Take photo</span>
+                      </Button>
+                      <Input
+                        ref={libraryInputRef}
+                        id="add-item-image"
+                        type="file"
+                        multiple
+                        disabled={isRunning}
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={(e) => {
+                          addFiles(e.target.files);
+                          e.target.value = '';
+                        }}
+                      />
+                      <Input
+                        ref={cameraInputRef}
+                        id="add-item-camera"
+                        type="file"
+                        disabled={isRunning}
+                        // `image/*` is what makes wry take the camera branch:
+                        // with only JPEG/PNG/WebP listed it opens the file picker.
+                        accept="image/*"
+                        capture="environment"
+                        className="hidden"
+                        onChange={(e) => {
+                          addFiles(e.target.files);
+                          e.target.value = '';
+                        }}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={isRunning}
+                        onClick={() => libraryInputRef.current?.click()}
+                      >
+                        <ImagePlus data-icon="inline-start" />
+                        <span>Upload a file or take a photo</span>
+                      </Button>
+                      <Input
+                        ref={libraryInputRef}
+                        id="add-item-image"
+                        type="file"
+                        multiple
+                        disabled={isRunning}
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={(e) => {
+                          addFiles(e.target.files);
+                          e.target.value = '';
+                        }}
+                      />
+                    </>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground">PNG, JPG or WebP up to 30MB</p>
+              </div>
+            </div>
 
-          <div className="sm:flex sm:items-start">
-            <div className="w-full mt-3 text-center sm:mt-0 sm:text-left">
-              <h3 id="add-item-title" className="text-lg font-medium leading-6 text-gray-900">Add Wardrobe Item</h3>
-              <p className="mt-1 text-sm text-gray-500">
-                Upload a photo and AI will automatically tag the item with category, color, material, and more.
-              </p>
+            {boundMessage && <p className="mt-2 text-sm text-muted-foreground">{boundMessage}</p>}
+            {duplicateMessage && <p className="mt-1 text-sm text-muted-foreground">{duplicateMessage}</p>}
 
-              <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-                <div>
-                  <label htmlFor="add-item-image" className="block text-sm font-medium text-gray-700">Image</label>
-                  <div className="mt-1 flex justify-center px-6 pt-5 pb-6 border-2 border-gray-300 border-dashed rounded-md">
-                    <div className="space-y-1 text-center">
-                      <svg className="mx-auto h-12 w-12 text-gray-400" stroke="currentColor" fill="none" viewBox="0 0 48 48">
-                        <path d="M28 8H12a4 4 0 00-4 4v20m32-12v8m0 0v8a4 4 0 01-4 4H12a4 4 0 01-4-4v-4m32-4l-3.172-3.172a4 4 0 00-5.656 0L28 28M8 32l9.172-9.172a4 4 0 015.656 0L28 28m0 0l4 4m4-24h8m-4-4v8m-12 4h.02" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
-                      <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 text-sm text-gray-600">
-                        {android ? (
-                          <>
-                            <label className={fileInputLabelClass}>
-                              <span>Choose from library</span>
-                              <input
-                                id="add-item-image"
-                                type="file"
-                                multiple
-                                disabled={isRunning}
-                                accept="image/jpeg,image/png,image/webp"
-                                className="sr-only"
-                                onChange={(e) => {
-                                  addFiles(e.target.files);
-                                  e.target.value = '';
-                                }}
-                              />
-                            </label>
-                            <label className={fileInputLabelClass}>
-                              <span>Take photo</span>
-                              <input
-                                id="add-item-camera"
-                                type="file"
-                                disabled={isRunning}
-                                // `image/*` is what makes wry take the camera branch:
-                                // with only JPEG/PNG/WebP listed it opens the file picker.
-                                accept="image/*"
-                                capture="environment"
-                                className="sr-only"
-                                onChange={(e) => {
-                                  addFiles(e.target.files);
-                                  e.target.value = '';
-                                }}
-                              />
-                            </label>
-                          </>
-                        ) : (
-                          <label className={fileInputLabelClass}>
-                            <span>Upload a file or take a photo</span>
-                            <input
-                              id="add-item-image"
-                              type="file"
-                              multiple
-                              disabled={isRunning}
-                              accept="image/jpeg,image/png,image/webp"
-                              className="sr-only"
-                              onChange={(e) => {
-                                addFiles(e.target.files);
-                                e.target.value = '';
-                              }}
-                            />
-                          </label>
+            {photos.length > 0 && (
+              <ul aria-label="Added photos" className="mt-4 flex flex-col gap-2">
+                {photos.map((photo) => {
+                  const liveItem = photo.itemId ? itemStatusById.get(photo.itemId) : undefined;
+                  const tagStatus = photo.status === 'created'
+                    ? taggingLabel(photo.taggingStatus, liveItem)
+                    : null;
+                  return (
+                    <li
+                      key={photo.id}
+                      data-status={photo.status}
+                      className="flex items-start justify-between gap-2 rounded-md border px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm text-muted-foreground">{photo.file.name}</p>
+                        <p className="mt-1 flex flex-wrap items-center gap-2">
+                          <Badge variant={statusBadgeVariant(photo.status)}>{statusLabel(photo.status)}</Badge>
+                          {photo.status === 'created' && photo.itemId && (
+                            <span className="break-all text-xs text-muted-foreground">Item {photo.itemId}</span>
+                          )}
+                          {tagStatus && <span className="text-xs text-muted-foreground">{tagStatus}</span>}
+                        </p>
+                        {photo.status === 'failed' && photo.error && (
+                          <p className="mt-1 text-xs text-destructive">{photo.error}</p>
                         )}
                       </div>
-                      <p className="text-xs text-gray-500">PNG, JPG or WebP up to 30MB</p>
-                    </div>
-                  </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => removePhoto(photo.id)}
+                        // While the batch runs, every row is one of the run's
+                        // targets; removing it would leave the run uploading a
+                        // photo the list no longer shows.
+                        disabled={isRunning || photo.status === 'created'}
+                        aria-label={`Remove ${photo.file.name}`}
+                      >
+                        <X aria-hidden="true" />
+                      </Button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
 
-                  {boundMessage && <p className="mt-2 text-sm text-gray-500">{boundMessage}</p>}
-                  {duplicateMessage && <p className="mt-1 text-sm text-gray-500">{duplicateMessage}</p>}
+            {photos.length > 1 && (
+              <Progress value={progressValue} aria-label="Photo processing progress">
+                <ProgressLabel>{settled ? 'Photo processing complete' : 'Photos completed'}</ProgressLabel>
+                <ProgressValue>{() => `${completedCount} of ${photos.length}`}</ProgressValue>
+              </Progress>
+            )}
 
-                  {photos.length > 0 && (
-                    <ul aria-label="Added photos" className="mt-4 space-y-2">
-                      {photos.map((photo) => {
-                        const liveItem = photo.itemId ? itemStatusById.get(photo.itemId) : undefined;
-                        const tagStatus = photo.status === 'created'
-                          ? taggingLabel(photo.taggingStatus, liveItem)
-                          : null;
-                        return (
-                          <li
-                            key={photo.id}
-                            data-status={photo.status}
-                            className="flex items-start justify-between gap-2 rounded-md border border-gray-200 px-3 py-2"
-                          >
-                            <div className="min-w-0">
-                              <p className="truncate text-sm text-gray-700">{photo.file.name}</p>
-                              <p className="mt-1 flex flex-wrap items-center gap-2">
-                                <span className={statusBadgeClass(photo.status)}>{statusLabel(photo.status)}</span>
-                                {photo.status === 'created' && photo.itemId && (
-                                  <span className="break-all text-xs text-gray-500">Item {photo.itemId}</span>
-                                )}
-                                {tagStatus && <span className="text-xs text-gray-500">{tagStatus}</span>}
-                              </p>
-                              {photo.status === 'failed' && photo.error && (
-                                <p className="mt-1 text-xs text-red-500">{photo.error}</p>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => removePhoto(photo.id)}
-                              // While the batch runs, every row is one of the run's
-                              // targets; removing it would leave the run uploading a
-                              // photo the list no longer shows.
-                              disabled={isRunning || photo.status === 'created'}
-                              aria-label={`Remove ${photo.file.name}`}
-                              className="rounded-md p-1 text-gray-400 hover:text-gray-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50"
-                            >
-                              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-                              </svg>
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
+            {summary && <p role="status" className="mt-2 text-sm text-muted-foreground">{summary}</p>}
 
-                  {summary && <p role="status" className="mt-2 text-sm text-gray-700">{summary}</p>}
+            {uploadFailure && (
+              <Alert variant="destructive">
+                <AlertDescription>{uploadFailure}</AlertDescription>
+              </Alert>
+            )}
 
-                  {uploadFailure && (
-                    <p role="alert" className="mt-2 text-sm text-red-600">{uploadFailure}</p>
-                  )}
-
-                  {showRetry && (
-                    <button
-                      type="button"
-                      onClick={handleRetryFailed}
-                      className="mt-2 inline-flex justify-center rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 shadow-sm hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
-                    >
-                      Retry failed
-                    </button>
-                  )}
-                </div>
-
-                <div className="mt-5 sm:mt-4 sm:flex sm:flex-row-reverse">
-                  <button
-                    type="submit"
-                    disabled={isRunning || photos.length === 0}
-                    className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-indigo-600 text-base font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 sm:ml-3 sm:w-auto sm:text-sm disabled:opacity-50"
-                  >
-                    {primaryLabel}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleClose}
-                    className="mt-3 w-full inline-flex justify-center rounded-md border border-gray-300 shadow-sm px-4 py-2 bg-white text-base font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 sm:mt-0 sm:w-auto sm:text-sm"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </form>
-            </div>
+            {showRetry && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleRetryFailed}
+              >
+                Retry failed
+              </Button>
+            )}
           </div>
-        </div>
-      </div>
-    </div>
+
+          <DialogFooter>
+            <DialogClose render={<Button type="button" variant="outline" />}>
+              Cancel
+            </DialogClose>
+            <Button
+              type="submit"
+              disabled={isRunning || photos.length === 0}
+            >
+              {primaryLabel}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

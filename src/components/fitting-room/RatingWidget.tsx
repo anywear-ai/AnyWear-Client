@@ -1,5 +1,7 @@
+import { Star } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { KeyboardEvent } from 'react';
+
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 
 interface RatingWidgetProps {
   rating: number | null;
@@ -9,7 +11,7 @@ interface RatingWidgetProps {
    * A number that changes when a save for this control settles. The widget then
    * drops its local echo, so a failed save stops showing the rejected value as
    * the selection; it is cleared this way rather than by a remount, which would
-   * destroy the focused star.
+   * destroy the focused control.
    */
   echoResetToken?: number;
 }
@@ -24,79 +26,38 @@ const STAR_LABELS: Record<(typeof STARS)[number], string> = {
   5: '5 stars',
 };
 
-const FILLED_STAR = (
-  <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className="w-6 h-6">
-    <path fillRule="evenodd" d="M10.788 3.21c.448-1.077 1.976-1.077 2.424 0l2.082 5.006 5.404.434c1.164.093 1.636 1.545.749 2.305l-4.117 3.527 1.257 5.273c.271 1.136-.964 2.033-1.96 1.425L12 18.354 7.373 21.18c-.996.608-2.231-.29-1.96-1.425l1.257-5.273-4.117-3.527c-.887-.76-.415-2.212.749-2.305l5.404-.434 2.082-5.005Z" clipRule="evenodd" />
-  </svg>
-);
-
-const OUTLINE_STAR = (
-  <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" className="w-6 h-6">
-    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M10.788 3.21c.448-1.077 1.976-1.077 2.424 0l2.082 5.006 5.404.434c1.164.093 1.636 1.545.749 2.305l-4.117 3.527 1.257 5.273c.271 1.136-.964 2.033-1.96 1.425L12 18.354 7.373 21.18c-.996.608-2.231-.29-1.96-1.425l1.257-5.273-4.117-3.527c-.887-.76-.415-2.212.749-2.305l5.404-.434 2.082-5.005Z" />
-  </svg>
-);
-
-function StarIcon({ filled }: { filled: boolean }) {
-  return <span className={filled ? 'text-indigo-500' : 'text-gray-300'}>{filled ? FILLED_STAR : OUTLINE_STAR}</span>;
-}
-
 export default function RatingWidget({ rating, onChange, readonly, echoResetToken }: RatingWidgetProps) {
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [echo, setEcho] = useState<{ base: number | null; value: number } | null>(null);
-  const hadFocusRef = useRef(false);
-  const readOnlyRef = useRef<HTMLParagraphElement>(null);
-  const starRefs = useRef<Record<number, HTMLButtonElement | null>>({});
   const echoResetTokenRef = useRef(echoResetToken);
 
   const echoShowing = echo !== null && echo.base === rating;
   const current = echoShowing ? echo.value : rating;
-  const tabStop = current !== null && current >= 1 && current <= 5 ? current : 1;
-  const displayValue = hoverIndex ?? current ?? 0;
 
-  // A settlement token change clears the echo in place. The star buttons keep
-  // their DOM nodes, so focus stays where it is and the roving tab stop returns
-  // to the stored value on the next render.
+  // A settlement token change clears the echo in place.
   useLayoutEffect(() => {
     if (echoResetTokenRef.current === echoResetToken) return;
     echoResetTokenRef.current = echoResetToken;
     setEcho(null);
   }, [echoResetToken]);
 
-  useLayoutEffect(() => {
-    if (!readonly || !hadFocusRef.current) return;
-    hadFocusRef.current = false;
-    readOnlyRef.current?.focus();
-  }, [readonly, rating]);
-
   const select = (star: number) => {
     setEcho({ base: rating, value: star });
     onChange(star);
   };
 
-  const handleGroupKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const step =
-      event.key === 'ArrowRight' || event.key === 'ArrowDown'
-        ? 1
-        : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
-          ? -1
-          : 0;
-    if (step === 0) return;
-    event.preventDefault();
-    const origin = current !== null && current >= 1 && current <= 5 ? current : 1;
-    const next = ((origin - 1 + step + STARS.length) % STARS.length) + 1;
-    select(next);
-    starRefs.current[next]?.focus();
-  };
-
   if (readonly) {
     return (
-      <p ref={readOnlyRef} tabIndex={-1} className="flex items-center gap-1">
+      <p className="flex items-center gap-2">
         <span aria-hidden="true" className="flex items-center gap-1">
           {STARS.map((star) => (
-            <StarIcon key={star} filled={star <= (rating ?? 0)} />
+            <Star
+              key={star}
+              aria-hidden="true"
+              className={star <= (rating ?? 0) ? 'fill-primary text-primary' : 'text-muted-foreground'}
+            />
           ))}
         </span>
-        <span className="ml-2 text-sm text-gray-600">
+        <span className="text-sm text-muted-foreground">
           {rating === null ? (
             'Not rated'
           ) : (
@@ -111,40 +72,22 @@ export default function RatingWidget({ rating, onChange, readonly, echoResetToke
   }
 
   return (
-    <div className="flex items-center gap-1">
-      <div
-        role="radiogroup"
+    <div className="flex flex-wrap items-center gap-2">
+      <RadioGroup
         aria-label="Rate this result"
-        className="flex items-center gap-1"
-        onFocus={() => {
-          hadFocusRef.current = true;
+        className="flex w-auto flex-wrap items-center gap-3"
+        value={current === null ? null : String(current)}
+        onValueChange={(value) => {
+          if (value === null) return;
+          const star = Number(value);
+          if (Number.isInteger(star)) select(star);
         }}
-        onBlur={() => {
-          hadFocusRef.current = false;
-        }}
-        onKeyDown={handleGroupKeyDown}
       >
         {STARS.map((star) => (
-          <button
-            key={star}
-            ref={(node) => {
-              starRefs.current[star] = node;
-            }}
-            type="button"
-            role="radio"
-            aria-checked={current === star}
-            aria-label={STAR_LABELS[star]}
-            tabIndex={star === tabStop ? 0 : -1}
-            className="cursor-pointer transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-            onClick={() => select(star)}
-            onMouseEnter={() => setHoverIndex(star)}
-            onMouseLeave={() => setHoverIndex(null)}
-          >
-            <StarIcon filled={star <= displayValue} />
-          </button>
+          <RadioGroupItem key={star} value={String(star)} aria-label={STAR_LABELS[star]} />
         ))}
-      </div>
-      <span className="ml-2 text-sm text-gray-600">
+      </RadioGroup>
+      <span className="text-sm text-muted-foreground">
         {current === null ? (
           'Rate this result'
         ) : echoShowing ? (

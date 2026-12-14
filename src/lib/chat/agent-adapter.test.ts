@@ -111,18 +111,43 @@ function headersOf(init: RequestInit): Headers {
   return new Headers(init.headers);
 }
 
+/** The run row's authoritative status for one journal fixture (D22). */
+function statusOf(events: readonly Record<string, unknown>[]): { status: string; terminal: boolean; lastSeq: number } {
+  const last = events.at(-1);
+  const lastSeq = (last?.metadata as { anywear?: { seq?: number } } | undefined)?.anywear?.seq ?? 0;
+  if (last?.type === 'RUN_FINISHED' && (last.outcome as { type?: string } | undefined)?.type === 'interrupt') {
+    return { status: 'waiting_approval', terminal: false, lastSeq };
+  }
+  if (last?.type === 'RUN_ERROR') return { status: 'failed', terminal: true, lastSeq };
+  if (last?.type === 'RUN_FINISHED') return { status: 'succeeded', terminal: true, lastSeq };
+  return { status: 'running', terminal: false, lastSeq };
+}
+
 function journalHarness(events: readonly unknown[]): Harness {
+  const state = statusOf(events as readonly Record<string, unknown>[]);
   return harness({
     durableRunId: RUN,
-    transport: async (url) => url.includes('/events') ? sseResponse(events) : jsonResponse({ approvals: [] }),
+    transport: async (url, init) => {
+      if (url.includes('/events')) {
+        if (headersOf(init).get('accept') === 'application/json') {
+          return jsonResponse({ run_id: RUN, ...state, events: [] });
+        }
+        return sseResponse(events);
+      }
+      return jsonResponse({ approvals: [] });
+    },
   });
 }
 
 function expectOnlyReplayAndApprovals(calls: Harness['calls']): void {
-  expect(calls).toHaveLength(2);
+  // D22: the cold rebuild always reads the authoritative run status (the JSON
+  // events path) in addition to the SSE replay and the pending approvals read.
+  expect(calls).toHaveLength(3);
   expect(calls[0].url).toBe(`${BASE}${eventsPath(RUN, 0)}`);
   expect(headersOf(calls[0].init).get('accept')).toBe('text/event-stream');
   expect(calls[1].url).toBe(`${BASE}/chat/approvals`);
+  expect(calls[2].url).toContain(`${BASE}/chat/runs/${RUN}/events?after_seq=`);
+  expect(headersOf(calls[2].init).get('accept')).toBe('application/json');
 }
 
 describe('AnyWearChatAgent — the request it sends', () => {
@@ -150,8 +175,10 @@ describe('AnyWearChatAgent — the request it sends', () => {
     expect(body.runId).toEqual(expect.any(String));
   });
 
-  it('mints a turn key on demand, so a resume keeps the one it continued', () => {
+  it('mints a turn key before a new run and reuses the same key on resume (D21/D22)', async () => {
     let turnId: string | null = null;
+    let minted = 0;
+    const bodies: Array<{ forwardedProps?: { turnId?: string }; resume?: unknown[] }> = [];
     const agent = new AnyWearChatAgent({
       baseUrl: BASE,
       clientVersion: 21,
@@ -160,13 +187,30 @@ describe('AnyWearChatAgent — the request it sends', () => {
       getThreadId: () => THREAD,
       getTurnId: () => turnId,
       startTurn: () => {
-        turnId = 'turn-minted';
+        minted += 1;
+        turnId = `turn-${minted}`;
       },
-      fetch: async () => sseResponse(successEvents()),
+      fetch: async (_url, init) => {
+        bodies.push(JSON.parse(String(init.body)));
+        return sseResponse(successEvents());
+      },
     });
     expect(turnId).toBeNull();
-    agent.beginTurn();
-    expect(turnId).toBe('turn-minted');
+
+    await agent.runAgent({});
+    expect(turnId).toBe('turn-1');
+    expect(bodies[0].forwardedProps?.turnId).toBe('turn-1');
+
+    // A resume continues the same run, so the official composer's resume path
+    // must not mint another key.
+    await agent.runAgent({ resume: [{ interruptId: 'approval-1', status: 'resolved', payload: { approved: true } }] });
+    expect(turnId).toBe('turn-1');
+    expect(bodies[1].resume).toHaveLength(1);
+    expect(bodies[1].forwardedProps?.turnId).toBe('turn-1');
+
+    await agent.runAgent({});
+    expect(turnId).toBe('turn-2');
+    expect(bodies[2].forwardedProps?.turnId).toBe('turn-2');
   });
 });
 
@@ -438,6 +482,7 @@ describe('AnyWearChatAgent — the journal', () => {
       { id: 'm2', role: 'assistant', content: 'A coat.' },
     ]);
     expect(rebuilt.interrupts).toEqual([]);
+    expect(rebuilt.status).toBe('succeeded');
     expectOnlyReplayAndApprovals(calls);
   });
 
@@ -447,6 +492,7 @@ describe('AnyWearChatAgent — the journal', () => {
     expect(rebuilt.messages).toEqual(messagesInJournal(rebuilt.events));
     expect(rebuilt.messages).toEqual(parkedMessages);
     expect(rebuilt.interrupts).toEqual(parkedInterrupts);
+    expect(rebuilt.status).toBe('waiting_approval');
     expectOnlyReplayAndApprovals(calls);
   });
 
@@ -476,16 +522,18 @@ describe('AnyWearChatAgent — the journal', () => {
       { id: 'm2', role: 'assistant', content: 'A coat.' },
     ]);
     expect(rebuilt.interrupts).toEqual([]);
+    expect(rebuilt.status).toBe('running');
     expectOnlyReplayAndApprovals(calls);
   });
 
-  it('keeps partial text and skips the JSON read on RUN_ERROR', async () => {
+  it('keeps partial text and still reads the authoritative status on RUN_ERROR', async () => {
     const { agent, calls } = journalHarness([
       ...successEvents().slice(0, 3),
       withSeq({ type: 'RUN_ERROR', message: 'Interrupted' }, 4),
     ]);
     const rebuilt = await agent.coldRebuild();
     expect(rebuilt.messages).toEqual([{ id: 'm1', role: 'assistant', content: 'Hello' }]);
+    expect(rebuilt.status).toBe('failed');
     expectOnlyReplayAndApprovals(calls);
   });
 
@@ -544,7 +592,7 @@ describe('AnyWearChatAgent — the journal', () => {
       .toBe(true);
   });
 
-  it('reads the JSON page only when the replay contains no terminator', async () => {
+  it('always asks the JSON page for the authoritative run status (D22)', async () => {
     const noTerminator = harness({
       durableRunId: RUN,
       transport: async (url, init) => {
@@ -572,12 +620,8 @@ describe('AnyWearChatAgent — the journal', () => {
     expectOnlyReplayAndApprovals(terminated.calls);
     expect(done.messages).toEqual(foldJournalMessages(done.events));
     expect(done.messages).toEqual([{ id: 'm1', role: 'assistant', content: 'Hello' }]);
-    expect(done.status).toBe('unknown');
-    expect(done.terminal).toBe(false);
-    // A terminated replay answered everything, so the events path was never read
-    // in its JSON form. (The approvals read is JSON by contract and is not it.)
-    expect(terminated.calls.some((call) => call.url.includes('/events')
-      && new Headers(call.init.headers).get('accept') === 'application/json')).toBe(false);
+    expect(done.status).toBe('succeeded');
+    expect(done.terminal).toBe(true);
   });
 
   it('reports an unreadable journal instead of throwing', async () => {

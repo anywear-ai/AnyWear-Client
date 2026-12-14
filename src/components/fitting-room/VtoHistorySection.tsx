@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
 import useVtoHistory from '../../hooks/useVtoHistory';
-import useAccessibleDialog from '../../hooks/useAccessibleDialog';
 import CachedImage from '../CachedImage';
 import RatingWidget from './RatingWidget';
 import { getErrorMessage } from '../../lib/errors';
@@ -163,25 +169,29 @@ export default function VtoHistorySection({
 
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-3 mb-4">
-        <select
-          value={filters.status ?? ''}
-          onChange={(e) => {
-            const val = e.target.value as GetVtoGenerationsStatus | '';
-            setFilters({ ...filters, status: val || undefined });
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <Select
+          value={filters.status ?? 'all'}
+          onValueChange={(value) => {
+            const status = value === 'all' ? undefined : value as GetVtoGenerationsStatus;
+            setFilters({ ...filters, status });
           }}
-          className="border border-gray-300 rounded-md px-3 py-1.5 text-sm text-gray-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
         >
-          <option value="">All Status</option>
-          <option value="Complete">Complete</option>
-          <option value="Failed">Failed</option>
-          <option value="Pending">Pending</option>
-          <option value="Processing">Processing</option>
-        </select>
+          <SelectTrigger aria-label="Filter try-on history by status">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Status</SelectItem>
+            <SelectItem value="Complete">Complete</SelectItem>
+            <SelectItem value="Failed">Failed</SelectItem>
+            <SelectItem value="Pending">Pending</SelectItem>
+            <SelectItem value="Processing">Processing</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
 
       {blockedReason && (
-        <p id={RETRY_BLOCKED_REASON_ID} role="status" className="mb-3 text-sm text-gray-600">
+        <p id={RETRY_BLOCKED_REASON_ID} role="status" className="mb-3 text-sm text-muted-foreground">
           {blockedReason}
         </p>
       )}
@@ -194,27 +204,29 @@ export default function VtoHistorySection({
           the Client cannot drive, so a retry would answer 404 and a dismiss
           would hide the only statement of what was not confirmed. */}
       {deleteRetainedKeyCount !== null && (
-        <p role="status" className="mb-3 text-sm text-gray-600">
+        <p role="status" className="mb-3 text-sm text-muted-foreground">
           Try-on deleted. {deleteRetainedKeyCount} image file(s) could not be confirmed deleted.
         </p>
       )}
 
       {retryError && (
-        <p role="alert" className="mb-3 text-sm text-red-700">
-          {retryError}
-        </p>
+        <Alert variant="destructive">
+          <AlertDescription>{retryError}</AlertDescription>
+        </Alert>
       )}
 
       {isLoading ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
           {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="animate-pulse bg-gray-200 rounded-lg aspect-[3/4]" />
+            <Skeleton key={i} className="aspect-[3/4]" />
           ))}
         </div>
       ) : generations.length === 0 ? (
-        <div className="bg-gray-50 rounded-lg border-2 border-dashed border-gray-300 p-6 text-center">
-          <p className="text-sm text-gray-500">No try-on sessions yet. Select your base photo and wearable items above to get started.</p>
-        </div>
+        <Card>
+          <CardContent className="text-center">
+            <p className="text-sm text-muted-foreground">No try-on sessions yet. Select your base photo and wearable items above to get started.</p>
+          </CardContent>
+        </Card>
       ) : (
         <>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
@@ -227,8 +239,8 @@ export default function VtoHistorySection({
               // the list-sized derivative the card paints.
               const imageUrl = gen.url;
               return (
-                <div key={gen.id} className="relative group bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
-                  <div data-testid="vto-history-media" className="relative aspect-[3/4] bg-gray-200 overflow-hidden">
+                <div key={gen.id} className="relative">
+                  <div data-testid="vto-history-media" className="relative aspect-[3/4] bg-muted overflow-hidden">
                     {historyImage ? (
                       <CachedImage
                         src={historyImage.src}
@@ -237,7 +249,7 @@ export default function VtoHistorySection({
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <div className="flex items-center justify-center h-full text-gray-400 text-xs">
+                      <div className="flex items-center justify-center h-full text-muted-foreground text-xs">
                         {gen.status === 'Failed' ? 'Generation failed' : 'No image'}
                       </div>
                     )}
@@ -247,71 +259,79 @@ export default function VtoHistorySection({
                         image and never covers the card body. */}
                     <div
                       data-testid="vto-history-actions"
-                      className={`absolute inset-0 bg-black/50 transition-opacity focus-within:transition-none flex flex-col items-center justify-center gap-2 p-3 ${
-                        confirmDeleteId === gen.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
-                      }`}
+                      className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-3"
                     >
                       {confirmDeleteId === gen.id ? (
                         <>
-                          <p className="text-white text-xs font-medium text-center">Delete this try-on?</p>
-                          <button
+                          <p className="text-primary-foreground text-xs font-medium text-center">Delete this try-on?</p>
+                          <Button
                             type="button"
+                            variant="destructive"
+                            size="sm"
                             onClick={() => {
                               restoreDeleteFocusId.current = null;
                               deleteGeneration(gen.id);
                               setConfirmDeleteId(null);
                             }}
-                            className="w-full text-xs bg-red-500 text-white px-3 py-1.5 rounded hover:bg-red-600 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                            className="w-full"
                           >
                             Yes, Delete
-                          </button>
-                          <button
+                          </Button>
+                          <Button
                             type="button"
+                            variant="outline"
+                            size="sm"
                             ref={cancelButtonRef}
                             onClick={() => {
                               restoreDeleteFocusId.current = gen.id;
                               setConfirmDeleteId(null);
                             }}
-                            className="w-full text-xs bg-white/90 text-gray-800 px-3 py-1.5 rounded hover:bg-white text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
+                            className="w-full"
                           >
                             Cancel
-                          </button>
+                          </Button>
                         </>
                       ) : (
                         <>
                           {imageUrl && (
-                            <button
+                            <Button
                               type="button"
+                              variant="outline"
+                              size="sm"
                               onClick={() => setViewImageUrl(imageUrl)}
-                              className="w-full text-xs bg-white/90 text-gray-800 px-3 py-1.5 rounded hover:bg-white text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
+                              className="w-full"
                             >
                               View Full
-                            </button>
+                            </Button>
                           )}
                           {wearableItemIds.length > 0 && (
-                            <button
+                            <Button
                               type="button"
+                              variant="outline"
+                              size="sm"
                               onClick={() => onReuseOutfit(wearableItemIds)}
-                              className="w-full text-xs bg-white/90 text-gray-800 px-3 py-1.5 rounded hover:bg-white text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
+                              className="w-full"
                             >
                               Reuse Outfit
-                            </button>
+                            </Button>
                           )}
                           {gen.status === 'Failed' && gen.items.length > 0 && (
-                            <button
+                            <Button
                               type="button"
+                              variant="outline"
+                              size="sm"
                               onClick={() => handleRetry(gen)}
                               aria-disabled={blockedReason || retryingId === gen.id ? 'true' : undefined}
                               aria-describedby={blockedReason ? RETRY_BLOCKED_REASON_ID : undefined}
-                              className={`w-full text-xs bg-white/90 text-gray-800 px-3 py-1.5 rounded hover:bg-white text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
-                                blockedReason ? 'opacity-50 cursor-not-allowed' : ''
-                              }`}
+                              className="w-full"
                             >
                               {retryingId === gen.id ? 'Retrying…' : 'Retry'}
-                            </button>
+                            </Button>
                           )}
-                          <button
+                          <Button
                             type="button"
+                            variant="destructive"
+                            size="sm"
                             ref={(node) => {
                               if (node) deleteButtonRefs.current.set(gen.id, node);
                               else deleteButtonRefs.current.delete(gen.id);
@@ -320,27 +340,27 @@ export default function VtoHistorySection({
                               restoreDeleteFocusId.current = null;
                               setConfirmDeleteId(gen.id);
                             }}
-                            className="w-full text-xs bg-red-500/90 text-white px-3 py-1.5 rounded hover:bg-red-500 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                            className="w-full"
                           >
                             Delete
-                          </button>
+                          </Button>
                         </>
                       )}
                     </div>
                   </div>
                   <div className="p-2">
                     <div className="flex items-center justify-between mb-1">
-                      <span className="text-xs text-gray-500">{relativeTime(gen.createdAt)}</span>
-                      <span className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-xs font-medium ${
-                        gen.status === 'Complete' ? 'bg-green-100 text-green-800' :
-                        gen.status === 'Failed' ? 'bg-red-100 text-red-800' :
-                        'bg-yellow-100 text-yellow-800'
-                      }`}>
+                      <span className="text-xs text-muted-foreground">{relativeTime(gen.createdAt)}</span>
+                      <Badge variant={
+                        gen.status === 'Complete' ? 'secondary' :
+                        gen.status === 'Failed' ? 'destructive' :
+                        'outline'
+                      }>
                         {gen.status}
-                      </span>
+                      </Badge>
                     </div>
                     {gen.items.length > 0 && (
-                      <p className="text-xs text-gray-500">{gen.items.length} wearable item{gen.items.length !== 1 ? 's' : ''}</p>
+                      <p className="text-xs text-muted-foreground">{gen.items.length} wearable item{gen.items.length !== 1 ? 's' : ''}</p>
                     )}
                     {gen.rating != null ? (
                       <RatingWidget rating={gen.rating} onChange={() => {}} readonly />
@@ -352,9 +372,9 @@ export default function VtoHistorySection({
                       />
                     )}
                     {ratingFailures[gen.id] && (
-                      <p role="alert" className="mt-1 text-xs text-red-700">
-                        {ratingFailures[gen.id]}
-                      </p>
+                      <Alert variant="destructive">
+                        <AlertDescription>{ratingFailures[gen.id]}</AlertDescription>
+                      </Alert>
                     )}
                   </div>
                 </div>
@@ -363,24 +383,26 @@ export default function VtoHistorySection({
           </div>
 
           <div className="mt-4 flex items-center justify-between">
-            <span className="text-sm text-gray-500">
+            <span className="text-sm text-muted-foreground">
               Page {page} of {Math.ceil(total / (filters.limit || 12))}
             </span>
             <div className="flex gap-2">
-              <button
+              <Button
+                variant="outline"
+                size="sm"
                 onClick={() => goToPage(page - 1)}
                 disabled={page <= 1}
-                className="px-3 py-1.5 text-sm border border-gray-300 rounded-md hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Previous
-              </button>
+              </Button>
               {nextPage && (
-                <button
+                <Button
+                  variant="outline"
+                  size="sm"
                   onClick={() => goToPage(nextPage)}
-                  className="px-3 py-1.5 text-sm border border-gray-300 rounded-md hover:bg-gray-50"
                 >
                   Next
-                </button>
+                </Button>
               )}
             </div>
           </div>
@@ -399,42 +421,13 @@ interface VtoImageViewerProps {
   onClose: () => void;
 }
 
-/**
- * The full-image viewer as a modal dialog. It exists only while an image is
- * open, so the shared focus hook captures the View Full control that opened it
- * and restores focus there on close.
- */
 function VtoImageViewer({ url, onClose }: VtoImageViewerProps) {
-  const dialogRef = useAccessibleDialog(onClose);
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div
-        className="absolute inset-0 bg-black/80"
-        onClick={onClose}
-        data-testid="vto-viewer-backdrop"
-      />
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="vto-viewer-title"
-        tabIndex={-1}
-        className="relative max-w-4xl max-h-[90vh]"
-      >
-        <h2 id="vto-viewer-title" className="sr-only">Try-on full view</h2>
-        <img src={url} alt="Full view" className="max-w-full max-h-[90vh] object-contain rounded-lg" />
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close full view"
-          className="absolute top-2 right-2 bg-white rounded-full p-1 shadow-lg hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
-        >
-          <svg className="w-5 h-5 text-gray-700" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        </button>
-      </div>
-    </div>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent>
+        <DialogTitle className="sr-only">Try-on full view</DialogTitle>
+        <img src={url} alt="Full view" className="max-h-[90vh] max-w-full object-contain" />
+      </DialogContent>
+    </Dialog>
   );
 }

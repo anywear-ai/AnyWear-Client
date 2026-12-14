@@ -1,18 +1,14 @@
 /**
  * The signed-in shell's destinations, owned once.
  *
- * Both root presentations (`RootNavigation` at `sm` and above,
- * `MobileRootNavigation` below it) and the top row read this module, so a
- * destination's route, label and icon cannot drift between the left column and
- * the bottom bar. These are data, not components: a widget that needs the list
- * imports it.
+ * The official shadcn `Sidebar` and the top row both read this module, so a
+ * destination's route and label cannot drift. These are data, not components:
+ * a widget that needs the list imports it.
  */
 
 export interface ShellRoot {
   to: string;
   label: string;
-  /** The inline SVG path for the root's icon. Only the Fitting Room has one today. */
-  icon?: string;
   /** Exact matching only: `/dashboard` has no descendant route of its own. */
   end?: boolean;
 }
@@ -32,13 +28,10 @@ export type TopRowState =
   | { kind: 'tabs'; tabs: readonly ShellSectionTab[] }
   | { kind: 'label'; label: string };
 
-const FITTING_ROOM_ICON =
-  'M15.75 10.5l4.72-4.72a.75.75 0 011.28.53v11.38a.75.75 0 01-1.28.53l-4.72-4.72M4.5 18.75h9a2.25 2.25 0 002.25-2.25v-9a2.25 2.25 0 00-2.25-2.25h-9A2.25 2.25 0 002.25 7.5v9a2.25 2.25 0 002.25 2.25z';
-
 export const SHELL_ROOTS: readonly ShellRoot[] = [
   { to: '/dashboard', label: 'Dashboard', end: true },
   { to: '/wardrobe', label: 'Wardrobe' },
-  { to: '/fitting-room', label: 'Fitting Room', icon: FITTING_ROOM_ICON },
+  { to: '/fitting-room', label: 'Fitting Room' },
   { to: '/settings', label: 'Settings' },
 ];
 

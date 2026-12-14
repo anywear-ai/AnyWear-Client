@@ -1,32 +1,79 @@
+import { LayoutDashboard, ScanLine, Settings, Shirt } from 'lucide-react';
+import { NavLink, useLocation } from 'react-router-dom';
+
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  useSidebar,
+} from '@/components/ui/sidebar';
 import AccountCluster from './AccountCluster';
-import RootNavLink from './RootNavLink';
 import { SHELL_ROOTS } from './shellRoutes';
 
+const ROOT_ICONS = {
+  '/dashboard': LayoutDashboard,
+  '/wardrobe': Shirt,
+  '/fitting-room': ScanLine,
+  '/settings': Settings,
+} as const;
+
 /**
- * The root navigation at `sm` and above.
- *
- * It is the first `<nav>` in document order and names itself, so a lookup by
- * `nav[aria-label="Primary navigation"]` reaches the left column and the
- * column's name and its first position are never both load-bearing.
+ * The official shadcn `Sidebar`: the desktop column and, through the
+ * component's own `Sheet`, the mobile navigation (D14).
  */
 export default function RootNavigation() {
+  const { pathname } = useLocation();
+  const { setOpenMobile } = useSidebar();
+
   return (
-    <nav
-      aria-label="Primary navigation"
-      className="hidden shrink-0 border-r border-gray-200 bg-white sm:sticky sm:top-0 sm:flex sm:h-dvh sm:w-52 sm:flex-col"
-    >
-      <div className="flex h-16 shrink-0 items-center px-4">
-        {/* Text, not a link: the four destinations below are the navigation, and
-            a linked wordmark would add a second path to `/dashboard` whose text
-            is not `Dashboard`. */}
-        <span className="text-xl font-bold">AnyWear</span>
-      </div>
-      <div className="flex flex-1 flex-col gap-1 px-3 py-2">
-        {SHELL_ROOTS.map((root) => (
-          <RootNavLink key={root.to} {...root} variant="column" />
-        ))}
-      </div>
-      <AccountCluster />
-    </nav>
+    <Sidebar variant="inset" collapsible="icon">
+      <SidebarHeader>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton size="lg">
+              <span className="truncate font-heading font-semibold">AnyWear</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarHeader>
+      <SidebarContent>
+        <nav aria-label="Primary navigation">
+          <SidebarGroup>
+            <SidebarGroupLabel>Workspace</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {SHELL_ROOTS.map((root) => {
+                  const Icon = ROOT_ICONS[root.to as keyof typeof ROOT_ICONS];
+                  const active = pathname === root.to
+                    || (root.end !== true && pathname.startsWith(`${root.to}/`));
+                  return (
+                    <SidebarMenuItem key={root.to}>
+                      <SidebarMenuButton
+                        tooltip={root.label}
+                        isActive={active}
+                        render={<NavLink to={root.to} end={root.end} onClick={() => setOpenMobile(false)} />}
+                      >
+                        {Icon === undefined ? null : <Icon />}
+                        <span>{root.label}</span>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  );
+                })}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        </nav>
+      </SidebarContent>
+      <SidebarFooter>
+        <AccountCluster />
+      </SidebarFooter>
+    </Sidebar>
   );
 }

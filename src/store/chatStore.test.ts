@@ -30,20 +30,18 @@ describe('chatStore', () => {
     expect(created).toBe(created.toLowerCase());
   });
 
-  it('persists exactly the pointer and the preference under one key', async () => {
+  it('persists exactly the pointer fields and the preference at version 3 (D23)', async () => {
     const store = await loadStore();
     const threadId = store.getState().ensureThreadId();
     store.getState().setDurableRunId('run-1');
     store.getState().setTurnId('turn-1');
-    store.getState().setDecidedApproval('approval-0', 'approved');
     store.getState().toggleThinking();
 
     const raw = localStorage.getItem(STORAGE_KEY);
     expect(raw).not.toBeNull();
     const persisted = JSON.parse(String(raw)) as { state: Record<string, unknown>; version: number };
-    expect(persisted.version).toBe(2);
+    expect(persisted.version).toBe(3);
     expect(Object.keys(persisted.state).sort()).toEqual([
-      'decidedApprovals',
       'durableRunId',
       'thinkingVisible',
       'threadId',
@@ -53,17 +51,17 @@ describe('chatStore', () => {
       threadId,
       durableRunId: 'run-1',
       turnId: 'turn-1',
-      decidedApprovals: { 'approval-0': 'approved' },
       thinkingVisible: false,
     });
 
-    // No transcript and no cursor: the journal is the only copy of the answer and
-    // the warm cursor lives in the agent adapter.
+    // No transcript, no cursor and no settled approval record: the journal plus
+    // the authoritative pending read own approval state (T1).
     expect(String(raw)).not.toContain('transcript');
     expect(String(raw)).not.toContain('"parts"');
     expect(String(raw)).not.toContain('"messages"');
     expect(String(raw)).not.toContain('lastAppliedSeq');
     expect(String(raw)).not.toContain('pendingApprovalIds');
+    expect(String(raw)).not.toContain('decidedApprovals');
   });
 
   it('round-trips through a reload', async () => {
@@ -71,14 +69,12 @@ describe('chatStore', () => {
     const threadId = first.getState().ensureThreadId();
     first.getState().setDurableRunId('run-1');
     first.getState().setTurnId('turn-1');
-    first.getState().setDecidedApproval('approval-1', 'already_decided');
 
     const reloaded = await loadStore();
 
     expect(reloaded.getState().threadId).toBe(threadId);
     expect(reloaded.getState().durableRunId).toBe('run-1');
     expect(reloaded.getState().turnId).toBe('turn-1');
-    expect(reloaded.getState().decidedApprovals).toEqual({ 'approval-1': 'already_decided' });
   });
 
   it('clears the run pointer on reset and keeps the thread and the preference', async () => {
@@ -86,14 +82,12 @@ describe('chatStore', () => {
     const threadId = store.getState().ensureThreadId();
     store.getState().setDurableRunId('run-1');
     store.getState().setTurnId('turn-1');
-    store.getState().setDecidedApproval('approval-1', 'approved');
 
     store.getState().resetConversation();
 
     const state = store.getState();
     expect(state.durableRunId).toBeNull();
     expect(state.turnId).toBeNull();
-    expect(state.decidedApprovals).toEqual({});
     expect(state.threadId).toBe(threadId);
     expect(state.thinkingVisible).toBe(true);
   });
@@ -105,12 +99,11 @@ describe('chatStore', () => {
     expect(state.threadId).toBeNull();
     expect(state.durableRunId).toBeNull();
     expect(state.turnId).toBeNull();
-    expect(state.decidedApprovals).toEqual({});
   });
 
   it('reads a version-1 record by its old field names and drops what no longer exists', async () => {
     // Exactly what the #417 build wrote: the pointer under its old names plus a
-    // cursor and a pending-approval list.
+    // cursor and a pending-approval list, and later a decided-approval map.
     persist({
       thinkingVisible: false,
       conversationId: '11111111-1111-4111-8111-111111111111',
@@ -127,10 +120,28 @@ describe('chatStore', () => {
     expect(state.threadId).toBe('11111111-1111-4111-8111-111111111111');
     expect(state.durableRunId).toBe('run-9');
     expect(state.turnId).toBe('request-9');
-    expect(state.decidedApprovals).toEqual({ 'approval-9': 'rejected' });
     expect(state.thinkingVisible).toBe(false);
+    expect('decidedApprovals' in state).toBe(false);
     expect('lastAppliedSeq' in state).toBe(false);
     expect('pendingApprovalIds' in state).toBe(false);
+  });
+
+  it('drops the version-2 decidedApprovals map on migration (D23 / T1)', async () => {
+    persist({
+      thinkingVisible: true,
+      threadId: '22222222-2222-4222-8222-222222222222',
+      durableRunId: 'run-2',
+      turnId: 'turn-2',
+      decidedApprovals: { 'approval-1': 'approved', 'approval-2': 'rejected' },
+    }, 2);
+
+    const store = await loadStore();
+    const state = store.getState();
+
+    expect(state.threadId).toBe('22222222-2222-4222-8222-222222222222');
+    expect(state.durableRunId).toBe('run-2');
+    expect(state.turnId).toBe('turn-2');
+    expect('decidedApprovals' in state).toBe(false);
   });
 
   it('keeps a malformed persisted record harmless', async () => {
@@ -139,7 +150,7 @@ describe('chatStore', () => {
       threadId: 42,
       durableRunId: { id: 'run-1' },
       turnId: ['turn-1'],
-      decidedApprovals: { 'approval-1': 'not-an-outcome', 'approval-2': 7, 'approval-3': 'expired' },
+      decidedApprovals: { 'approval-1': 'approved' },
     }, 2);
 
     const store = await loadStore();
@@ -149,7 +160,7 @@ describe('chatStore', () => {
     expect(state.threadId).toBeNull();
     expect(state.durableRunId).toBeNull();
     expect(state.turnId).toBeNull();
-    expect(state.decidedApprovals).toEqual({ 'approval-3': 'expired' });
+    expect('decidedApprovals' in state).toBe(false);
   });
 
   it('survives a persisted payload that is not an object at all', async () => {
@@ -157,6 +168,5 @@ describe('chatStore', () => {
 
     const store = await loadStore();
     expect(store.getState().threadId).toBeNull();
-    expect(store.getState().decidedApprovals).toEqual({});
   });
 });

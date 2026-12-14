@@ -71,11 +71,13 @@ describe('the Settings image-cache read-out', () => {
       'Counters and cached images last for this page session only',
     );
     const select = screen.getByLabelText('Size limit');
-    expect([...select.querySelectorAll('option')].map((option) => option.textContent)).toEqual([
+    fireEvent.click(select);
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
       '32 MiB',
       '64 MiB',
       '128 MiB',
     ]);
+    fireEvent.keyDown(document.activeElement ?? select, { key: 'Escape' });
     expect(screen.getByTestId('image-cache-usage')).toHaveTextContent('1 image stored');
   });
 
@@ -83,7 +85,11 @@ describe('the Settings image-cache read-out', () => {
     render(<ImageCacheSettings />);
     const select = await screen.findByLabelText('Size limit');
 
-    fireEvent.change(select, { target: { value: String(128) } });
+    fireEvent.click(select);
+    const option = screen.getByRole('option', { name: '128 MiB' });
+    fireEvent.pointerDown(option);
+    fireEvent.mouseUp(option);
+    fireEvent.click(option);
 
     await waitFor(() => expect(localStorage.getItem(CAP_KEY)).toBe(String(128 * MIB)));
   });

@@ -1,11 +1,11 @@
-interface OutfitLookBadgeProps {
+﻿interface OutfitLookBadgeProps {
   status: string | null | undefined;
 }
 
 const BADGE_STYLES: Record<string, { label: string; className: string }> = {
-  Pending: { label: 'Pending', className: 'bg-blue-100 text-blue-800' },
-  Processing: { label: 'Processing', className: 'bg-yellow-100 text-yellow-800' },
-  Failed: { label: 'Failed', className: 'bg-red-100 text-red-800' },
+  Pending: { label: 'Pending', className: 'bg-accent text-primary' },
+  Processing: { label: 'Processing', className: 'bg-muted text-muted-foreground' },
+  Failed: { label: 'Failed', className: 'bg-destructive/15 text-destructive' },
 };
 
 /**

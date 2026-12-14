@@ -1,8 +1,14 @@
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   AssistantRuntimeProvider,
   ExportedMessageRepository,
-  useAuiState,
   type ThreadHistoryAdapter,
   type ThreadMessage,
 } from '@assistant-ui/react';
@@ -11,50 +17,61 @@ import {
   useAgUiRuntime,
   type AgUiAssistantRuntime,
 } from '@assistant-ui/react-ag-ui';
-import { EventType, type AssistantMessage, type ResumeEntry } from '@ag-ui/client';
+import { EventType, type AssistantMessage, type Interrupt } from '@ag-ui/client';
 
+import { Thread } from '../../components/assistant-ui/elements/thread.aui';
 import ChatErrorBanner from '../../components/stylist/ChatErrorBanner';
-import ChatInput, { type SendResult } from '../../components/stylist/ChatInput';
-import MessageList from '../../components/stylist/MessageList';
-import { InterruptCards } from '../../components/stylist/ApprovalCard';
-import type { AnyWearChatAgent, ColdRebuild, JournalEvent } from '../../lib/chat/agent-adapter';
-import { interruptsInJournal, messagesInJournal } from '../../lib/chat/agent-adapter';
+import type { ColdRebuild, JournalEvent } from '../../lib/chat/agent-adapter';
+import { interruptsInJournal } from '../../lib/chat/agent-adapter';
 import { applyJournalEvent, isParkedPage, type JournalMessageState } from '../../lib/chat/journal-page';
-import {
-  isApprovalInterrupt,
-  isAuthorizationInterrupt,
-  isExpired,
-  openInterrupts,
-  outcomeForDecision,
-  outcomeForRefusal,
-  resumeEntries,
-  type InterruptDecision,
-  type OpenInterrupt,
-} from '../../lib/chat/interrupts';
+import { AUTHORIZATION_INTERRUPT_REASON } from '../../lib/chat/interrupts';
+import { settleUnattachedActionState, withAuthoritativeInterrupts } from '../../lib/chat/local-history';
 import { blocksSend, failureFor, type ChatFailure } from '../../lib/chat/failure';
 import { useChatStore } from '../../store/chatStore';
 import { createStylistAgent } from './stylistAgent';
 
-// The stylist chat surface (`stylist_chat_frontend.md` §4.1).
+// The stylist chat surface (`stylist_chat_frontend.md` §4.1, ADR-0048).
 //
-// The composition is the whole of it: one `AnyWearChatAgent` (the app-owned
-// `HttpAgent` subclass) is handed to `useAgUiRuntime`, and the runtime's
-// `AssistantRuntimeProvider` supplies the thread, the message parts and the
-// composer. Live projection stays with the runtime. Only a warm reconnect folds
-// journal rows into the transcript the runtime already painted.
+// The whole visible conversation is the official assistant-ui `Thread` mounted
+// from the vendored registry path inside the official
+// `AssistantRuntimeProvider`. The app keeps only what official components
+// cannot know: the AG-UI agent transport, journal/local-history assembly,
+// authoritative approval reconciliation (D22), send admission (`isSendDisabled`)
+// and the app error/credential banners (D12).
 //
-// Two application facts are decided here rather than in a component:
-//
-//   * whether the composer can send, and
-//   * what the banner says when it cannot.
-//
-// The send rule is the #446 rule re-expressed on the new runtime: a turn is
-// unavailable while the runtime is running, while a run is parked on an
-// interrupt (an approval card or a credential park), and while a latch or a
-// terminal failure stands. A parked run is not running, so a park claims no
-// stream: no typing indicator and no reply announcement.
+// Path A: official `ToolFallback` owns the approval UI and submits the
+// `{approved}` resume. The Client never renders an approval card and never
+// builds an approval `resume[]`.
 
 const NO_INTERRUPTS = '';
+
+/** The official welcome suggestions (D8). */
+const STYLIST_SUGGESTIONS = [
+  { title: 'What should I wear for a date night?', prompt: 'What should I wear for a date night?' },
+  { title: 'Find me a casual weekend outfit', prompt: 'Find me a casual weekend outfit' },
+  { title: 'I need something warm for a rainy day', prompt: 'I need something warm for a rainy day' },
+];
+
+/**
+ * The official local history for one authoritative journal read.
+ *
+ * The parked snapshot's protocol-faithful `toolCalls` stay untouched; the
+ * Client adds `metadata.custom.agui.interrupts` only for the gates the
+ * authoritative run status and the pending-only approvals read still name.
+ */
+function localHistory(
+  read: Pick<ColdRebuild, 'messages' | 'status' | 'interrupts' | 'approvals'>,
+  showThinking: boolean,
+): ReturnType<typeof fromAgUiMessages> {
+  return settleUnattachedActionState(fromAgUiMessages(
+    withAuthoritativeInterrupts(read.messages, {
+      status: read.status,
+      interrupts: read.interrupts,
+      approvals: read.approvals,
+    }),
+    { showThinking },
+  ));
+}
 
 /** A suffix can start inside a text block or an already visible call. */
 function continuation(
@@ -74,7 +91,7 @@ function continuation(
     }
     if (typeof toolCallId !== 'string') continue;
     if (type === EventType.TOOL_CALL_START) callStarts.add(toolCallId);
-    if ((type === EventType.TOOL_CALL_ARGS || type === EventType.TOOL_CALL_RESULT) && !callStarts.has(toolCallId)) {
+    if ((type === EventType.TOOL_CALL_ARGS || type === EventType.TOOL_CALL_RESULT || type === EventType.TOOL_CALL_END) && !callStarts.has(toolCallId)) {
       owner ??= messages.find((message) => message.role === 'assistant' && message.content.some(
         (part) => part.type === 'tool-call' && part.toolCallId === toolCallId,
       ));
@@ -153,189 +170,143 @@ function useThreadRunning(runtime: AgUiAssistantRuntime): boolean {
 }
 
 /**
- * The interrupts the live run holds, keyed by their identity.
- *
- * The external store is read as a string: `useSyncExternalStore` compares
- * snapshots by identity, and handing it a fresh array on every read would loop.
- * The string changes exactly when the open set changes, and the array is derived
- * from it in a memo.
+ * The pending interrupts the official runtime reports, keyed by identity. The
+ * external store compares snapshots by identity, so the string is the snapshot
+ * and the array is derived from it in a memo.
  */
-function useRuntimeInterrupts(runtime: AgUiAssistantRuntime): readonly OpenInterrupt[] {
+function useRuntimePendingInterrupts(runtime: AgUiAssistantRuntime, epoch: number): readonly Interrupt[] {
   const keys = useSyncExternalStore(
     runtime.thread.subscribe,
-    () => runtime.unstable_getPendingInterrupts().map((interrupt) => interrupt.id).join('|'),
+    () => runtime.unstable_getPendingInterrupts().map((interrupt) => `${interrupt.id}:${interrupt.reason}`).join('|'),
     () => NO_INTERRUPTS,
   );
-  return useMemo(
-    () => (keys === NO_INTERRUPTS ? [] : openInterrupts(runtime.unstable_getPendingInterrupts())),
-    [keys, runtime],
-  );
-}
-
-interface SurfaceProps {
-  readonly agent: AnyWearChatAgent;
-  readonly runtime: AgUiAssistantRuntime;
-  readonly thinkingVisible: boolean;
-  readonly failure: ChatFailure;
-  readonly onFailure: (failure: ChatFailure) => void;
-  /** The interrupts a journal rebuild repainted; the live run's supersede them. */
-  readonly rebuilt: readonly OpenInterrupt[];
-  readonly onRebuilt: (interrupts: readonly OpenInterrupt[]) => void;
-  readonly reconcile: (read: Pick<ColdRebuild, 'interrupts' | 'approvals'>) => void;
-  /** The cold rebuild, shared with the history adapter the page installed. */
-  readonly rebuild: (durableRunId: string) => Promise<ColdRebuild | null>;
+  const snapshot = keys === NO_INTERRUPTS ? NO_INTERRUPTS : `${keys}#${epoch}`;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => (keys === NO_INTERRUPTS ? [] : runtime.unstable_getPendingInterrupts()), [snapshot, runtime, keys]);
 }
 
 /**
- * Everything inside the runtime provider.
+ * The `/stylist` page.
  *
- * It is a separate component because the transcript's primitives read the
- * runtime from React context, while the page owns the runtime's construction and
- * the history adapter it loads through.
+ * One full-height column: the app error banner above the official `Thread`.
  */
-function StylistSurface({
-  agent,
-  runtime,
-  thinkingVisible,
-  failure,
-  onFailure,
-  rebuilt,
-  onRebuilt,
-  reconcile,
-  rebuild,
-}: SurfaceProps) {
-  const running = useThreadRunning(runtime);
-  const liveInterrupts = useRuntimeInterrupts(runtime);
-  // The interrupt card names the input the stream already delivered, so it reads
-  // the thread's own parts rather than a copy this surface kept.
-  const threadMessages = useAuiState((state) => state.thread.messages);
-  const decidedApprovals = useChatStore((state) => state.decidedApprovals);
-  const setDecidedApproval = useChatStore((state) => state.setDecidedApproval);
-  const clearDecidedApprovals = useChatStore((state) => state.clearDecidedApprovals);
-  const [inFlight, setInFlight] = useState<readonly string[]>([]);
-  const [choices, setChoices] = useState<Readonly<Record<string, InterruptDecision>>>({});
-  const reading = useRef(false);
+export default function StylistPage() {
+  const thinkingVisible = useChatStore((state) => state.thinkingVisible);
+  const [agent] = useState(() => createStylistAgent());
+  const [failure, setFailure] = useState<ChatFailure>({ kind: 'none' });
   const [reconnecting, setReconnecting] = useState(false);
-  const [warmPark, setWarmPark] = useState<readonly OpenInterrupt[]>();
+  const [epoch, setEpoch] = useState(0);
+  const [sendDisabledState, setSendDisabledState] = useState(false);
+  const reading = useRef(false);
+  const resyncRef = useRef<() => void>(() => {});
 
-  // The open set is the live run's interrupts plus whatever the journal
-  // repainted. A live interrupt supersedes a rebuilt one with the same id.
-  const cards = useMemo(() => {
-    const seen = new Set<string>();
-    const merged: OpenInterrupt[] = [];
-    for (const interrupt of [...liveInterrupts, ...rebuilt]) {
-      if (seen.has(interrupt.id)) continue;
-      seen.add(interrupt.id);
-      merged.push(interrupt);
-    }
-    return merged;
-  }, [liveInterrupts, rebuilt]);
-  // Warm reconciliation keeps each named card, but only pending approvals
-  // block the composer or need a response in a covered resume.
-  const open = useMemo(() => cards.filter((card) => !warmPark?.includes(card) || !decidedApprovals[card.id]),
-    [cards, decidedApprovals, warmPark]);
+  /**
+   * The history adapter the official runtime loads once on mount. The cold
+   * rebuild reads the journal from `after_seq=0` plus the authoritative run
+   * status and `GET /chat/approvals` (pending-only), then assembles the history
+   * with Client-side interrupt metadata for still-pending gates (D22).
+   */
+  const history = useMemo<ThreadHistoryAdapter>(() => ({
+    append: async () => undefined,
+    load: async () => {
+      const durableRunId = useChatStore.getState().durableRunId;
+      if (durableRunId === null) return { messages: [] };
+      const read = await agent.coldRebuild(durableRunId);
+      if (!read.reachable) return { messages: [] };
+      agent.adoptCursor(read.lastSeq);
+      return ExportedMessageRepository.fromArray(localHistory(read, thinkingVisible));
+    },
+  }), [agent, thinkingVisible]);
 
-  const decide = useCallback(async (interruptId: string, decision: InterruptDecision): Promise<void> => {
-    const nextChoices = { ...choices, [interruptId]: decision };
-    setChoices(nextChoices);
-    const decisions = new Map<string, InterruptDecision>(Object.entries(nextChoices));
-
-    let entries: readonly ResumeEntry[];
-    try {
-      entries = resumeEntries(open, decisions);
-    } catch {
-      // Not every open interrupt has an answer yet. The press is remembered on
-      // the card and the resume is dispatched when the whole open set is
-      // answered, because the protocol and the agent both refuse a partial list.
-      return;
-    }
-
-    setInFlight(open.map((interrupt) => interrupt.id));
-    const expired = open.filter((interrupt) => isExpired(interrupt));
-    for (const interrupt of open) {
-      const chosen = decisions.get(interrupt.id);
-      if (chosen === undefined) continue;
-      // The recorded decision settles the card from its first paint, before the
-      // answer is handled, so a reload after a press keeps the sentence.
-      setDecidedApproval(
-        interrupt.id,
-        isExpired(interrupt) ? 'expired' : outcomeForDecision(chosen),
-      );
-    }
-    if (expired.length > 0) {
-      // Nothing to dispatch: the expiry is a fact this surface can already prove.
-      setInFlight([]);
-      setChoices({});
-      return;
-    }
-
-    try {
-      if (liveInterrupts.length > 0) {
-        await runtime.unstable_submitInterruptResponses(entries);
-      } else {
-        // A park repainted from the journal is not the runtime's live run, so the
-        // resume is dispatched as one more protocol run on the same thread and
-        // the transcript is repainted from the journal afterwards.
-        await agent.runAgent({ resume: [...entries] });
-        const durableRunId = useChatStore.getState().durableRunId;
-        if (durableRunId !== null) await rebuild(durableRunId);
+  const runtime = useAgUiRuntime({
+    agent,
+    showThinking: thinkingVisible,
+    isSendDisabled: sendDisabledState,
+    suggestions: STYLIST_SUGGESTIONS,
+    adapters: { history },
+    onError: (error) => {
+      const next = failureFor(error);
+      if (next.kind !== 'none') {
+        setFailure(next);
+        // D22: the official runtime clears its pending interrupt before sending
+        // and never restores it on failure. Re-read the authoritative journal,
+        // run status and pending approvals, then reset/repaint the history.
+        resyncRef.current();
       }
-      onRebuilt([]);
-    } catch (error) {
-      for (const interrupt of open) {
-        const chosen = decisions.get(interrupt.id);
-        if (chosen === undefined) continue;
-        setDecidedApproval(interrupt.id, outcomeForRefusal(error));
-      }
-      onFailure(failureFor(error));
-    } finally {
-      setInFlight([]);
-      setChoices({});
-    }
-  }, [agent, choices, liveInterrupts, onFailure, onRebuilt, open, rebuild, runtime, setDecidedApproval]);
+    },
+  });
 
-  const send = useCallback(async (text: string): Promise<SendResult> => {
-    if (reading.current || text.trim() === '') return { ok: false };
-    // A new turn replaces the previous answer, so the previous turn's settled
-    // cards are no longer rendered and their record is forgotten.
-    clearDecidedApprovals();
-    setChoices({});
-    onRebuilt([]);
-    agent.beginTurn();
-    runtime.thread.append(text);
-    onFailure({ kind: 'none' });
-    return { ok: true };
-  }, [agent, clearDecidedApprovals, onFailure, onRebuilt, runtime]);
+  const running = useThreadRunning(runtime);
+  const pending = useRuntimePendingInterrupts(runtime, epoch);
+  const parked = pending.length > 0;
+  const grantPending = pending.some((interrupt) => interrupt.reason === AUTHORIZATION_INTERRUPT_REASON);
+  const nextSendDisabled = running || parked || reconnecting || blocksSend(failure);
 
-  /** Re-reads the run's journal and repaints the transcript from it. */
-  const repaint = useCallback((): void => {
+  // The official runtime takes `isSendDisabled` as an option on each render.
+  // The computed value depends on runtime state read after that option is
+  // consumed, so mirror it into the next render once it changes. This is
+  // React's guarded "adjust state during render" pattern: the condition makes
+  // it converge instead of looping.
+  if (nextSendDisabled !== sendDisabledState) setSendDisabledState(nextSendDisabled);
+
+  const applyRead = useCallback((read: ColdRebuild): void => {
+    agent.adoptCursor(read.lastSeq);
+    runtime.thread.reset(localHistory(read, thinkingVisible));
+    setEpoch((value) => value + 1);
+  }, [agent, runtime, thinkingVisible]);
+
+  /** Re-reads the authoritative state and resets/repaints the official history. */
+  const resync = useCallback((): void => {
     const durableRunId = useChatStore.getState().durableRunId;
-    if (durableRunId === null) {
-      onFailure({ kind: 'none' });
-      return;
-    }
-    void rebuild(durableRunId).then(
+    if (durableRunId === null) return;
+    void agent.coldRebuild(durableRunId).then(
       (read) => {
-        if (read === null) {
-          onFailure({ kind: 'disconnected' });
+        if (useChatStore.getState().durableRunId !== durableRunId) return;
+        if (!read.reachable) {
+          setFailure({ kind: 'disconnected' });
           return;
         }
-        if (read.messages.length > 0) {
-          runtime.thread.reset(fromAgUiMessages(read.messages, { showThinking: thinkingVisible }));
-        }
-        onFailure({ kind: 'none' });
+        applyRead(read);
       },
-      () => onFailure({ kind: 'disconnected' }),
+      () => setFailure({ kind: 'disconnected' }),
     );
-  }, [onFailure, rebuild, runtime, thinkingVisible]);
+  }, [agent, applyRead]);
+  useEffect(() => {
+    resyncRef.current = resync;
+  }, [resync]);
 
-  /** Fold the committed tail on a terminator or clean EOF. A park instead
-   * restores its snapshot and reconciles the approvals it names. */
+  const repaint = useCallback((durableRunId: string): void => {
+    void agent.coldRebuild(durableRunId).then(
+      (read) => {
+        if (useChatStore.getState().durableRunId !== durableRunId) return;
+        if (!read.reachable) {
+          setFailure({ kind: 'disconnected' });
+          return;
+        }
+        applyRead(read);
+        setFailure({ kind: 'none' });
+      },
+      () => setFailure({ kind: 'disconnected' }),
+    );
+  }, [agent, applyRead]);
+
+  const reattach = useCallback((): void => {
+    if (failure.kind !== 'conflict') {
+      setFailure({ kind: 'none' });
+      return;
+    }
+    agent.clearLatch();
+    useChatStore.getState().setDurableRunId(failure.runId);
+    repaint(failure.runId);
+  }, [agent, failure, repaint]);
+
+  /** Fold the committed tail on a terminator or clean EOF. A park is re-read
+   * authoritatively (whole journal + run status + pending approvals). */
   const warmReattach = useCallback(async (): Promise<void> => {
     const durableRunId = useChatStore.getState().durableRunId;
     if (reading.current) return;
     if (durableRunId === null) {
-      onFailure({ kind: 'none' });
+      setFailure({ kind: 'none' });
       return;
     }
     reading.current = true;
@@ -344,179 +315,68 @@ function StylistSurface({
       const { messages } = runtime.thread.getState();
       const { events, terminated } = await agent.warmReattach(durableRunId);
       const last = events[events.length - 1];
-      const approvals = isParkedPage(events) ? await agent.readApprovals({ strict: true }) : undefined;
       const current = runtime.thread.getState();
       if (current.isRunning || current.messages !== messages || useChatStore.getState().durableRunId !== durableRunId) return;
-      if (approvals) {
-        const snapshot = messagesInJournal(events);
-        const interrupts = interruptsInJournal(events);
-        // A snapshot the live stream already applied is behind the cursor, so the
-        // suffix carries the park's finish alone. The transcript is then current:
-        // keep it and reconcile the park, rather than re-reading and returning.
-        if (snapshot.length > 0) {
-          runtime.thread.reset(fromAgUiMessages(snapshot, { showThinking: thinkingVisible }));
+      if (isParkedPage(events) || interruptsInJournal(events).length > 0) {
+        const read = await agent.coldRebuild(durableRunId);
+        if (!read.reachable) {
+          setFailure({ kind: 'disconnected' });
+          return;
         }
-        reconcile({ interrupts, approvals });
-        const named = openInterrupts(interrupts);
-        setWarmPark(named);
-        onRebuilt(named);
-        agent.adoptCursor(last.seq);
-      } else {
-        const paintedSeq = paintSuffix(runtime, messages, events, thinkingVisible, agent.liveTextMessageId);
-        if (paintedSeq !== undefined) agent.adoptCursor(paintedSeq);
+        applyRead(read);
+        setFailure({ kind: 'none' });
+        return;
       }
-      onFailure(terminated && last.kind === EventType.RUN_ERROR ? { kind: 'failed' } : { kind: 'none' });
+      const paintedSeq = paintSuffix(runtime, messages, events, thinkingVisible, agent.liveTextMessageId);
+      if (paintedSeq !== undefined) agent.adoptCursor(paintedSeq);
+      setFailure(terminated && last?.kind === EventType.RUN_ERROR ? { kind: 'failed' } : { kind: 'none' });
     } catch {
       // Keep the disconnected banner and cursor for another press.
     } finally {
       reading.current = false;
       setReconnecting(false);
     }
-  }, [agent, onFailure, onRebuilt, reconcile, runtime, thinkingVisible]);
+  }, [agent, applyRead, runtime, thinkingVisible]);
 
-  const reattach = useCallback((): void => {
-    const runId = failure.kind === 'conflict' ? failure.runId : null;
-    if (runId === null) {
-      onFailure({ kind: 'none' });
-      return;
-    }
-    agent.clearLatch();
-    useChatStore.getState().setDurableRunId(runId);
-    repaint();
-  }, [agent, failure, onFailure, repaint]);
-
+  /** The credential park's Continue action: an empty-object authorization resume. */
   const continueAfterGrant = useCallback((): void => {
-    const grant = open.find(isAuthorizationInterrupt);
-    if (grant === undefined) {
-      onFailure({ kind: 'none' });
+    const grants = runtime.unstable_getPendingInterrupts().filter(
+      (interrupt) => interrupt.reason === AUTHORIZATION_INTERRUPT_REASON,
+    );
+    if (grants.length === 0) {
+      setFailure({ kind: 'none' });
       return;
     }
-    void decide(grant.id, 'approve');
-  }, [decide, onFailure, open]);
-
-  // #446: the send rule, re-expressed. A running turn, a park on either reason,
-  // and a standing latch or terminal failure all make the composer unavailable,
-  // so a press can never be discarded without a message.
-  const parked = open.length > 0;
-  const canSend = !running && !parked && !reconnecting && !blocksSend(failure);
+    void runtime.unstable_submitInterruptResponses(
+      grants.map((grant) => ({ interruptId: grant.id, status: 'resolved' as const, payload: {} })),
+    ).then(
+      () => setFailure({ kind: 'none' }),
+      (error: unknown) => {
+        setFailure(failureFor(error));
+        resyncRef.current();
+      },
+    );
+  }, [runtime]);
 
   const parkFailure: ChatFailure = parked
-    ? (open.some(isAuthorizationInterrupt) ? { kind: 'awaiting_grant' } : { kind: 'awaiting_approval' })
+    ? (grantPending ? { kind: 'awaiting_grant' } : { kind: 'awaiting_approval' })
     : { kind: 'none' };
   const shown: ChatFailure = failure.kind === 'none' ? parkFailure : failure;
 
   return (
-    <>
-      <ChatErrorBanner
-        failure={shown}
-        onReattach={reattach}
-        onRetry={() => {
-          onFailure({ kind: 'none' });
-        }}
-        onReconnect={warmReattach}
-        onContinueGrant={continueAfterGrant}
-      />
-      <MessageList streaming={running} onPickExample={(text) => { void send(text); }}>
-        <InterruptCards
-          open={cards}
-          decided={decidedApprovals}
-          inFlight={inFlight}
-          messages={threadMessages}
-          onDecide={(interruptId, decision) => { void decide(interruptId, decision); }}
-        />
-      </MessageList>
-      <ChatInput disabled={!canSend} streaming={running} onSend={send} />
-    </>
-  );
-}
-
-/**
- * The `/stylist` page.
- *
- * One full-height column holding the banner, the transcript and the composer, in
- * normal flow and inside the space the shell leaves below its top row.
- */
-export default function StylistPage() {
-  const thinkingVisible = useChatStore((state) => state.thinkingVisible);
-  const setDecidedApproval = useChatStore((state) => state.setDecidedApproval);
-  const [agent] = useState(() => createStylistAgent());
-  const [failure, setFailure] = useState<ChatFailure>({ kind: 'none' });
-  const [rebuilt, setRebuilt] = useState<readonly OpenInterrupt[]>([]);
-
-  /**
-   * Settles the approval cards the journal names but this surface never decided.
-   *
-   * The approvals read is the reconciliation authority: an approval interrupt the
-   * run still names whose approval `GET /chat/approvals` no longer lists has been
-   * decided or expired elsewhere, so its card must not ask again. A credential
-   * park is a request for a fresh sign-in, never an entry in that list, so nothing
-   * here may infer it away — its card keeps asking for the `resume` that presents
-   * the new token.
-   */
-  const reconcile = useCallback((read: Pick<ColdRebuild, 'interrupts' | 'approvals'>): void => {
-    for (const interrupt of openInterrupts(read.interrupts)) {
-      if (!isApprovalInterrupt(interrupt)) continue;
-      const recorded = useChatStore.getState().decidedApprovals[interrupt.id];
-      if (recorded !== undefined) continue;
-      if (read.approvals.some((approval) => approval.id === interrupt.id)) continue;
-      setDecidedApproval(interrupt.id, 'already_decided');
-    }
-  }, [setDecidedApproval]);
-
-  /**
-   * The cold rebuild: the whole journal from `after_seq=0` plus the approvals
-   * read, deduplicated by `metadata.anywear.seq`.
-   */
-  const rebuild = useCallback(async (durableRunId: string): Promise<ColdRebuild | null> => {
-    const read = await agent.coldRebuild(durableRunId);
-    if (!read.reachable) return null;
-    agent.adoptCursor(read.lastSeq);
-    setRebuilt(openInterrupts(read.interrupts));
-    reconcile(read);
-    return read;
-  }, [agent, reconcile]);
-
-  // The runtime loads history once, on mount. A reload restores a parked run
-  // from its MESSAGES_SNAPSHOT and a completed or still-running reply from the
-  // journal's text deltas, including those from any resumed attempt.
-  const history = useMemo<ThreadHistoryAdapter>(() => ({
-    append: async () => undefined,
-    load: async () => {
-      const durableRunId = useChatStore.getState().durableRunId;
-      if (durableRunId === null) return { messages: [] };
-      const read = await rebuild(durableRunId);
-      if (read === null) return { messages: [] };
-      return ExportedMessageRepository.fromArray(
-        fromAgUiMessages(read.messages, { showThinking: thinkingVisible }),
-      );
-    },
-  }), [rebuild, thinkingVisible]);
-
-  const runtime = useAgUiRuntime({
-    agent,
-    showThinking: thinkingVisible,
-    adapters: { history },
-    onError: (error) => {
-      const next = failureFor(error);
-      if (next.kind !== 'none') setFailure(next);
-    },
-  });
-
-  return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <div className="flex h-[calc(100vh-10.25rem)] min-h-0 flex-col rounded-xl border border-gray-200 bg-white sm:h-[calc(100vh-5.75rem)]">
+      <div className="flex min-h-0 flex-1 flex-col gap-4">
         <h1 className="sr-only">Stylist</h1>
-        <StylistSurface
-          agent={agent}
-          runtime={runtime}
-          thinkingVisible={thinkingVisible}
-          failure={failure}
-          onFailure={setFailure}
-          rebuilt={rebuilt}
-          onRebuilt={setRebuilt}
-          reconcile={reconcile}
-          rebuild={rebuild}
+        <ChatErrorBanner
+          failure={shown}
+          onReattach={reattach}
+          onRetry={() => { setFailure({ kind: 'none' }); }}
+          onReconnect={() => { void warmReattach(); }}
+          onContinueGrant={continueAfterGrant}
         />
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-background ring-1 ring-foreground/10">
+          <Thread autoFocus={false} />
+        </div>
       </div>
     </AssistantRuntimeProvider>
   );

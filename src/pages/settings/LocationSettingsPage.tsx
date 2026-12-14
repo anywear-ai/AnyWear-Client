@@ -1,3 +1,5 @@
+import { Input } from '@/components/ui/input';
+import { Button } from '@/components/ui/button';
 import { useState, useCallback } from 'react';
 import { useGetUsersMe, usePutUsersProfile } from '../../api/endpoints/users/users';
 import { useGetWeatherCityLookup, useGetWeatherTopCities } from '../../api/endpoints/weather/weather';
@@ -125,65 +127,66 @@ export default function LocationSettingsPage() {
   return (
     <div className="mx-auto max-w-lg space-y-8">
       <div>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-gray-900">Location settings</h1>
-        <p className="mt-1 text-sm text-gray-500">
+        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">Location settings</h1>
+        <p className="mt-1 text-sm text-muted-foreground">
           The city the weather and the daily recommendation are read for.
         </p>
       </div>
 
-      <div className="bg-white shadow rounded-lg p-6">
-        <h2 className="text-lg font-semibold text-gray-900 mb-4">Current location</h2>
+      <div className="bg-background shadow rounded-lg p-6">
+        <h2 className="text-lg font-semibold text-foreground mb-4">Current location</h2>
 
         {/* Current location display */}
         {user?.locationName && (
-          <p className="text-sm text-gray-600 mb-4">
-            Current location: <span className="font-medium text-gray-900">{user.locationName}</span>
+          <p className="text-sm text-muted-foreground mb-4">
+            Current location: <span className="font-medium text-foreground">{user.locationName}</span>
           </p>
         )}
 
         {/* Auto-detect button */}
         <div className="mb-6">
-          <button
+          <Button
             onClick={handleAutoDetect}
             disabled={geoStatus === 'loading' || updateProfile.isPending}
-            className="w-full inline-flex justify-center items-center rounded-lg border border-transparent bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-indigo-600 disabled:opacity-50"
+            className="w-full"
           >
             {geoStatus === 'loading' ? 'Detecting...' : 'Auto-Detect My Location'}
-          </button>
+          </Button>
           {geoStatus === 'success' && (
-            <p role="status" className="mt-2 text-sm text-green-700">Location updated successfully.</p>
+            <p role="status" className="mt-2 text-sm text-secondary-foreground">Location updated successfully.</p>
           )}
           {geoStatus === 'error' && (
-            <p role="alert" className="mt-2 text-sm text-red-700">{geoError}</p>
+            <p role="alert" className="mt-2 text-sm text-destructive">{geoError}</p>
           )}
         </div>
 
         {/* Divider */}
         <div className="relative mb-6">
           <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-gray-200" />
+            <div className="w-full border-t border-border" />
           </div>
           <div className="relative flex justify-center text-sm">
-            <span className="px-2 bg-white text-gray-500">or search manually</span>
+            <span className="px-2 bg-background text-muted-foreground">or search manually</span>
           </div>
         </div>
 
         {/* Top Cities Quick Select */}
         {topCities?.locations && topCities.locations.length > 0 && (
           <div className="mb-6">
-            <p className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-3">
+            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-3">
               Popular Cities
             </p>
             <div className="flex flex-wrap gap-2">
               {topCities.locations.slice(0, 10).map((city) => (
-                <button
+                <Button
                   key={city.id}
+                  variant="outline"
+                  size="sm"
                   onClick={() => handleSelectCity(city)}
                   disabled={updateProfile.isPending}
-                  className="inline-flex items-center rounded-full border border-gray-200 bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-800 transition-colors hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 disabled:opacity-50"
                 >
                   {city.name}
-                </button>
+                </Button>
               ))}
             </div>
           </div>
@@ -192,7 +195,7 @@ export default function LocationSettingsPage() {
         {/* City search form */}
         <form onSubmit={handleCitySearch} className="mb-4 flex flex-wrap gap-2 sm:flex-nowrap">
           <label htmlFor="settings-city-search" className="sr-only">Search for a city</label>
-          <input
+          <Input
             id="settings-city-search"
             type="text"
             value={cityQuery}
@@ -201,41 +204,41 @@ export default function LocationSettingsPage() {
               setSearchEnabled(false);
             }}
             placeholder="Search for a city..."
-            className="min-w-0 flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+            className="min-w-0 flex-1"
           />
-          <button
+          <Button
             type="submit"
             disabled={cityQuery.length < 2}
-            className="rounded-lg bg-gray-800 px-4 py-2 text-sm font-medium text-white hover:bg-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-indigo-600 disabled:opacity-50"
           >
             Search
-          </button>
+          </Button>
         </form>
 
         {/* City results */}
         {cityLoading && (
-          <p className="text-sm text-gray-400">Searching...</p>
+          <p className="text-sm text-muted-foreground">Searching...</p>
         )}
         {cityResults?.locations && cityResults.locations.length > 0 && (
-          <ul className="divide-y divide-gray-100 border border-gray-200 rounded-md max-h-60 overflow-y-auto">
+          <ul className="divide-y divide-border border border-border rounded-md max-h-60 overflow-y-auto">
             {cityResults.locations.map((city) => (
               <li key={city.id}>
-                <button
+                <Button
+                  variant="ghost"
                   onClick={() => handleSelectCity(city)}
                   disabled={updateProfile.isPending}
-                  className="w-full px-4 py-3 text-left text-sm transition-colors hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-600 disabled:opacity-50"
+                  className="h-auto w-full justify-start p-4 text-left whitespace-normal"
                 >
-                  <span className="font-medium text-gray-900">{city.name}</span>
-                  <span className="text-gray-500 ml-1">
+                  <span className="font-medium text-foreground">{city.name}</span>
+                  <span className="text-muted-foreground ml-1">
                     {city.adm1}, {city.country}
                   </span>
-                </button>
+                </Button>
               </li>
             ))}
           </ul>
         )}
         {searchEnabled && cityResults?.locations?.length === 0 && (
-          <p className="text-sm text-gray-400">No cities found. Try a different search.</p>
+          <p className="text-sm text-muted-foreground">No cities found. Try a different search.</p>
         )}
       </div>
     </div>

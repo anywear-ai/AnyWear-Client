@@ -1,5 +1,6 @@
 /// <reference types="vitest" />
 import { readFileSync } from "node:fs";
+import { fileURLToPath, URL as NodeURL } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -50,9 +51,16 @@ export default defineConfig(async () => ({
 
   plugins: [react(), tailwindcss()],
 
+  resolve: {
+    alias: {
+      "@": fileURLToPath(new NodeURL("./src", import.meta.url)),
+    },
+  },
+
   test: {
     environment: "jsdom",
     exclude: ["browser/**", "node_modules/**"],
+    setupFiles: ["./src/test/setup.ts"],
   },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`

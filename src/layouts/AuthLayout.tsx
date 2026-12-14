@@ -8,25 +8,18 @@ export default function AuthLayout() {
   const location = useLocation();
 
   return (
-    <div className="min-h-screen bg-gray-50 flex flex-col justify-center py-12 sm:px-6 lg:px-8">
-      <div className="sm:mx-auto sm:w-full sm:max-w-md">
-        <h2 className="mt-6 text-center text-3xl font-extrabold text-gray-900">
-          AnyWear
-        </h2>
+    <main className="flex min-h-svh flex-col items-center justify-center gap-6 bg-muted p-6 md:p-10">
+      <div className="flex w-full max-w-sm flex-col gap-2">
+        <p className="text-center text-lg font-semibold">AnyWear</p>
+        <RouteErrorBoundary key={location.pathname}>
+          <Suspense
+            key={location.pathname}
+            fallback={<RouteLoading destination={routeDestinationName(location.pathname)} />}
+          >
+            <Outlet />
+          </Suspense>
+        </RouteErrorBoundary>
       </div>
-
-      <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
-        <div className="bg-white py-8 px-4 shadow sm:rounded-lg sm:px-10">
-          <RouteErrorBoundary key={location.pathname}>
-            <Suspense
-              key={location.pathname}
-              fallback={<RouteLoading destination={routeDestinationName(location.pathname)} />}
-            >
-              <Outlet />
-            </Suspense>
-          </RouteErrorBoundary>
-        </div>
-      </div>
-    </div>
+    </main>
   );
 }

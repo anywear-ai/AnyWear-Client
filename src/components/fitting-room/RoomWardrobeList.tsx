@@ -1,4 +1,19 @@
+import { Check } from 'lucide-react';
 import { useMemo, useState } from 'react';
+
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useGetWardrobe, useGetWardrobeCategories } from '../../api/endpoints/wardrobe/wardrobe';
 import CachedImage from '../CachedImage';
 import { getPrimaryImageRendition } from '../../lib/image-utils';
@@ -40,6 +55,8 @@ function distinct(values: Array<string | null>): string[] {
   return [...new Set(values.filter((value): value is string => value !== null))].sort((a, b) => a.localeCompare(b));
 }
 
+const ALL = 'all';
+
 function FilterSelect({
   id,
   label,
@@ -54,20 +71,23 @@ function FilterSelect({
   onChange: (next: string) => void;
 }) {
   return (
-    <label htmlFor={id} className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-700">
-      {label}
-      <select
-        id={id}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        className="rounded-md border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+    <div className="flex items-center gap-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <Select
+        value={value === '' ? ALL : value}
+        onValueChange={(next) => onChange(next === null || next === ALL ? '' : next)}
       >
-        <option value="">All</option>
-        {options.map((option) => (
-          <option key={option} value={option}>{option}</option>
-        ))}
-      </select>
-    </label>
+        <SelectTrigger id={id}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL}>All</SelectItem>
+          {options.map((option) => (
+            <SelectItem key={option} value={option}>{option}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
   );
 }
 
@@ -81,12 +101,6 @@ function FilterSelect({
  * stages the piece in `To try on`, activating it again takes it out. Ticking
  * happens there, which is what keeps "which pieces exist in the room" and "which
  * pieces are being tried" two separate facts.
- *
- * The staged set is readable from this area alone: a staged card carries
- * `aria-pressed`, an indigo border and ring, and a visible `Selected` chip, so
- * colour is never the only carrier. The accessible name states the action and
- * flips with the state, and the image is `alt=""` because that name already
- * carries the label.
  *
  * An archived piece is absent rather than marked: this is a picking surface, so
  * the Storage Box's own wording and restore path stay in the Wardrobe tab.
@@ -143,13 +157,13 @@ export default function RoomWardrobeList({ onToggle, stagedIds, isMutating = fal
     <div>
       <div className="mb-3 flex flex-wrap items-end gap-2">
         <label htmlFor="room-wardrobe-search" className="sr-only">Search wardrobe pieces</label>
-        <input
+        <Input
           id="room-wardrobe-search"
           type="search"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder="Search your wardrobe..."
-          className="min-w-48 flex-1 rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-900 placeholder-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          className="min-w-48 flex-1"
         />
         <FilterSelect
           id="room-wardrobe-color"
@@ -169,28 +183,26 @@ export default function RoomWardrobeList({ onToggle, stagedIds, isMutating = fal
 
       {categories.length > 0 && (
         <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Filter wardrobe by category">
-          <button
+          <Button
             type="button"
+            size="sm"
+            variant={category === '' ? 'default' : 'outline'}
             onClick={() => setCategory('')}
             aria-pressed={category === ''}
-            className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
-              category === '' ? 'bg-indigo-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-            } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2`}
           >
             All
-          </button>
+          </Button>
           {categories.map((entry) => (
-            <button
+            <Button
               key={entry}
               type="button"
+              size="sm"
+              variant={category === entry ? 'default' : 'outline'}
               onClick={() => setCategory(entry)}
               aria-pressed={category === entry}
-              className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
-                category === entry ? 'bg-indigo-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-              } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2`}
             >
               {entry}
-            </button>
+            </Button>
           ))}
         </div>
       )}
@@ -198,17 +210,19 @@ export default function RoomWardrobeList({ onToggle, stagedIds, isMutating = fal
       {isLoading ? (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
           {[1, 2, 3, 4].map((index) => (
-            <div key={index} className="aspect-[4/5] animate-pulse rounded-lg bg-gray-200" />
+            <Skeleton key={index} className="aspect-[4/5]" />
           ))}
         </div>
       ) : visibleItems.length === 0 ? (
-        <div className="rounded-lg border-2 border-dashed border-gray-300 bg-gray-50 p-6 text-center">
-          <p className="text-sm text-gray-500">
-            {activeItems.length === 0
-              ? 'Your wardrobe is empty. Add pieces in the Wardrobe tab first.'
-              : 'No pieces match this search or filter.'}
-          </p>
-        </div>
+        <Card>
+          <CardContent className="text-center">
+            <p className="text-sm text-muted-foreground">
+              {activeItems.length === 0
+                ? 'Your wardrobe is empty. Add pieces in the Wardrobe tab first.'
+                : 'No pieces match this search or filter.'}
+            </p>
+          </CardContent>
+        </Card>
       ) : (
         <div
           data-testid="room-wardrobe-grid"
@@ -223,20 +237,17 @@ export default function RoomWardrobeList({ onToggle, stagedIds, isMutating = fal
             const label = itemLabel(item);
             const staged = stagedIds.includes(item.id);
             return (
-              <button
+              <Button
                 key={item.id}
                 type="button"
+                variant={staged ? 'secondary' : 'outline'}
                 onClick={() => onToggle(item.id)}
                 disabled={isMutating}
                 aria-pressed={staged}
                 aria-label={staged ? `Remove ${label} from try on` : `Add ${label} to try on`}
-                className={`relative overflow-hidden rounded-xl border bg-white text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${
-                  staged
-                    ? 'border-indigo-600 ring-1 ring-indigo-600'
-                    : 'border-gray-200 hover:border-gray-400'
-                }`}
+                className="relative h-auto flex-col overflow-hidden p-0 text-left whitespace-normal"
               >
-                <span className="block aspect-[4/5] bg-gray-100">
+                <span className="block aspect-[4/5] w-full bg-muted">
                   {tileImage ? (
                     <CachedImage
                       src={tileImage.src}
@@ -245,31 +256,22 @@ export default function RoomWardrobeList({ onToggle, stagedIds, isMutating = fal
                       className="h-full w-full object-cover"
                     />
                   ) : (
-                    <span className="flex h-full items-center justify-center text-xs text-gray-400">No Image</span>
+                    <span className="flex h-full items-center justify-center text-xs text-muted-foreground">No Image</span>
                   )}
                 </span>
                 {staged && (
-                  <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-semibold text-white shadow-sm">
-                    <svg
-                      aria-hidden="true"
-                      className="h-3 w-3"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth={3}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <path d="M5 13l4 4L19 7" />
-                    </svg>
-                    Selected
+                  <span className="absolute right-2 top-2">
+                    <Badge>
+                      <Check aria-hidden="true" />
+                      Selected
+                    </Badge>
                   </span>
                 )}
                 <span className="block p-2">
-                  <span className="block truncate text-xs font-medium text-gray-900">{label}</span>
-                  <span className="block truncate text-xs text-gray-600">{[item.category, itemColor, itemMaterial].filter(Boolean).join(' • ')}</span>
+                  <span className="block truncate text-xs font-medium">{label}</span>
+                  <span className="block truncate text-xs text-muted-foreground">{[item.category, itemColor, itemMaterial].filter(Boolean).join(' • ')}</span>
                 </span>
-              </button>
+              </Button>
             );
           })}
         </div>

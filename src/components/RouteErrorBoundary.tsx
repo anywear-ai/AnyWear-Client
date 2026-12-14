@@ -1,6 +1,9 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Button, buttonVariants } from '@/components/ui/button';
+
 interface RouteErrorBoundaryProps {
   children: React.ReactNode;
   /** Tests inject this so the reload control can be observed without a document. */
@@ -36,36 +39,23 @@ export default class RouteErrorBoundary extends React.Component<
     if (this.state.hasError) {
       const reload = this.props.onReload ?? (() => window.location.reload());
       return (
-        <div
-          role="alert"
-          className="rounded-xl border border-gray-200 bg-white p-6 text-center shadow-sm"
-        >
-          <h2 className="text-xl font-semibold text-gray-900">This page didn&apos;t load</h2>
-          <p className="mt-2 text-sm text-gray-600">
+        <Alert variant="destructive" role="alert">
+          <AlertTitle>This page didn&apos;t load</AlertTitle>
+          <AlertDescription>
             The page could not be loaded. Check your connection and reload the app.
-          </p>
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={reload}
-              className="inline-flex items-center rounded-md border border-transparent bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
-            >
+          </AlertDescription>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" onClick={reload}>
               Reload
-            </button>
-            <Link
-              to="/dashboard"
-              className="text-sm font-medium text-indigo-700 hover:text-indigo-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
-            >
+            </Button>
+            <Link to="/dashboard" className={buttonVariants({ variant: 'link', size: 'sm' })}>
               Back to dashboard
             </Link>
-            <Link
-              to="/wardrobe"
-              className="text-sm font-medium text-indigo-700 hover:text-indigo-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
-            >
+            <Link to="/wardrobe" className={buttonVariants({ variant: 'link', size: 'sm' })}>
               Back to wardrobe
             </Link>
           </div>
-        </div>
+        </Alert>
       );
     }
 

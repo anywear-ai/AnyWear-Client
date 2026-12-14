@@ -14,8 +14,11 @@ const ITEMS = [
   { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', name: 'Jeans', category: 'Bottom', images: [] },
 ];
 
-/** The nearest `.group` ancestor of a card descendant is the card root. */
-const CARD_ROOT = 'xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " group ")][1]';
+/**
+ * The card root is two levels above the action overlay: overlay → media →
+ * card (`div.relative`). The official controls carry no custom `.group` class.
+ */
+const CARD_ROOT = 'xpath=../..';
 
 /**
  * Three history rows, in render order: the unrated `Complete` row carries both a
@@ -184,7 +187,7 @@ test.describe('VTO history rating overlay (mocked Client integration)', () => {
   });
   test.afterEach(({ page }) => expectOnlyMockedCalls(page));
 
-  test('the fourth star receives the pointer while the actions are idle, hover-revealed and focus-revealed', async ({ page }) => {
+  test('the official RadioGroup receives the pointer while the always-visible actions sit over the media', async ({ page }) => {
     const state = createState();
     await setupFittingRoom(page, state);
     await page.goto('/fitting-room');
@@ -194,19 +197,18 @@ test.describe('VTO history rating overlay (mocked Client integration)', () => {
     await expect(card.getByRole('radio', { name: '4 stars' })).toBeVisible();
     await card.evaluate((element) => element.scrollIntoView({ block: 'center' }));
 
-    // Idle: the pointer is parked off the card, so nothing reveals the overlay.
+    // D20: the official actions are never hidden by CSS.
     await page.mouse.move(1, 1);
-    await expect.poll(() => overlayOpacity(overlay)).toBe('0');
+    await expect.poll(() => overlayOpacity(overlay)).toBe('1');
     await expectStarReceivesPointer(page, card);
 
-    // Pointer-hovered: the card's own hover reveals the actions over the media.
+    // Pointer-hovered: the actions stay visible and still do not cover the stars.
     await card.hover();
     await expect.poll(() => overlayOpacity(overlay)).toBe('1');
     await expectStarReceivesPointer(page, card);
 
-    // Focus-revealed: an overlay action takes focus with the pointer parked away.
+    // Focused action: the overlay remains visible with the pointer parked away.
     await page.mouse.move(1, 1);
-    await expect.poll(() => overlayOpacity(overlay)).toBe('0');
     await card.getByRole('button', { name: 'View Full', exact: true }).focus();
     await expect.poll(() => overlayOpacity(overlay)).toBe('1');
     await expectStarReceivesPointer(page, card);
@@ -229,7 +231,7 @@ test.describe('VTO history rating overlay (mocked Client integration)', () => {
     await expect(card.getByRole('radio')).toHaveCount(0);
   });
 
-  test('Enter and Space activate a star and send the same request as the pointer path', async ({ page }) => {
+  test('the official RadioGroup arrow keys select a star and send the rating request', async ({ page }) => {
     const state = createState();
     await setupFittingRoom(page, state);
     await page.goto('/fitting-room');
@@ -237,22 +239,11 @@ test.describe('VTO history rating overlay (mocked Client integration)', () => {
     const star = rowCard(page, 0).getByRole('radio', { name: '4 stars' });
     await expect(star).toBeVisible();
     await star.focus();
-    await page.keyboard.press('Enter');
+    await page.keyboard.press('ArrowRight');
+    await expect(rowCard(page, 0).getByRole('radio', { name: '5 stars' }))
+      .toHaveAttribute('aria-checked', 'true');
     await expect.poll(() => state.ratingRequests).toEqual([
-      { method: 'PATCH', path: `/vto/generations/${UNRATED_ID}/rating`, body: { rating: 4 } },
-    ]);
-
-    // A fresh mount, so the row is unrated again for the Space case.
-    state.generations = historyRows();
-    state.ratingRequests = [];
-    await page.reload();
-
-    const reloadedStar = rowCard(page, 0).getByRole('radio', { name: '4 stars' });
-    await expect(reloadedStar).toBeVisible();
-    await reloadedStar.focus();
-    await page.keyboard.press('Space');
-    await expect.poll(() => state.ratingRequests).toEqual([
-      { method: 'PATCH', path: `/vto/generations/${UNRATED_ID}/rating`, body: { rating: 4 } },
+      { method: 'PATCH', path: `/vto/generations/${UNRATED_ID}/rating`, body: { rating: 5 } },
     ]);
   });
 
@@ -300,10 +291,7 @@ test.describe('VTO history rating overlay (mocked Client integration)', () => {
     });
   }
 
-  test('records the pre-existing clipping of the star row below 390 px', async ({ page }) => {
-    // A recorded condition, not a regression gate: the star row is wider than the
-    // card body at 320 px before and after this change, and the guarantee this
-    // delivery makes starts at the 390 px layout.
+  test('the five official radios fit inside the card at 320 px', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 900 });
     const state = createState();
     await setupFittingRoom(page, state);
@@ -318,8 +306,8 @@ test.describe('VTO history rating overlay (mocked Client integration)', () => {
     const cardBox = await card.boundingBox();
     expect(starBox, 'the fifth star has no layout box').not.toBeNull();
     expect(cardBox, 'the card has no layout box').not.toBeNull();
-    expect(starBox!.x + starBox!.width, 'the fifth star extends past the card edge')
-      .toBeGreaterThan(cardBox!.x + cardBox!.width);
+    expect(starBox!.x + starBox!.width, 'the fifth radio stays inside the card')
+      .toBeLessThanOrEqual(cardBox!.x + cardBox!.width + 0.5);
   });
 
   test('a rated card exposes no star and sends no rating request when its read-only value is pressed', async ({ page }) => {
@@ -329,7 +317,7 @@ test.describe('VTO history rating overlay (mocked Client integration)', () => {
 
     const rated = page.getByText('Your rating: 4/5', { exact: true });
     await expect(rated).toBeVisible();
-    const card = rated.locator(CARD_ROOT);
+    const card = page.getByTestId('vto-history-media').nth(1).locator('xpath=..');
     await expect(card.getByRole('radio')).toHaveCount(0);
     await expect(card.locator('[role="radiogroup"]')).toHaveCount(0);
 

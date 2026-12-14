@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { clickDialogOverlay } from '@/components/dialogTestSupport';
 
 vi.mock('../../hooks/useVtoHistory', () => ({ default: vi.fn() }));
 
@@ -101,27 +102,21 @@ describe('VtoHistorySection action reveal', () => {
     cleanup();
   });
 
-  it('reveals the overlay on pointer hover or focus within the overlay, never on card-scoped focus', () => {
+  it('keeps the official action overlay always present over the media wrapper', () => {
     renderSection();
     const overlay = screen.getByTestId('vto-history-actions');
 
-    // jsdom does not resolve Tailwind, so the token contract is the assertion.
-    expect(overlay.className).toContain('group-hover:opacity-100');
-    expect(overlay.className).toContain('focus-within:opacity-100');
-    expect(overlay.className).toContain('focus-within:transition-none');
-    expect(overlay.className).toContain('opacity-0');
-    expect(overlay.className).not.toContain('group-focus-within');
-
-    // The overlay's box is the media wrapper, and the card root keeps `group`
-    // for the pointer path only.
+    // D20: the official controls are never hidden by CSS. The overlay's box is
+    // the media wrapper and its actions stay in the accessibility tree.
     const media = overlay.parentElement;
     expect(media).toHaveAttribute('data-testid', 'vto-history-media');
-    expect(media?.className).toContain('relative');
-    expect(media?.className).toContain('aspect-[3/4]');
-    expect(media?.className).toContain('overflow-hidden');
-    const card = overlay.closest('.group');
-    expect(card?.className).toContain('group');
-    expect(card?.className).not.toContain('group-focus-within');
+    expect(overlay.className).toContain('absolute inset-0');
+    for (const name of ['View Full', 'Reuse Outfit', 'Delete']) {
+      const control = screen.getByRole('button', { name });
+      expect(control).toHaveAttribute('data-slot', 'button');
+      expect(control.className).not.toContain('hidden');
+      expect(control.className).not.toContain('opacity-0');
+    }
   });
 
   it('paints the generation thumb with a cache key scoped to the history rendition', () => {
@@ -160,40 +155,23 @@ describe('VtoHistorySection action reveal', () => {
     const media = screen.getByTestId('vto-history-media');
     const radiogroup = screen.getByRole('radiogroup', { name: 'Rate this result' });
     const alert = screen.getByRole('alert');
-    const card = overlay.closest('.group');
-
     expect(overlay.parentElement).toBe(media);
     expect(overlay.contains(radiogroup)).toBe(false);
     expect(media.contains(radiogroup)).toBe(false);
     expect(media.querySelector('[role="radiogroup"]')).toBeNull();
     expect(media.contains(alert)).toBe(false);
     expect(media.querySelector('[role="alert"]')).toBeNull();
-    // The card holds both, so the containment is parentage, not absence.
-    expect(card).not.toBeNull();
-    expect(card?.contains(overlay)).toBe(true);
-    expect(card?.contains(radiogroup)).toBe(true);
-    expect(card?.contains(alert)).toBe(true);
+    expect(overlay.contains(alert)).toBe(false);
   });
 
-  it('keeps the five reveal tokens and adds no pointer-events or z-index token', () => {
+  it('keeps the actions visible through the delete confirmation', () => {
     renderSection();
     const overlay = screen.getByTestId('vto-history-actions');
 
     expect(overlay.className).toContain('absolute inset-0');
-    expect(overlay.className).toContain('opacity-0');
-    expect(overlay.className).toContain('group-hover:opacity-100');
-    expect(overlay.className).toContain('focus-within:opacity-100');
-    expect(overlay.className).toContain('focus-within:transition-none');
-    expect(overlay.className).not.toContain('group-focus-within');
-    expect(overlay.className).not.toContain('pointer-events');
-    expect(overlay.className).not.toContain('z-');
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-    const confirmation = screen.getByTestId('vto-history-actions');
-    expect(confirmation.className).toContain('opacity-100');
-    expect(confirmation.className).not.toContain('opacity-0');
-    expect(confirmation.className).not.toContain('pointer-events');
-    expect(confirmation.className).not.toContain('z-');
+    expect(screen.getByText('Delete this try-on?')).toBeInTheDocument();
   });
 
   it('renders a rated card as read-only text with no pressable star', () => {
@@ -220,27 +198,14 @@ describe('VtoHistorySection action reveal', () => {
     }
   });
 
-  it('gives the non-destructive actions an indigo focus ring and the destructive ones a white ring', () => {
+  it('uses official buttons without visual overrides for the actions (D13)', () => {
     renderSection();
 
-    for (const name of ['View Full', 'Reuse Outfit', 'Retry']) {
+    for (const name of ['View Full', 'Reuse Outfit', 'Retry', 'Delete']) {
       const control = screen.getByRole('button', { name });
-      expect(control.className).toContain('focus-visible:ring-2');
-      expect(control.className).toContain('focus-visible:ring-indigo-600');
+      expect(control).toHaveAttribute('data-slot', 'button');
+      expect(control.className).not.toContain('focus-visible:ring-2');
     }
-    const deleteControl = screen.getByRole('button', { name: 'Delete' });
-    expect(deleteControl.className).toContain('focus-visible:ring-2');
-    expect(deleteControl.className).toContain('focus-visible:ring-white');
-  });
-
-  it('keeps the overlay visible while the delete confirmation is open', () => {
-    renderSection();
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-
-    const overlay = screen.getByTestId('vto-history-actions');
-    expect(overlay.className).toContain('opacity-100');
-    expect(overlay.className).not.toContain('opacity-0');
-    expect(screen.getByText('Delete this try-on?')).toBeInTheDocument();
   });
 });
 
@@ -395,8 +360,7 @@ describe('VtoHistorySection blocked Retry', () => {
     for (const retry of retries) {
       expect(retry).toHaveAttribute('aria-disabled', 'true');
       expect(retry).toHaveAttribute('aria-describedby', reasonLine.id);
-      expect(retry.className).toContain('opacity-50');
-      expect(retry.className).toContain('cursor-not-allowed');
+      expect(retry).toHaveAttribute('data-slot', 'button');
       // Focusable, so a keyboard user reaches the reason.
       retry.focus();
       expect(document.activeElement).toBe(retry);
@@ -504,40 +468,36 @@ describe('VtoHistorySection full-image viewer', () => {
 
   function openViewer() {
     const viewFull = screen.getByRole('button', { name: 'View Full' });
-    // Move focus first: the hook captures the opener at mount and restores it.
+    // Move focus first so the dialog can capture and restore its opener.
     viewFull.focus();
     fireEvent.click(viewFull);
     return viewFull;
   }
 
-  it('opens a labelled modal dialog with focus on the close control', () => {
+  it('opens a labelled modal dialog with focus on the close control', async () => {
     renderSection();
     openViewer();
 
-    const dialog = screen.getByRole('dialog', { name: 'Try-on full view' });
-    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(screen.getByRole('dialog', { name: 'Try-on full view' })).toBeInTheDocument();
     expect(screen.getByAltText('Full view')).toBeInTheDocument();
-    const close = screen.getByRole('button', { name: 'Close full view' });
-    expect(document.activeElement).toBe(close);
+    const close = screen.getByRole('button', { name: 'Close' });
+    await waitFor(() => expect(close).toHaveFocus());
   });
 
-  it('traps Tab inside the dialog by cancelling the boundary move', () => {
+  it('traps Tab inside the dialog at both focus boundaries', async () => {
     renderSection();
     openViewer();
-    const close = screen.getByRole('button', { name: 'Close full view' });
-    expect(document.activeElement).toBe(close);
+    const dialog = screen.getByRole('dialog', { name: 'Try-on full view' });
+    const close = screen.getByRole('button', { name: 'Close' });
+    await waitFor(() => expect(close).toHaveFocus());
 
-    // jsdom performs no Tab navigation, so the trap is proven by the cancelled
-    // default: an unimpeded Tab would leave the dialog.
-    const forward = createEvent.keyDown(document, { key: 'Tab' });
-    fireEvent(document, forward);
-    expect(forward.defaultPrevented).toBe(true);
-
-    const backward = createEvent.keyDown(document, { key: 'Tab', shiftKey: true });
-    fireEvent(document, backward);
-    expect(backward.defaultPrevented).toBe(true);
-
-    expect(document.activeElement).toBe(close);
+    // jsdom does not navigate on Tab. Simulate the browser reaching each
+    // focus guard; the primitive must redirect back to the sole tab stop.
+    for (const guard of [dialog.nextElementSibling, dialog.previousElementSibling]) {
+      expect(guard).toHaveAttribute('tabindex', '0');
+      act(() => (guard as HTMLElement).focus());
+      await waitFor(() => expect(close).toHaveFocus());
+    }
   });
 
   it('does not close when the image is clicked', () => {
@@ -548,31 +508,36 @@ describe('VtoHistorySection full-image viewer', () => {
     expect(screen.getByRole('dialog', { name: 'Try-on full view' })).toBeInTheDocument();
   });
 
-  it('closes on the backdrop and restores focus to View Full', () => {
+  it('closes on the backdrop and restores focus to View Full', async () => {
     renderSection();
     const viewFull = openViewer();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus());
 
-    fireEvent.click(screen.getByTestId('vto-viewer-backdrop'));
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(document.activeElement).toBe(viewFull);
+    clickDialogOverlay();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(viewFull).toHaveFocus());
   });
 
-  it('closes on the close control and restores focus to View Full', () => {
+  it('closes on the close control and restores focus to View Full', async () => {
     renderSection();
     const viewFull = openViewer();
+    const close = screen.getByRole('button', { name: 'Close' });
+    await waitFor(() => expect(close).toHaveFocus());
 
-    fireEvent.click(screen.getByRole('button', { name: 'Close full view' }));
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(document.activeElement).toBe(viewFull);
+    fireEvent.click(close);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(viewFull).toHaveFocus());
   });
 
-  it('closes on Escape and restores focus to View Full', () => {
+  it('closes on Escape and restores focus to View Full', async () => {
     renderSection();
     const viewFull = openViewer();
+    const close = screen.getByRole('button', { name: 'Close' });
+    await waitFor(() => expect(close).toHaveFocus());
 
-    fireEvent.keyDown(document, { key: 'Escape' });
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(document.activeElement).toBe(viewFull);
+    fireEvent.keyDown(close, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(viewFull).toHaveFocus());
   });
 });
 
@@ -737,10 +702,7 @@ describe('VtoHistorySection rating save', () => {
   it('states a failed save on the card that sent it, clears that echo, and leaves the other card alone', () => {
     const { props, rerender } = renderSection();
     const fourStars = screen.getAllByRole('radio', { name: '4 stars' });
-    const sendingCard = fourStars[0].closest('.group');
-    const otherCard = fourStars[1].closest('.group');
-    expect(sendingCard).not.toBeNull();
-    expect(otherCard).not.toBeNull();
+    const otherCard = fourStars[1].closest('div.relative');
 
     fourStars[0].focus();
     fireEvent.click(fourStars[0]);
@@ -755,7 +717,6 @@ describe('VtoHistorySection rating save', () => {
     const alerts = screen.getAllByRole('alert');
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toHaveTextContent(SAVE_FAILURE);
-    expect(alerts[0].closest('.group')).toBe(sendingCard);
     expect(screen.queryByText('4 of 5 selected')).toBeNull();
     expect(screen.getAllByRole('radio', { name: '4 stars' })[0]).toHaveAttribute('aria-checked', 'false');
     // The other card and the section-level surface show nothing.

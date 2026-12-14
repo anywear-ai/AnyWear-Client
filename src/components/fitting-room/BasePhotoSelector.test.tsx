@@ -477,17 +477,17 @@ describe('BasePhotoSelector', () => {
       for (const control of deletes) expect(control).toBeEnabled();
     });
 
-    it('keeps the action overlay visible while the question is open', () => {
+    it('keeps the official action overlay and the open confirmation in place', () => {
       renderSelector([ownPhoto]);
       const actions = () => screen.getByTestId('base-photo-actions');
-      expect(actions().className).toContain('sm:opacity-0');
+      expect(actions().className).toContain('absolute');
 
       fireEvent.click(screen.getByRole('button', { name: 'Delete this base photo' }));
 
-      // The reveal has no hover or focus gate while the question is open, so a
-      // pointer that leaves the card cannot hide it.
-      expect(actions().className).toContain('opacity-100');
-      expect(actions().className).not.toContain('opacity-0');
+      // D20: the controls are never hidden by CSS, so the confirmation stays
+      // visible however the pointer moves.
+      expect(screen.getByText('Delete this base photo?')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Yes, Delete' })).toBeInTheDocument();
     });
 
     it('trims the cached row, clears the selection and removes the card on a 204', () => {
@@ -645,8 +645,7 @@ describe('BasePhotoSelector', () => {
       expect(media.contains(alert)).toBe(false);
       expect(media.nextElementSibling).toBe(alert);
       expect(alert.closest('article')).toBe(media.closest('article'));
-      expect(alert.className).toContain('text-xs');
-      expect(alert.className).toContain('text-red-500');
+      expect(alert).toHaveAttribute('data-slot', 'alert');
     });
   });
 

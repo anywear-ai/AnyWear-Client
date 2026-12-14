@@ -9,7 +9,21 @@ export default tseslint.config(
     // Orval output is validated by regeneration and TypeScript compilation.
     // `dist-smoke` and the Rust build target are build output, not source; a
     // Tauri codegen step emits a JS asset under `src-tauri/target`.
-    ignores: ['dist/**', 'dist-smoke/**', 'src-tauri/target/**', 'src/api/**'],
+    ignores: [
+      'dist/**',
+      'dist-smoke/**',
+      'src-tauri/target/**',
+      'src/api/**',
+      // Official vendored sources are byte-identical to their frozen snapshots
+      // and are verified by scripts/vendor-official-ui.mjs --check. They are not
+      // edited to satisfy application lint rules.
+      'src/components/ui/**',
+      'src/components/assistant-ui/**',
+      'src/hooks/use-mobile.ts',
+      'src/hooks/use-attachment-src.ts',
+      'src/hooks/use-copy-to-clipboard.ts',
+      'src/lib/utils.ts',
+    ],
   },
   {
     files: ['**/*.{ts,tsx}'],

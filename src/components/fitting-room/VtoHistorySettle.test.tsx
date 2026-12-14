@@ -170,7 +170,7 @@ interface ListRequest {
 
 function historyCards(): HTMLElement[] {
   return screen.getAllByTestId('vto-history-media').map((media) => {
-    const card = media.closest('.group');
+    const card = media.parentElement;
     if (!(card instanceof HTMLElement)) throw new Error('A history media wrapper has no card root');
     return card;
   });
@@ -328,12 +328,12 @@ describe('VtoHistorySettle', () => {
 
     await sendFrame(failedFrame);
     await waitFor(() =>
-      expect(screen.getByRole('heading', { name: 'Generation Failed' })).toBeInTheDocument());
+      expect(screen.getByText('Generation Failed')).toBeInTheDocument());
 
     // One assertion block: Step 4's failure panel, and the same generation's
     // card already terminal, with the failure placeholder and the retry control.
     const secondCard = historyCards()[1];
-    expect(within(secondCard).getByText('Failed')).toHaveClass('bg-red-100', 'text-red-800');
+    expect(within(secondCard).getByText('Failed')).toHaveAttribute('data-slot', 'badge');
     expect(within(secondCard).getByText('Generation failed')).toBeInTheDocument();
     expect(within(secondCard).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
     expect(within(secondCard).queryByText('Pending')).toBeNull();

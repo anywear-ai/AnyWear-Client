@@ -35,6 +35,9 @@ jobs:
       - name: Install Dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Verify official UI sources
+        run: pnpm run vendor:ui:check
+
       - name: Run Unit Tests
         id: unit
         run: |

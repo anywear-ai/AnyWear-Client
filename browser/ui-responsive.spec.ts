@@ -44,8 +44,12 @@ test('wardrobe and Fitting Room layouts fit target browser widths', async ({ pag
   for (const layout of layouts) {
     await page.setViewportSize({ width: layout.width, height: 900 });
     await page.goto('/wardrobe');
-    const wardrobeGrid = page.locator('.grid-cols-2').filter({ has: page.getByRole('button', { name: 'View T-Shirt details' }) }).first();
-    await expect(page.getByRole('button', { name: 'View T-Shirt details' })).toBeVisible();
+    const items = page.getByRole('region', { name: 'Wardrobe items', exact: true });
+    const wardrobeGrid = items.locator(':scope > *').filter({
+      has: page.getByRole('button', { name: 'View T-Shirt details', exact: true }),
+    });
+    await expect(wardrobeGrid.getByRole('button', { name: 'View T-Shirt details', exact: true })).toBeVisible();
+    await expect(wardrobeGrid.getByRole('button', { name: 'View Jeans details', exact: true })).toBeVisible();
     await expect.poll(async () => (await wardrobeGrid.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(' ').length))).toBe(layout.wardrobeColumns);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath(`wardrobe-${layout.width}.png`), fullPage: true });

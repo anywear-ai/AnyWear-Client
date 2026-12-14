@@ -294,13 +294,25 @@ test('[c1] the three chat packages are declared, with the adapter pinned exactly
   assert.equal(adapter.section, 'dependencies', 'the chat stack is a runtime dependency, not a dev one');
 });
 
-test('[c2] the transcript is rendered through assistant-ui primitives, not a fold', () => {
+test('[c2] the transcript is the official vendored Thread, not an app-drawn fold', () => {
   for (const deleted of [
     join('src', 'lib', 'chat', 'fold.ts'),
     join('src', 'lib', 'chat', 'run-machine.ts'),
     join('src', 'lib', 'chat', 'types.ts'),
     join('src', 'hooks', 'useAgentChat.ts'),
     join('src', 'lib', 'chat-approvals.ts'),
+    // #487 Path A: the app-owned chat components and the app approval UI are gone.
+    join('src', 'components', 'stylist', 'MessageList.tsx'),
+    join('src', 'components', 'stylist', 'AssistantMessage.tsx'),
+    join('src', 'components', 'stylist', 'UserMessage.tsx'),
+    join('src', 'components', 'stylist', 'ChatInput.tsx'),
+    join('src', 'components', 'stylist', 'ChatMarkdown.tsx'),
+    join('src', 'components', 'stylist', 'markdownBlocks.ts'),
+    join('src', 'components', 'stylist', 'EmptyState.tsx'),
+    join('src', 'components', 'stylist', 'ThinkingBlock.tsx'),
+    join('src', 'components', 'stylist', 'TypingIndicator.tsx'),
+    join('src', 'components', 'stylist', 'ToolCallCard.tsx'),
+    join('src', 'components', 'stylist', 'ApprovalCard.tsx'),
   ]) {
     assert.equal(existsSync(join(root, deleted)), false, `${deleted} was deleted by the AG-UI rewrite`);
   }
@@ -311,12 +323,19 @@ test('[c2] the transcript is rendered through assistant-ui primitives, not a fol
     'the page mounts the AG-UI runtime from @assistant-ui/react-ag-ui',
   );
   assert.match(page, /AssistantRuntimeProvider/, 'the page supplies the runtime to the primitives');
+  assert.match(
+    page,
+    /from '\.\.\/\.\.\/components\/assistant-ui\/elements\/thread\.aui'/,
+    'the page mounts the official Thread from its vendored declared path',
+  );
+  assert.match(page, /<Thread autoFocus=\{false\} \/>/, 'the official Thread renders the whole conversation with no custom slots');
+  assert.doesNotMatch(page, /components=\{/, 'no custom Thread component mapping is passed (D7/D16)');
+  assert.doesNotMatch(page, /ApprovalCard|InterruptCards|ToolCallCard|ChatInput|MessageList/, 'no app-drawn chat component remains');
 
-  const transcript = read(join(sourceRoot, 'components', 'stylist', 'MessageList.tsx'));
-  assert.match(transcript, /ThreadPrimitive\.Messages/, 'the transcript lists messages via ThreadPrimitive.Messages');
-
-  const assistant = read(join(sourceRoot, 'components', 'stylist', 'AssistantMessage.tsx'));
-  assert.match(assistant, /MessagePrimitive\.Parts/, 'the assistant message renders MessagePrimitive.Parts');
+  const transcript = read(join(sourceRoot, 'components', 'assistant-ui', 'elements', 'thread.aui.tsx'));
+  assert.match(transcript, /ThreadPrimitive\.Messages/, 'the official Thread lists messages via ThreadPrimitive.Messages');
+  assert.match(transcript, /MessagePrimitive\.GroupedParts/, 'the official Thread renders MessagePrimitive.GroupedParts');
+  assert.match(transcript, /ToolFallback/, 'the official Thread renders the official ToolFallback');
 
   // No production source lists event kinds: a fold's table would be the first
   // artefact of a hand-written chunk vocabulary.
@@ -376,8 +395,8 @@ test('[c3] the framework-free core seam is agent-adapter.ts, and React lives onl
   // than an empty set that would satisfy the assertion vacuously.
   const page = join(sourceRoot, 'pages', 'stylist', 'StylistPage.tsx');
   assert.ok(findReactImports(read(page), page).length > 0, 'the page is a React module');
-  const message = join(sourceRoot, 'components', 'stylist', 'AssistantMessage.tsx');
-  assert.ok(findAssistantUiImports(read(message), message).length > 0, 'the message reads assistant-ui primitives');
+  const thread = join(sourceRoot, 'components', 'assistant-ui', 'elements', 'thread.aui.tsx');
+  assert.ok(findAssistantUiImports(read(thread), thread).length > 0, 'the official Thread reads assistant-ui primitives');
 });
 
 test('[c4] the only wire vocabulary is @ag-ui/core, reached through @ag-ui/client', () => {

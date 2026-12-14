@@ -50,7 +50,12 @@ describe('the chat core has one network boundary', () => {
       fetch: async (url, init) => {
         urls.push(url);
         accepts.push(new Headers(init.headers).get('accept'));
-        if (url.includes('/events')) return stream([event(3, { type: 'RUN_FINISHED', outcome: { type: 'success' } })]);
+        if (url.includes('/events')) {
+          if (new Headers(init.headers).get('accept') === 'application/json') {
+            return page({ run_id: 'run-1', status: 'succeeded', terminal: true, last_seq: 3, events: [] });
+          }
+          return stream([event(3, { type: 'RUN_FINISHED', outcome: { type: 'success' } })]);
+        }
         if (url.endsWith('/chat/approvals')) return page({ approvals: [] });
         return stream(run);
       },
@@ -63,12 +68,14 @@ describe('the chat core has one network boundary', () => {
     expect(accepts[1]).toBe('text/event-stream');
     await agent.coldRebuild('run-1');
 
-    expect(urls).toHaveLength(4);
+    expect(urls).toHaveLength(5);
     const origin = new URL(chatBaseUrl()).origin;
     for (const url of urls) {
       expect(new URL(url).origin).toBe(origin);
     }
-    // The requests are the run and the two reads the contract names.
+    // The requests are the run, the SSE replay, the pending approvals read and
+    // the authoritative run-status read (D22); the warm read is the fifth.
+    expect(accepts.filter((accept) => accept === 'application/json')).toHaveLength(2);
     expect(urls.some((url) => url.endsWith('/chat'))).toBe(true);
     expect(urls.some((url) => url.endsWith(eventsPath('run-1', 0)))).toBe(true);
     expect(urls.some((url) => url.endsWith('/chat/approvals'))).toBe(true);

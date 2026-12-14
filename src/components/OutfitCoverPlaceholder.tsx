@@ -1,4 +1,4 @@
-interface OutfitCoverPlaceholderProps {
+﻿interface OutfitCoverPlaceholderProps {
   /** The caption the cover states under the graphic, e.g. `No look yet`. */
   caption: string;
 }
@@ -19,7 +19,7 @@ export default function OutfitCoverPlaceholder({ caption }: OutfitCoverPlacehold
   return (
     <div
       data-testid="outfit-cover-placeholder"
-      className="flex h-full flex-col items-center justify-center gap-1 px-2 text-center text-sm text-gray-400"
+      className="flex h-full flex-col items-center justify-center gap-1 px-2 text-center text-sm text-muted-foreground"
     >
       <svg
         aria-hidden="true"

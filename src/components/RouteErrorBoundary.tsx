@@ -1,3 +1,4 @@
+﻿import { Button } from '@/components/ui/button';
 import React from 'react';
 import { Link } from 'react-router-dom';
 
@@ -38,29 +39,29 @@ export default class RouteErrorBoundary extends React.Component<
       return (
         <div
           role="alert"
-          className="rounded-xl border border-gray-200 bg-white p-6 text-center shadow-sm"
+          className="rounded-xl border border-border bg-background p-6 text-center shadow-sm"
         >
-          <h2 className="text-xl font-semibold text-gray-900">This page didn&apos;t load</h2>
-          <p className="mt-2 text-sm text-gray-600">
+          <h2 className="text-xl font-semibold text-foreground">This page didn&apos;t load</h2>
+          <p className="mt-2 text-sm text-muted-foreground">
             The page could not be loaded. Check your connection and reload the app.
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-            <button
+            <Button
               type="button"
               onClick={reload}
-              className="inline-flex items-center rounded-md border border-transparent bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
+              className="inline-flex items-center rounded-md border border-transparent bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-sm hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             >
               Reload
-            </button>
+            </Button>
             <Link
               to="/dashboard"
-              className="text-sm font-medium text-indigo-700 hover:text-indigo-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
+              className="text-sm font-medium text-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             >
               Back to dashboard
             </Link>
             <Link
               to="/wardrobe"
-              className="text-sm font-medium text-indigo-700 hover:text-indigo-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
+              className="text-sm font-medium text-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             >
               Back to wardrobe
             </Link>

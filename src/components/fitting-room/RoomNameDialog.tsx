@@ -1,5 +1,7 @@
 import { useState } from 'react';
-import useAccessibleDialog from '../../hooks/useAccessibleDialog';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 
 /** The Service's name bound, in UTF-16 code units, after trimming. */
 export const ROOM_NAME_MAX_LENGTH = 200;
@@ -69,10 +71,7 @@ export default function RoomNameDialog({
   onSubmit,
   onCancel,
 }: RoomNameDialogProps) {
-  const dialogRef = useAccessibleDialog(onCancel, isOpen);
   const [name, setName] = useState(initialName);
-
-  if (!isOpen) return null;
 
   const refusal = nameRefusal(mode, name);
   const title = mode === 'create' ? 'New fitting room' : 'Rename fitting room';
@@ -81,64 +80,46 @@ export default function RoomNameDialog({
     : (mode === 'create' ? 'Create room' : 'Save name');
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto">
-      <div className="flex min-h-screen items-center justify-center px-4">
-        <div className="fixed inset-0 bg-gray-500/75" onClick={onCancel} />
-        <div
-          ref={dialogRef}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="room-name-dialog-title"
-          aria-describedby="room-name-dialog-requirement"
-          tabIndex={-1}
-          className="relative w-full max-w-md rounded-xl bg-white p-5 shadow-xl sm:p-6"
-        >
-          <h2 id="room-name-dialog-title" className="text-lg font-semibold text-gray-900">{title}</h2>
-          <p id="room-name-dialog-requirement" className="mt-1 text-xs text-gray-600">
-            {mode === 'create'
-              ? `Leave the name blank to store it as “${blankRoomName}”. A name is 1 to ${ROOM_NAME_MAX_LENGTH} characters.`
-              : `A room name is 1 to ${ROOM_NAME_MAX_LENGTH} characters.`}
-          </p>
-
-          <label htmlFor="room-name-input" className="mt-4 block text-sm font-medium text-gray-700">
+    <Dialog open={isOpen} onOpenChange={(open) => { if (!open && !isSubmitting) onCancel(); }}>
+      <DialogContent
+        aria-modal="true"
+        showCloseButton={false}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md"
+      >
+        <DialogTitle className="text-lg font-semibold">{title}</DialogTitle>
+        <DialogDescription className="text-xs">
+          {mode === 'create'
+            ? `Leave the name blank to store it as “${blankRoomName}”. A name is 1 to ${ROOM_NAME_MAX_LENGTH} characters.`
+            : `A room name is 1 to ${ROOM_NAME_MAX_LENGTH} characters.`}
+        </DialogDescription>
+        <div>
+          <label htmlFor="room-name-input" className="block text-sm font-medium text-muted-foreground">
             Room name
           </label>
-          <input
+          <Input
             id="room-name-input"
             type="text"
             value={name}
+            disabled={isSubmitting}
             onChange={(event) => setName(event.target.value)}
             placeholder={blankRoomName}
-            className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="mt-1"
           />
 
           {refusal && (
-            <p role="alert" className="mt-2 text-xs text-red-600">{refusal}</p>
+            <p role="alert" className="mt-2 text-xs text-destructive">{refusal}</p>
           )}
           {errorMessage && (
-            <p role="alert" className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{errorMessage}</p>
+            <p role="alert" className="mt-2 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{errorMessage}</p>
           )}
-
-          <div className="mt-5 flex justify-end gap-3">
-            <button
-              type="button"
-              onClick={onCancel}
-              disabled={isSubmitting}
-              className="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => onSubmit(name)}
-              disabled={isSubmitting || refusal !== null}
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {submitLabel}
-            </button>
-          </div>
         </div>
-      </div>
-    </div>
+        <DialogFooter>
+          <DialogClose disabled={isSubmitting} render={<Button variant="outline" />}>Cancel</DialogClose>
+          <Button type="button" onClick={() => onSubmit(name)} disabled={isSubmitting || refusal !== null}>
+            {submitLabel}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

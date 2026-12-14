@@ -1,7 +1,10 @@
+import { Input } from '@/components/ui/input';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogClose, DialogTitle } from '@/components/ui/dialog';
+import MutedDialogContent from '@/components/wardrobe/MutedDialogContent';
 import { useState } from 'react';
 import { usePatchOutfitsId, useDeleteOutfitsId } from '../../api/endpoints/outfits/outfits';
 import type { GetOutfits200OutfitsItem } from '../../api/model/getOutfits200OutfitsItem';
-import useAccessibleDialog from '../../hooks/useAccessibleDialog';
 import { getHttpStatus } from '../../lib/errors';
 import {
   fenceUnknownDelete,
@@ -99,7 +102,6 @@ interface OutfitModalProps {
  * membership is the Service's rule enforced by this client's shape.
  */
 export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNotice, outfit }: OutfitModalProps) {
-  const dialogRef = useAccessibleDialog(onClose, isOpen);
   const [name, setName] = useState(outfit?.name ?? '');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteFailure, setDeleteFailure] = useState<string | null>(null);
@@ -171,51 +173,52 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
     : '';
   const members = outfit?.wearableItems ?? [];
 
-  if (!isOpen || !outfit) return null;
+  if (!outfit) return null;
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto">
-      <div className="flex items-center justify-center min-h-screen px-4">
-        <div className="fixed inset-0 bg-gray-500/75" onClick={onClose} />
-        <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="outfit-dialog-title" tabIndex={-1} className="relative bg-white rounded-xl shadow-xl max-w-lg w-full p-5 sm:p-6">
+    <Dialog open={isOpen} onOpenChange={(open) => { if (!open && !isPending) onClose(); }}>
+      <MutedDialogContent
+        className="max-h-[calc(100dvh-2rem)] max-w-[calc(100%-2rem)] overflow-y-auto bg-background p-5 sm:max-w-lg sm:p-6"
+        showCloseButton={false}
+      >
           <div className="flex items-center justify-between mb-4">
-            <h2 id="outfit-dialog-title" className="text-lg font-semibold text-gray-900">
+            <DialogTitle className="text-lg font-semibold text-foreground">
               Edit Outfit
-            </h2>
-            <button onClick={onClose} className="text-gray-400 hover:text-gray-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500">
+            </DialogTitle>
+            <DialogClose disabled={isPending} render={<Button type="button" className="text-muted-foreground hover:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring" />}>
               <span className="sr-only">Close</span>
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
               </svg>
-            </button>
+            </DialogClose>
           </div>
 
           <div className="mb-4">
-            <label htmlFor="outfit-dialog-name" className="block text-sm font-medium text-gray-700 mb-1">Outfit Name (optional)</label>
-            <input
+            <label htmlFor="outfit-dialog-name" className="block text-sm font-medium text-muted-foreground mb-1">Outfit Name (optional)</label>
+            <Input
               type="text"
               id="outfit-dialog-name"
               maxLength={200}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. Weekend Casual"
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+              className="w-full px-3 py-2 border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-ring focus:border-primary"
             />
           </div>
 
           <div className="mb-4">
-            <div id="outfit-dialog-members-label" className="block text-sm font-medium text-gray-700 mb-2">
+            <div id="outfit-dialog-members-label" className="block text-sm font-medium text-muted-foreground mb-2">
               Items in this outfit ({members.length})
             </div>
-            <p className="mb-2 text-xs text-gray-500">
+            <p className="mb-2 text-xs text-muted-foreground">
               An outfit's items are fixed when it is created. Start a new try-on to use a different set.
             </p>
             <ul
               aria-labelledby="outfit-dialog-members-label"
-              className="max-h-64 overflow-y-auto space-y-1 border border-gray-200 rounded-lg p-2"
+              className="max-h-64 overflow-y-auto space-y-1 border border-border rounded-lg p-2"
             >
               {members.length === 0 ? (
-                <li className="py-4 text-center text-sm text-gray-400">This outfit has no items.</li>
+                <li className="py-4 text-center text-sm text-muted-foreground">This outfit has no items.</li>
               ) : (
                 members.map((item) => (
                   <li key={item.id} data-testid="outfit-member" className="flex items-center gap-3 rounded-lg p-2 text-sm">
@@ -223,7 +226,7 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
                     {item.archivedAt && (
                       <span
                         data-testid="outfit-member-archived"
-                        className="inline-flex flex-shrink-0 items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800"
+                        className="inline-flex flex-shrink-0 items-center rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
                       >
                         Archived
                       </span>
@@ -235,64 +238,62 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
           </div>
 
           {saveFailure && (
-            <p role="alert" className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{saveFailure}</p>
+            <p role="alert" className="mb-4 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{saveFailure}</p>
           )}
 
           <div className="flex justify-between items-center">
             {showDeleteConfirm ? (
               <div className="flex flex-col gap-1">
-                <span className="text-sm text-red-600">{confirmationCopy}</span>
+                <span className="text-sm text-destructive">{confirmationCopy}</span>
                 {tryOnIsRunning && (
-                  <span className="text-sm text-red-600">{tryOnBlocker}</span>
+                  <span className="text-sm text-destructive">{tryOnBlocker}</span>
                 )}
                 <div className="flex items-center gap-2">
-                  <button
+                  <Button
                     onClick={handleDelete}
-                    disabled={isDeleting || tryOnIsRunning}
-                    className="px-3 py-1.5 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+                    disabled={isPending || tryOnIsRunning}
+                    className="px-3 py-1.5 text-sm font-medium text-primary-foreground bg-destructive rounded-lg hover:bg-destructive focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {isDeleting ? 'Deleting...' : 'Confirm'}
-                  </button>
-                  <button
+                  </Button>
+                  <Button
+                    disabled={isPending}
                     onClick={() => setShowDeleteConfirm(false)}
-                    className="px-3 py-1.5 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+                    className="px-3 py-1.5 text-sm font-medium text-muted-foreground bg-muted rounded-lg hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring"
                   >
                     Cancel
-                  </button>
+                  </Button>
                 </div>
                 {deleteFailure && (
-                  <p role="alert" className="text-sm text-red-700">{deleteFailure}</p>
+                  <p role="alert" className="text-sm text-destructive">{deleteFailure}</p>
                 )}
               </div>
             ) : (
-              <button
+              <Button
+                disabled={isPending}
                 onClick={() => {
                   setDeleteFailure(null);
                   setShowDeleteConfirm(true);
                 }}
-                className="px-3 py-1.5 text-sm font-medium text-red-600 bg-red-50 rounded-lg hover:bg-red-100 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+                className="px-3 py-1.5 text-sm font-medium text-destructive bg-destructive/10 rounded-lg hover:bg-destructive/15 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring"
               >
                 Delete Outfit
-              </button>
+              </Button>
             )}
             <div className="flex gap-3">
-              <button
-                onClick={onClose}
-                className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
-              >
+              <DialogClose disabled={isPending} render={<Button type="button" className="px-4 py-2 text-sm font-medium text-muted-foreground bg-muted rounded-lg hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring" />}>
                 Cancel
-              </button>
-              <button
+              </DialogClose>
+              <Button
                 onClick={handleSubmit}
                 disabled={isPending}
-                className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                className="px-4 py-2 text-sm font-medium text-primary-foreground bg-primary rounded-lg hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {submitLabel}
-              </button>
+              </Button>
             </div>
           </div>
-        </div>
-      </div>
-    </div>
+      </MutedDialogContent>
+    </Dialog>
   );
 }

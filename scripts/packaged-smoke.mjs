@@ -35,6 +35,8 @@
 //   `Today` heading and the `Explore your wardrobe` link; the navigation stayed
 //   visible before and after; `Setting up your wardrobe...` never appeared; and no
 //   `securitypolicyviolation` was recorded during the navigation phase.
+// - the visible Ask Stylist link opened `/stylist` with both the Chat message
+//   field and Send button visible and no CSP violations during that navigation.
 //
 // Evidence: `smoke-artifacts/result.json`, `smoke-artifacts/cache-listing.txt` and,
 // when WebDriver produced one, `smoke-artifacts/screenshot.png`. The script exits
@@ -68,8 +70,8 @@ const DRIVER_BASE_URL = `http://${FIXTURE_HOST}:${DRIVER_PORT}`;
 const DRIVER_START_TIMEOUT_MS = 60_000;
 const APP_START_TIMEOUT_MS = 240_000;
 const SMOKE_DEADLINE_MS = 480_000;
-// The entry's watchdog is 150 s: the image phase plus the app mount and the
-// click. This channel is 240 s so the watchdog always fires first and its
+// The entry's 180 s watchdog covers both image mounts, the app mount and
+// both clicks. This channel is 240 s so the watchdog always fires first and its
 // failure is reported instead of replaced by this read's own timeout.
 const FILE_CHANNEL_TIMEOUT_MS = 240_000;
 const DEFAULT_BINARY = 'src-tauri/target/release/anywear.exe';
@@ -570,7 +572,22 @@ function assertSmoke(result) {
     problems.push('`Setting up your wardrobe...` appeared after the Dashboard click');
   }
   if (!Array.isArray(result.navigationViolations) || result.navigationViolations.length !== 0) {
-    problems.push(`the page captured CSP violations during the navigation: ${JSON.stringify(result.navigationViolations)}`);
+    problems.push(`the Wardrobe to Dashboard CSP check failed (navigationViolations: ${JSON.stringify(result.navigationViolations)})`);
+  }
+  if (result.stylistLinkVisibleBeforeClick !== true) {
+    problems.push('the Ask Stylist link was not visible on the dashboard');
+  }
+  if (result.stylistLocationAfterClick !== '/stylist') {
+    problems.push(`Ask Stylist did not open /stylist: ${String(result.stylistLocationAfterClick)}`);
+  }
+  if (result.chatMessageVisible !== true) {
+    problems.push('the Chat message field was not visible on /stylist');
+  }
+  if (result.sendButtonVisible !== true) {
+    problems.push('the Send button was not visible on /stylist');
+  }
+  if (!Array.isArray(result.stylistViolations) || result.stylistViolations.length !== 0) {
+    problems.push(`the Ask Stylist CSP check failed (stylistViolations: ${JSON.stringify(result.stylistViolations)})`);
   }
   if (problems.length > 0) {
     throw new SmokeError(`packaged smoke assertions failed:\n- ${problems.join('\n- ')}`);
@@ -696,6 +713,11 @@ try {
     dashboardLinkDisplay: smoke.dashboardLinkDisplay,
     settingUpWardrobeAfterClick: smoke.settingUpWardrobeAfterClick,
     navigationViolations: smoke.navigationViolations,
+    stylistLinkVisibleBeforeClick: smoke.stylistLinkVisibleBeforeClick,
+    stylistLocationAfterClick: smoke.stylistLocationAfterClick,
+    chatMessageVisible: smoke.chatMessageVisible,
+    sendButtonVisible: smoke.sendButtonVisible,
+    stylistViolations: smoke.stylistViolations,
   });
   result.fixture.requests = fixture.requestCount();
   result.duration_ms = Date.now() - startedAt;
@@ -723,7 +745,8 @@ try {
   console.log(`  binary: ${binary}`);
   console.log(`  cache:  ${smoke.cachePath} (existsAfter=${smoke.existsAfter})`);
   console.log(`  imgSrc: ${smoke.imgSrc} (naturalWidth=${smoke.naturalWidth})`);
-  console.log(`  CSP violations: ${smoke.violations.length}; fixture requests: ${result.fixture.requests}`);
+  console.log(`  CSP violations: cache=${smoke.violations.length}, navigation=${smoke.navigationViolations.length}, stylist=${smoke.stylistViolations.length}`);
+  console.log(`  fixture requests: ${result.fixture.requests}`);
 } catch (error) {
   result.error = error instanceof Error ? error.message : String(error);
   result.duration_ms = Date.now() - startedAt;

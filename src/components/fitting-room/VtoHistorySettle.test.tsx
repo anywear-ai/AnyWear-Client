@@ -333,7 +333,10 @@ describe('VtoHistorySettle', () => {
     // One assertion block: Step 4's failure panel, and the same generation's
     // card already terminal, with the failure placeholder and the retry control.
     const secondCard = historyCards()[1];
-    expect(within(secondCard).getByText('Failed')).toHaveClass('bg-red-100', 'text-red-800');
+    expect(within(secondCard).getByText('Failed')).toHaveClass(
+      'bg-destructive/15',
+      'text-destructive',
+    );
     expect(within(secondCard).getByText('Generation failed')).toBeInTheDocument();
     expect(within(secondCard).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
     expect(within(secondCard).queryByText('Pending')).toBeNull();

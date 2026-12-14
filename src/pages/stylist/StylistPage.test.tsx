@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useAgUiRuntime } from '@assistant-ui/react-ag-ui';
 import { fetchAuthSession, signOut } from 'aws-amplify/auth';
 
@@ -156,7 +156,7 @@ function deniedJournal(): Response {
 }
 
 interface Routes {
-  readonly chat?: () => Response;
+  readonly chat?: () => Response | Promise<Response>;
   readonly events?: (url: string, init?: RequestInit) => Response | Promise<Response>;
   readonly approvals?: () => Response;
 }
@@ -322,6 +322,23 @@ describe('StylistPage — a settled interrupt card (#446, AC2)', () => {
 });
 
 describe('StylistPage — the carried #446 composer rule', () => {
+  it('keeps idle Send enabled with an empty draft and ignores blank submissions', async () => {
+    const fetchMock = mockFetch({ chat: successStream });
+    render(<StylistPage />);
+
+    const send = screen.getByRole('button', { name: 'Send' });
+    const field = screen.getByRole('textbox', { name: 'Chat message' });
+    expect(send).not.toBeDisabled();
+    fireEvent.click(send);
+    fireEvent.change(field, { target: { value: '   ' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+
+    expect(fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'POST'))
+      .toHaveLength(0);
+    expect(screen.queryByText('A warm coat.')).toBeNull();
+    expect(field).toHaveValue('   ');
+  });
+
   it('disables the composer and claims no stream while parked on an approval', async () => {
     mockFetch({ chat: parkedStream });
     render(<StylistPage />);
@@ -342,6 +359,7 @@ describe('StylistPage — the carried #446 composer rule', () => {
       'A tool call in this reply needs your approval; press Approve or Deny on the card to continue.',
     )).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Resume/ })).not.toBeInTheDocument();
   });
 
   it('returns the composer once the reply settles and passes Enter through only when enabled', async () => {
@@ -372,10 +390,31 @@ describe('StylistPage — the carried #446 composer rule', () => {
     expect(field).toHaveValue('a second question');
     expect(fetchMock.mock.calls.length).toBe(before);
   });
+
+  it('sends on Enter while leaving Shift+Enter available for a newline', async () => {
+    const fetchMock = mockFetch({ chat: successStream });
+    const { container } = render(<StylistPage />);
+
+    const field = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.change(field, { target: { value: 'first line\nsecond line' } });
+
+    // jsdom does not perform the textarea's native newline insertion. The
+    // unprevented event is the contract that lets browsers insert it.
+    const shiftEnter = createEvent.keyDown(field, { key: 'Enter', shiftKey: true });
+    fireEvent(field, shiftEnter);
+    expect(shiftEnter.defaultPrevented).toBe(false);
+    expect(field).toHaveValue('first line\nsecond line');
+    expect(requestsTo(fetchMock, '/chat').filter((request) => request.method === 'POST')).toHaveLength(0);
+
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(await screen.findByText('A warm coat.')).toBeInTheDocument();
+    expect(container.querySelector('[data-message-role="user"]')?.textContent).toBe('first line\nsecond line');
+    expect(requestsTo(fetchMock, '/chat').filter((request) => request.method === 'POST')).toHaveLength(1);
+  });
 });
 
 describe('StylistPage — the two terminal latches', () => {
-  it('shows Reattach for the run a 409 named and no composer', async () => {
+  it('announces the active run and offers Reattach with Send disabled after a 409', async () => {
     mockFetch({
       chat: () => json({ error: 'run_active', run_id: 'run-7', status: 'running' }, 409),
     });
@@ -383,10 +422,10 @@ describe('StylistPage — the two terminal latches', () => {
 
     sendTurn('What should I wear?');
 
-    expect(await screen.findByRole('button', { name: 'Reattach' })).toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'Another reply is already running in this conversation.',
-    );
+    const reattach = await screen.findByRole('button', { name: 'Reattach' });
+    const conflict = screen.getByText('Another reply is already running in this conversation.');
+    expect(conflict.closest('[role="status"]')).toContainElement(reattach);
+    expect(screen.queryByText(/Generating in another tab/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
   });
 
@@ -402,7 +441,9 @@ describe('StylistPage — the two terminal latches', () => {
 
     sendTurn('What should I wear?');
 
-    const alert = await screen.findByRole('alert');
+    const refusal = await screen.findByText(/This version of the app can no longer use the stylist\./);
+    const alert = refusal.closest('[role="alert"]');
+    expect(alert).toBeInTheDocument();
     expect(alert).toHaveTextContent('This version of the app can no longer use the stylist.');
     expect(alert).toHaveTextContent('It requires version 21; this build is 20.');
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
@@ -484,6 +525,7 @@ describe('StylistPage — the warm reattach on a dropped stream', () => {
     // The dropped turn reports `Connection lost.` and offers `Reconnect`.
     sendTurn('And a scarf?');
     const reconnect = await screen.findByRole('button', { name: 'Reconnect' });
+    expect(screen.queryByRole('button', { name: /^(Resume|Refresh)/ })).not.toBeInTheDocument();
     fireEvent.click(reconnect);
 
     expect(await screen.findAllByText('A warm coat. And a scarf.')).toHaveLength(1);
@@ -542,9 +584,75 @@ describe('StylistPage — the warm reattach on a dropped stream', () => {
     const { reconnect, agent } = await dropped({ events: () => sse([tail, event(7, { type: 'RUN_ERROR', message: 'failed' })]) });
     fireEvent.click(reconnect);
     expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
-    expect(screen.getByText('A warm coat. And a scarf.')).toBeInTheDocument();
+    await waitFor(() => {
+      const assistantText = Array.from(
+        document.querySelectorAll('[data-message-role="assistant"]'),
+        (message) => message.textContent ?? '',
+      ).join(' ');
+      expect(assistantText).toContain('A warm coat. And a scarf.');
+    });
     expect(screen.getByText('The reply failed.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Resume|Refresh)/ })).not.toBeInTheDocument();
     expect(agent.appliedSeq).toBe(6);
+  });
+
+  it('retains the retry draft across repeated 503s and dedupes presses within each pending attempt', async () => {
+    const retrySuccess = sse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}-retry#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'retry-reply', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-reply', delta: 'Recovered answer.' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'retry-reply' }),
+      event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}-retry#1`, outcome: { type: 'success' } }),
+    ]);
+    let resolveSecondFailure: (response: Response) => void = () => undefined;
+    const secondFailure = new Promise<Response>((resolve) => { resolveSecondFailure = resolve; });
+    let posts = 0;
+    const fetchMock = mockFetch({
+      chat: () => {
+        posts += 1;
+        if (posts === 2) return secondFailure;
+        return posts < 3 ? json({ error: 'unavailable' }, 503) : retrySuccess;
+      },
+    });
+    render(<StylistPage />);
+
+    sendTurn('Retry this request');
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+
+    const field = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.change(field, { target: { value: 'A separate draft' } });
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    await waitFor(() => expect(posts).toBe(2));
+    fireEvent.click(retry);
+    expect(posts).toBe(2);
+
+    await act(async () => { resolveSecondFailure(json({ error: 'unavailable' }, 503)); });
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText('Recovered answer.')).toBeInTheDocument();
+    expect(field).toHaveValue('A separate draft');
+    const postsMade = requestsTo(fetchMock, '/chat')
+      .filter((request) => request.method === 'POST')
+      .map((request) => JSON.parse(String(request.body)) as {
+        readonly forwardedProps?: { readonly turnId?: string };
+        readonly messages?: readonly { readonly role?: string; readonly content?: string }[];
+      });
+    expect(postsMade).toHaveLength(3);
+    const turnIds = postsMade.map((post) => post.forwardedProps?.turnId);
+    expect(turnIds.every((turnId) => typeof turnId === 'string' && turnId.trim() !== '')).toBe(true);
+    expect(new Set(turnIds).size).toBe(3);
+    const latestPostedUserContent = postsMade.map((post) =>
+      [...(post.messages ?? [])].reverse().find((message) => message.role === 'user')?.content,
+    );
+    expect(latestPostedUserContent).toEqual([
+      'Retry this request',
+      'Retry this request',
+      'Retry this request',
+    ]);
+    expect(latestPostedUserContent).not.toContain('A separate draft');
   });
 
   it.each(['empty', 'no-op'])('does not paint or move the cursor on an %s suffix', async (kind) => {
@@ -1082,5 +1190,125 @@ describe('StylistPage — the cold rebuild', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Send' })).not.toBeDisabled();
     });
+  });
+});
+
+function markdownAnswer(text: string): Response {
+  return sse([
+    event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+    event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
+    event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: text }),
+    event(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
+    event(5, {
+      type: 'RUN_FINISHED',
+      threadId: THREAD,
+      runId: `${RUN}#1`,
+      outcome: { type: 'success' },
+    }),
+  ]);
+}
+
+describe('StylistPage — assistant-ui composer and Markdown', () => {
+  it('preserves a draft when examples are disabled and sends an accepted click once', async () => {
+    const fetchMock = mockFetch({ chat: successStream });
+    render(<StylistPage />);
+
+    const field = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.change(field, { target: { value: 'keep this draft' } });
+    const example = await screen.findByRole('button', { name: 'What should I wear for a date night?' });
+    expect(example).toBeDisabled();
+    fireEvent.click(example);
+
+    expect(field).toHaveValue('keep this draft');
+    expect(requestsTo(fetchMock, '/chat').filter((request) => request.method === 'POST')).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText('A warm coat.')).toBeInTheDocument();
+    await waitFor(() => expect(field).toHaveValue(''));
+    expect(requestsTo(fetchMock, '/chat').filter((request) => request.method === 'POST')).toHaveLength(1);
+  });
+
+  it('renders formatted Markdown with preserved line breaks and no active HTML', async () => {
+    const fetchMock = mockFetch({
+      chat: () => markdownAnswer('A **warm** coat\nfor *rain*.\n\n<script>alert(1)</script><img src=x onerror=alert(2)>'),
+    });
+    const { container } = render(<StylistPage />);
+
+    sendTurn('What should I wear?');
+
+    expect(await screen.findByText('warm', { selector: 'strong' })).toBeInTheDocument();
+    expect(screen.getByText('rain', { selector: 'em' })).toBeInTheDocument();
+    const assistantMessage = container.querySelector('[data-message-role="assistant"]');
+    expect(assistantMessage).not.toBeNull();
+    const markdown = assistantMessage?.querySelector('[data-chat-text] .aui-md');
+    expect(markdown).toHaveClass('whitespace-pre-line');
+    expect(markdown?.querySelector('p')?.textContent).toBe('A warm coat\nfor rain.');
+    expect(markdown?.querySelector('script, img')).toBeNull();
+    expect(requestsTo(fetchMock, '/chat').filter((request) => request.method === 'POST')).toHaveLength(1);
+  });
+
+  it('keeps the draft when the Agent refuses the message with 422', async () => {
+    mockFetch({ chat: () => json({ error: 'invalid_request' }, 422) });
+    render(<StylistPage />);
+
+    const field = screen.getByRole('textbox', { name: 'Chat message' });
+    fireEvent.change(field, { target: { value: '  Please keep this draft\nwith the line break  ' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+
+    expect(await screen.findByText('The message could not be sent.')).toBeInTheDocument();
+    expect(field).toHaveValue('  Please keep this draft\nwith the line break  ');
+  });
+
+  it('shows the spinner while a reply is streaming, then restores the send arrow', async () => {
+    let finishStream: (() => void) | undefined;
+    const fetchMock = mockFetch({
+      chat: () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(1, {
+            type: 'RUN_STARTED',
+            threadId: THREAD,
+            runId: `${RUN}#1`,
+          }))}\n\n`));
+          finishStream = () => {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(2, {
+              type: 'TEXT_MESSAGE_START',
+              messageId: 'm1',
+              role: 'assistant',
+            }))}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(3, {
+              type: 'TEXT_MESSAGE_CONTENT',
+              messageId: 'm1',
+              delta: 'A warm coat.',
+            }))}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(4, {
+              type: 'TEXT_MESSAGE_END',
+              messageId: 'm1',
+            }))}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(5, {
+              type: 'RUN_FINISHED',
+              threadId: THREAD,
+              runId: `${RUN}#1`,
+              outcome: { type: 'success' },
+            }))}\n\n`));
+            controller.close();
+          };
+        },
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    });
+    render(<StylistPage />);
+
+    sendTurn('What should I wear?');
+
+    const send = screen.getByRole('button', { name: 'Send' });
+    await waitFor(() => expect(send).toHaveAttribute('aria-busy', 'true'));
+    expect(send.querySelector('[data-chat-send-spinner]')).not.toBeNull();
+    expect(send.querySelector('svg.lucide-arrow-up')).toBeNull();
+
+    await act(async () => finishStream?.());
+    expect(await screen.findByText('A warm coat.')).toBeInTheDocument();
+    await waitFor(() => expect(send).toHaveAttribute('aria-busy', 'false'));
+    expect(send.querySelector('[data-chat-send-spinner]')).toBeNull();
+    expect(send.querySelector('svg.lucide-arrow-up')).not.toBeNull();
+    expect(requestsTo(fetchMock, '/chat').filter((request) => request.method === 'POST')).toHaveLength(1);
   });
 });

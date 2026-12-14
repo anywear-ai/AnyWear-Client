@@ -33,4 +33,16 @@ describe('TryItOnSwitch', () => {
     fireEvent.click(screen.getByRole('switch'));
     expect(onChange).toHaveBeenCalledWith(true);
   });
+
+  it('does not report a state change when disabled', () => {
+    const onChange = vi.fn();
+    render(<TryItOnSwitch checked onChange={onChange} disabled />);
+
+    const control = screen.getByRole('switch', {
+      name: TRY_IT_ON_NOW_LABEL,
+    });
+    expect(control).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(control);
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });

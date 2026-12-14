@@ -25,7 +25,7 @@ const FOCUSABLE = 'a[href], button, input:not([type="hidden"]), select, textarea
 function expectRingTokens(element: HTMLElement, state = 'focus:') {
   const tokens = element.className.split(/\s+/);
   expect(tokens, `${element.tagName} is missing ${state}ring-2`).toContain(`${state}ring-2`);
-  expect(tokens, `${element.tagName} is missing ${state}ring-indigo-500`).toContain(`${state}ring-indigo-500`);
+  expect(tokens, `${element.tagName} is missing ${state}ring-ring`).toContain(`${state}ring-ring`);
 }
 
 /** Every focusable control in the dialog, with the file input resolved through its label. */
@@ -60,7 +60,6 @@ describe('AddItemModal', () => {
     getUploadUrl.mockReset();
     confirmUpload.mockReset();
     useClientVersionRefusalStore.setState({ refusal: null });
-    document.body.style.overflow = '';
     vi.mocked(usePostWardrobeUploadUrl).mockReturnValue({ mutateAsync: getUploadUrl } as any);
     vi.mocked(usePostWardrobeUpload).mockReturnValue({ mutateAsync: confirmUpload } as any);
     // Preparation is exercised by imagePreparation.test.ts; the dialog only has
@@ -72,21 +71,20 @@ describe('AddItemModal', () => {
 
   afterEach(() => {
     cleanup();
-    document.body.style.overflow = '';
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
   it('narrows the picker and rejects a HEIC photo before reserving an upload', async () => {
     const { container } = render(<AddItemModal isOpen onClose={onClose} onSuccess={onSuccess} />);
-    const input = container.querySelector<HTMLInputElement>('input[type="file"]');
+    const input = container.ownerDocument.body.querySelector<HTMLInputElement>('input[type="file"]');
 
     expect(input).not.toBeNull();
     expect(input).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp');
 
     // The browser omits the MIME type, so only the filename identifies the format.
     fireEvent.change(input!, { target: { files: [new File(['x'], 'photo.heic')] } });
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent(HEIC_UNSUPPORTED_MESSAGE);
@@ -108,36 +106,36 @@ describe('AddItemModal', () => {
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
   });
 
-  it('paints the 2px indigo ring tokens on every focus stop through the file input label', () => {
+  it('paints the 2px semantic ring tokens on every focus stop through the file input label', () => {
     render(<AddItemModal isOpen onClose={onClose} onSuccess={onSuccess} />);
 
     expectEveryStopRings(screen.getByRole('dialog', { name: 'Add Wardrobe Item' }));
   });
 
-  it('locks the body while open and releases it when the dialog closes without unmounting', () => {
+  it('locks page scrolling while open and releases it when the dialog closes without unmounting', async () => {
     const { rerender } = render(<AddItemModal isOpen onClose={onClose} onSuccess={onSuccess} />);
-    expect(document.body.style.overflow).toBe('hidden');
+    await waitFor(() => expect([document.documentElement.style.overflowY, document.body.style.overflowY]).toContain('hidden'));
 
     rerender(<AddItemModal isOpen={false} onClose={onClose} onSuccess={onSuccess} />);
-    expect(document.body.style.overflow).toBe('');
+    await waitFor(() => expect([document.documentElement.style.overflowY, document.body.style.overflowY]).not.toContain('hidden'));
   });
 
-  it('locks nothing while mounted closed and locks on open', () => {
+  it('locks nothing while mounted closed and locks page scrolling on open', async () => {
     const { rerender } = render(<AddItemModal isOpen={false} onClose={onClose} onSuccess={onSuccess} />);
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(document.body.style.overflow).toBe('');
+    expect([document.documentElement.style.overflowY, document.body.style.overflowY]).not.toContain('hidden');
 
     rerender(<AddItemModal isOpen onClose={onClose} onSuccess={onSuccess} />);
-    expect(document.body.style.overflow).toBe('hidden');
+    await waitFor(() => expect([document.documentElement.style.overflowY, document.body.style.overflowY]).toContain('hidden'));
   });
 
   it('keeps the ring tokens on the disabled submit control while an upload is in flight', () => {
     getUploadUrl.mockReturnValue(new Promise(() => {}));
     const { container } = render(<AddItemModal isOpen onClose={onClose} onSuccess={onSuccess} />);
 
-    const input = container.querySelector<HTMLInputElement>('input[type="file"]');
+    const input = container.ownerDocument.body.querySelector<HTMLInputElement>('input[type="file"]');
     fireEvent.change(input!, { target: { files: [new File(['x'], 'photo.jpg', { type: 'image/jpeg' })] } });
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
 
     const submit = screen.getByRole('button', { name: 'Uploading...' });
     expect(submit).toBeDisabled();
@@ -152,11 +150,11 @@ describe('AddItemModal', () => {
   }
 
   function picker(container: HTMLElement) {
-    return container.querySelector<HTMLInputElement>('#add-item-image')!;
+    return container.ownerDocument.body.querySelector<HTMLInputElement>('#add-item-image')!;
   }
 
   function camera(container: HTMLElement) {
-    return container.querySelector<HTMLInputElement>('#add-item-camera')!;
+    return container.ownerDocument.body.querySelector<HTMLInputElement>('#add-item-camera')!;
   }
 
   function rows() {
@@ -217,7 +215,7 @@ describe('AddItemModal', () => {
 
   it('offers one upload entry with one multi-select file input and no camera entry', () => {
     const { container } = render(<AddItemModal isOpen onClose={onClose} onSuccess={onSuccess} />);
-    const inputs = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+    const inputs = Array.from(container.ownerDocument.body.querySelectorAll<HTMLInputElement>('input[type="file"]'));
 
     expect(inputs).toHaveLength(1);
     expect(inputs[0]).toBe(picker(container));
@@ -225,7 +223,7 @@ describe('AddItemModal', () => {
     expect(inputs[0]).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp');
     expect(inputs[0]).not.toHaveAttribute('capture');
     // The Android camera entry is not in the web shape's DOM at all.
-    expect(container.querySelector('#add-item-camera')).toBeNull();
+    expect(container.ownerDocument.body.querySelector('#add-item-camera')).toBeNull();
     expect(screen.getByLabelText('Image Upload a file or take a photo')).toBe(inputs[0]);
     expect(screen.queryByText('Take photo')).toBeNull();
   });
@@ -244,7 +242,7 @@ describe('AddItemModal', () => {
     expect(within(list[2]).getByText('boots.png')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Add 3 items' })).toBeInTheDocument();
     // The picker keeps the existing contract and stays the only file input.
-    const firstInput = container.querySelector<HTMLInputElement>('input[type="file"]');
+    const firstInput = container.ownerDocument.body.querySelector<HTMLInputElement>('input[type="file"]');
     expect(firstInput).toBe(picker(container));
     expect(firstInput).toHaveAttribute('multiple');
     expect(firstInput).toHaveAttribute('id', 'add-item-image');
@@ -269,7 +267,7 @@ describe('AddItemModal', () => {
     expect(screen.getByRole('dialog', { name: 'Add Wardrobe Item' })).toBeInTheDocument();
 
     // The two selections are one action: two reservations, two items, one open dialog.
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
     await waitFor(() => expect(screen.getByText('2 items added, 0 failed')).toBeInTheDocument());
     expect(getUploadUrl).toHaveBeenCalledTimes(2);
     expect(confirmUpload).toHaveBeenCalledTimes(2);
@@ -295,7 +293,7 @@ describe('AddItemModal', () => {
 
     const { container } = render(<AddItemModal isOpen onClose={onClose} onSuccess={onSuccess} />);
     fireEvent.change(picker(container), { target: { files: [photo('coat.png')] } });
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
 
     await waitFor(() => expect(within(rows()[0]).getByText('Reserving')).toBeInTheDocument());
 
@@ -346,7 +344,7 @@ describe('AddItemModal', () => {
     fireEvent.change(picker(container), {
       target: { files: [photo('one.png'), photo('broken.png'), photo('three.png')] },
     });
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
 
     await waitFor(() => expect(screen.getByText('2 items added, 1 failed')).toBeInTheDocument());
     const settledRows = rows();
@@ -375,7 +373,7 @@ describe('AddItemModal', () => {
 
     fireEvent.change(picker(container), { target: { files: [photo('only.png')] } });
     expect(screen.getByRole('button', { name: 'Upload & Auto-Tag' })).toBeInTheDocument();
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
 
     await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('alert')).toBeNull();
@@ -387,7 +385,7 @@ describe('AddItemModal', () => {
     const { container } = render(<AddItemModal isOpen onClose={onClose} onSuccess={onSuccess} />);
 
     fireEvent.change(picker(container), { target: { files: [photo('only.png')] } });
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent('Failed to upload image: reserve failed');
@@ -405,7 +403,7 @@ describe('AddItemModal', () => {
     const { container } = render(<AddItemModal isOpen onClose={onClose} onSuccess={onSuccess} />);
 
     fireEvent.change(picker(container), { target: { files: [photo('only.png')] } });
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
 
     // The run starts disabled and re-enables once it settles, which is after the
     // sentence decision has run.
@@ -427,7 +425,7 @@ describe('AddItemModal', () => {
     fireEvent.change(picker(container), {
       target: { files: [photo('one.png'), photo('two.png'), photo('three.png'), photo('four.png')] },
     });
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
     // Three slots started; the fourth photo is queued and holds no reservation.
     // Preparation is asynchronous, so the reservations are awaited.
     await waitFor(() => expect(getUploadUrl).toHaveBeenCalledTimes(3));
@@ -455,7 +453,7 @@ describe('AddItemModal', () => {
     );
 
     fireEvent.change(picker(container), { target: { files: [photo('one.png'), photo('two.png')] } });
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
 
     await waitFor(() => expect(screen.getByText('2 items added, 0 failed')).toBeInTheDocument());
     expect(onItemsCreated).toHaveBeenCalledTimes(2);
@@ -488,7 +486,7 @@ describe('AddItemModal', () => {
     fireEvent.change(picker(container), {
       target: { files: [photo('one.png'), photo('broken.png'), photo('three.png')] },
     });
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
 
     // Every row is one of the run's targets while it runs: removing one would
     // leave the runner uploading a photo the list no longer shows.
@@ -532,7 +530,7 @@ describe('AddItemModal', () => {
     const { container } = render(<AddItemModal isOpen onClose={onClose} onSuccess={onSuccess} />);
 
     fireEvent.change(picker(container), { target: { files: [photo('one.png'), photo('two.png')] } });
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
 
     const filePicker = picker(container);
     expect(filePicker).toBeDisabled();
@@ -564,7 +562,7 @@ describe('AddItemModal', () => {
     });
     expect(screen.getByText('50 of 51 selected — 1 was not added')).toBeInTheDocument();
 
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
 
     await waitFor(() => expect(screen.getByText('50 items added, 0 failed')).toBeInTheDocument());
     // The bound is applied to the request count, not only to the visible list.
@@ -590,7 +588,7 @@ describe('AddItemModal', () => {
     fireEvent.change(picker(container), { target: { files } });
     expect(screen.getByText('30 of 31 selected — 1 was not added')).toBeInTheDocument();
 
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
 
     await waitFor(() => expect(screen.getByText('30 items added, 0 failed')).toBeInTheDocument());
     expect(getUploadUrl).toHaveBeenCalledTimes(30);
@@ -613,7 +611,7 @@ describe('AddItemModal', () => {
     const { container } = render(<AddItemModal isOpen onClose={onClose} onSuccess={onSuccess} />);
 
     fireEvent.change(picker(container), { target: { files: [photo('one.png'), photo('two.png')] } });
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
 
     await waitFor(() => expect(screen.getByText('1 item added, 1 failed')).toBeInTheDocument());
     const failedRow = rows()[0];
@@ -670,14 +668,14 @@ describe('AddItemModal', () => {
     const { container } = render(<AddItemModal isOpen onClose={onClose} onSuccess={onSuccess} />);
 
     fireEvent.change(picker(container), { target: { files: [photo('shot.jpg')] } });
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
 
     await waitFor(() => expect(screen.getByText('Could not process this image')).toBeInTheDocument());
     expect(getUploadUrl).not.toHaveBeenCalled();
     expect(confirmUpload).not.toHaveBeenCalled();
     // The single entry is still one click away, so the failure is not a dead end.
     expect(screen.getByLabelText('Image Upload a file or take a photo')).toBeInTheDocument();
-    expect(container.querySelector('#add-item-camera')).toBeNull();
+    expect(container.ownerDocument.body.querySelector('#add-item-camera')).toBeNull();
   });
 
   describe('in the desktop client', () => {
@@ -687,11 +685,11 @@ describe('AddItemModal', () => {
 
     it('renders one upload entry under the default name and no camera entry', () => {
       const { container } = render(<AddItemModal isOpen onClose={onClose} onSuccess={onSuccess} />);
-      const inputs = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+      const inputs = Array.from(container.ownerDocument.body.querySelectorAll<HTMLInputElement>('input[type="file"]'));
 
       expect(inputs).toHaveLength(1);
       expect(screen.getByLabelText('Image Upload a file or take a photo')).toBe(inputs[0]);
-      expect(container.querySelector('#add-item-camera')).toBeNull();
+      expect(container.ownerDocument.body.querySelector('#add-item-camera')).toBeNull();
       expect(screen.queryByText('Take photo')).toBeNull();
     });
   });
@@ -703,7 +701,7 @@ describe('AddItemModal', () => {
 
     it('keeps both capture entries with the attributes each system path needs', () => {
       const { container } = render(<AddItemModal isOpen onClose={onClose} onSuccess={onSuccess} />);
-      const inputs = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+      const inputs = Array.from(container.ownerDocument.body.querySelectorAll<HTMLInputElement>('input[type="file"]'));
 
       expect(inputs).toHaveLength(2);
       const libraryInput = picker(container);
@@ -736,7 +734,7 @@ describe('AddItemModal', () => {
       expect(screen.getByRole('dialog', { name: 'Add Wardrobe Item' })).toBeInTheDocument();
 
       // The two shots are one action: two reservations, two items, one open dialog.
-      fireEvent.submit(container.querySelector('form')!);
+      fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
       await waitFor(() => expect(screen.getByText('2 items added, 0 failed')).toBeInTheDocument());
       expect(getUploadUrl).toHaveBeenCalledTimes(2);
       expect(confirmUpload).toHaveBeenCalledTimes(2);
@@ -763,7 +761,7 @@ describe('AddItemModal', () => {
       const { container } = render(<AddItemModal isOpen onClose={onClose} onSuccess={onSuccess} />);
 
       fireEvent.change(picker(container), { target: { files: [photo('shot.jpg')] } });
-      fireEvent.submit(container.querySelector('form')!);
+      fireEvent.submit(container.ownerDocument.body.querySelector('form')!);
 
       await waitFor(() => expect(screen.getByText('Could not process this image')).toBeInTheDocument());
       expect(getUploadUrl).not.toHaveBeenCalled();

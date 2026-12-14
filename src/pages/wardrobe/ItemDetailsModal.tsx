@@ -1,3 +1,6 @@
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogClose, DialogTitle } from '@/components/ui/dialog';
+import MutedDialogContent from '@/components/wardrobe/MutedDialogContent';
 import { useState, useRef } from 'react';
 import { usePatchWardrobeItemsId, usePostWardrobeItemsItemIdArchive, usePostWardrobeItemsItemIdRestore, usePostWardrobeItemsItemIdRetag } from '../../api/endpoints/wardrobe/wardrobe';
 import { GetWardrobe200Item } from '../../api/model/getWardrobe200Item';
@@ -10,7 +13,6 @@ import { prepareImageForUpload } from '../../lib/imagePreparation';
 import { getErrorMessage } from '../../lib/errors';
 import { describeWardrobeItemLifecycleFailure } from '../../lib/wardrobeItemDeleteFailure';
 import { getImageRendition, type ImageUrls } from '../../lib/image-utils';
-import useAccessibleDialog from '../../hooks/useAccessibleDialog';
 import { isAndroidApp } from '../../lib/platform';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
 
@@ -100,12 +102,13 @@ const ATTRIBUTE_FIELDS: { key: keyof StyleAttributeFields; label: string; placeh
 const VIEW_OPTIONS = ['', 'front', 'back', 'side', 'detail', 'tag'];
 
 export default function ItemDetailsModal({ item, isOpen, onClose, onSuccess, onDeleted, onRetagStarted }: Props) {
-  if (!isOpen || !item) return null;
+  if (!item) return null;
 
   return (
     <ItemDetailsEditor
       key={item.id}
       item={item}
+      isOpen={isOpen}
       onClose={onClose}
       onSuccess={onSuccess}
       onDeleted={onDeleted}
@@ -116,13 +119,14 @@ export default function ItemDetailsModal({ item, isOpen, onClose, onSuccess, onD
 
 interface ItemDetailsEditorProps {
   item: GetWardrobe200Item;
+  isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
   onDeleted: (outcome: 'deleted' | 'already-gone') => void;
   onRetagStarted: () => void;
 }
 
-function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted }: ItemDetailsEditorProps) {
+function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onRetagStarted }: ItemDetailsEditorProps) {
   const [name, setName] = useState(item.name || '');
   const [category, setCategory] = useState(item.category || '');
   const [attrs, setAttrs] = useState<StyleAttributeFields>(() => parseStyleAttributes(item.styleAttributes));
@@ -161,8 +165,6 @@ function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted
     if (isArchiving || isRestoring) return;
     onClose();
   };
-
-  const dialogRef = useAccessibleDialog(requestClose);
 
   const currentImage = images[selectedImageIndex];
   // Item detail is a detail-sized surface: the display rendition, or the
@@ -330,38 +332,38 @@ function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted
   const android = isAndroidApp();
 
   return (
-    <div className="fixed inset-0 z-10 overflow-y-auto">
-      <div className="flex items-center justify-center min-h-screen px-4 pt-4 pb-20 text-center sm:p-0">
-        <div className="fixed inset-0 transition-opacity bg-gray-500/75" onClick={requestClose} />
-
-        <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="item-details-title" tabIndex={-1} className="relative inline-block px-4 pt-5 pb-4 overflow-hidden text-left align-bottom transition-all transform bg-white rounded-xl shadow-xl sm:my-8 sm:align-middle sm:max-w-lg sm:w-full sm:p-6">
+    <Dialog open={isOpen} onOpenChange={(open) => { if (!open) requestClose(); }}>
+      <MutedDialogContent
+        className="max-h-[calc(100dvh-2rem)] max-w-[calc(100%-2rem)] overflow-y-auto bg-background p-5 text-left sm:max-w-lg sm:p-6"
+        showCloseButton={false}
+      >
           <div className="absolute top-0 right-0 pt-4 pr-4">
-            <button onClick={requestClose} disabled={isArchiving || isRestoring} className="text-gray-400 bg-white rounded-md hover:text-gray-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50">
+            <DialogClose disabled={isArchiving || isRestoring} render={<Button type="button" className="text-muted-foreground bg-background rounded-md hover:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50" />}>
               <span className="sr-only">Close</span>
               <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
               </svg>
-            </button>
+            </DialogClose>
           </div>
 
           <div className="sm:flex sm:items-start">
             <div className="w-full mt-3 text-center sm:mt-0 sm:text-left">
               <div className="flex items-center justify-between">
-                <h3 id="item-details-title" className="text-lg font-medium leading-6 text-gray-900">Item Details</h3>
+                <DialogTitle className="text-lg font-medium leading-6 text-foreground">Item Details</DialogTitle>
                 {item.taggingStatus === 'failed' && (
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800">
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-destructive/15 text-destructive">
                     Tagging Failed
                   </span>
                 )}
                 {isProcessing && (
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-muted text-muted-foreground">
                     Analyzing...
                   </span>
                 )}
               </div>
 
               {isUnsupportedFormatFailure && item.taggingErrorMessage && (
-                <p className="mt-2 text-sm text-red-600" role="alert">{item.taggingErrorMessage}</p>
+                <p className="mt-2 text-sm text-destructive" role="alert">{item.taggingErrorMessage}</p>
               )}
 
               {/* Image gallery */}
@@ -370,7 +372,7 @@ function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted
                   {currentImageDisplay ? (
                     <CachedImage src={currentImageDisplay.src} cacheKey={currentImageDisplay.cacheKey} alt="Item" className="max-h-64 object-contain rounded-md" />
                   ) : (
-                    <div className="flex items-center justify-center h-48 w-full bg-gray-100 text-gray-400 rounded-md">
+                    <div className="flex items-center justify-center h-48 w-full bg-muted text-muted-foreground rounded-md">
                       No Image
                     </div>
                   )}
@@ -379,23 +381,23 @@ function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted
                 {/* Per-image controls: view + primary */}
                 {currentImage && (
                   <div className="mt-2 flex items-center gap-3 justify-center text-xs">
-                    <label htmlFor="item-details-view" className="text-gray-600">View</label>
+                    <label htmlFor="item-details-view" className="text-muted-foreground">View</label>
                     <select
                       id="item-details-view"
                       value={currentImage.view || ''}
                       onChange={(e) => handleViewChange(selectedImageIndex, e.target.value)}
-                      className="border border-gray-300 rounded px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                      className="border border-border rounded px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-ring focus:border-primary"
                     >
                       {VIEW_OPTIONS.map((v) => (
                         <option key={v} value={v}>{v || '(no view)'}</option>
                       ))}
                     </select>
-                    <label className="flex items-center gap-1 text-gray-600 cursor-pointer">
+                    <label className="flex items-center gap-1 text-muted-foreground cursor-pointer">
                       <input
                         type="checkbox"
                         checked={currentImage.isPrimary === true}
                         onChange={() => handleSetPrimary(selectedImageIndex)}
-                        className="rounded focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        className="rounded focus:outline-none focus:ring-2 focus:ring-ring"
                       />
                       Primary
                     </label>
@@ -409,26 +411,26 @@ function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted
                       const thumbImage = getImageRendition(img, img.imageId, 'thumb');
                       return (
                         <div key={idx} className="relative">
-                          <button
+                          <Button
                             type="button"
                             aria-label={`Show image ${idx + 1}`}
                             onClick={() => setSelectedImageIndex(idx)}
-                            className={`w-16 h-16 rounded border-2 overflow-hidden flex-shrink-0 transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 ${idx === selectedImageIndex ? 'border-indigo-500' : 'border-gray-200 hover:border-gray-400'}`}
+                            className={`w-16 h-16 rounded border-2 overflow-hidden flex-shrink-0 transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring ${idx === selectedImageIndex ? 'border-primary' : 'border-border hover:border-border'}`}
                           >
                             {thumbImage ? (
                               <CachedImage src={thumbImage.src} cacheKey={thumbImage.cacheKey} alt={`Image ${idx + 1}`} className="w-full h-full object-cover" />
                             ) : (
-                              <div className="w-full h-full bg-gray-100" />
+                              <div className="w-full h-full bg-muted" />
                             )}
-                          </button>
-                          <button
+                          </Button>
+                          <Button
                             type="button"
                             aria-label={`Remove image ${idx + 1}`}
                             onClick={(e) => { e.stopPropagation(); handleRemoveImage(idx); }}
-                            className="absolute -top-1.5 -right-1.5 bg-red-500 text-white rounded-full w-4 h-4 flex items-center justify-center text-[10px] leading-none hover:bg-red-600 transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+                            className="absolute -top-1.5 -right-1.5 bg-destructive text-primary-foreground rounded-full w-4 h-4 flex items-center justify-center text-[10px] leading-none hover:bg-destructive transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring"
                           >
                             ×
-                          </button>
+                          </Button>
                         </div>
                       );
                     })}
@@ -443,22 +445,22 @@ function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted
               <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
                 {android ? (
                   <>
-                    <button
+                    <Button
                       type="button"
                       onClick={() => libraryInputRef.current?.click()}
                       disabled={isAddingImage}
-                      className="inline-flex justify-center rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 shadow-sm hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50"
+                      className="inline-flex justify-center rounded-md border border-border bg-background px-3 py-1.5 text-sm font-medium text-muted-foreground shadow-sm hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50"
                     >
                       {isAddingImage ? 'Uploading...' : 'Choose from library'}
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
                       onClick={() => cameraInputRef.current?.click()}
                       disabled={isAddingImage}
-                      className="inline-flex justify-center rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 shadow-sm hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50"
+                      className="inline-flex justify-center rounded-md border border-border bg-background px-3 py-1.5 text-sm font-medium text-muted-foreground shadow-sm hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring disabled:opacity-50"
                     >
                       Take photo
-                    </button>
+                    </Button>
                     <input
                       ref={libraryInputRef}
                       type="file"
@@ -479,17 +481,17 @@ function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted
                   </>
                 ) : (
                   <>
-                    <button
+                    <Button
                       type="button"
                       aria-label="Add image"
                       onClick={() => libraryInputRef.current?.click()}
                       disabled={isAddingImage}
-                      className="w-16 h-16 rounded border-2 border-dashed border-gray-300 flex items-center justify-center text-gray-400 hover:border-gray-500 hover:text-gray-600 transition flex-shrink-0 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+                      className="w-16 h-16 rounded border-2 border-dashed border-border flex items-center justify-center text-muted-foreground hover:border-border hover:text-muted-foreground transition flex-shrink-0 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-ring"
                     >
                       <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4" />
                       </svg>
-                    </button>
+                    </Button>
                     <input
                       ref={libraryInputRef}
                       type="file"
@@ -501,79 +503,79 @@ function ItemDetailsEditor({ item, onClose, onSuccess, onDeleted, onRetagStarted
                 )}
               </div>
               {addImageError && (
-                <p className="mt-2 text-sm text-red-600" role="alert">{addImageError}</p>
+                <p className="mt-2 text-sm text-destructive" role="alert">{addImageError}</p>
               )}
 
               <form onSubmit={handleUpdate} className="mt-4 space-y-3 max-h-[50vh] overflow-y-auto">
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label htmlFor="item-details-name" className="block text-xs font-medium text-gray-700">Name</label>
+                    <label htmlFor="item-details-name" className="block text-xs font-medium text-muted-foreground">Name</label>
                     <input type="text" id="item-details-name" value={name} onChange={(e) => setName(e.target.value)}
                       placeholder="e.g. My favorite hoodie"
-                      className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1.5 px-2 text-sm focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 focus:border-indigo-500" />
+                      className="mt-1 block w-full border border-border rounded-md shadow-sm py-1.5 px-2 text-sm focus:outline-none focus:ring-2 focus:ring-inset focus:ring-ring focus:border-primary" />
                   </div>
                   <div>
-                    <label htmlFor="item-details-category" className="block text-xs font-medium text-gray-700">Category<span aria-hidden="true"> *</span></label>
+                    <label htmlFor="item-details-category" className="block text-xs font-medium text-muted-foreground">Category<span aria-hidden="true"> *</span></label>
                     <input type="text" id="item-details-category" value={category} onChange={(e) => setCategory(e.target.value)}
                       placeholder="e.g. Top"
-                      className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1.5 px-2 text-sm focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 focus:border-indigo-500" />
+                      className="mt-1 block w-full border border-border rounded-md shadow-sm py-1.5 px-2 text-sm focus:outline-none focus:ring-2 focus:ring-inset focus:ring-ring focus:border-primary" />
                   </div>
                 </div>
 
                 {ATTRIBUTE_FIELDS.map(({ key, label, placeholder }) => (
                   <div key={key}>
-                    <label htmlFor={`item-details-attr-${key}`} className="block text-xs font-medium text-gray-700">
+                    <label htmlFor={`item-details-attr-${key}`} className="block text-xs font-medium text-muted-foreground">
                       {label}{(key === 'color' || key === 'material') && <span aria-hidden="true"> *</span>}
                     </label>
                     <input type="text" id={`item-details-attr-${key}`} value={attrs[key]} onChange={(e) => setAttrs((prev) => ({ ...prev, [key]: e.target.value }))}
                       placeholder={placeholder}
-                      className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1.5 px-2 text-sm focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 focus:border-indigo-500" />
+                      className="mt-1 block w-full border border-border rounded-md shadow-sm py-1.5 px-2 text-sm focus:outline-none focus:ring-2 focus:ring-inset focus:ring-ring focus:border-primary" />
                   </div>
                 ))}
 
                 <div>
-                  <label htmlFor="item-details-weather-tags" className="block text-xs font-medium text-gray-700">Weather Tags</label>
+                  <label htmlFor="item-details-weather-tags" className="block text-xs font-medium text-muted-foreground">Weather Tags</label>
                   <input type="text" id="item-details-weather-tags" value={weatherTagsInput}
                     onChange={(e) => setWeatherTagsInput(e.target.value)}
                     placeholder="e.g. Cold, Windy, Warm"
-                    className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-1.5 px-2 text-sm focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 focus:border-indigo-500" />
-                  <p className="mt-0.5 text-xs text-gray-400">Comma-separated</p>
+                    className="mt-1 block w-full border border-border rounded-md shadow-sm py-1.5 px-2 text-sm focus:outline-none focus:ring-2 focus:ring-inset focus:ring-ring focus:border-primary" />
+                  <p className="mt-0.5 text-xs text-muted-foreground">Comma-separated</p>
                 </div>
 
                 {actionError && (
-                  <p role="alert" className="mt-2 text-sm text-red-600">{actionError}</p>
+                  <p role="alert" className="mt-2 text-sm text-destructive">{actionError}</p>
                 )}
 
                 <div className="flex flex-wrap gap-2 pt-3 border-t">
-                  <button type="submit" disabled={isUpdating || isProcessing}
-                    className="inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-indigo-600 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 disabled:opacity-50">
+                  <Button type="submit" disabled={isUpdating || isProcessing}
+                    className="inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-primary text-sm font-medium text-primary-foreground hover:bg-primary/90 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-ring disabled:opacity-50">
                     {isUpdating ? 'Saving...' : 'Save Changes'}
-                  </button>
+                  </Button>
                   {!isUnsupportedFormatFailure && (
-                    <button type="button" disabled={isRetagging || isProcessing}
+                    <Button type="button" disabled={isRetagging || isProcessing}
                       onClick={handleRetag}
-                      className="inline-flex justify-center rounded-md border border-gray-300 shadow-sm px-4 py-2 bg-white text-sm font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 disabled:opacity-50">
+                      className="inline-flex justify-center rounded-md border border-border shadow-sm px-4 py-2 bg-background text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-inset focus:ring-ring disabled:opacity-50">
                       {isRetagging ? 'Re-tagging...' : 'Re-tag'}
-                    </button>
+                    </Button>
                   )}
-                  <button ref={deleteButtonRef} type="button" disabled={isArchiving || isRestoring}
+                  <Button ref={deleteButtonRef} type="button" disabled={isArchiving || isRestoring}
                     data-testid="item-lifecycle-action"
                     onClick={handleArchiveToggle}
-                    className="inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-gray-800 text-sm font-medium text-white hover:bg-gray-900 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 disabled:opacity-50">
+                    className="inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-foreground text-sm font-medium text-primary-foreground hover:bg-foreground focus:outline-none focus:ring-2 focus:ring-inset focus:ring-ring disabled:opacity-50">
                     {isArchiving ? 'Archiving...' : isRestoring ? 'Restoring...' : item.archivedAt ? 'Restore' : 'Archive'}
-                  </button>
+                  </Button>
                   {lifecycleFailure && (
-                    <p role="alert" className="text-sm text-red-700">{lifecycleFailure}</p>
-                  )}                  <button type="button" onClick={requestClose}
-                    className="inline-flex justify-center rounded-md border border-gray-300 shadow-sm px-4 py-2 bg-white text-sm font-medium text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500">
+                    <p role="alert" className="text-sm text-destructive">{lifecycleFailure}</p>
+                  )}
+                  <DialogClose disabled={isArchiving || isRestoring} render={<Button type="button"
+                    className="inline-flex justify-center rounded-md border border-border shadow-sm px-4 py-2 bg-background text-sm font-medium text-muted-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-inset focus:ring-ring" />}>
                     Cancel
-                  </button>
+                  </DialogClose>
                 </div>
               </form>
             </div>
           </div>
-        </div>
-      </div>
-    </div>
+      </MutedDialogContent>
+    </Dialog>
   );
 }

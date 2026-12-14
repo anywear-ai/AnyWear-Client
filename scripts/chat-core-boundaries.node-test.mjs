@@ -25,6 +25,7 @@ import ts from 'typescript';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const sourceRoot = join(root, 'src');
+const thread = join(sourceRoot, 'components', 'assistant-ui', 'elements', 'thread.aui.tsx');
 const TEST_FILE = /\.test\.(?:ts|tsx)$/;
 
 /** Every `.ts`/`.tsx` file under a directory, sorted. */
@@ -145,6 +146,20 @@ export function findForbiddenAiImports(source, fileName = 'source.ts') {
 /** Every React or React DOM reference in one source. */
 export function findReactImports(source, fileName = 'source.ts') {
   return moduleReferences(source, fileName, isReactModule);
+}
+
+/** Every JSX element in one source, including self-closing elements and fragments. */
+export function findJsxElements(source, fileName = 'source.tsx') {
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const elements = [];
+  const visit = (node) => {
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node)) {
+      elements.push({ line: lineOf(file, node) });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return elements;
 }
 
 /** Every assistant-ui reference in one source. */
@@ -312,11 +327,9 @@ test('[c2] the transcript is rendered through assistant-ui primitives, not a fol
   );
   assert.match(page, /AssistantRuntimeProvider/, 'the page supplies the runtime to the primitives');
 
-  const transcript = read(join(sourceRoot, 'components', 'stylist', 'MessageList.tsx'));
+  const transcript = read(thread);
   assert.match(transcript, /ThreadPrimitive\.Messages/, 'the transcript lists messages via ThreadPrimitive.Messages');
-
-  const assistant = read(join(sourceRoot, 'components', 'stylist', 'AssistantMessage.tsx'));
-  assert.match(assistant, /MessagePrimitive\.Parts/, 'the assistant message renders MessagePrimitive.Parts');
+  assert.match(transcript, /MessagePrimitive\.Parts/, 'the thread renders MessagePrimitive.Parts');
 
   // No production source lists event kinds: a fold's table would be the first
   // artefact of a hand-written chunk vocabulary.
@@ -358,7 +371,7 @@ test('[c3] the framework-free core seam is agent-adapter.ts, and React lives onl
   // the only React in the surface.
   const chatNamedProductionFiles = productionSources
     .filter((file) => /chat|stylist/i.test(relative(root, file)))
-    .filter((file) => !relative(root, file).includes(join('components', 'stylist')))
+    .filter((file) => !relative(root, file).includes(join('components', 'chat')))
     .filter((file) => !relative(root, file).includes(join('pages', 'stylist')))
     // The shell's `Ask Stylist` entry is UI chrome, not chat plumbing: it renders
     // a `NavLink` and owns the `Ctrl+/` listener, so it is a React module by
@@ -376,8 +389,14 @@ test('[c3] the framework-free core seam is agent-adapter.ts, and React lives onl
   // than an empty set that would satisfy the assertion vacuously.
   const page = join(sourceRoot, 'pages', 'stylist', 'StylistPage.tsx');
   assert.ok(findReactImports(read(page), page).length > 0, 'the page is a React module');
-  const message = join(sourceRoot, 'components', 'stylist', 'AssistantMessage.tsx');
-  assert.ok(findAssistantUiImports(read(message), message).length > 0, 'the message reads assistant-ui primitives');
+  const chatComponents = productionSources
+    .filter((file) => relative(root, file).includes(join('components', 'chat')));
+  assert.ok(chatComponents.length > 0, 'reusable chat UI components are discovered in components/chat');
+  assert.ok(
+    chatComponents.some((file) => findJsxElements(read(file), file).length > 0),
+    'components/chat contains rendered UI modules',
+  );
+  assert.ok(findAssistantUiImports(read(thread), thread).length > 0, 'the thread reads assistant-ui primitives');
 });
 
 test('[c4] the only wire vocabulary is @ag-ui/core, reached through @ag-ui/client', () => {
@@ -443,6 +462,9 @@ test('[c5] the boundary predicates are not vacuous', () => {
   assert.equal(findReactImports("import { useState } from 'react';").length, 1);
   assert.equal(findReactImports("import { createRoot } from 'react-dom/client';").length, 1);
   assert.equal(findReactImports("const React = await import('react');").length, 1);
+  assert.equal(findJsxElements('const node = <button />;').length, 1);
+  assert.equal(findJsxElements('const node = <>text</>;').length, 1);
+  assert.deepEqual(findJsxElements('const node = value;'), []);
 
   // [c2]/[c4]: a copied event-kind list is found, and a list of ordinary strings
   // is not, so the predicate is about protocol vocabulary rather than arrays.

@@ -1,3 +1,7 @@
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   useDeleteWardrobeItemsItemId,
@@ -57,13 +61,13 @@ function isTerminalTaggingStatus(status: string): boolean {
 function getTagStatusBadge(status: string | undefined) {
   switch (status) {
     case 'processing':
-      return <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800">Analyzing...</span>;
+      return <Badge variant="secondary">Analyzing...</Badge>;
     case 'ready':
       return null;
     case 'failed':
-      return <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800">Failed</span>;
+      return <Badge variant="destructive">Failed</Badge>;
     case 'uploading':
-      return <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">Uploading...</span>;
+      return <Badge variant="outline" className="border-transparent bg-accent text-primary">Uploading...</Badge>;
     default:
       return null;
   }
@@ -491,198 +495,208 @@ export default function WardrobePage() {
     <div>
       <div className="flex justify-between items-center gap-4 mb-6">
         <div>
-          <p className="text-sm font-medium text-indigo-700">Your collection</p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-gray-900">Wardrobe</h1>
+          <p className="text-sm font-medium text-primary">Your collection</p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">Wardrobe</h1>
         </div>
-        <button
+        <Button
           onClick={() => setIsAddModalOpen(true)}
-          className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg shadow-sm text-white bg-indigo-600 hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-indigo-500"
+          className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-lg shadow-sm text-primary-foreground bg-primary hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-ring"
         >
           Add Item
-        </button>
+        </Button>
       </div>
 
       {/* Issue 332 — the two lifecycle layers. The Storage Box is the only view
           that offers a permanent delete; the active view offers Archive. */}
-      <div className="mb-5 flex gap-2" role="tablist" aria-label="Wardrobe view">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={view === 'active'}
-          onClick={() => { setView('active'); setLifecycleFailure(null); }}
-          className={`px-3 py-1 rounded-full text-sm font-medium transition-colors ${
-            view === 'active' ? 'bg-indigo-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-          } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2`}
-        >
-          Active
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={view === 'storage'}
-          onClick={() => { setView('storage'); setLifecycleFailure(null); }}
-          className={`px-3 py-1 rounded-full text-sm font-medium transition-colors ${
-            view === 'storage' ? 'bg-indigo-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-          } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2`}
-        >
-          Storage Box
-        </button>
-      </div>
+      <Tabs
+        value={view}
+        onValueChange={(nextView) => {
+          if (nextView === 'active' || nextView === 'storage') {
+            setView(nextView);
+            setLifecycleFailure(null);
+          }
+        }}
+        className="mb-5"
+      >
+        <TabsList className="h-auto gap-2 rounded-full bg-transparent p-0">
+          <TabsTrigger value="active" className="h-auto rounded-full px-3 py-1 text-sm data-active:bg-primary data-active:text-primary-foreground">
+            Active
+          </TabsTrigger>
+          <TabsTrigger value="storage" className="h-auto rounded-full px-3 py-1 text-sm data-active:bg-primary data-active:text-primary-foreground">
+            Storage Box
+          </TabsTrigger>
+        </TabsList>
 
-      {lifecycleFailure && (
-        <p role="alert" className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{lifecycleFailure}</p>
-      )}
+        <TabsContent value={view}>
+          {lifecycleFailure && (
+            <p role="alert" className="mb-4 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{lifecycleFailure}</p>
+          )}
 
-      {view === 'active' && categories.length > 0 && (
-        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="Filter wardrobe by category">
-          <button
-            onClick={() => handleCategoryFilter('all')}
-            className={`px-3 py-1 rounded-full text-sm font-medium transition-colors ${
-              activeCategory === 'all'
-                ? 'bg-indigo-600 text-white'
-                : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-            } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2`}
-            aria-pressed={activeCategory === 'all'}
-          >
-            All
-          </button>
-          {categories.map((cat) => (
-            <button
-              key={cat}
-              onClick={() => handleCategoryFilter(cat)}
-              className={`px-3 py-1 rounded-full text-sm font-medium transition-colors ${
-                activeCategory === cat
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-              } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2`}
-              aria-pressed={activeCategory === cat}
+          {view === 'active' && categories.length > 0 && (
+            <ToggleGroup
+              multiple={false}
+              value={[activeCategory]}
+              onValueChange={(selectedCategories) => {
+                const [category] = selectedCategories;
+                if (category) handleCategoryFilter(category);
+              }}
+              aria-label="Filter wardrobe by category"
+              className="mb-5 flex flex-wrap gap-2"
             >
-              {cat}
-            </button>
-          ))}
-        </div>
-      )}
+              <ToggleGroupItem value="all" className="rounded-full px-3 py-1 text-sm data-pressed:bg-primary data-pressed:text-primary-foreground">
+                All
+              </ToggleGroupItem>
+              {categories.map((cat) => (
+                <ToggleGroupItem key={cat} value={cat} className="rounded-full px-3 py-1 text-sm data-pressed:bg-primary data-pressed:text-primary-foreground">
+                  {cat}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          )}
 
-      {/* The focus target a confirmed delete moves to: the region that holds
-          whatever cards remain, including the empty state. It is programmatically
-          focusable only, so it adds no tab stop. */}
-      <div ref={listRegionRef} tabIndex={-1} aria-label="Wardrobe items" role="region" className="focus:outline-none">
-        {isLoading ? (
-          <div className="text-center py-12">Loading...</div>
-        ) : wardrobeData.length === 0 ? (
-          <div className="text-center py-16 px-6 bg-white border border-gray-200 rounded-xl">
-            <p className="text-gray-600">
-              {view === 'storage'
-                ? 'The Storage Box is empty. Archived items wait here until you restore or delete them.'
-                : 'Your wardrobe is empty. Tap "Add Item" to get started.'}
-            </p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
-            {(wardrobeData as GetWardrobe200Item[]).map((item) => {
-              const color = getColorFromAttributes(item.styleAttributes);
-              const material = getMaterialFromAttributes(item.styleAttributes);
-              const statusBadge = getTagStatusBadge(item.taggingStatus);
-              const isProcessing = isInFlightItem(item);
-              const primaryImage = item.images.find((image) => image.isPrimary) ?? item.images[0];
-              // The grid is a list-sized surface: the thumb rendition, or the
-              // retained original URL under the original's cache key when the
-              // derivative is absent or failed to sign.
-              const gridImage = primaryImage
-                ? getImageRendition(primaryImage, primaryImage.imageId, 'thumb')
-                : null;
+          {/* The focus target a confirmed delete moves to: the region that holds
+              whatever cards remain, including the empty state. It is programmatically
+              focusable only, so it adds no tab stop. */}
+          <div
+            ref={listRegionRef}
+            tabIndex={-1}
+            aria-label="Wardrobe items"
+            role="region"
+            className="focus:outline-none"
+          >
+            {isLoading ? (
+              <div className="py-12 text-center">Loading...</div>
+            ) : wardrobeData.length === 0 ? (
+              <div className="rounded-xl border border-border bg-background px-6 py-16 text-center">
+                <p className="text-muted-foreground">
+                  {view === 'storage'
+                    ? 'The Storage Box is empty. Archived items wait here until you restore or delete them.'
+                    : 'Your wardrobe is empty. Tap "Add Item" to get started.'}
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5">
+                {(wardrobeData as GetWardrobe200Item[]).map((item) => {
+                  const color = getColorFromAttributes(item.styleAttributes);
+                  const material = getMaterialFromAttributes(item.styleAttributes);
+                  const statusBadge = getTagStatusBadge(item.taggingStatus);
+                  const isProcessing = isInFlightItem(item);
+                  const primaryImage = item.images.find((image) => image.isPrimary) ?? item.images[0];
+                  // The grid is a list-sized surface: the thumb rendition, or the
+                  // retained original URL under the original's cache key when the
+                  // derivative is absent or failed to sign.
+                  const gridImage = primaryImage
+                    ? getImageRendition(primaryImage, primaryImage.imageId, 'thumb')
+                    : null;
 
-              return (
-                <article
-                  key={item.id}
-                  className="relative group overflow-hidden rounded-xl border border-gray-200 bg-white transition-shadow hover:shadow-md"
-                >
-                  <button
-                    type="button"
-                    disabled={isProcessing}
-                    aria-label={`View ${item.name || item.category || 'wardrobe item'} details`}
-                    onClick={() => setSelectedItem(item)}
-                    className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-600 disabled:cursor-default"
-                  >
-                    <div className="aspect-[4/5] bg-gray-100">
-                      {gridImage ? (
-                        <CachedImage
-                          src={gridImage.src}
-                          cacheKey={gridImage.cacheKey}
-                          alt={item.category || 'Wardrobe item'}
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center text-sm text-gray-400">No Image</div>
-                      )}
-                    </div>
-                    <div className="min-h-20 p-3">
-                      <div className="flex items-start justify-between gap-2">
-                        <h3 className="min-w-0 truncate text-sm font-medium text-gray-900">{item.name || item.category || 'Unknown'}</h3>
-                        {statusBadge}
-                      </div>
-                      {(color || material) && <p className="mt-1 text-xs text-gray-500">{[color, material].filter(Boolean).join(' • ')}</p>}
-                    </div>
-                  </button>
-                  {view === 'storage' ? (
-                    <div className="absolute right-2 top-2 flex gap-1">
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); void runLifecycle(item.id, 'restore'); }}
-                        disabled={isRestoring || isArchiving}
-                        aria-label={`Restore ${item.name || item.category || 'wardrobe item'}`}
-                        className="rounded-full bg-white/95 px-2 py-1 text-xs font-medium text-indigo-700 shadow-sm hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 disabled:opacity-50"
-                      >
-                        Restore
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => openDeleteConfirmation(item, e)}
-                        disabled={isDeleting}
-                        aria-label={`Delete ${item.name || item.category || 'wardrobe item'} permanently`}
-                        className="rounded-full bg-white/95 px-2 py-1 text-xs font-medium text-red-700 shadow-sm hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 disabled:opacity-50"
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={(e) => { e.stopPropagation(); void runLifecycle(item.id, 'archive'); }}
-                      disabled={isArchiving || isRestoring}
-                      aria-label={`Archive ${item.name || item.category || 'wardrobe item'}`}
-                      className="absolute right-2 top-2 rounded-full bg-white/95 px-2 py-1 text-xs font-medium text-gray-700 shadow-sm opacity-100 transition-opacity hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 disabled:opacity-50 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                  return (
+                    <article
+                      key={item.id}
+                      className="group relative overflow-hidden rounded-xl bg-background ring-1 ring-border transition-shadow hover:shadow-md"
                     >
-                      Archive
-                    </button>
-                  )}
-                </article>
-              );
-            })}
+                      <Button
+                        variant="ghost"
+                        type="button"
+                        disabled={isProcessing}
+                        aria-label={`View ${item.name || item.category || 'wardrobe item'} details`}
+                        onClick={() => setSelectedItem(item)}
+                        className="block h-auto w-full rounded-none border-0 p-0 text-left whitespace-normal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default"
+                      >
+                        <div className="aspect-[4/5] bg-muted">
+                          {gridImage ? (
+                            <CachedImage
+                              src={gridImage.src}
+                              cacheKey={gridImage.cacheKey}
+                              alt={item.category || 'Wardrobe item'}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center text-sm text-muted-foreground">
+                              No Image
+                            </div>
+                          )}
+                        </div>
+                        <div className="min-h-20 p-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="min-w-0 truncate text-sm font-medium text-foreground">
+                              {item.name || item.category || 'Unknown'}
+                            </h3>
+                            {statusBadge}
+                          </div>
+                          {(color || material) && (
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              {[color, material].filter(Boolean).join(' • ')}
+                            </p>
+                          )}
+                        </div>
+                      </Button>
+                      {view === 'storage' ? (
+                        <div className="absolute right-2 top-2 flex gap-1">
+                          <Button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void runLifecycle(item.id, 'restore');
+                            }}
+                            disabled={isRestoring || isArchiving}
+                            aria-label={`Restore ${item.name || item.category || 'wardrobe item'}`}
+                            className="rounded-full bg-background/95 px-2 py-1 text-xs font-medium text-primary shadow-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                          >
+                            Restore
+                          </Button>
+                          <Button
+                            type="button"
+                            onClick={(e) => openDeleteConfirmation(item, e)}
+                            disabled={isDeleting}
+                            aria-label={`Delete ${item.name || item.category || 'wardrobe item'} permanently`}
+                            className="rounded-full bg-background/95 px-2 py-1 text-xs font-medium text-destructive shadow-sm hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive disabled:opacity-50"
+                          >
+                            Delete
+                          </Button>
+                        </div>
+                      ) : (
+                        <Button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void runLifecycle(item.id, 'archive');
+                          }}
+                          disabled={isArchiving || isRestoring}
+                          aria-label={`Archive ${item.name || item.category || 'wardrobe item'}`}
+                          className="absolute right-2 top-2 rounded-full bg-background/95 px-2 py-1 text-xs font-medium text-muted-foreground shadow-sm opacity-100 transition-opacity hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                        >
+                          Archive
+                        </Button>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        </TabsContent>
+      </Tabs>
 
       {notice && (
         <div
           role="status"
-          className="mt-8 flex items-center justify-between gap-4 rounded-xl border border-green-200 bg-green-50 px-4 py-3"
+          className="mt-8 flex items-center justify-between gap-4 rounded-xl border border-border bg-secondary px-4 py-3"
         >
-          <p className="text-sm text-green-800">{noticeText(notice)}</p>
-          <button
+          <p className="text-sm text-secondary-foreground">{noticeText(notice)}</p>
+          <Button
             type="button"
             onClick={() => setNotice(null)}
-            className="rounded-lg px-2 py-1 text-sm font-medium text-green-800 hover:bg-green-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            className="rounded-lg px-2 py-1 text-sm font-medium text-secondary-foreground hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             Dismiss
-          </button>
+          </Button>
         </div>
       )}
 
       {outfits.length > 0 && (
         <div className="mt-8">
           <div className="mb-4 flex justify-between items-center">
-            <h2 className="text-xl font-semibold tracking-tight text-gray-900">My Outfits</h2>
+            <h2 className="text-xl font-semibold tracking-tight text-foreground">My Outfits</h2>
           </div>
           {/* Issue 313 — `+ Create Outfit` is gone. An outfit is composed in the
               Fitting Room, and the Wardrobe only views, renames, deletes and
@@ -698,10 +712,16 @@ export default function WardrobePage() {
               return (
                 <article
                   key={outfit.id}
-                  className="overflow-hidden rounded-xl border border-gray-200 bg-white transition-shadow hover:shadow-md"
+                  className="overflow-hidden rounded-xl bg-background ring-1 ring-border transition-shadow hover:shadow-md"
                 >
-                  <button type="button" onClick={() => handleOutfitClick(outfit)} aria-label={`Edit ${outfit.name || 'outfit'}`} className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-600">
-                    <div className="aspect-[4/5] bg-gray-100">
+                  <Button
+                    variant="ghost"
+                    type="button"
+                    onClick={() => handleOutfitClick(outfit)}
+                    aria-label={`Edit ${outfit.name || 'outfit'}`}
+                    className="block h-auto w-full rounded-none border-0 p-0 text-left whitespace-normal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    <div className="aspect-[4/5] bg-muted">
                       {coverState === 'look' && lookImage ? (
                         <CachedImage
                           src={lookImage.src}
@@ -717,36 +737,36 @@ export default function WardrobePage() {
                         // state, and it makes no image request.
                         <OutfitCoverPlaceholder caption={placeholder!} />
                       ) : placeholder ? (
-                        <div className="flex h-full flex-col items-center justify-center gap-1 px-2 text-center text-sm text-gray-400">
+                        <div className="flex h-full flex-col items-center justify-center gap-1 px-2 text-center text-sm text-muted-foreground">
                           <span>{placeholder}</span>
                         </div>
                       ) : (
                         <div
                           data-testid={`outfit-cover-skeleton-${outfit.id}`}
                           aria-busy="true"
-                          className="h-full w-full animate-pulse bg-gray-200"
+                          className="h-full w-full animate-pulse bg-muted"
                         />
                       )}
                     </div>
                     <div className="p-3">
-                      <h3 className="truncate text-sm font-medium text-gray-900">{outfit.name || 'Untitled Outfit'}</h3>
-                      <p className="mt-1 text-xs text-gray-500">{outfit.wearableItems?.length ?? 0} items</p>
+                      <h3 className="truncate text-sm font-medium text-foreground">{outfit.name || 'Untitled Outfit'}</h3>
+                      <p className="mt-1 text-xs text-muted-foreground">{outfit.wearableItems?.length ?? 0} items</p>
                     </div>
-                  </button>
+                  </Button>
                   {/* Sibling of the edit button: a button cannot be nested inside another. */}
-                  <div className="flex items-center justify-between gap-2 border-t border-gray-100 px-3 py-2">
+                  <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2">
                     <OutfitLookBadge status={latestStatus} />
                     {isGenerating ? (
-                      <span className="text-xs text-gray-500">Generating…</span>
+                      <span className="text-xs text-muted-foreground">Generating…</span>
                     ) : (
-                      <button
+                      <Button
                         type="button"
                         onClick={() => openGenerateLook(outfit)}
                         aria-label={`${actionLabel} for ${outfit.name || 'outfit'}`}
-                        className="rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
+                        className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         {actionLabel}
-                      </button>
+                      </Button>
                     )}
                   </div>
                 </article>
@@ -757,11 +777,11 @@ export default function WardrobePage() {
       )}
 
       {outfits.length === 0 && (
-        <div className="mt-8 bg-white shadow sm:rounded-lg p-6">
+        <div className="mt-8 bg-background shadow sm:rounded-lg p-6">
           {/* Issue 313 — the empty state names where outfits come from instead of
               offering a second creation path beside the Fitting Room. */}
-          <p className="text-sm font-medium text-gray-700">No outfits yet</p>
-          <p className="text-xs text-gray-500">
+          <p className="text-sm font-medium text-muted-foreground">No outfits yet</p>
+          <p className="text-xs text-muted-foreground">
             Outfits are composed in the Fitting Room: stage pieces in a room, select up to five, then
             try them on or save them as an outfit.
           </p>

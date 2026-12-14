@@ -226,7 +226,16 @@ function outfitArticle(page: Page, name: string) {
   return page.getByRole('article').filter({ has: page.getByRole('heading', { name, exact: true }) });
 }
 
-/** The dialogs' focusable stops, matching the shared dialog hook's selector. */
+function wardrobeDialogs(page: Page, outfitName: string) {
+  return [
+    { name: 'Add Wardrobe Item', opener: page.getByRole('button', { name: 'Add Item', exact: true }) },
+    { name: 'Item Details', opener: page.getByRole('button', { name: 'View T-Shirt details', exact: true }) },
+    { name: 'Edit Outfit', opener: page.getByRole('button', { name: `Edit ${outfitName}`, exact: true }) },
+    { name: `Generate a look for ${outfitName}?`, opener: page.getByRole('button', { name: `New look for ${outfitName}`, exact: true }) },
+  ];
+}
+
+/** The dialogs' focusable stops. */
 const FOCUSABLE_SELECTOR = [
   'a[href]',
   'button:not([disabled])',
@@ -288,19 +297,30 @@ async function activeStopRing(page: Page) {
       : active;
     if (!target) return null;
 
-    const token = getComputedStyle(document.documentElement).getPropertyValue('--color-indigo-500').trim()
-      || 'oklch(58.5% 0.233 277.117)';
+    const style = getComputedStyle(target);
+    const token = style.getPropertyValue('--ring').trim();
+    if (!CSS.supports('color', token)) throw new Error('Missing or invalid --ring theme color');
+    // Normalize the theme color to the browser's shadow syntax. An offset adds
+    // to the spread, so its own 2px shadow cannot stand in for the focus ring.
+    const offset = style.getPropertyValue('--tw-ring-offset-width').trim() || '0px';
     const probe = document.createElement('div');
-    probe.style.color = token;
     document.body.appendChild(probe);
-    const indigo = getComputedStyle(probe).color;
+    // The local shadcn controls paint a 3px, half-opacity keyboard ring in
+    // addition to the dialogs' opaque 2px pointer/programmatic focus style.
+    const expectedShadows = [
+      `0 0 0 calc(2px + ${offset}) ${token}`,
+      `0 0 0 calc(3px + ${offset}) color-mix(in oklab, ${token} 50%, transparent)`,
+    ].map((shadow) => {
+      probe.style.boxShadow = shadow;
+      return getComputedStyle(probe).boxShadow;
+    });
     probe.remove();
 
     return {
       tag: active.tagName,
       name: active.getAttribute('aria-label') ?? active.textContent?.trim().slice(0, 48) ?? '',
-      boxShadow: getComputedStyle(target).boxShadow,
-      indigo,
+      boxShadow: style.boxShadow,
+      expectedShadows,
     };
   });
 }
@@ -314,13 +334,11 @@ async function expectActiveStopRing(page: Page, context: string) {
       async () => {
         const ring = await activeStopRing(page);
         if (!ring) return 'nothing is focused';
-        const hasWidth = ring.boxShadow.includes('2px');
-        const hasIndigo = ring.boxShadow.includes(ring.indigo);
-        return hasWidth && hasIndigo
+        return ring.expectedShadows.some((shadow) => shadow !== 'none' && ring.boxShadow.includes(shadow))
           ? 'ring'
-          : `${ring.tag} "${ring.name}" box-shadow: ${ring.boxShadow} (expected 2px and ${ring.indigo})`;
+          : `${ring.tag} "${ring.name}" box-shadow: ${ring.boxShadow} (expected ${ring.expectedShadows.join(' or ')})`;
       },
-      { message: `${context}: the active stop never painted a 2px indigo ring`, timeout: 2000 },
+      { message: `${context}: the active stop never painted a --ring focus indicator`, timeout: 2000 },
     )
     .toBe('ring');
 }
@@ -343,16 +361,12 @@ async function expectEveryTabStopRing(page: Page, panel: Locator, context: strin
 }
 
 /**
- * The dialog's backdrop is the `[role="dialog"]` panel's preceding sibling. The
- * computed `background-color` serializes as `oklab(… / 0.75)` rather than
- * `rgba(…)`, so the rendered alpha is read by painting the computed color onto a
- * 1×1 canvas and multiplying the pixel alpha by the computed opacity.
+ * A 1×1 canvas reads alpha from any computed color syntax. Let the entrance
+ * animation settle before multiplying the pixel alpha by the overlay opacity.
  */
-async function backdropPaint(page: Page, dialogName: string) {
-  const backdrop = page
-    .getByRole('dialog', { name: dialogName })
-    .locator('xpath=preceding-sibling::*[1]');
-  return backdrop.evaluate((element) => {
+async function backdropPaint(backdrop: Locator) {
+  return backdrop.evaluate(async (element) => {
+    await Promise.all(element.getAnimations().map((animation) => animation.finished));
     const style = getComputedStyle(element);
     const canvas = document.createElement('canvas');
     canvas.width = 1;
@@ -433,15 +447,17 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
     const card = page.getByRole('article').filter({ hasText: 'Weekend Casual' });
+    const confirmation = page.getByRole('dialog', { name: 'Generate a look for Weekend Casual?', exact: true });
 
     await card.getByRole('button', { name: 'New look for Weekend Casual', exact: true }).click();
-    await expect(page.getByRole('dialog')).toContainText('This uses 1 of your daily credits.');
-    await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(confirmation).toContainText('This uses 1 of your daily credits.');
+    await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(confirmation).not.toBeVisible();
     expect(state.mutations).toEqual([]);
 
     await card.getByRole('button', { name: 'New look for Weekend Casual', exact: true }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Generate look (1 credit)', exact: true }).click();
-    await expect(page.getByRole('dialog')).not.toBeVisible();
+    await confirmation.getByRole('button', { name: 'Generate look (1 credit)', exact: true }).click();
+    await expect(confirmation).not.toBeVisible();
     expect(state.mutations).toEqual([{ method: 'POST', path: '/vto/generations', body: { outfit_id: OUTFIT_ID } }]);
   });
 
@@ -513,6 +529,74 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     expect(state.mutations).toEqual([]);
   });
 
+  test('keeps wardrobe and outfit card controls fully sized and clickable at mobile and desktop widths', async ({ page }) => {
+    const state: MockState = { outfits: [structuredClone(mockOutfit)], mutations: [] };
+    await setupOutfitMocks(page, state);
+
+    for (const viewport of [
+      { name: 'mobile', width: 390, height: 844 },
+      { name: 'desktop', width: 1280, height: 720 },
+    ]) {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto('/wardrobe');
+
+      const itemButton = page.getByRole('button', { name: 'View T-Shirt details', exact: true });
+      const outfitArticleLocator = outfitArticle(page, 'Weekend Casual');
+      const outfitButton = outfitArticleLocator.getByRole('button', { name: 'Edit Weekend Casual', exact: true });
+      await expect(itemButton.locator('img')).toBeVisible();
+      await expect(outfitButton.locator('img')).toBeVisible();
+      const measurements = await page.evaluate(() => {
+        const measureCard = (button: HTMLButtonElement, article: HTMLElement) => {
+          const image = button.querySelector('img');
+          const title = button.querySelector('h3');
+          if (!image || !title) throw new Error('Card image or title is missing');
+          const rect = (element: Element) => {
+            const box = element.getBoundingClientRect();
+            return { x: box.x, y: box.y, width: box.width, height: box.height, right: box.right, bottom: box.bottom };
+          };
+          return {
+            button: rect(button),
+            article: rect(article),
+            thumbnail: rect(image),
+            title: rect(title),
+            titleTextOverflow: getComputedStyle(title).textOverflow,
+          };
+        };
+        const item = Array.from(document.querySelectorAll('article')).find((article) =>
+          article.querySelector('button[aria-label="View T-Shirt details"]'));
+        const outfit = Array.from(document.querySelectorAll('article')).find((article) =>
+          Array.from(article.querySelectorAll('h3')).some((heading) => heading.textContent === 'Weekend Casual'));
+        const itemControl = item?.querySelector('button[aria-label="View T-Shirt details"]');
+        const outfitControl = outfit?.querySelector('button[aria-label="Edit Weekend Casual"]');
+        if (!(item instanceof HTMLElement) || !(itemControl instanceof HTMLButtonElement)
+          || !(outfit instanceof HTMLElement) || !(outfitControl instanceof HTMLButtonElement)) {
+          throw new Error('Wardrobe item or outfit card did not render');
+        }
+        return { item: measureCard(itemControl, item), outfit: measureCard(outfitControl, outfit) };
+      });
+      console.info(`Card dimensions at ${viewport.name} ${viewport.width}x${viewport.height}:`, measurements);
+
+      for (const [kind, measurement] of Object.entries(measurements)) {
+        expect(measurement.button.height, `${viewport.name} ${kind} click target height`).toBeGreaterThanOrEqual(44);
+        expect(measurement.button.width, `${viewport.name} ${kind} button spans its card`).toBeGreaterThanOrEqual(measurement.article.width - 1);
+        expect(measurement.button.bottom, `${viewport.name} ${kind} button contains its thumbnail`).toBeGreaterThanOrEqual(measurement.thumbnail.bottom - 1);
+        expect(measurement.button.bottom, `${viewport.name} ${kind} button contains its title`).toBeGreaterThanOrEqual(measurement.title.bottom - 1);
+      }
+
+      await itemButton.locator('img').click();
+      await expect(page.getByRole('dialog', { name: 'Item Details', exact: true })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog', { name: 'Item Details', exact: true })).not.toBeVisible();
+
+      await outfitButton.locator('img').click();
+      await expect(page.getByRole('dialog', { name: 'Edit Outfit', exact: true })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog', { name: 'Edit Outfit', exact: true })).not.toBeVisible();
+    }
+
+    expect(state.mutations).toEqual([]);
+  });
+
   test('keeps keyboard focus inside the add-item dialog', async ({ page }) => {
     const state: MockState = { outfits: [], mutations: [] };
     await setupOutfitMocks(page, state);
@@ -549,34 +633,30 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     expect(state.mutations).toEqual([]);
   });
 
-  // The jsdom suite cannot paint, so the backdrop's intended appearance is only
-  // observable here: each of the four wardrobe dialogs dims the page to the same
-  // gray-500 at 75% alpha. A retired spelling leaves the backdrop opaque and fails.
+  // Only a painting browser can verify that all four dialogs visibly dim the
+  // page by the same amount while leaving its contents visible underneath.
   test('renders a translucent backdrop behind every wardrobe dialog', async ({ page }) => {
     const state: MockState = { outfits: [structuredClone(mockOutfit)], mutations: [] };
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
 
-    const dialogs = [
-      { name: 'Add Wardrobe Item', open: () => page.getByRole('button', { name: 'Add Item', exact: true }).click() },
-      { name: 'Item Details', open: () => page.getByRole('button', { name: 'View T-Shirt details' }).click() },
-      { name: 'Edit Outfit', open: () => page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click() },
-      { name: 'Generate a look for Weekend Casual?', open: () => page.getByRole('button', { name: 'New look for Weekend Casual', exact: true }).click() },
-    ];
-
     const paints: Array<{ name: string; color: string; alpha: number }> = [];
-    for (const dialog of dialogs) {
-      await dialog.open();
-      await expect(page.getByRole('dialog', { name: dialog.name })).toBeVisible();
-      paints.push({ name: dialog.name, ...(await backdropPaint(page, dialog.name)) });
+    const backdrop = page.locator('[data-slot="dialog-overlay"]');
+    for (const dialog of wardrobeDialogs(page, 'Weekend Casual')) {
+      const panel = page.getByRole('dialog', { name: dialog.name, exact: true });
+      await dialog.opener.click();
+      await expect(panel).toBeVisible();
+      await expect(backdrop).toBeVisible();
+      paints.push({ name: dialog.name, ...(await backdropPaint(backdrop)) });
       await page.keyboard.press('Escape');
-      await expect(page.getByRole('dialog', { name: dialog.name })).not.toBeVisible();
+      await expect(panel).not.toBeVisible();
+      await expect(backdrop).not.toBeVisible();
     }
 
-    // Every dialog paints the same color at 75% alpha, and none paints opaque.
     for (const paint of paints) {
       expect(paint.alpha, `${paint.name} backdrop alpha`).toBeCloseTo(0.75, 2);
     }
+    expect(new Set(paints.map((paint) => paint.alpha)).size).toBe(1);
     expect(new Set(paints.map((paint) => paint.color)).size).toBe(1);
     expect(state.mutations).toEqual([]);
   });
@@ -591,6 +671,10 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     await page.getByPlaceholder('e.g. Weekend Casual').fill('Updated Name');
     await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Edit Outfit' })).not.toBeVisible();
+    const confirmation = page.getByRole('dialog', { name: 'Generate a look for Updated Name?', exact: true });
+    await expect(confirmation).toBeVisible();
+    await confirmation.getByRole('button', { name: 'Cancel' }).click();
+    await expect(confirmation).not.toBeVisible();
     await expect(page.getByRole('heading', { name: 'Updated Name', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Old Name', exact: true })).not.toBeVisible();
     expect(state.mutations).toEqual([{ method: 'PATCH', path: `/outfits/${OUTFIT_ID}`, body: { name: 'Updated Name' } }]);
@@ -604,14 +688,15 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
     await page.getByRole('heading', { name: 'Weekend Casual', exact: true }).click();
-    await page.getByRole('button', { name: 'Delete Outfit', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: 'Edit Outfit', exact: true });
+    await editor.getByRole('button', { name: 'Delete Outfit', exact: true }).click();
     // The confirmation states the one count the Service returned, then the
     // existing warning; the DELETE itself answers 204 with no body.
-    await expect(page.getByText('Delete this outfit? It has 2 try-on records. Its looks stay in your history. This cannot be undone.', { exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+    await expect(editor.getByText('Delete this outfit? It has 2 try-on records. Its looks stay in your history. This cannot be undone.', { exact: true })).toBeVisible();
+    await editor.getByRole('button', { name: 'Confirm', exact: true }).click();
     await expect(page.getByText('No outfits yet', { exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Weekend Casual', exact: true })).not.toBeVisible();
-    await expect(page.getByRole('dialog')).not.toBeVisible();
+    await expect(editor).not.toBeVisible();
     expect(state.mutations).toEqual([{ method: 'DELETE', path: `/outfits/${OUTFIT_ID}`, body: undefined }]);
   });
 
@@ -632,10 +717,11 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
     await page.getByRole('heading', { name: 'Weekend Casual', exact: true }).click();
-    await page.getByRole('button', { name: 'Delete Outfit', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: 'Edit Outfit', exact: true });
+    await editor.getByRole('button', { name: 'Delete Outfit', exact: true }).click();
 
-    await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toBeDisabled();
-    await expect(page.getByText(
+    await expect(editor.getByRole('button', { name: 'Confirm', exact: true })).toBeDisabled();
+    await expect(editor.getByText(
       '"Weekend Casual" has a try-on still running (Pending). Wait for it to finish, then delete the outfit.',
       { exact: true },
     )).toBeVisible();
@@ -750,7 +836,7 @@ test.describe('Outfit Management (mocked Client integration)', () => {
 
 // jsdom cannot scroll or paint, so the scroll lock and the focus treatment are
 // observed here: the wheel must not move a pre-scrolled page behind any dialog,
-// the offset must survive the close, and every stop must compute a 2px indigo
+// the offset must survive the close, and every stop must paint a visible theme
 // ring even on the first programmatically focused stop after a pointer open.
 test.describe('Wardrobe dialog scroll lock and focus rings (mocked Client integration)', () => {
   test.beforeEach(async ({ page }) => {
@@ -765,21 +851,14 @@ test.describe('Wardrobe dialog scroll lock and focus rings (mocked Client integr
     await page.goto('/wardrobe');
     await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible();
 
-    const dialogs = [
-      { name: 'Add Wardrobe Item', opener: page.getByRole('button', { name: 'Add Item', exact: true }) },
-      { name: 'Item Details', opener: page.getByRole('button', { name: 'View T-Shirt details' }) },
-      { name: 'Edit Outfit', opener: page.getByRole('button', { name: 'Edit Outfit 1', exact: true }) },
-      { name: 'Generate a look for Outfit 1?', opener: page.getByRole('button', { name: 'New look for Outfit 1', exact: true }) },
-    ];
-
-    for (const dialog of dialogs) {
+    for (const dialog of wardrobeDialogs(page, 'Outfit 1')) {
       const before = await scrollOpenerIntoView(page, dialog.opener);
       expect(before, `${dialog.name}: the mocked page did not scroll`).toBeGreaterThan(0);
 
       // A real pointer click sets the pointer modality, so the first stop's ring
       // proves `:focus` paints where `:focus-visible` would not.
       await clickByPointer(page, dialog.opener);
-      const panel = page.getByRole('dialog', { name: dialog.name });
+      const panel = page.getByRole('dialog', { name: dialog.name, exact: true });
       await expect(panel).toBeVisible();
 
       expect(await page.evaluate(() => document.body.style.overflow), `${dialog.name}: body overflow`).toBe('hidden');
@@ -796,7 +875,9 @@ test.describe('Wardrobe dialog scroll lock and focus rings (mocked Client integr
       await expect(panel).not.toBeVisible();
 
       // The offset survives the close before any further wheel, exactly.
-      expect(await page.evaluate(() => document.body.style.overflow), `${dialog.name}: body overflow after close`).toBe('');
+      await expect.poll(() => page.evaluate(() => document.body.style.overflow), {
+        message: `${dialog.name}: body overflow after the exit animation`,
+      }).toBe('');
       expect(await page.evaluate(() => window.scrollY), `${dialog.name}: closing moved the page`).toBe(before);
 
       await wheelOutsidePanel(page);
@@ -822,9 +903,8 @@ test.describe('Wardrobe dialog scroll lock and focus rings (mocked Client integr
     await page.getByPlaceholder('e.g. Weekend Casual').fill('Office Ready');
     await outfitDialog.getByRole('button', { name: 'Save Changes', exact: true }).click();
 
-    // The rename closes the outfit dialog and opens the look confirmation; the
-    // page must stay locked because the look dialog still holds the count.
-    const lookDialog = page.getByRole('dialog', { name: 'Generate a look for Office Ready?' });
+    // The page must stay locked as the editor hands off to the confirmation.
+    const lookDialog = page.getByRole('dialog', { name: 'Generate a look for Office Ready?', exact: true });
     await expect(lookDialog).toBeVisible();
     await expect(outfitDialog).not.toBeVisible();
     expect(await page.evaluate(() => document.body.style.overflow)).toBe('hidden');
@@ -835,7 +915,7 @@ test.describe('Wardrobe dialog scroll lock and focus rings (mocked Client integr
 
     await lookDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(lookDialog).not.toBeVisible();
-    expect(await page.evaluate(() => document.body.style.overflow)).toBe('');
+    await expect.poll(() => page.evaluate(() => document.body.style.overflow)).toBe('');
     expect(await page.evaluate(() => window.scrollY)).toBe(before);
 
     await wheelOutsidePanel(page);

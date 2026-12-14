@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { fetchAuthSession, updatePassword } from 'aws-amplify/auth';
+import { checkPendingDialog } from '@/components/dialogTestSupport';
 import PasswordChangeDialog, { PASSWORD_POLICY_SENTENCE } from './PasswordChangeDialog';
 
 vi.mock('aws-amplify/auth', () => ({ updatePassword: vi.fn(), fetchAuthSession: vi.fn() }));
@@ -57,10 +58,14 @@ afterEach(cleanup);
 
 describe('the password change dialog', () => {
   it('asks for the current password and calls Cognito through Amplify', async () => {
-    renderDialog();
+    const { onClose } = renderDialog();
     submitPassword();
+    expect(screen.getByRole('button', { name: 'Saving...' })).toBeDisabled();
+    checkPendingDialog(screen.getByRole('dialog', { name: 'Change password' }));
+    expect(onClose).not.toHaveBeenCalled();
 
-    await vi.waitFor(() => expect(updatePassword).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(updatePassword).toHaveBeenCalledTimes(1);
     expect(vi.mocked(updatePassword).mock.calls[0][0]).toEqual({
       oldPassword: 'old-password',
       newPassword: 'New-password-1!',
@@ -121,12 +126,13 @@ describe('the password change dialog', () => {
     expect(screen.queryByLabelText('Current password')).toBeNull();
   });
 
-  it('shows the third-party note and no form when it is opened for a federated session', () => {
+  it('shows the third-party note and no form when it is opened for a federated session', async () => {
     renderDialog(vi.fn(), true);
 
     expect(screen.getByText(/managed by Google/)).toBeInTheDocument();
     expect(screen.queryByLabelText('Current password')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Save password' })).toBeNull();
     expect(updatePassword).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus());
   });
 });

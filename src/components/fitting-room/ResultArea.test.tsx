@@ -104,7 +104,10 @@ describe('ResultArea rating', () => {
 
     expect(screen.getByText('Your rating: 0/5')).toHaveAttribute('aria-hidden', 'true');
     expect(screen.getByText('Your rating: 0 out of 5')).toBeInTheDocument();
-    expect(container.querySelector('.text-indigo-500')).toBeNull();
+    expect(container.querySelector('.text-primary')).toBeNull();
+    screen.getAllByRole('radio').forEach((button) => {
+      expect(button.querySelector('.text-muted-foreground')).not.toBeNull();
+    });
     expect(star('1 star')).toHaveAttribute('tabindex', '0');
     screen.getAllByRole('radio').forEach((button) => {
       expect(button).toHaveAttribute('aria-checked', 'false');

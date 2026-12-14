@@ -1,3 +1,4 @@
+﻿import { Button } from '@/components/ui/button';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
@@ -37,7 +38,7 @@ const OUTLINE_STAR = (
 );
 
 function StarIcon({ filled }: { filled: boolean }) {
-  return <span className={filled ? 'text-indigo-500' : 'text-gray-300'}>{filled ? FILLED_STAR : OUTLINE_STAR}</span>;
+  return <span className={filled ? 'text-primary' : 'text-muted-foreground'}>{filled ? FILLED_STAR : OUTLINE_STAR}</span>;
 }
 
 export default function RatingWidget({ rating, onChange, readonly, echoResetToken }: RatingWidgetProps) {
@@ -96,7 +97,7 @@ export default function RatingWidget({ rating, onChange, readonly, echoResetToke
             <StarIcon key={star} filled={star <= (rating ?? 0)} />
           ))}
         </span>
-        <span className="ml-2 text-sm text-gray-600">
+        <span className="ml-2 text-sm text-muted-foreground">
           {rating === null ? (
             'Not rated'
           ) : (
@@ -125,7 +126,7 @@ export default function RatingWidget({ rating, onChange, readonly, echoResetToke
         onKeyDown={handleGroupKeyDown}
       >
         {STARS.map((star) => (
-          <button
+          <Button
             key={star}
             ref={(node) => {
               starRefs.current[star] = node;
@@ -135,16 +136,16 @@ export default function RatingWidget({ rating, onChange, readonly, echoResetToke
             aria-checked={current === star}
             aria-label={STAR_LABELS[star]}
             tabIndex={star === tabStop ? 0 : -1}
-            className="cursor-pointer transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            className="cursor-pointer transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() => select(star)}
             onMouseEnter={() => setHoverIndex(star)}
             onMouseLeave={() => setHoverIndex(null)}
           >
             <StarIcon filled={star <= displayValue} />
-          </button>
+          </Button>
         ))}
       </div>
-      <span className="ml-2 text-sm text-gray-600">
+      <span className="ml-2 text-sm text-muted-foreground">
         {current === null ? (
           'Rate this result'
         ) : echoShowing ? (

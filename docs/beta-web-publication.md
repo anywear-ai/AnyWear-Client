@@ -27,8 +27,8 @@ Beta serves it. Under the single-writer model
 | Verify identity, declared interface, compiled assets and the manifest | Client `verify` |
 | Dispatch `AnyWear-Infra` `.github/workflows/mutate.yml` (`operation=publish-client`) and read the created run back | Client `handoff` |
 | Live-interface refusal, S3 sync, CloudFront invalidation, publication record | `AnyWear-Infra` `deploy` |
-| Post-publication `smoke` qualification, held inside the same Infra run | `AnyWear-Infra` `qualify-hold` → `AnyWear-E2E` |
-| The verdict | The Infra run, not the Client run |
+| Post-publication `smoke` qualification, held inside the same Infra run | `AnyWear-Infra` `e2e-hold` → `AnyWear-E2E` `smoke` |
+| The verdict | The Infra `deploy` job, not the Client run; the `e2e-hold` outcome is recorded separately, and the Client `handoff` reports the `deploy` job conclusion rather than the `e2e-hold` or whole-run conclusion |
 
 The Client holds **no AWS credential anywhere**: no `environment:`, no
 `id-token: write`, no role, no AWS CLI. The one credential the publication chain
@@ -147,9 +147,11 @@ Then it reads the created run back:
    and `in_progress` and looks for this Client run's URL in their display titles —
    the receiver renders `dispatched_by` into the run name, exactly as the retired
    E2E dispatch relied on. A match is adopted instead of dispatching a second time,
-   so a re-run of `handoff` does not duplicate the publication. A failed listing
-   dispatches anyway and says so: a duplicate wastes a slot, a skipped one hides
-   what this Client run built.
+   so a re-run of `handoff` does not duplicate the publication when a matching
+   `queued` or `in_progress` Infra run exists. A failed listing dispatches anyway
+   and says so: a duplicate wastes a slot, a skipped one hides what this Client run
+   built. With no active match, the handoff dispatches a new `publish-client` run,
+   which may publish to Beta.
 2. **Dispatch.** A response that names no run id is a failure, never a silent skip.
 3. **Read-back by id.** The id the dispatch returned must be the id the runs API
    returns.
@@ -157,16 +159,17 @@ Then it reads the created run back:
    interval until the `deploy` job's conclusion is non-null, under the 150-minute
    ceiling.
    - `success` → the run URL and the conclusion are written to the step summary and
-     the job succeeds. It does **not** wait for Infra's `qualify-hold`; Infra owns
-     that verdict.
+     the job succeeds. It does **not** wait for Infra's `e2e-hold`; that job records
+     its own `passed`, `failed` or `unobserved` outcome.
    - `skipped` → the handoff fails, naming the Infra run URL: a skipped run is not a
      publication.
    - `failure`, `cancelled` or any other conclusion → the handoff fails, naming the
      Infra run URL and the conclusion.
    - No conclusion before the ceiling → the handoff fails, naming the run URL.
 
-A failed observation reports the run it was watching, so the operator opens the
-Infra run rather than re-running the Client chain.
+A failed observation reports the run it was watching, or that no run is named; see
+[Recovering after a failed handoff](#recovering-after-a-failed-handoff) for what to
+check and which retry action is valid.
 
 ## Running a handoff
 
@@ -184,16 +187,84 @@ values: `api_base_url`, `cognito_user_pool_id` and `cognito_client_id`.
    job, recording the Infra run URL and the conclusion in the step summary.
 4. Open the Infra run. It owns the live-interface refusal, the S3 sync, the
    CloudFront invalidation, the publication record and the held post-publication
-   `smoke`. A red `smoke`, or a red `qualify-hold`, is a red Infra run and says
-   nothing about the Client run that handed the bundle over.
+   `smoke`. `e2e-hold` records `passed`, `failed` or `unobserved`: a red `smoke`
+   records `failed` and leaves the publication and the `deploy` job's success
+   standing, while `unobserved` fails the hold job. The Client `handoff` reports the
+   `deploy` job conclusion, not the `e2e-hold` or whole-run conclusion.
 
 The `beta-client-publish` concurrency group serializes Client build-and-handoff
 runs, does not cancel an active handoff, and queues up to 100 pending runs
 (`queue: max`) in wait order: a newer merge waits for the in-flight handoff instead
 of cancelling or replacing it. It is local to this repository; `AnyWear-Infra`'s
-`anywear-infra-runtime` group serializes the publication itself. A retry or
-recovery uses the ordinary entry and the same identity/interface/manifest
-verification; no new scheduling token is required.
+`anywear-infra-runtime` group serializes the publication itself. A fresh
+publication uses the ordinary entry — a merge to `main` or a manual `release.yml`
+dispatch — with the same identity/interface/manifest verification and no new
+scheduling token. Retrying the `handoff` job or replaying the Infra run is a
+different action: see
+[Recovering after a failed handoff](#recovering-after-a-failed-handoff).
+
+## Recovering after a failed handoff
+
+A failed Client `handoff` job leaves the Client `release.yml` run completed
+unsuccessfully. Replaying the named Infra `mutate.yml` run is then refused by
+Infra's publisher gate, because `verify` re-reads that completed unsuccessful Client
+run; retrying the `handoff` job either adopts a matching `queued` or `in_progress`
+Infra run or dispatches a new `mutate.yml` `operation=publish-client` run, which
+may publish to Beta.
+
+### Publisher eligibility gate
+
+Infra accepts the named Client `release.yml` run as publisher evidence only in two
+states:
+
+- `in_progress` with a null conclusion and both the `build` and `verify` jobs
+  concluded `success`;
+- `completed` with conclusion `success`.
+
+`assertPublisherRun` and `assertPublisherJobs` (in `AnyWear-Infra`
+`scripts/client-publication.mjs`, called by `verifyClientBundle`) are that gate. An
+Infra `publish-client` run applies it in its `verify` job before the Client
+`client-dist` artifact is downloaded. Any completed Client run with another
+conclusion is refused and the refusal names the run's state/conclusion and the two
+job states.
+
+### Replay versus retry
+
+| Action | What it uses | Result after a failed handoff |
+| --- | --- | --- |
+| Replay the named Infra `mutate.yml` run | Keeps the same `client_run_id`, `client_run_attempt` and `client_bundle_digest` inputs | When `verify` executes, it reads the named Client run live and re-applies the publisher gate. A completed unsuccessful Client run is refused before the `client-dist` artifact download, so replaying the Infra run is not a recovery action. |
+| Retry the Client `release.yml` `handoff` job | Lists only `mutate.yml` runs in `queued` and `in_progress`, matching one whose display title carries this Client run's URL (the `dispatched_by` input rendered by `mutate.yml`'s `run-name`) | A match is adopted with no new dispatch. With no active match, the handoff dispatches a new `mutate.yml` `operation=publish-client` run. A completed failed Infra run is never reused. A failed listing warns and dispatches anyway. |
+
+### Consequences before retrying
+
+A new `publish-client` run proceeds through `verify` and then `deploy`: the
+live-interface refusal (which refuses a bundle built for a different Beta
+interface), an S3 sync with `--delete`, one CloudFront invalidation and the
+publication record. After `deploy` succeeds, `e2e-hold` dispatches the
+post-publication E2E `smoke` in `AnyWear-E2E` and observes it to a terminal state
+under a 55-minute ceiling, recording `passed`, `failed` or `unobserved` in the job
+output and step summary. A red `smoke` records `failed` and leaves the publication
+and the `deploy` job's success standing; `unobserved` fails the hold job. A retry is
+not a diagnostics-only check.
+
+Starting or reactivating Beta is a separate lifecycle action that requires the
+user's explicit consent. A handoff or a retry does not start or reactivate Beta,
+and `publish-client` changes no stack and launches no task.
+
+### Reading the failure before choosing
+
+A failed observation is not by itself proof that the bundle was not published: the
+named Infra `deploy` job may have succeeded and `e2e-hold` may later record a
+failing qualification. A matched Infra run that already completed without success
+is judged once from its job list; one still active is polled until the `deploy`
+conclusion is non-null.
+
+When the handoff fails before naming an Infra run — for example the dispatch
+response carries no run id or an adopted run carries no id — there is no named run,
+and no Infra run is named to inspect. For diagnostics, read the named Infra run's
+jobs and logs; do not replay the Infra run or retry the handoff to repeat a check. A
+fresh publication uses the ordinary entry: a merge to `main` or a manual
+`release.yml` dispatch.
 
 ## Repository configuration
 

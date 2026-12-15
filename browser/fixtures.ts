@@ -1,5 +1,5 @@
 import { test as base, expect, type Page } from '@playwright/test';
-import { mockClientBoundaries, expectOnlyMockedCalls } from './mock-boundaries';
+import { mockClientBoundaries, expectOnlyMockedCalls, mockChatCapabilities } from './mock-boundaries';
 import { mockAmplifySession } from './auth-session';
 
 type MyFixtures = {
@@ -12,6 +12,8 @@ export const test = base.extend<MyFixtures>({
   authenticatedPage: async ({ page }, use) => {
     await mockClientBoundaries(page);
     await mockAmplifySession(page);
+    // Every `/stylist` mount reads the Agent's image-input capability (#500).
+    await mockChatCapabilities(page);
 
     // Global Mocks for common endpoints
     await page.route('**/users/me', async (route) => {

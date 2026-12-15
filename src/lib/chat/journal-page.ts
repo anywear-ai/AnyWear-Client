@@ -1,4 +1,10 @@
-import { EventType, type AssistantMessage, type ToolMessage } from '@ag-ui/client';
+import {
+  EventType,
+  type ActivityMessage,
+  type AssistantMessage,
+  type Message,
+  type UserMessage,
+} from '@ag-ui/client';
 
 /** The fold needs only the payload of each row, in journal order. */
 export interface JournalEventLike {
@@ -11,17 +17,29 @@ export interface JournalEventLike {
  * and the calls' raw argument prefixes, which need not be complete JSON yet.
  */
 export interface JournalMessageState {
-  readonly messages: readonly (AssistantMessage | ToolMessage)[];
+  readonly messages: readonly Message[];
 }
 
 export const EMPTY_JOURNAL_MESSAGES: JournalMessageState = { messages: [] };
 
+/** The CUSTOM event name the Agent records for an admitted image-bearing user message. */
+export const USER_MESSAGE_CUSTOM_NAME = 'anywear.user_message';
+/** The structured-activity type Agent-returned wardrobe images use. */
+export const IMAGE_ACTIVITY_TYPE = 'anywear.image';
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function hasText(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
+}
+
+function sameJson(left: unknown, right: unknown): boolean {
+  try {
+    return JSON.stringify(left) === JSON.stringify(right);
+  } catch {
+    return false;
+  }
 }
 
 /** The protocol events that end an attempt, including one that parks. */
@@ -36,12 +54,67 @@ export function isParkedPage(rows: readonly JournalEventLike[]): boolean {
     && isRecord(last.outcome) && last.outcome.type === 'interrupt';
 }
 
+function isAssistant(message: Message): message is AssistantMessage {
+  return message.role === 'assistant';
+}
+
 function putAssistant(state: JournalMessageState, message: AssistantMessage): JournalMessageState {
   const messages = [...state.messages];
   const index = messages.findIndex((item) => item.role === 'assistant' && item.id === message.id);
   if (index < 0) messages.push(message);
   else messages[index] = message;
   return { messages };
+}
+
+/**
+ * The journal-only `CUSTOM anywear.user_message` record carries the admitted
+ * user message with its text and image refs. It replaces an earlier copy of the
+ * same wire message id, so a replayed journal cannot duplicate the bubble.
+ */
+function applyUserMessage(state: JournalMessageState, event: Record<string, unknown>): JournalMessageState {
+  if (event.name !== USER_MESSAGE_CUSTOM_NAME) return state;
+  const value = isRecord(event.value) ? event.value : undefined;
+  const raw = value?.message;
+  if (!isRecord(raw) || raw.role !== 'user' || !hasText(raw.id)) return state;
+  if (typeof raw.content !== 'string' && !Array.isArray(raw.content)) return state;
+  const message = raw as unknown as UserMessage;
+  const index = state.messages.findIndex((item) => item.role === 'user' && item.id === message.id);
+  if (index < 0) return { messages: [...state.messages, message] };
+  const existing = state.messages[index];
+  if (sameJson(existing, message)) return state;
+  return { messages: state.messages.map((item, itemIndex) => itemIndex === index ? message : item) };
+}
+
+/**
+ * `ACTIVITY_SNAPSHOT anywear.image` becomes the same structured-activity message
+ * the parked `MESSAGES_SNAPSHOT` carries. `fromAgUiMessages` attaches it to the
+ * owning assistant message as the `agui-activity/anywear.image` data part.
+ */
+function applyImageActivity(state: JournalMessageState, event: Record<string, unknown>): JournalMessageState {
+  if (event.activityType !== IMAGE_ACTIVITY_TYPE || !hasText(event.messageId)) return state;
+  const content = isRecord(event.content) ? event.content : undefined;
+  if (content === undefined || !Array.isArray(content.images)) return state;
+  const id = event.messageId;
+  const index = state.messages.findIndex((item) => item.role === 'activity' && item.id === id);
+  if (index >= 0) {
+    if (event.replace === false) return state;
+    const existing = state.messages[index] as ActivityMessage;
+    if (sameJson(existing.content, content) && existing.activityType === IMAGE_ACTIVITY_TYPE) return state;
+    const replacement: ActivityMessage = {
+      id,
+      role: 'activity',
+      activityType: IMAGE_ACTIVITY_TYPE,
+      content,
+    };
+    return { messages: state.messages.map((item, itemIndex) => itemIndex === index ? replacement : item) };
+  }
+  const message: ActivityMessage = {
+    id,
+    role: 'activity',
+    activityType: IMAGE_ACTIVITY_TYPE,
+    content,
+  };
+  return { messages: [...state.messages, message] };
 }
 
 /**
@@ -57,7 +130,10 @@ export function applyJournalEvent(state: JournalMessageState, row: JournalEventL
   const event = row.payload;
   if (!isRecord(event)) return state;
   const { type, messageId, delta, toolCallId } = event;
-  const assistants = state.messages.filter((message): message is AssistantMessage => message.role === 'assistant');
+  if (type === EventType.CUSTOM) return applyUserMessage(state, event);
+  if (type === EventType.ACTIVITY_SNAPSHOT) return applyImageActivity(state, event);
+
+  const assistants = state.messages.filter(isAssistant);
   if (type === EventType.TEXT_MESSAGE_CONTENT) {
     if (!hasText(messageId) || !hasText(delta)) return state;
     const existing = assistants.find((message) => message.id === messageId);

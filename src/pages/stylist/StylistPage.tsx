@@ -17,18 +17,36 @@ import {
   useAgUiRuntime,
   type AgUiAssistantRuntime,
 } from '@assistant-ui/react-ag-ui';
-import { EventType, type AssistantMessage, type Interrupt } from '@ag-ui/client';
+import { EventType, type AssistantMessage, type Interrupt, type Message } from '@ag-ui/client';
 
 import { Thread } from '../../components/assistant-ui/elements/thread.aui';
 import ChatErrorBanner from '../../components/stylist/ChatErrorBanner';
+import StylistComposerStatus from '../../components/stylist/StylistComposerStatus';
+import StylistImageDataRenderer from '../../components/stylist/StylistImageDataRenderer';
+import {
+  ChatImageServiceContext,
+  StylistComposerStatusContext,
+  type StylistComposerStatusValue,
+} from '../../components/stylist/chat-image-context';
 import type { ColdRebuild, JournalEvent } from '../../lib/chat/agent-adapter';
 import { interruptsInJournal } from '../../lib/chat/agent-adapter';
+import { HistoryReadError, hydrateMessageImages, type ThreadHistoryEntry } from '../../lib/chat/history';
+import { ChatImageAttachmentAdapter } from '../../lib/chat/image-attachments';
+import type { ChatCapabilities } from '../../lib/chat/image-service';
 import { applyJournalEvent, isParkedPage, type JournalMessageState } from '../../lib/chat/journal-page';
 import { AUTHORIZATION_INTERRUPT_REASON, isExpired as isInterruptExpired, openInterrupt } from '../../lib/chat/interrupts';
 import { settleUnattachedActionState, withAuthoritativeInterrupts } from '../../lib/chat/local-history';
 import { blocksSend, failureFor, type ChatFailure } from '../../lib/chat/failure';
 import { useChatStore } from '../../store/chatStore';
-import { createStylistAgent } from './stylistAgent';
+import { createStylistAgent, createStylistImageService } from './stylistAgent';
+import {
+  buildConversationHistory,
+  buildPriorHistory,
+  mergeThreadMessages,
+  unresolvedUserImageIds,
+  withUnavailableUserImages,
+  type StylistThreadMessage,
+} from './stylistHistory';
 
 // The stylist chat surface (`stylist_chat_frontend.md` §4.1, ADR-0048).
 //
@@ -36,8 +54,9 @@ import { createStylistAgent } from './stylistAgent';
 // from the vendored registry path inside the official
 // `AssistantRuntimeProvider`. The app keeps only what official components
 // cannot know: the AG-UI agent transport, journal/local-history assembly,
-// authoritative approval reconciliation (D22), send admission (`isSendDisabled`)
-// and the app error/credential banners (D12).
+// authoritative approval reconciliation (D22), send admission (`isSendDisabled`),
+// the chat-image AttachmentAdapter/data renderer (#500) and the app
+// error/credential banners (D12).
 //
 // Path A: official `ToolFallback` owns the approval UI and submits the
 // `{approved}` resume. The Client never renders an approval card and never
@@ -153,11 +172,21 @@ function paintSuffix(
     const content = typeof replacement.content === 'string'
       ? [{ type: 'text' as const, text: replacement.content }] : replacement.content;
     const updated = { ...replacement, id: continued.owner.id, content: [...content, ...settled] };
-    runtime.thread.reset([...kept.map((message) => message === continued.owner ? updated : message), ...added]);
+    const merged = kept.map((message) => message === continued.owner ? updated : message);
+    runtime.thread.reset(mergeThreadMessages(merged, added));
   } else {
-    runtime.thread.reset([...kept, ...projected]);
+    // Merge by message id: the user's messages and every earlier turn stay,
+    // while a replayed assistant/activity row replaces its existing copy.
+    runtime.thread.reset(mergeThreadMessages(kept, projected));
   }
   return paintedSeq;
+}
+
+/** Whether a warm suffix carries journal-only image rows that need a full rebuild. */
+function hasImageJournalRows(events: readonly JournalEvent[]): boolean {
+  return events.some(({ payload }) => (
+    payload.type === EventType.CUSTOM || payload.type === EventType.ACTIVITY_SNAPSHOT
+  ));
 }
 
 /** Whether the runtime reports a run in progress. A primitive snapshot, so it is stable. */
@@ -192,38 +221,132 @@ function useRuntimePendingInterrupts(runtime: AgUiAssistantRuntime, epoch: numbe
  */
 export default function StylistPage() {
   const thinkingVisible = useChatStore((state) => state.thinkingVisible);
-  const [agent] = useState(() => createStylistAgent());
+  // The agent constructor mints the conversation id when the store has none.
+  // Remember whether this mount is a fresh conversation BEFORE that happens, so
+  // its first paint does not ask the history read about a thread no run has used.
+  const [bootstrap] = useState(() => {
+    const before = useChatStore.getState();
+    return {
+      agent: createStylistAgent(),
+      imageService: createStylistImageService(),
+      hadConversation: before.threadId !== null || before.durableRunId !== null,
+    };
+  });
+  const agent = bootstrap.agent;
+  const imageService = bootstrap.imageService;
+  const hadConversation = useRef(bootstrap.hadConversation);
   const [failure, setFailure] = useState<ChatFailure>({ kind: 'none' });
   const [reconnecting, setReconnecting] = useState(false);
   const [epoch, setEpoch] = useState(0);
   const [sendDisabledState, setSendDisabledState] = useState(false);
+  const [issue, setIssue] = useState<string | null>(null);
+  const [capabilities, setCapabilities] = useState<ChatCapabilities | null>(null);
+  const [capabilitiesLoaded, setCapabilitiesLoaded] = useState(false);
+  const [attachmentBlocked, setAttachmentBlocked] = useState(false);
+  const [attachmentAdapter] = useState(() => new ChatImageAttachmentAdapter({
+    api: imageService,
+    onIssue: (message) => setIssue(message),
+  }));
   const reading = useRef(false);
   const resyncRef = useRef<() => void>(() => {});
+  const historyFailed = useRef(false);
+
+  const resolveImages = useCallback(
+    (ids: readonly string[]) => imageService.resolveUrls(ids),
+    [imageService],
+  );
+
+  // `GET /chat/capabilities` (bearer, not client-version gated): the deployment
+  // advertises whether an image can enter a model call at all. Until it answers
+  // the attachment adapter is not registered, so the official Add Attachment
+  // control is unavailable; a failed or missing answer is the same state.
+  useEffect(() => {
+    let alive = true;
+    void imageService.capabilities().then((next) => {
+      if (!alive) return;
+      setCapabilities(next);
+      setCapabilitiesLoaded(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [imageService]);
+
+  /** Hydrates a current-run read's image refs into the memory-only URL cache. */
+  const hydrateRead = useCallback(async (
+    read: ColdRebuild,
+  ): Promise<{ read: ColdRebuild; unavailable: ReadonlySet<string> }> => {
+    if (!read.reachable) return { read, unavailable: new Set<string>() };
+    const hydrated = await hydrateMessageImages(read.messages as readonly Message[], resolveImages);
+    return { read: { ...read, messages: hydrated.messages }, unavailable: hydrated.unavailable };
+  }, [resolveImages]);
 
   /**
-   * The history adapter the official runtime loads once on mount. The cold
-   * rebuild reads the journal from `after_seq=0` plus the authoritative run
-   * status and `GET /chat/approvals` (pending-only), then assembles the history
-   * with Client-side interrupt metadata for still-pending gates (D22).
+   * The history adapter the official runtime loads once on mount. It reads the
+   * conversation-wide history (all runs, paged until `next_cursor` is null),
+   * drops the active `durableRunId`, hydrates every image reference, and
+   * prepends the prior runs to the current run's cold rebuild.
    */
   const history = useMemo<ThreadHistoryAdapter>(() => ({
     append: async () => undefined,
     load: async () => {
       const durableRunId = useChatStore.getState().durableRunId;
-      if (durableRunId === null) return { messages: [] };
-      const read = await agent.coldRebuild(durableRunId);
-      if (!read.reachable) return { messages: [] };
-      agent.adoptCursor(read.lastSeq);
-      return ExportedMessageRepository.fromArray(localHistory(read, thinkingVisible));
+      const threadId = useChatStore.getState().threadId;
+      if (!hadConversation.current && durableRunId === null) return { messages: [] };
+      let read: ColdRebuild | null = null;
+      if (durableRunId !== null) read = await agent.coldRebuild(durableRunId);
+      let historyEntries: readonly ThreadHistoryEntry[] = [];
+      let failed = false;
+      if (threadId !== null) {
+        try {
+          historyEntries = await agent.readThreadHistory(threadId);
+        } catch (error) {
+          // A brand-new conversation's persisted thread has no run yet; its 404
+          // means "no history". Every other failure is the retryable banner.
+          if (error instanceof HistoryReadError && error.status === 404 && durableRunId === null) {
+            historyEntries = [];
+          } else {
+            failed = true;
+          }
+        }
+      }
+      historyFailed.current = failed;
+      if (failed) setFailure({ kind: 'disconnected' });
+      const reachable = read !== null && read.reachable ? read : null;
+      if (reachable !== null) agent.adoptCursor(reachable.lastSeq);
+      try {
+        const messages = await buildConversationHistory({
+          historyEntries,
+          currentRunId: durableRunId,
+          currentMessages: reachable?.messages ?? [],
+          prepareCurrent: (input) => withAuthoritativeInterrupts(input, {
+            status: reachable?.status ?? 'unknown',
+            interrupts: reachable?.interrupts ?? [],
+            approvals: reachable?.approvals ?? [],
+          }),
+          showThinking: thinkingVisible,
+          resolveImages,
+        });
+        return ExportedMessageRepository.fromArray(messages);
+      } catch {
+        setFailure({ kind: 'disconnected' });
+        return { messages: [] };
+      }
     },
-  }), [agent, thinkingVisible]);
+  }), [agent, resolveImages, thinkingVisible]);
+
+  const imageInputAvailable = capabilities?.imageInput.available === true;
+  const adapters = useMemo(() => ({
+    history,
+    ...(imageInputAvailable ? { attachments: attachmentAdapter } : {}),
+  }), [history, imageInputAvailable, attachmentAdapter]);
 
   const runtime = useAgUiRuntime({
     agent,
     showThinking: thinkingVisible,
     isSendDisabled: sendDisabledState,
     suggestions: STYLIST_SUGGESTIONS,
-    adapters: { history },
+    adapters,
     onError: (error) => {
       const next = failureFor(error);
       if (next.kind !== 'none') {
@@ -236,11 +359,39 @@ export default function StylistPage() {
     },
   });
 
+  // Live parked `MESSAGES_SNAPSHOT` import: the pinned runtime turns an
+  // uncached user ImagePart ref into an ordinary attachment with a
+  // non-loadable `anywear-image:<imageId>` source (the pre-import cache rewrite
+  // only sees URLs already in the memory-only cache). Reconcile the thread
+  // store as soon as it changes — before React paints the imported message —
+  // replacing that attachment with the same app-owned `anywear.user-image`
+  // data part (`Image unavailable` + Retry) the cold/history paths use.
+  useEffect(() => {
+    let repairing = false;
+    const repair = (): void => {
+      if (repairing) return;
+      const messages = runtime.thread.getState().messages;
+      const unresolved = unresolvedUserImageIds(messages);
+      if (unresolved.size === 0) return;
+      repairing = true;
+      try {
+        runtime.thread.reset(withUnavailableUserImages(
+          messages as unknown as readonly StylistThreadMessage[],
+          unresolved,
+        ));
+      } finally {
+        repairing = false;
+      }
+    };
+    repair();
+    return runtime.thread.subscribe(repair);
+  }, [runtime]);
+
   const running = useThreadRunning(runtime);
   const pending = useRuntimePendingInterrupts(runtime, epoch);
   const parked = pending.length > 0;
   const grantPending = pending.some((interrupt) => interrupt.reason === AUTHORIZATION_INTERRUPT_REASON);
-  const nextSendDisabled = running || parked || reconnecting || blocksSend(failure);
+  const nextSendDisabled = running || parked || reconnecting || blocksSend(failure) || attachmentBlocked;
 
   // The official runtime takes `isSendDisabled` as an option on each render.
   // The computed value depends on runtime state read after that option is
@@ -249,46 +400,87 @@ export default function StylistPage() {
   // it converge instead of looping.
   if (nextSendDisabled !== sendDisabledState) setSendDisabledState(nextSendDisabled);
 
-  const applyRead = useCallback((read: ColdRebuild): void => {
+  /**
+   * Applies one authoritative current-run read into the live thread by message
+   * id. Prior runs and the user's messages the read does not name stay; a
+   * matching assistant/activity row is replaced in place.
+   */
+  const applyRead = useCallback(async (read: ColdRebuild): Promise<void> => {
     agent.adoptCursor(read.lastSeq);
-    runtime.thread.reset(localHistory(read, thinkingVisible));
+    const hydrated = await hydrateRead(read);
+    const incoming = withUnavailableUserImages(
+      localHistory(hydrated.read, thinkingVisible),
+      hydrated.unavailable,
+    );
+    const existing = runtime.thread.getState().messages;
+    runtime.thread.reset(mergeThreadMessages(existing, incoming));
     setEpoch((value) => value + 1);
-  }, [agent, runtime, thinkingVisible]);
+  }, [agent, runtime, thinkingVisible, hydrateRead]);
+
+  /**
+   * Re-reads the prior conversation history after a failed history read, only
+   * when that read was the failure. A normal warm reattach never calls this:
+   * it keeps the existing cursor and does not refetch history.
+   */
+  const retryPriorHistory = useCallback(async (durableRunId: string): Promise<void> => {
+    if (!historyFailed.current) return;
+    const threadId = useChatStore.getState().threadId;
+    if (threadId === null) {
+      historyFailed.current = false;
+      return;
+    }
+    const entries = await agent.readThreadHistory(threadId);
+    const prior = await buildPriorHistory(entries, durableRunId, thinkingVisible, resolveImages);
+    historyFailed.current = false;
+    if (prior.length === 0) return;
+    runtime.thread.reset(mergeThreadMessages(runtime.thread.getState().messages, prior));
+  }, [agent, runtime, thinkingVisible, resolveImages]);
 
   /** Re-reads the authoritative state and resets/repaints the official history. */
   const resync = useCallback((): void => {
     const durableRunId = useChatStore.getState().durableRunId;
     if (durableRunId === null) return;
     void agent.coldRebuild(durableRunId).then(
-      (read) => {
+      async (read) => {
         if (useChatStore.getState().durableRunId !== durableRunId) return;
         if (!read.reachable) {
           setFailure({ kind: 'disconnected' });
           return;
         }
-        applyRead(read);
+        try {
+          await retryPriorHistory(durableRunId);
+          await applyRead(read);
+        } catch {
+          setFailure({ kind: 'disconnected' });
+        }
       },
       () => setFailure({ kind: 'disconnected' }),
     );
-  }, [agent, applyRead]);
+  }, [agent, applyRead, retryPriorHistory]);
   useEffect(() => {
     resyncRef.current = resync;
   }, [resync]);
 
   const repaint = useCallback((durableRunId: string): void => {
     void agent.coldRebuild(durableRunId).then(
-      (read) => {
+      async (read) => {
         if (useChatStore.getState().durableRunId !== durableRunId) return;
         if (!read.reachable) {
           setFailure({ kind: 'disconnected' });
           return;
         }
-        applyRead(read);
+        try {
+          await retryPriorHistory(durableRunId);
+          await applyRead(read);
+        } catch {
+          setFailure({ kind: 'disconnected' });
+          return;
+        }
         setFailure({ kind: 'none' });
       },
       () => setFailure({ kind: 'disconnected' }),
     );
-  }, [agent, applyRead]);
+  }, [agent, applyRead, retryPriorHistory]);
 
   const reattach = useCallback((): void => {
     if (failure.kind !== 'conflict') {
@@ -312,18 +504,26 @@ export default function StylistPage() {
     reading.current = true;
     setReconnecting(true);
     try {
+      if (historyFailed.current) {
+        try {
+          await retryPriorHistory(durableRunId);
+        } catch {
+          setFailure({ kind: 'disconnected' });
+          return;
+        }
+      }
       const { messages } = runtime.thread.getState();
       const { events, terminated } = await agent.warmReattach(durableRunId);
       const last = events[events.length - 1];
       const current = runtime.thread.getState();
       if (current.isRunning || current.messages !== messages || useChatStore.getState().durableRunId !== durableRunId) return;
-      if (isParkedPage(events) || interruptsInJournal(events).length > 0) {
+      if (isParkedPage(events) || interruptsInJournal(events).length > 0 || hasImageJournalRows(events)) {
         const read = await agent.coldRebuild(durableRunId);
         if (!read.reachable) {
           setFailure({ kind: 'disconnected' });
           return;
         }
-        applyRead(read);
+        await applyRead(read);
         setFailure({ kind: 'none' });
         return;
       }
@@ -336,7 +536,7 @@ export default function StylistPage() {
       reading.current = false;
       setReconnecting(false);
     }
-  }, [agent, applyRead, runtime, thinkingVisible]);
+  }, [agent, applyRead, retryPriorHistory, runtime, thinkingVisible]);
 
   /** The credential park's Continue action: an empty-object authorization resume. */
   const continueAfterGrant = useCallback((): void => {
@@ -359,6 +559,17 @@ export default function StylistPage() {
     );
   }, [runtime]);
 
+  const composerStatus = useMemo<StylistComposerStatusValue>(() => ({
+    capabilitiesLoaded,
+    capabilities,
+    issue,
+    dismissIssue: () => setIssue(null),
+    reportIssue: (message: string) => setIssue(message),
+    onBlockingChange: setAttachmentBlocked,
+  }), [capabilitiesLoaded, capabilities, issue]);
+
+  const threadComponents = useMemo(() => ({ ComposerExtra: StylistComposerStatus }), []);
+
   const parkFailure: ChatFailure = parked
     ? (grantPending ? { kind: 'awaiting_grant' } : { kind: 'awaiting_approval' })
     : { kind: 'none' };
@@ -366,19 +577,24 @@ export default function StylistPage() {
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <div className="flex min-h-0 flex-1 flex-col gap-4">
-        <h1 className="sr-only">Stylist</h1>
-        <ChatErrorBanner
-          failure={shown}
-          onReattach={reattach}
-          onRetry={() => { setFailure({ kind: 'none' }); }}
-          onReconnect={() => { void warmReattach(); }}
-          onContinueGrant={continueAfterGrant}
-        />
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <Thread autoFocus={false} />
-        </div>
-      </div>
+      <ChatImageServiceContext.Provider value={imageService}>
+        <StylistComposerStatusContext.Provider value={composerStatus}>
+          <div className="flex min-h-0 flex-1 flex-col gap-4">
+            <h1 className="sr-only">Stylist</h1>
+            <ChatErrorBanner
+              failure={shown}
+              onReattach={reattach}
+              onRetry={() => { setFailure({ kind: 'none' }); }}
+              onReconnect={() => { void warmReattach(); }}
+              onContinueGrant={continueAfterGrant}
+            />
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <StylistImageDataRenderer />
+              <Thread autoFocus={false} components={threadComponents} />
+            </div>
+          </div>
+        </StylistComposerStatusContext.Provider>
+      </ChatImageServiceContext.Provider>
     </AssistantRuntimeProvider>
   );
 }

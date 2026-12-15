@@ -90,3 +90,22 @@ describe('ChatErrorBanner — official Alert + Button (D12)', () => {
     expect(handlers.onContinueGrant).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('ChatErrorBanner — image admission refusals (#500 AC8)', () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it.each<[ChatFailure, RegExp]>([
+    [{ kind: 'image_refused', code: 'image_reference_invalid' }, /The message could not be sent\. The image reference is invalid\./],
+    [{ kind: 'image_refused', code: 'image_unavailable' }, /The message could not be sent\. Image unavailable\./],
+    [{ kind: 'image_refused', code: 'image_input_unavailable' }, /The message could not be sent\. Image input is unavailable: the vision model is not configured\. Text chat still works\./],
+    [{ kind: 'image_service_unavailable' }, /Image unavailable: the image service is unavailable right now\. Your draft is still here; try sending again\./],
+  ])('names the image reason and offers Retry for %o', (failure, message) => {
+    const handlers = renderBanner(failure);
+    expect(screen.getByRole('alert')).toHaveTextContent(message);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(handlers.onRetry).toHaveBeenCalledTimes(1);
+  });
+});

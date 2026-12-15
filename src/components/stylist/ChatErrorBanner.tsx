@@ -64,6 +64,29 @@ function bannerFor(failure: ChatFailure): BannerContent | null {
         message: 'The message could not be sent.',
         action: null,
       };
+    case 'image_refused': {
+      const reason = failure.code === 'image_reference_invalid'
+        ? 'The image reference is invalid.'
+        : failure.code === 'image_unavailable'
+          ? 'Image unavailable.'
+          : 'Image input is unavailable: the vision model is not configured. Text chat still works.';
+      return {
+        variant: 'destructive',
+        role: 'alert',
+        // The draft is back in the composer; Retry dismisses the banner so the
+        // person can edit or send it again.
+        message: `The message could not be sent. ${reason}`,
+        action: 'Retry',
+      };
+    }
+    case 'image_service_unavailable':
+      return {
+        variant: 'destructive',
+        role: 'alert',
+        message: 'Image unavailable: the image service is unavailable right now. Your draft is still here; try sending again.',
+        // The draft is back in the composer; Retry dismisses the banner.
+        action: 'Retry',
+      };
     case 'failed':
       return {
         variant: 'destructive',

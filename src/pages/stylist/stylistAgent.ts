@@ -1,8 +1,11 @@
+import { MessageNotSentError } from '@assistant-ui/react';
+
 import {
   AnyWearChatAgent,
   amplifyAccessToken,
   chatBaseUrl,
 } from '../../lib/chat/agent-adapter';
+import { imageAdmissionCodeFrom } from '../../lib/chat/image-admission';
 import { ChatImageService } from '../../lib/chat/image-service';
 import { useChatStore } from '../../store/chatStore';
 
@@ -18,11 +21,59 @@ export function stylistBaseUrl(): string {
   return chatBaseUrl();
 }
 
+/**
+ * Recasts an Agent image-admission refusal as the official assistant-ui
+ * `MessageNotSentError` so the composer hands the just-sent draft (text and the
+ * uploaded attachment) back instead of dropping it. Only the Agent's image
+ * admission codes are wrapped; every other failure keeps its existing route.
+ * The HTTP status and parsed payload ride along so `failureFor` can name the
+ * image reason in the banner.
+ */
+export function messageNotSentForAdmissionRefusal(error: unknown): unknown {
+  if (typeof error !== 'object' || error === null) return error;
+  const record = error as { readonly status?: unknown; readonly payload?: unknown };
+  if (typeof record.status !== 'number') return error;
+  if (imageAdmissionCodeFrom(record.status, record.payload) === null) return error;
+  const notSent = new MessageNotSentError(
+    error instanceof Error ? error.message : 'The message could not be sent.',
+  );
+  return Object.assign(notSent, { status: record.status, payload: record.payload, cause: error });
+}
+
+/**
+ * The stylist agent. `runAgent` is the runtime adapter's documented `onNew`
+ * throw site: rejecting with `MessageNotSentError` is the official seam that
+ * restores the composer draft after an admission refusal.
+ */
+class StylistChatAgent extends AnyWearChatAgent {
+  override async runAgent(...args: Parameters<AnyWearChatAgent['runAgent']>) {
+    const subscriber = args[1];
+    if (subscriber !== undefined) {
+      // The AG-UI runtime records `onRunFailed`'s error as the run's pending
+      // error and rethrows THAT from append, so the admission refusal must be
+      // recast here as well as on the promise rejection below.
+      const original = subscriber.onRunFailed;
+      args[1] = {
+        ...subscriber,
+        onRunFailed: (params) => original?.({
+          ...params,
+          error: messageNotSentForAdmissionRefusal(params.error) as Error,
+        }),
+      };
+    }
+    try {
+      return await super.runAgent(...args);
+    } catch (error) {
+      throw messageNotSentForAdmissionRefusal(error);
+    }
+  }
+}
+
 /** The one agent this surface talks to. */
 export function createStylistAgent(
   fetchImpl?: (url: string, init: RequestInit) => Promise<Response>,
 ): AnyWearChatAgent {
-  return new AnyWearChatAgent({
+  return new StylistChatAgent({
     baseUrl: stylistBaseUrl(),
     clientVersion: __CLIENT_VERSION__,
     getAuthToken: amplifyAccessToken,

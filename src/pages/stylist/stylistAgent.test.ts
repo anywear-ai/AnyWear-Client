@@ -1,0 +1,68 @@
+﻿import { describe, expect, it } from 'vitest';
+import { MessageNotSentError, isMessageNotSentError } from '@assistant-ui/react';
+
+import { blocksSend, failureFor } from '../../lib/chat/failure';
+import { messageNotSentForAdmissionRefusal } from './stylistAgent';
+
+function httpError(status: number, payload: unknown): Error & { status: number; payload: unknown } {
+  return Object.assign(new Error(`HTTP ${status}: ${JSON.stringify(payload)}`), { status, payload });
+}
+
+describe('image admission refusals (#500 AC8)', () => {
+  it.each([
+    [422, 'image_reference_invalid'],
+    [422, 'image_unavailable'],
+    [422, 'image_input_unavailable'],
+    [503, 'image_service_unavailable'],
+  ] as const)('wraps %i %s as the official MessageNotSentError and maps the image failure', (status, code) => {
+    const raw = httpError(status, { error: code, detail: 'named by the Agent' });
+    const wrapped = messageNotSentForAdmissionRefusal(raw);
+
+    expect(wrapped).toBeInstanceOf(MessageNotSentError);
+    expect(isMessageNotSentError(wrapped)).toBe(true);
+    expect((wrapped as { status?: number }).status).toBe(status);
+    expect((wrapped as { payload?: unknown }).payload).toEqual({ error: code, detail: 'named by the Agent' });
+
+    const failure = failureFor(wrapped);
+    if (code === 'image_service_unavailable') {
+      expect(failure).toEqual({ kind: 'image_service_unavailable' });
+    } else {
+      expect(failure).toEqual({ kind: 'image_refused', code });
+    }
+    // A mapped image refusal leaves the restored draft editable and Send usable.
+    expect(blocksSend(failure)).toBe(false);
+    // The mapping itself only needs the HTTP status + payload, wrapped or not.
+    expect(failureFor(raw)).toEqual(failure);
+  });
+
+  it('keeps the existing generic 422/503 routing and leaves those errors raw', () => {
+    const invalid = httpError(422, { error: 'invalid_request' });
+    expect(messageNotSentForAdmissionRefusal(invalid)).toBe(invalid);
+    expect(failureFor(invalid)).toEqual({ kind: 'invalid' });
+    expect(blocksSend(failureFor(invalid))).toBe(true);
+
+    const unavailable = httpError(503, { error: 'not_configured' });
+    expect(messageNotSentForAdmissionRefusal(unavailable)).toBe(unavailable);
+    expect(failureFor(unavailable)).toEqual({ kind: 'unavailable' });
+    expect(blocksSend(failureFor(unavailable))).toBe(false);
+  });
+
+  it('does not wrap an image code under the wrong HTTP status or a status-less error', () => {
+    const wrongStatus = httpError(400, { error: 'image_unavailable' });
+    expect(messageNotSentForAdmissionRefusal(wrongStatus)).toBe(wrongStatus);
+    const noStatus = new TypeError('network');
+    expect(messageNotSentForAdmissionRefusal(noStatus)).toBe(noStatus);
+    expect(messageNotSentForAdmissionRefusal('plain')).toBe('plain');
+  });
+
+  it('keeps run_active and client-version refusals on their existing routes', () => {
+    const conflict = httpError(409, { error: 'run_active', run_id: 'run-7', status: 'running' });
+    expect(messageNotSentForAdmissionRefusal(conflict)).toBe(conflict);
+    expect(failureFor(conflict)).toEqual({ kind: 'conflict', runId: 'run-7' });
+    const refusal = httpError(400, {
+      error: 'CLIENT_VERSION_UNSUPPORTED', minimum_client_version: 22, received_client_version: 21,
+    });
+    expect(messageNotSentForAdmissionRefusal(refusal)).toBe(refusal);
+    expect(failureFor(refusal).kind).toBe('refusal');
+  });
+});

@@ -433,3 +433,64 @@ test.describe('phone coarse-pointer official ImageZoom', () => {
     ]);
   });
 });
+
+test('keeps the text and uploaded attachment after a 422 image_unavailable admission refusal and sends the restored draft on retry', async ({
+  authenticatedPage: page,
+}) => {
+  await mockImages(page);
+  const chatBodies: Array<Record<string, unknown>> = [];
+  let posts = 0;
+  await page.route('http://localhost:3000/chat', (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    chatBodies.push(body);
+    posts += 1;
+    if (posts === 1) {
+      return route.fulfill({
+        status: 422,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'image_unavailable', detail: 'one or more image references are unavailable' }),
+      });
+    }
+    return route.fulfill({
+      contentType: 'text/event-stream',
+      body: sse([
+        event(1, { type: 'RUN_STARTED', threadId: body.threadId, runId: `${RUN_BASE}#1` }),
+        event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
+        event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Added.' }),
+        event(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
+        event(5, { type: 'RUN_FINISHED', threadId: body.threadId, runId: `${RUN_BASE}#1`, outcome: { type: 'success' } }),
+      ]),
+    });
+  });
+
+  await page.goto('/stylist');
+  const addAttachment = page.getByRole('button', { name: 'Add Attachment', exact: true });
+  await expect(addAttachment).toBeEnabled();
+  const chooserPromise = page.waitForEvent('filechooser');
+  await addAttachment.click();
+  const chooser = await chooserPromise;
+  await chooser.setFiles({ name: 'coat.png', mimeType: 'image/png', buffer: PNG });
+  await expect(page.getByRole('button', { name: /Preview coat\.png/ })).toBeVisible();
+  const input = page.getByRole('textbox', { name: 'Message input', exact: true });
+  await input.fill('Add this coat to my wardrobe.');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+
+  const banner = page.getByText('The message could not be sent. Image unavailable.', { exact: true });
+  await expect(banner).toBeVisible();
+  await expect(input).toHaveValue('Add this coat to my wardrobe.');
+  const composer = page.locator('.aui-composer-root');
+  await expect(composer.getByRole('button', { name: /Preview coat\.png/ })).toBeVisible();
+  const send = page.getByRole('button', { name: 'Send message', exact: true });
+  await expect(send).toBeEnabled();
+  expect(posts).toBe(1);
+
+  await send.click();
+  await expect(page.getByText('Added.', { exact: true })).toBeVisible();
+  await expect(banner).toHaveCount(0);
+  expect(posts).toBe(2);
+  const resent = [...(chatBodies[1].messages as Array<Record<string, unknown>>)].reverse()
+    .find((message) => message.role === 'user')!;
+  const imagePart = (resent.content as Array<Record<string, unknown>>).find((part) => part.type === 'image')!;
+  expect((imagePart.metadata as { anywear: { imageId: string } }).anywear.imageId).toBe(CHAT_IMAGE);
+});

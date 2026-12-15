@@ -1,10 +1,10 @@
 # AnyWear Client UI standard
 
-AnyWear's visible interface is composed from the **official shadcn/ui components
-and the official assistant-ui chat components, unchanged**. The client does not
-own a palette, a theme, custom visual primitives, or wrappers around official
-components. This file records where the official sources live and how the app
-is allowed to compose them; the upstream defaults are the design reference.
+AnyWear's visible interface is built on the **official shadcn/ui components and
+the official assistant-ui chat components**. This file records where the official
+sources live and how the app composes and customizes them. Customization happens
+through app-owned composition, documented component props and call-site classes;
+the vendored files and the generated theme tokens stay pinned.
 
 ## Official sources and pins
 
@@ -38,44 +38,37 @@ vendored. The `/stylist` page mounts the official `Thread` from
 
 ## Composition rules
 
-1. **Use the official component as it ships.** Import from
-   `@/components/ui/<name>` or the vendored assistant-ui path and pass data and
-   behaviour props. Do not edit, rename, re-implement, or wrap official
-   components to change how they look.
-2. **No `className` on an official component.** Variant, size and orientation
-   choices use the component's own props (`variant`, `size`, `orientation`,
-   `data-slot`, …). Do not pass `className` to an official component at all,
-   including layout-looking utilities (`w-full`, `h-auto`, `p-*`, `text-center`,
-   `text-left`, `whitespace-normal`) or skeleton sizes. Put application layout
-   classes on plain wrapper elements around the official component, or let the
-   official primitive's own layout do the work (a flex-col parent stretches a
-   `Button`). Clickable cards compose an official trigger (`CollapsibleTrigger`
-   with `nativeButton={false}`) `render`ing the official `Item` — never a raw
-   `<button>` render target. The one hidden file input path is a plain
-   `hidden` wrapper around an unstyled official `Input`.
-3. **No custom controls.** Production UI modules do not draw raw
-   `<button>`, `<input>`, `<select>`, `<textarea>`, custom modals or custom SVG
-   icons. Icons come from lucide. A native file input may stay in the DOM only
-   as a hidden input opened by an official `Button`.
+1. **Start from the official component.** Import from
+   `@/components/ui/<name>` or the vendored assistant-ui path, then customize it
+   through documented props and call-site classes, or through app-owned
+   composition around it. Do not edit a vendored file to change how it looks.
+2. **Customize at the call site.** Pass official props (`variant`, `size`,
+   `orientation`, `data-slot`, …) and a `className` where the component
+   documents it. Layout utilities may sit on the component's call site and on
+   plain application wrappers. Use `cn` for conditional class composition.
+3. **Compose visible controls from official primitives.** Buttons, inputs,
+   dialogs, cards, alerts and notices use the official components; icons come
+   from lucide. The #487 delivery drew no raw controls or custom SVG icons.
 4. **Official surfaces for app states.** Loading, empty, error, pending, list,
-   settings-section and blocking surfaces use official `Card`, `Item`,
+   settings-section and blocking surfaces build on official `Card`, `Item`,
    `Alert`, `Badge`, `Skeleton`, `Spinner`, `Button`, `Progress`, `Empty`,
-   `Field` and friends. Application error banners compose official `Alert`
-   with `AlertTitle`/`AlertDescription` and an official `Button`; they add no
-   overlay or custom tone. A `div`/`section`/`ul` with its own rounded border,
-   shadow, muted background or alert-like paint is not an accepted substitute
-   for `Card`, `Item`, `Alert` or `Badge`. The blocking update-required region
-   is layout-only around an official `Card` and `Field`.
+   `Field` and friends; customize them at the call site instead of recreating
+   their look. Application error banners compose official `Alert` with
+   `AlertTitle`/`AlertDescription` and an official `Button`. The blocking
+   update-required region is layout-only around an official `Card` and `Field`.
 5. **Dialogs are official `Dialog` structures.** Use the controlled `open` /
-   `onOpenChange` contract for close protection. The default close control,
-   overlay, portal, width and geometry are accepted as shipped.
+   `onOpenChange` contract for close protection. Size and compose
+   `DialogContent` through its call-site `className` when the content needs it
+   (Item Details uses a responsive `max-w-*` ladder); the #487 delivery accepted
+   the default close control, overlay, portal and geometry as shipped.
 6. **The shell is the official `Sidebar`.** Desktop shows the sidebar column;
    mobile uses the sidebar's own `Sheet`. The former mobile bottom bar is
    retired and not recreated. Navigation labels, active state and the
    `Ask Stylist` entry are application data/props.
-7. **Approval is the official assistant-ui `ToolFallback`.** `/stylist` has no
-   app-owned approval card, interrupt card or wrapper around `ToolFallback`.
-   The app assembles the official local history from the journal/snapshot and
+7. **Approval is the official assistant-ui `ToolFallback`.** `/stylist` renders
+   Allow/Deny through the official `ToolFallback`; the #487 delivery added no
+   app-owned approval card, interrupt card or wrapper around it. The app
+   assembles the official local history from the journal/snapshot and
    adds `metadata.custom.agui.interrupts` on the Client only, filtered by the
    authoritative run status and the pending-only `GET /chat/approvals` read.
    The credential park banner and its empty-object `Continue this conversation`
@@ -84,11 +77,15 @@ vendored. The `/stylist` page mounts the official `Thread` from
    decision (lost ACK) the authoritative journal, run status and pending-only
    approvals are re-read and the history is reset/repainted rather than keeping
    an optimistic receipt or stale gate.
-8. **Official controls stay visible.** Official composer/message controls,
-   attachments, reasoning and tool groups are not hidden with CSS. Their
-   official labels and geometry are the contract; the old custom 1000-character
-   counter, custom 44px geometry and custom 2px rings are retired.
+8. **Official controls stay available.** The official composer, message, tool
+   and attachment controls remain the base; the #487 delivery kept their labels
+   and geometry unchanged and hid none with CSS. Later customization follows
+   the call-site classes and documented props above.
 
-The user-approved deviations (D4–D13, D15–D18 and D20–D25 in AnyWear issue #487)
-are the only accepted differences from upstream defaults. New deviations need a
-separate approved issue; they are not made by locally editing official files.
+From issue #497 onward, components may be customized through app-owned
+composition, documented component props and call-site classes. The user-approved
+deviations D4–D13, D15–D18 and D20–D25 in AnyWear issue #487 recorded the #487
+delivery's differences from upstream defaults and are scoped to that delivery.
+The generated theme token block in `src/index.css` stays pinned and
+`theme-authority` still rejects new tokens or custom palettes; editing a
+vendored file still fails the SHA-256 manifest check.

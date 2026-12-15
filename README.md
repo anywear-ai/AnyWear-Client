@@ -2,7 +2,7 @@
 
 Welcome to the **AnyWear Client** repository. This is the frontend application for the AnyWear ecosystem, targeting both Desktop and Mobile platforms using a single codebase.
 
-See [DESIGN.md](DESIGN.md) for the official UI standard: the vendored shadcn/ui and assistant-ui sources, their pinned provenance, and the composition rules. The visible UI uses the official default theme and components without custom visual wrappers.
+See [DESIGN.md](DESIGN.md) for the UI standard: the vendored shadcn/ui and assistant-ui sources, their pinned provenance, and the composition rules. The UI builds on those official components and the pinned default theme, customized through app-owned composition, documented component props and call-site classes.
 
 ## 🚀 Tech Stack
 

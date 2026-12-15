@@ -8,6 +8,6 @@ import type { PostImagesUploadUrl200UploadFields } from './postImagesUploadUrl20
 
 export type PostImagesUploadUrl200Upload = {
   url: string;
-  /** Fields of a signed S3 POST policy. Send them in one multipart form with the file as the last part. `fields.key` is S3's own POST-policy form field, not an AnyWear member: post it back verbatim and never interpret it. S3 itself refuses a body over the size ceiling or of a different content type, so the client cannot exceed either. */
+  /** Fields of a signed S3 POST policy. Send them in one multipart form with the file as the last part. `fields.key` is S3's own POST-policy form field, not an AnyWear member: post it back verbatim and never interpret it. For this route it names the reserved chat-attachments/{ownerId}/{reservationId}.{ext} object. S3 itself refuses a body over the size ceiling or of a different content type, so the client cannot exceed either. */
   fields: PostImagesUploadUrl200UploadFields;
 };

@@ -3,6 +3,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./index.css";
+import "./mobile/mobile.css";
 import "./lib/amplify"; // Initialize Amplify
 
 import { warn, debug, trace, info, error } from '@tauri-apps/plugin-log';

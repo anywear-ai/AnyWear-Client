@@ -1,18 +1,12 @@
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Button } from '@/mobile/TouchButton';
+import { DialogClose } from '@/components/ui/dialog';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Item, ItemContent, ItemTitle } from '@/components/ui/item';
 import { useState } from 'react';
+import { AppDialog } from '@/mobile/ResponsiveOverlay';
 import { usePatchOutfitsId, useDeleteOutfitsId } from '../../api/endpoints/outfits/outfits';
 import type { GetOutfits200OutfitsItem } from '../../api/model/getOutfits200OutfitsItem';
 import { getHttpStatus } from '../../lib/errors';
@@ -186,15 +180,67 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
   if (!outfit) return null;
 
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => { if (!open && !isPending) onClose(); }}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Edit Outfit</DialogTitle>
-          <DialogDescription>
-            Rename this outfit, review its items, or delete it.
-          </DialogDescription>
-        </DialogHeader>
-
+    <AppDialog
+      open={isOpen}
+      onOpenChange={(open) => { if (!open && !isPending) onClose(); }}
+      title="Edit Outfit"
+      description="Rename this outfit, review its items, or delete it."
+      footer={(
+        <div className="flex w-full flex-wrap items-start justify-between gap-3">
+          {showDeleteConfirm ? (
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <span className="text-sm text-destructive">{confirmationCopy}</span>
+              {tryOnIsRunning && (
+                <span className="text-sm text-destructive">{tryOnBlocker}</span>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="destructive"
+                  onClick={handleDelete}
+                  disabled={isPending || tryOnIsRunning}
+                >
+                  {isDeleting ? 'Deleting...' : 'Confirm'}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={isPending}
+                  onClick={() => setShowDeleteConfirm(false)}
+                >
+                  Cancel
+                </Button>
+              </div>
+              {deleteFailure && (
+                <Alert variant="destructive">
+                  <AlertDescription>{deleteFailure}</AlertDescription>
+                </Alert>
+              )}
+            </div>
+          ) : (
+            <Button
+              variant="destructive"
+              disabled={isPending}
+              onClick={() => {
+                setDeleteFailure(null);
+                setShowDeleteConfirm(true);
+              }}
+            >
+              Delete Outfit
+            </Button>
+          )}
+          <div className="flex flex-wrap gap-3">
+            <DialogClose disabled={isPending} render={<Button variant="outline" />}>
+              Cancel
+            </DialogClose>
+            <Button
+              onClick={handleSubmit}
+              disabled={isPending}
+            >
+              {submitLabel}
+            </Button>
+          </div>
+        </div>
+      )}
+    >
           <Field>
             <FieldLabel htmlFor="outfit-dialog-name">Outfit Name (optional)</FieldLabel>
             <Input
@@ -244,61 +290,6 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
               <AlertDescription>{saveFailure}</AlertDescription>
             </Alert>
           )}
-
-          <div className="flex justify-between items-center">
-            {showDeleteConfirm ? (
-              <div className="flex flex-col gap-1">
-                <span className="text-sm text-destructive">{confirmationCopy}</span>
-                {tryOnIsRunning && (
-                  <span className="text-sm text-destructive">{tryOnBlocker}</span>
-                )}
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="destructive"
-                    onClick={handleDelete}
-                    disabled={isPending || tryOnIsRunning}
-                  >
-                    {isDeleting ? 'Deleting...' : 'Confirm'}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    disabled={isPending}
-                    onClick={() => setShowDeleteConfirm(false)}
-                  >
-                    Cancel
-                  </Button>
-                </div>
-                {deleteFailure && (
-                  <Alert variant="destructive">
-                    <AlertDescription>{deleteFailure}</AlertDescription>
-                  </Alert>
-                )}
-              </div>
-            ) : (
-              <Button
-                variant="destructive"
-                disabled={isPending}
-                onClick={() => {
-                  setDeleteFailure(null);
-                  setShowDeleteConfirm(true);
-                }}
-              >
-                Delete Outfit
-              </Button>
-            )}
-            <div className="flex gap-3">
-              <DialogClose disabled={isPending} render={<Button variant="outline" />}>
-                Cancel
-              </DialogClose>
-              <Button
-                onClick={handleSubmit}
-                disabled={isPending}
-              >
-                {submitLabel}
-              </Button>
-            </div>
-          </div>
-      </DialogContent>
-    </Dialog>
+    </AppDialog>
   );
 }

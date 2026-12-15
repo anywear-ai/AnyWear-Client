@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 
-import { Button } from '@/components/ui/button';
+import { Button } from '@/mobile/TouchButton';
 import {
   Card,
   CardContent,

@@ -1,9 +1,10 @@
 import { useRef } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Button } from '@/mobile/TouchButton';
+import { DialogClose } from '@/components/ui/dialog';
 import { Item, ItemActions, ItemContent, ItemTitle } from '@/components/ui/item';
+import { AppDialog } from '@/mobile/ResponsiveOverlay';
 import type { GetWardrobeItemsItemIdDependentOutfits200OutfitsItem } from '../../api/model/getWardrobeItemsItemIdDependentOutfits200OutfitsItem';
 
 interface DeleteItemDialogProps {
@@ -82,22 +83,27 @@ export default function DeleteItemDialog({
   const canConfirm = previewComplete && !runningTryOn && !isSubmitting;
 
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => { if (!open && !isSubmitting) onCancel(); }}>
-      <DialogContent
-        initialFocus={cancelRef}
-      >
-        <DialogHeader>
-          <DialogTitle>Delete this item permanently?</DialogTitle>
-          <DialogDescription>
-            {previewFailed
-              ? `The outfits that use ${label} could not be listed, so this delete cannot continue.`
-              : previewComplete
-                ? total === 0
-                  ? `${label} will be removed from the Storage Box. This cannot be undone.`
-                  : confirmationCopy(label, total)
-                : `Reading the outfits that use ${label}...`}
-          </DialogDescription>
-        </DialogHeader>
+    <AppDialog
+      open={isOpen}
+      onOpenChange={(open) => { if (!open && !isSubmitting) onCancel(); }}
+      title="Delete this item permanently?"
+      description={previewFailed
+        ? `The outfits that use ${label} could not be listed, so this delete cannot continue.`
+        : previewComplete
+          ? total === 0
+            ? `${label} will be removed from the Storage Box. This cannot be undone.`
+            : confirmationCopy(label, total)
+          : `Reading the outfits that use ${label}...`}
+      initialFocus={cancelRef}
+      footer={(
+        <>
+          <DialogClose ref={cancelRef} disabled={isSubmitting} render={<Button variant="outline" />}>Cancel</DialogClose>
+          <Button type="button" variant="destructive" onClick={onConfirm} disabled={!canConfirm}>
+            {isSubmitting ? 'Deleting...' : 'Delete permanently'}
+          </Button>
+        </>
+      )}
+    >
 
         {previewFailed && (
           <Alert variant="destructive">
@@ -153,13 +159,6 @@ export default function DeleteItemDialog({
           </Alert>
         )}
 
-        <DialogFooter>
-          <DialogClose ref={cancelRef} disabled={isSubmitting} render={<Button variant="outline" />}>Cancel</DialogClose>
-          <Button type="button" variant="destructive" onClick={onConfirm} disabled={!canConfirm}>
-            {isSubmitting ? 'Deleting...' : 'Delete permanently'}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    </AppDialog>
   );
 }

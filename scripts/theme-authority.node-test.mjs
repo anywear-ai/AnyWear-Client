@@ -2,13 +2,107 @@
 // (issue #487 AC2): no token value may be edited and no app colour may return.
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { dirname, join, normalize, relative } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const css = readFileSync(join(root, 'src', 'index.css'), 'utf8');
+
+function relativeImport(fromFile, specifier) {
+  if (!specifier.startsWith('.')) return null;
+  return normalize(join(dirname(fromFile), specifier)).replaceAll('\\', '/');
+}
+
+/** Every app-owned stylesheet reachable from the browser entry, in import order. */
+function cssImportClosure(entry = 'src/main.tsx') {
+  const visited = [];
+  const pending = new Set();
+  function visitCss(file) {
+    const clean = relative(root, file).replaceAll('\\', '/');
+    if (pending.has(clean)) return;
+    pending.add(clean);
+    const source = readFileSync(join(root, clean), 'utf8');
+    for (const match of source.matchAll(/@import\s+["']([^"']+\.css)["']/g)) {
+      const target = relativeImport(clean, match[1]);
+      if (target !== null) visitCss(target);
+    }
+    visited.push(clean);
+  }
+  const entrySource = readFileSync(join(root, entry), 'utf8');
+  for (const match of entrySource.matchAll(/import\s+["']([^"']+\.css)["']/g)) {
+    const target = relativeImport(entry, match[1]);
+    if (target !== null) visitCss(target);
+  }
+  return visited;
+}
+
+function vendoredSourceText() {
+  let text = '';
+  function walk(directory) {
+    for (const name of readdirSync(join(root, directory))) {
+      const relativePath = `${directory}/${name}`;
+      if (statSync(join(root, relativePath)).isDirectory()) walk(relativePath);
+      else if (/\.(ts|tsx)$/.test(name)) text += `${readFileSync(join(root, relativePath), 'utf8')}\n`;
+    }
+  }
+  walk('src/components/ui');
+  walk('src/components/assistant-ui');
+  return text;
+}
+
+function mobileCssBody(mobileText) {
+  const clean = mobileText.replace(/\/\*[\s\S]*?\*\//g, '').trim();
+  const prefix = '@media (any-pointer: coarse)';
+  assert.ok(clean.startsWith(`${prefix} {`), 'mobile stylesheet only contains coarse-pointer rules');
+  assert.ok(clean.endsWith('}'), 'mobile coarse media block is closed');
+  let depth = 0;
+  let close = -1;
+  for (let index = clean.indexOf('{'); index < clean.length; index += 1) {
+    if (clean[index] === '{') depth += 1;
+    if (clean[index] === '}') {
+      depth -= 1;
+      if (depth === 0) { close = index; break; }
+    }
+  }
+  assert.equal(close, clean.length - 1, 'all mobile rules live inside the coarse-pointer media block');
+  return clean.slice(clean.indexOf('{') + 1, close);
+}
+
+function mobileSelectors(body) {
+  const selectors = [];
+  const pattern = /([^{}]+)\{[^{}]*\}/g;
+  for (const match of body.matchAll(pattern)) {
+    for (const selector of match[1].split(',').map((part) => part.trim()).filter(Boolean)) {
+      selectors.push(selector.replace(/\s+/g, ' '));
+    }
+  }
+  return selectors;
+}
+
+function missingMobileAnchors(mobileText, sourceText) {
+  const body = mobileCssBody(mobileText);
+  const missing = [];
+  for (const selector of mobileSelectors(body)) {
+    assert.ok(
+      selector.startsWith('[data-slot=') || selector.startsWith('.aui-'),
+      `mobile selector is anchored on an official hook: ${selector}`,
+    );
+    assert.ok(!selector.includes(':has('), `mobile selector has no :has dependency: ${selector}`);
+    assert.notEqual(selector, '[data-slot="button"]', 'no blanket official button restyle');
+  }
+  for (const match of body.matchAll(/\[data-slot="([^"]+)"\]/g)) {
+    if (!sourceText.includes(`data-slot="${match[1]}"`)) missing.push(`data-slot="${match[1]}"`);
+  }
+  for (const match of body.matchAll(/\.(aui-[a-z0-9-]+)/g)) {
+    if (!sourceText.includes(match[1])) missing.push(`.${match[1]}`);
+  }
+  if (!body.includes('button[aria-label="Close zoomed image"]')) missing.push('Close zoomed image button');
+  if (!sourceText.includes('aria-label="Close zoomed image"')) missing.push('official aria-label="Close zoomed image"');
+  if (!sourceText.includes('data-slot="image-zoom-overlay"')) missing.push('official data-slot="image-zoom-overlay"');
+  return [...new Set(missing)];
+}
 
 function block(selector) {
   const start = css.indexOf(`${selector} {`);
@@ -144,4 +238,33 @@ test('no custom palette, deprecated app colour or override of the body theme rem
   assert.match(appCss, /touch-action:\s*manipulation;/);
   assert.match(appCss, /overscroll-behavior-y:\s*contain;/);
   assert.doesNotMatch(appCss, /@theme|:root|--primary|--background/);
+});
+
+test('the full CSS import closure keeps index.css first and scans the one mobile sheet', () => {
+  const closure = cssImportClosure();
+  assert.equal(closure[0], 'src/index.css');
+  assert.ok(closure.indexOf('src/mobile/mobile.css') > closure.indexOf('src/index.css'));
+  for (const file of closure) {
+    const text = readFileSync(join(root, file), 'utf8');
+    assert.doesNotMatch(text, /env\(\s*safe-area-inset/i, `${file} has no CSS safe-area authority`);
+    assert.doesNotMatch(text, /visualViewport|interactive-widget|keyboard-inset/i, `${file} has no keyboard-offset authority`);
+  }
+  const mobile = readFileSync(join(root, 'src/mobile/mobile.css'), 'utf8');
+  assert.doesNotMatch(mobile, /(?:^|[;{\s])--[a-z0-9-]+\s*:/m, 'mobile sheet declares no custom properties or theme tokens');
+  assert.doesNotMatch(mobile, /#[0-9a-fA-F]{3,8}\b|\b(?:rgb|rgba|hsl|hsla|oklch|oklab|color-mix)\s*\(/, 'mobile sheet has no raw colours');
+  mobileCssBody(mobile);
+});
+
+test('every mobile coarse-pointer anchor exists in the pinned official sources', () => {
+  const mobile = readFileSync(join(root, 'src/mobile/mobile.css'), 'utf8');
+  const source = vendoredSourceText();
+  assert.deepEqual(missingMobileAnchors(mobile, source), []);
+  const selectors = mobileSelectors(mobileCssBody(mobile));
+  assert.ok(selectors.includes('[data-slot="image-zoom-overlay"] button[aria-label="Close zoomed image"]'));
+  assert.ok(selectors.some((selector) => selector.includes('[data-slot="aui_message-group"]')
+    && selector.includes(':last-child')), 'final-message action bar is scoped to the last rendered root');
+  assert.ok(!selectors.some((selector) => selector.includes('reply-status')), 'no reply-status selector dependency');
+  // Anchor regression: a rename in upstream makes the guard name the missing hook.
+  const tampered = source.replaceAll('aui-image-zoom-trigger', 'aui-image-zoom-renamed');
+  assert.ok(missingMobileAnchors(mobile, tampered).includes('.aui-image-zoom-trigger'));
 });

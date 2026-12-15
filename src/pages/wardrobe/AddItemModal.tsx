@@ -2,20 +2,13 @@ import { useState, useRef, useMemo, useEffect } from 'react';
 import { Camera, ImagePlus, X } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button } from '@/mobile/TouchButton';
 import { Empty } from '@/components/ui/empty';
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from '@/components/ui/item';
 import { Progress, ProgressLabel, ProgressValue } from '@/components/ui/progress';
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { ResponsiveOverlay } from '@/mobile/ResponsiveOverlay';
+import { COARSE_TARGET } from '@/mobile/touch';
 import { usePostWardrobeUploadUrl, usePostWardrobeUpload } from '../../api/endpoints/wardrobe/wardrobe';
 import { uploadImageWithSignedPost, resolveImageContentType } from '../../lib/imageUpload';
 import {
@@ -242,20 +235,38 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
   const showRetry = settled && failedCount > 0;
   const primaryLabel = isRunning && photos.length === 1
     ? 'Uploading...'
-    : photos.length > 1
-      ? `Add ${photos.length} items`
-      : 'Upload & Auto-Tag';
+      : photos.length > 1
+        ? `Add ${photos.length} items`
+        : 'Upload & Auto-Tag';
+  const formId = 'add-wardrobe-item-form';
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => { if (!open) handleClose(); }}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Add Wardrobe Item</DialogTitle>
-          <DialogDescription>
-            Upload a photo and AI will automatically tag the item with category, color, material, and more.
-          </DialogDescription>
-        </DialogHeader>
-
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+    <ResponsiveOverlay
+      open={isOpen}
+      onOpenChange={(open) => { if (!open) handleClose(); }}
+      title="Add Wardrobe Item"
+      description="Upload a photo and AI will automatically tag the item with category, color, material, and more."
+      footer={(
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handleClose}
+            className={COARSE_TARGET}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            form={formId}
+            disabled={isRunning || photos.length === 0}
+            className={COARSE_TARGET}
+          >
+            {primaryLabel}
+          </Button>
+        </>
+      )}
+    >
+        <form id={formId} onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div>
             <div className="text-sm font-medium">Image</div>
             <Empty>
@@ -421,19 +432,7 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
             )}
           </div>
 
-          <DialogFooter>
-            <DialogClose render={<Button type="button" variant="outline" />}>
-              Cancel
-            </DialogClose>
-            <Button
-              type="submit"
-              disabled={isRunning || photos.length === 0}
-            >
-              {primaryLabel}
-            </Button>
-          </DialogFooter>
         </form>
-      </DialogContent>
-    </Dialog>
+    </ResponsiveOverlay>
   );
 }

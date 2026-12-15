@@ -1,12 +1,15 @@
 import { Camera, Image as ImageIcon, Plus, Trash2 } from 'lucide-react';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
+import { Button } from '@/mobile/TouchButton';
 import { Card, CardContent } from '@/components/ui/card';
 import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { Item } from '@/components/ui/item';
 import { Skeleton } from '@/components/ui/skeleton';
+import { COARSE_TARGET } from '@/mobile/touch';
+import { useAppMode } from '@/mobile/widthPolicy';
+import { cn } from '@/lib/utils';
 import { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import {
   useGetVtoBasePhotos,
@@ -37,6 +40,7 @@ interface BasePhotoSelectorProps {
 }
 
 export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploaded }: BasePhotoSelectorProps) {
+  const isPhone = useAppMode() === 'phone';
   const queryClient = useQueryClient();
   const libraryInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -243,8 +247,9 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
         {android ? (
           <>
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
+                  <Button
+                    type="button"
+                    className={COARSE_TARGET}
                 onClick={() => libraryInputRef.current?.click()}
                 disabled={isUploading}
               >
@@ -253,6 +258,7 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
               </Button>
               <Button
                 type="button"
+                className={COARSE_TARGET}
                 onClick={() => cameraInputRef.current?.click()}
                 disabled={isUploading}
               >
@@ -284,6 +290,7 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
           <>
             <Button
               type="button"
+              className={COARSE_TARGET}
               onClick={() => libraryInputRef.current?.click()}
               disabled={isUploading}
             >
@@ -385,15 +392,19 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                 )}
                 <div
                   data-testid="base-photo-actions"
-                  className="absolute inset-x-0 bottom-0 flex flex-col gap-1 p-2"
+                  className={cn(
+                    'flex flex-col gap-1 p-2',
+                    isPhone ? 'static border-t' : 'absolute inset-x-0 bottom-0',
+                  )}
                 >
                   {confirming ? (
                     <div className="flex flex-col gap-1">
-                      <p className="text-center text-xs font-medium text-primary-foreground">Delete this base photo?</p>
+                      <p className={cn('text-center text-xs font-medium', isPhone ? 'text-foreground' : 'text-primary-foreground')}>Delete this base photo?</p>
                       <Button
                         type="button"
                         variant="destructive"
                         size="sm"
+                        className={COARSE_TARGET}
                         onClick={() => handleConfirmDelete(photo.id)}
                         disabled={deletePending}
                       >
@@ -404,6 +415,7 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                         ref={cancelButtonRef}
                         variant="outline"
                         size="sm"
+                        className={COARSE_TARGET}
                         onClick={() => handleCancelConfirm(photo.id)}
                         disabled={deletePending}
                       >
@@ -411,12 +423,13 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                       </Button>
                     </div>
                   ) : (
-                    <div className="flex justify-center gap-1">
+                    <div className="flex flex-wrap justify-center gap-1">
                       {!photo.isDefault && (
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
+                          className={COARSE_TARGET}
                           onClick={(e) => { e.stopPropagation(); handleSetDefault(photo.id); }}
                           disabled={deletingId === photo.id}
                           aria-label="Set this photo as default"
@@ -429,6 +442,7 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                           type="button"
                           variant="destructive"
                           size="sm"
+                          className={COARSE_TARGET}
                           ref={(node) => {
                             if (node) deleteButtonRefs.current.set(photo.id, node);
                             else deleteButtonRefs.current.delete(photo.id);

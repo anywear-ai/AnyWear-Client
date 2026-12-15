@@ -45,7 +45,7 @@ async function setupMocks(page: Page) {
   });
 }
 
-test('the 390 px shell uses the official Sidebar Sheet and carries the touch layer', async ({ page }) => {
+test('the 390 px shell uses the persistent five-slot bar and carries the touch layer', async ({ page }) => {
   await setupMocks(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/wardrobe');
@@ -55,19 +55,15 @@ test('the 390 px shell uses the official Sidebar Sheet and carries the touch lay
   // (MainActivity padding), so CSS has no `env(safe-area-inset-*)` duplicate.
   await expect(page.locator('meta[name="viewport"]')).toHaveAttribute('content', /viewport-fit=cover/);
 
-  // D14: the five-slot bottom bar is retired. Below `md` the official Sidebar
-  // renders as a Sheet opened by the official `.SidebarTrigger`; when closed
-  // there is no navigation landmark in the document.
-  await expect(page.locator('nav[aria-label="Mobile navigation"]')).toHaveCount(0);
+  const mobileNav = page.getByRole('navigation', { name: 'Mobile navigation' });
+  await expect(mobileNav).toBeVisible();
+  await expect(mobileNav.getByRole('link')).toHaveCount(4);
+  await expect(mobileNav.getByRole('button', { name: 'Add wardrobe photo', exact: true })).toBeVisible();
   await expect(page.getByRole('navigation', { name: 'Primary navigation' })).toBeHidden();
-  await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
-  const sheet = page.getByRole('dialog', { name: 'Sidebar' });
-  await expect(sheet).toBeVisible();
-  await expect(sheet.getByRole('navigation', { name: 'Primary navigation' })).toBeVisible();
-  await expect(sheet.getByRole('link', { name: 'Wardrobe', exact: true }))
+  await expect(page.getByRole('button', { name: 'Toggle Sidebar' })).toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: 'Sidebar' })).toHaveCount(0);
+  await expect(mobileNav.getByRole('link', { name: 'Wardrobe', exact: true }))
     .toHaveAttribute('aria-current', 'page');
-  await page.keyboard.press('Escape');
-  await expect(sheet).toBeHidden();
 
   // Controls drop the double-tap zoom and the tap delay.
   await expect
@@ -89,6 +85,8 @@ test('the 390 px shell uses the official Sidebar Sheet and carries the touch lay
   // Android pair belongs to the Android app, not to a narrow browser window.
   await page.getByRole('button', { name: 'Add Item' }).click();
   const addDialog = page.getByRole('dialog', { name: 'Add Wardrobe Item' });
+  await expect(addDialog).toBeVisible();
+  await expect(page.locator('[data-slot="drawer-content"]')).toBeVisible();
   await expect(addDialog.getByText('Upload a file or take a photo')).toBeVisible();
   await expect(addDialog.getByText('Take photo')).toHaveCount(0);
   await expect(addDialog.locator('input[type="file"]')).toHaveCount(1);

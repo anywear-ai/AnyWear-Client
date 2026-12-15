@@ -25,6 +25,16 @@ describe('TryItOnSwitch', () => {
     expect(onChange).toHaveBeenCalledWith(false);
   });
 
+  it('activates from the whole label row, not only the switch track', () => {
+    const onChange = vi.fn();
+    render(<TryItOnSwitch checked onChange={onChange} />);
+    const label = screen.getByText(TRY_IT_ON_NOW_LABEL);
+    expect(label.closest('label')).toHaveTextContent(TRY_IT_ON_NOW_LABEL);
+    expect(label.closest('label')).toHaveClass('[@media(any-pointer:coarse)]:min-h-11');
+    fireEvent.click(label);
+    expect(onChange).toHaveBeenCalledWith(false);
+  });
+
   it('reports on when it is off', () => {
     const onChange = vi.fn();
     render(<TryItOnSwitch checked={false} onChange={onChange} />);

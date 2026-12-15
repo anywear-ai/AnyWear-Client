@@ -1,13 +1,6 @@
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Button } from '@/mobile/TouchButton';
+import { AppDialog } from '@/mobile/ResponsiveOverlay';
 
 interface RoomDeleteDialogProps {
   isOpen: boolean;
@@ -39,31 +32,27 @@ export default function RoomDeleteDialog({
   }
 
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => { if (!open) cancel(); }}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Delete {roomName || 'this room'}?</DialogTitle>
-          <DialogDescription>
-            The room and the pieces staged in it are removed. The pieces stay in your wardrobe, and
-            your other rooms are untouched. This cannot be undone.
-          </DialogDescription>
-        </DialogHeader>
-
-        {errorMessage && (
-          <Alert variant="destructive">
-            <AlertDescription>{errorMessage}</AlertDescription>
-          </Alert>
-        )}
-
-        <DialogFooter>
+    <AppDialog
+      open={isOpen}
+      onOpenChange={(open) => { if (!open) cancel(); }}
+      title={`Delete ${roomName || 'this room'}?`}
+      description="The room and the pieces staged in it are removed. The pieces stay in your wardrobe, and your other rooms are untouched. This cannot be undone."
+      footer={(
+        <>
           <Button variant="outline" onClick={cancel} disabled={isSubmitting}>
             Cancel
           </Button>
           <Button variant="destructive" onClick={onConfirm} disabled={isSubmitting}>
             {isSubmitting ? 'Deleting...' : 'Delete room'}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      )}
+    >
+        {errorMessage && (
+          <Alert variant="destructive">
+            <AlertDescription>{errorMessage}</AlertDescription>
+          </Alert>
+        )}
+    </AppDialog>
   );
 }

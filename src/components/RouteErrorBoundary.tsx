@@ -2,7 +2,8 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { Button } from '@/mobile/TouchButton';
+import { buttonVariants } from '@/mobile/touchButtonVariants';
 
 interface RouteErrorBoundaryProps {
   children: React.ReactNode;

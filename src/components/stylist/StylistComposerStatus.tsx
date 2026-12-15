@@ -1,6 +1,7 @@
 import { useEffect, type FC } from 'react';
 import { useAui, useAuiState } from '@assistant-ui/react';
-import { Button } from '@/components/ui/button';
+import { Button } from '@/mobile/TouchButton';
+import { COARSE_TARGET } from '@/mobile/touch';
 import { useStylistComposerStatus } from './chat-image-context';
 
 /**
@@ -81,10 +82,10 @@ const StylistComposerStatus: FC = () => {
               ? (attachment.status.message ?? 'Upload failed.')
               : 'Upload failed.'}
           </span>
-          <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={() => retry(attachment)}>
+          <Button type="button" size="sm" variant="outline" className={`h-6 px-2 text-xs ${COARSE_TARGET}`} onClick={() => retry(attachment)}>
             Retry
           </Button>
-          <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={() => remove(attachment.id)}>
+          <Button type="button" size="sm" variant="ghost" className={`h-6 px-2 text-xs ${COARSE_TARGET}`} onClick={() => remove(attachment.id)}>
             Remove
           </Button>
         </div>

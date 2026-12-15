@@ -1,6 +1,6 @@
 import React from 'react';
 
-import { Button } from '@/components/ui/button';
+import { Button } from '@/mobile/TouchButton';
 import {
   Card,
   CardContent,

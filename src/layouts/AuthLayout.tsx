@@ -8,7 +8,7 @@ export default function AuthLayout() {
   const location = useLocation();
 
   return (
-    <main className="flex min-h-svh flex-col items-center justify-center gap-6 bg-muted p-6 md:p-10">
+    <main className="flex min-h-svh flex-col items-center justify-start gap-6 bg-muted p-6 md:justify-center md:p-10">
       <div className="flex w-full max-w-sm flex-col gap-2">
         <p className="text-center text-lg font-semibold">AnyWear</p>
         <RouteErrorBoundary key={location.pathname}>

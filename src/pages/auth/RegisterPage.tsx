@@ -4,7 +4,8 @@ import { signUp } from 'aws-amplify/auth';
 import { Eye, EyeOff } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { Button } from '@/mobile/TouchButton';
+import { buttonVariants } from '@/mobile/touchButtonVariants';
 import {
   Card,
   CardContent,
@@ -21,6 +22,7 @@ import {
   InputGroupInput,
 } from '@/components/ui/input-group';
 import { getErrorMessage } from '../../lib/errors';
+import { COARSE_TARGET } from '@/mobile/touch';
 
 export default function RegisterPage() {
   const [email, setEmail] = useState('');
@@ -97,6 +99,7 @@ export default function RegisterPage() {
                   <InputGroupButton
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
                     size="icon-xs"
+                    className={COARSE_TARGET}
                     onClick={() => setShowPassword(!showPassword)}
                   >
                     {showPassword ? <EyeOff /> : <Eye />}

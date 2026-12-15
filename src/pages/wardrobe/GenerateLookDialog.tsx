@@ -1,14 +1,7 @@
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Button } from '@/mobile/TouchButton';
+import { DialogClose } from '@/components/ui/dialog';
+import { AppDialog } from '@/mobile/ResponsiveOverlay';
 
 interface GenerateLookDialogProps {
   isOpen: boolean;
@@ -35,24 +28,13 @@ export default function GenerateLookDialog({
   onConfirm,
 }: GenerateLookDialogProps) {
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => { if (!open && !isSubmitting) onCancel(); }}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>
-            Generate a look for {outfitName || 'this outfit'}?
-          </DialogTitle>
-          <DialogDescription>
-            This uses 1 of your daily credits. The Wardrobe shows the result when it is ready.
-          </DialogDescription>
-        </DialogHeader>
-
-        {errorMessage && (
-          <Alert variant="destructive">
-            <AlertDescription>{errorMessage}</AlertDescription>
-          </Alert>
-        )}
-
-        <DialogFooter>
+    <AppDialog
+      open={isOpen}
+      onOpenChange={(open) => { if (!open && !isSubmitting) onCancel(); }}
+      title={`Generate a look for ${outfitName || 'this outfit'}?`}
+      description="This uses 1 of your daily credits. The Wardrobe shows the result when it is ready."
+      footer={(
+        <>
           <DialogClose disabled={isSubmitting} render={<Button variant="outline" />}>
             Cancel
           </DialogClose>
@@ -63,8 +45,14 @@ export default function GenerateLookDialog({
           >
             {isSubmitting ? 'Starting...' : 'Generate look (1 credit)'}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </>
+      )}
+    >
+        {errorMessage && (
+          <Alert variant="destructive">
+            <AlertDescription>{errorMessage}</AlertDescription>
+          </Alert>
+        )}
+    </AppDialog>
   );
 }

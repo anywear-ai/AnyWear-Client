@@ -1,20 +1,10 @@
 // Shared jsdom primitives the official shadcn/assistant-ui components observe.
 
-if (typeof window.matchMedia !== 'function') {
-  Object.defineProperty(window, 'matchMedia', {
-    writable: true,
-    value: (query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addListener: () => undefined,
-      removeListener: () => undefined,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-      dispatchEvent: () => false,
-    }),
-  });
-}
+import { installTestMatchMedia } from './viewport';
+
+// jsdom has no matchMedia; the desktop default keeps the existing component
+// tests on the desktop contract. Mobile tests resize through setTestViewportWidth.
+installTestMatchMedia();
 
 if (typeof globalThis.ResizeObserver !== 'function') {
   globalThis.ResizeObserver = class ResizeObserver {

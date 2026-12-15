@@ -2,9 +2,10 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDeleteUsersMe } from '../../api/endpoints/users/users';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Button } from '@/mobile/TouchButton';
+import { DialogClose } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { AppDialog } from '@/mobile/ResponsiveOverlay';
 import { getHttpStatus } from '../../lib/errors';
 import { useAuthStore } from '../../store/authStore';
 
@@ -128,15 +129,25 @@ export default function DeleteAccountDialog({ onClose }: DeleteAccountDialogProp
   }
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !deleteAccount.isPending) onClose(); }}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Delete account</DialogTitle>
-          <DialogDescription>
-            Your account, everything it holds and the login that reaches it are permanently removed.
-            This cannot be undone.
-          </DialogDescription>
-        </DialogHeader>
+    <AppDialog
+      open
+      onOpenChange={(open) => { if (!open && !deleteAccount.isPending) onClose(); }}
+      title="Delete account"
+      description="Your account, everything it holds and the login that reaches it are permanently removed. This cannot be undone."
+      footer={(
+        <>
+          <DialogClose disabled={deleteAccount.isPending} render={<Button variant="outline" />}>Cancel</DialogClose>
+          {retryable && (
+            <Button type="button" onClick={requestDeletion} disabled={deleteAccount.isPending}>
+              Try again
+            </Button>
+          )}
+          <Button type="button" variant="destructive" onClick={requestDeletion} disabled={!confirmed || deleteAccount.isPending}>
+            {deleteAccount.isPending ? 'Deleting...' : 'Delete account permanently'}
+          </Button>
+        </>
+      )}
+    >
         <div>
           <label htmlFor="delete-account-confirmation" className="block text-sm font-medium text-muted-foreground">
             Type DELETE to confirm
@@ -155,18 +166,6 @@ export default function DeleteAccountDialog({ onClose }: DeleteAccountDialogProp
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
-        <DialogFooter>
-          <DialogClose disabled={deleteAccount.isPending} render={<Button variant="outline" />}>Cancel</DialogClose>
-          {retryable && (
-            <Button type="button" onClick={requestDeletion} disabled={deleteAccount.isPending}>
-              Try again
-            </Button>
-          )}
-          <Button type="button" variant="destructive" onClick={requestDeletion} disabled={!confirmed || deleteAccount.isPending}>
-            {deleteAccount.isPending ? 'Deleting...' : 'Delete account permanently'}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    </AppDialog>
   );
 }

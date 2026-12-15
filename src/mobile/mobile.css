@@ -1,0 +1,155 @@
+/*
+ * App-owned coarse-pointer geometry. Structural placement lives in React and
+ * Tailwind call-site classes; this sheet only sizes official internals that
+ * expose no className seam, anchored on their pinned hooks.
+ */
+
+@media (any-pointer: coarse) {
+  [data-slot="input"],
+  [data-slot="textarea"],
+  [data-slot="select-trigger"],
+  [data-slot="select-item"] {
+    min-height: 2.75rem;
+  }
+
+  [data-slot="input-group"] {
+    min-height: 2.75rem;
+  }
+
+  [data-slot="input-group"] [data-slot="input-group-control"] {
+    min-height: 2.75rem;
+  }
+
+  [data-slot="select-content"],
+  [data-slot="dropdown-menu-content"] {
+    max-width: calc(100vw - 1rem);
+    max-height: min(70dvh, 24rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  [data-slot="dropdown-menu-item"],
+  [data-slot="dropdown-menu-checkbox-item"],
+  [data-slot="dropdown-menu-radio-item"],
+  [data-slot="dropdown-menu-sub-trigger"] {
+    min-height: 2.75rem;
+  }
+
+  [data-slot="popover-content"] {
+    max-width: calc(100vw - 1rem);
+  }
+
+  [data-slot="checkbox"] {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  [data-slot="tabs-list"] {
+    height: auto;
+    min-height: 2.75rem;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  [data-slot="tabs-trigger"] {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  [data-slot="dialog-content"],
+  [data-slot="drawer-popup"] {
+    max-width: calc(100vw - 1rem);
+  }
+
+  [data-slot="dialog-close"],
+  [data-slot="drawer-close"] {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  [data-slot="dialog-footer"] button,
+  [data-slot="drawer-footer"] button {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .aui-composer-input {
+    min-height: 2.75rem;
+  }
+
+  .aui-composer-send,
+  .aui-composer-cancel,
+  .aui-composer-dictate,
+  .aui-composer-stop-dictation,
+  .aui-composer-add-attachment {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .aui-composer-attachments {
+    max-width: 100%;
+  }
+
+  .aui-composer-attachments .aui-attachment-root {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.25rem;
+    flex: none;
+  }
+
+  .aui-composer-attachments .aui-attachment-tile {
+    width: 3.5rem;
+    height: 3.5rem;
+    flex: none;
+  }
+
+  .aui-composer-attachments .aui-attachment-tile-remove {
+    position: static;
+    width: 2.75rem;
+    min-width: 2.75rem;
+    height: 2.75rem;
+    min-height: 2.75rem;
+    flex: none;
+  }
+
+  .aui-composer-attachments .aui-attachment-tile-remove::after {
+    display: none;
+    content: none;
+  }
+
+  .aui-attachment-preview-dialog-content [data-slot="dialog-close"] {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .aui-image-zoom-trigger {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  [data-slot="image-zoom-overlay"] button[aria-label="Close zoomed image"] {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .aui-tool-fallback-trigger,
+  .aui-reasoning-trigger {
+    min-height: 2.75rem;
+  }
+
+  .aui-tool-fallback-approval [data-slot="button"] {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .aui-thread-scroll-to-bottom {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  [data-slot="aui_message-group"] > [data-slot="aui_assistant-message-root"]:last-child .aui-assistant-action-bar-root .aui-button-icon,
+  [data-slot="aui_message-group"] > [data-slot="aui_user-message-root"]:last-child .aui-user-action-edit {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}

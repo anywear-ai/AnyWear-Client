@@ -34,7 +34,7 @@ const STAR_LABELS: Record<(typeof STARS)[number], string> = {
  * ring in every state, and hide its dot indicator.
  */
 const STAR_ITEM_CLASSES =
-  'relative inline-flex size-5 sm:size-7 md:size-4 lg:size-6 xl:size-7 shrink-0 aspect-auto items-center justify-center rounded-none! border-0! bg-transparent! outline-none! after:hidden! focus-visible:border-transparent! focus-visible:ring-0! focus-visible:[box-shadow:none]! data-checked:border-transparent! data-checked:bg-transparent! data-checked:text-inherit! dark:bg-transparent! dark:data-checked:bg-transparent! [&_[data-slot=radio-group-indicator]]:hidden!';
+  'relative inline-flex size-5 sm:size-7 md:size-4 lg:size-6 xl:size-7 [@media(any-pointer:coarse)]:size-11 shrink-0 aspect-auto items-center justify-center rounded-none! border-0! bg-transparent! outline-none! after:hidden! focus-visible:border-transparent! focus-visible:ring-0! focus-visible:[box-shadow:none]! data-checked:border-transparent! data-checked:bg-transparent! data-checked:text-inherit! dark:bg-transparent! dark:data-checked:bg-transparent! [&_[data-slot=radio-group-indicator]]:hidden!';
 
 export default function RatingWidget({ rating, onChange, readonly, echoResetToken }: RatingWidgetProps) {
   const [echo, setEcho] = useState<{ base: number | null; value: number } | null>(null);

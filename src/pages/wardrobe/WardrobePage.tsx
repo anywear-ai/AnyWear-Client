@@ -1,5 +1,5 @@
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
+import { Button } from '@/mobile/TouchButton';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible';
@@ -12,7 +12,8 @@ import {
 } from '@/components/ui/item';
 import { Spinner } from '@/components/ui/spinner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type Dispatch, type SetStateAction } from 'react';
+import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
 import {
   useDeleteWardrobeItemsItemId,
   useGetWardrobeCategories,
@@ -56,6 +57,11 @@ import { GetWardrobeParams } from '../../api/model/getWardrobeParams';
 import { GetOutfits200OutfitsItem } from '../../api/model/getOutfits200OutfitsItem';
 import { TaggingStatusResponse } from '../../api/model/taggingStatusResponse';
 import { useQueryClient } from '@tanstack/react-query';
+import {
+  clearAddWardrobePhotoIntent,
+  readAddWardrobePhotoIntent,
+  subscribeToAddWardrobePhotoRequest,
+} from '@/mobile/addPhotoIntent';
 
 /** Whether the item still has a tagging task the aggregate stream can advance. */
 function isInFlightItem(item: GetWardrobe200Item): boolean {
@@ -141,8 +147,33 @@ interface DeleteTarget {
  */
 type WardrobeView = 'active' | 'storage';
 
+/** Router-aware half of the one-shot Add handoff; kept out of router-less unit mounts. */
+export function AddWardrobePhotoIntentBridge({
+  setOpen,
+}: {
+  setOpen: Dispatch<SetStateAction<boolean>>;
+}) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const consumedNonce = useRef<string | null>(null);
+
+  useEffect(() => {
+    const intent = readAddWardrobePhotoIntent(location.state);
+    if (intent === null || consumedNonce.current === intent.nonce) return;
+    consumedNonce.current = intent.nonce;
+    setOpen(true);
+    navigate(
+      { pathname: location.pathname, search: location.search, hash: location.hash },
+      { replace: true, state: clearAddWardrobePhotoIntent(location.state) },
+    );
+  }, [location.hash, location.pathname, location.search, location.state, navigate, setOpen]);
+
+  return null;
+}
+
 export default function WardrobePage() {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const inRouter = useInRouterContext();
   const [isOutfitModalOpen, setIsOutfitModalOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<GetWardrobe200Item | null>(null);
   const [selectedOutfit, setSelectedOutfit] = useState<GetOutfits200OutfitsItem | null>(null);
@@ -172,6 +203,8 @@ export default function WardrobePage() {
   const [notice, setNotice] = useState<PageNotice | null>(null);
 
   const listRegionRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => subscribeToAddWardrobePhotoRequest(() => setIsAddModalOpen(true)), []);
 
   const queryClient = useQueryClient();
 
@@ -500,6 +533,7 @@ export default function WardrobePage() {
 
   return (
     <div>
+      {inRouter ? <AddWardrobePhotoIntentBridge setOpen={setIsAddModalOpen} /> : null}
       <div className="flex justify-between items-center gap-4 mb-6">
         <div>
           <p className="text-sm font-medium text-primary">Your collection</p>

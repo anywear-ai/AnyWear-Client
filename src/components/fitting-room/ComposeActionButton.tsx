@@ -1,4 +1,4 @@
-import { Button } from '@/components/ui/button';
+import { Button } from '@/mobile/TouchButton';
 import { Spinner } from '@/components/ui/spinner';
 
 interface ComposeActionButtonProps {

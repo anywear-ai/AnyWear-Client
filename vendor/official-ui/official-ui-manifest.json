@@ -30,7 +30,7 @@
   "registrySnapshot": {
     "shadcn": {
       "path": "vendor/official-ui/shadcn-base-nova.generated.json",
-      "sha256": "16c8d9a5d1914b0633719082da405ef46992a5eb272f312c7b71fc4efbed7f0a"
+      "sha256": "55a54b9ee622ac4b661228d2df3885287f8def9e0bc697029d36e433ae363c88"
     },
     "assistantUi": {
       "path": "vendor/official-ui/assistant-ui-thread-registry.json",
@@ -42,8 +42,8 @@
     "manifest": "vendor/official-ui/official-ui-manifest.json"
   },
   "counts": {
-    "total": 55,
-    "shadcnUiComponents": 33,
+    "total": 56,
+    "shadcnUiComponents": 34,
     "shadcnHooksAndUtils": 2,
     "assistantUiUniqueFiles": 20
   },
@@ -101,6 +101,12 @@
       "source": "shadcn-ui",
       "sourcePath": "registry/base-nova/ui/dialog.tsx",
       "sha256": "715536e56196579e1203204d6a6fa7ceb31b3c37d60431da7bcd3bf0243175b1"
+    },
+    {
+      "path": "src/components/ui/drawer.tsx",
+      "source": "shadcn-ui",
+      "sourcePath": "registry/base-nova/ui/drawer.tsx",
+      "sha256": "bf78b90781d6000c16d299f938875767356a250799909f56f0a783b172489f00"
     },
     {
       "path": "src/components/ui/dropdown-menu.tsx",

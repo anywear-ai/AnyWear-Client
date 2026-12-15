@@ -168,7 +168,7 @@ export function loadOfficialUiExpectations(root = REPOSITORY_ROOT) {
     if (recorded.sha256 !== expectation.sha256) throw new Error(`manifest SHA-256 mismatch for ${filePath}`);
     if (recorded.source !== expectation.source) throw new Error(`manifest source mismatch for ${filePath}`);
   }
-  if (expected.size !== 55) throw new Error(`expected 55 vendored official files, found ${expected.size}`);
+  if (expected.size !== 56) throw new Error(`expected 56 vendored official files, found ${expected.size}`);
 
   return { manifest, expected };
 }

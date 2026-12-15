@@ -60,7 +60,7 @@ function assertWorkflowIdentity(env) {
   // manual dispatch supplies the three interface values. Both are this workflow on
   // `main` in the run's own repository; no other event is a publication.
   requireCondition((env.GITHUB_EVENT_NAME === 'workflow_dispatch' || env.GITHUB_EVENT_NAME === 'push')
-    && env.GITHUB_WORKFLOW_REF === `${env.GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main`, 'Publication requires the main deploy workflow dispatch or a push to main');
+    && env.GITHUB_WORKFLOW_REF === `${env.GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main`, 'Publication requires the main handoff workflow dispatch or a push to main');
   requireCondition(/^[a-f0-9]{40}$/.test(env.GITHUB_SHA ?? '')
     && env.GITHUB_WORKFLOW_SHA === env.GITHUB_SHA, 'Publication requires the exact workflow source SHA');
   requireCondition(runIdPattern.test(env.GITHUB_RUN_ID ?? '')

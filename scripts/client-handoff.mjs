@@ -29,7 +29,8 @@
 //      completed without succeeding is not polled: its job list is read once, so the
 //      handoff reports the publication when the `deploy` job succeeded and fails at
 //      once naming the run's conclusion when the job did not. It does not wait for
-//      Infra's `qualify-hold`, which owns that verdict.
+//      Infra's `e2e-gate`, which records the E2E outcome separately; the handoff
+//      reports the Infra `deploy` job conclusion as its publication verdict.
 //
 // The `run`, `wait`, `now`, `log` and `summary` dependencies are injected so the node
 // tests drive every branch without a network call, a clock or a real run.

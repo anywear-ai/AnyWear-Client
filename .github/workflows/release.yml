@@ -1,6 +1,6 @@
-name: Deploy Beta Web Client
+name: Build and hand off the Beta Web Client
 
-# The one publication entry for this repository, on two events: a merge to `main`
+# The one handoff entry for this repository, on two events: a merge to `main`
 # publishes the reviewed revision with no typed values, and a manual dispatch
 # supplies the three required interface values. Either event
 # builds the revision and verifies it without credentials; `handoff` then hands the
@@ -12,12 +12,14 @@ on:
   # path matches `paths-ignore`, so the run is skipped before any job — no artifact
   # is published, no deployment is handed off and no bundle is synced.
   # A file outside the list still starts the chain, because `paths-ignore` skips only
-  # when every changed path matches: one source file beside one document deploys.
+  # when every changed path matches: one source file beside one document hands off
+  # the bundle.
   # The twin declaration is the `push` trigger in the other repository: this list is
   # carried verbatim by AnyWear-Service/.github/workflows/service-beta.yml and
   # AnyWear-Client/.github/workflows/release.yml.
   # Landing this filter is itself a non-documentation merge: it starts one run in each
-  # repository. It is the last merge of this documentation delivery that deploys.
+  # repository. It is the last merge of this documentation delivery that hands off
+  # the bundle.
   push:
     branches: [main]
     paths-ignore:

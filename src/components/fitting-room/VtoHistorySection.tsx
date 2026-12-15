@@ -11,6 +11,7 @@ import CachedImage from '../CachedImage';
 import RatingWidget from './RatingWidget';
 import { getErrorMessage } from '../../lib/errors';
 import { getImageRendition } from '../../lib/image-utils';
+import { cn } from '../../lib/utils';
 import type { GetVtoGenerationsStatus } from '../../api/model/getVtoGenerationsStatus';
 import type { GetVtoGenerations200GenerationsItem } from '../../api/model/getVtoGenerations200GenerationsItem';
 import type { PostVtoGenerationsBody } from '../../api/model/postVtoGenerationsBody';
@@ -242,7 +243,7 @@ export default function VtoHistorySection({
               const imageUrl = gen.url;
               return (
                 <div key={gen.id} className="relative">
-                  <div data-testid="vto-history-media" className="relative aspect-[3/4] bg-muted overflow-hidden">
+                  <div data-testid="vto-history-media" className="group relative aspect-[3/4] bg-muted overflow-hidden">
                     {historyImage ? (
                       <CachedImage
                         src={historyImage.src}
@@ -255,13 +256,20 @@ export default function VtoHistorySection({
                         {gen.status === 'Failed' ? 'Generation failed' : 'No image'}
                       </div>
                     )}
-                    {/* The reveal is scoped to this overlay, not the card: a focused
-                        rating star outside it must not scrim the star. The overlay
-                        is a child of the media wrapper, so its box ends with the
-                        image and never covers the card body. */}
+                    {/* The reveal is scoped to the media wrapper, not the card: a
+                        focused rating star or a hovered timestamp outside it must
+                        not reveal the actions. At rest the overlay is transparent
+                        and ignores pointer input, but stays focusable; hover or
+                        focus-within reveals it, and an open delete confirmation
+                        forces it visible until answered. */}
                     <div
                       data-testid="vto-history-actions"
-                      className="absolute inset-0 flex flex-col justify-center gap-2 p-3"
+                      className={cn(
+                        'absolute inset-0 flex flex-col justify-center gap-2 p-3 transition-opacity',
+                        confirmDeleteId === gen.id
+                          ? 'opacity-100 pointer-events-auto'
+                          : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto',
+                      )}
                     >
                       {confirmDeleteId === gen.id ? (
                         <>
@@ -358,14 +366,14 @@ export default function VtoHistorySection({
                     {gen.items.length > 0 && (
                       <p className="text-xs text-muted-foreground">{gen.items.length} wearable item{gen.items.length !== 1 ? 's' : ''}</p>
                     )}
-                    {gen.rating != null ? (
-                      <RatingWidget rating={gen.rating} onChange={() => {}} readonly />
-                    ) : gen.status === 'Complete' && (
+                    {gen.status === 'Complete' ? (
                       <RatingWidget
-                        rating={null}
+                        rating={gen.rating}
                         onChange={(r) => rateGeneration(gen.id, r)}
                         echoResetToken={ratingEchoResetTokens[gen.id] ?? 0}
                       />
+                    ) : gen.rating != null && (
+                      <RatingWidget rating={gen.rating} onChange={() => {}} readonly />
                     )}
                     {ratingFailures[gen.id] && (
                       <Alert variant="destructive">

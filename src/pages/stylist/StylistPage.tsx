@@ -393,6 +393,22 @@ export default function StylistPage() {
   const grantPending = pending.some((interrupt) => interrupt.reason === AUTHORIZATION_INTERRUPT_REASON);
   const nextSendDisabled = running || parked || reconnecting || blocksSend(failure) || attachmentBlocked;
 
+  /** Clears only the image-admission banners; other failure state is untouched. */
+  const clearImageRefusal = useCallback((): void => {
+    setFailure((current) => (
+      current.kind === 'image_refused' || current.kind === 'image_service_unavailable'
+        ? { kind: 'none' }
+        : current
+    ));
+  }, []);
+  // A person sending again (composer.send fires for the attempt) drops the
+  // stale image-admission banner; a refused retry immediately sets it again
+  // through `onError`.
+  useEffect(
+    () => runtime.thread.composer.unstable_on('send', clearImageRefusal),
+    [runtime, clearImageRefusal],
+  );
+
   // The official runtime takes `isSendDisabled` as an option on each render.
   // The computed value depends on runtime state read after that option is
   // consumed, so mirror it into the next render once it changes. This is

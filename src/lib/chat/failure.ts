@@ -1,4 +1,5 @@
 import { classifyRefusal, type ChatLatch } from './agent-adapter';
+import { imageAdmissionCodeFrom, type ImageRefusalCode } from './image-admission';
 
 // What the surface tells a person when a turn or a stream failed.
 //
@@ -21,6 +22,10 @@ export type ChatFailure =
   | { readonly kind: 'unavailable' }
   /** `422`: the agent refused the body, so nothing was queued. */
   | { readonly kind: 'invalid' }
+  /** `422` admission refusal naming an image error; the draft is handed back to the composer. */
+  | { readonly kind: 'image_refused'; readonly code: ImageRefusalCode }
+  /** `503 image_service_unavailable`: the Agent could not reach the image service; the draft is not sent. */
+  | { readonly kind: 'image_service_unavailable' }
   /** `RUN_ERROR` or a spent stream: the reply did not finish. */
   | { readonly kind: 'failed' }
   /** The stream dropped and the journal read is the repair. */
@@ -70,6 +75,9 @@ export function failureFor(error: unknown): ChatFailure {
     if (status !== undefined) {
       const latch = classifyRefusal(status, error.payload);
       if (latch !== null) return failureForLatch(latch);
+      const imageCode = imageAdmissionCodeFrom(status, error.payload);
+      if (imageCode === 'image_service_unavailable') return { kind: 'image_service_unavailable' };
+      if (imageCode !== null) return { kind: 'image_refused', code: imageCode };
       if (status === 422) return { kind: 'invalid' };
       if (status === 503) return { kind: 'unavailable' };
       if (status === 408 || status === 504) return { kind: 'disconnected' };

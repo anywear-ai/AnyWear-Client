@@ -1208,6 +1208,64 @@ describe('StylistPage — chat images (#500)', () => {
     expect(dialogImage.getAttribute('src')).toBe(CHAT_DISPLAY);
     expect(dialogImage.getAttribute('src')).not.toContain('anywear-image:');
   });
+
+  it('restores the composer text and uploaded attachment after an admission 422 image_unavailable refusal, shows the image reason and lets the draft be sent again', async () => {
+    stubImageDecoding();
+    let posts = 0;
+    const { calls } = chatImageFetch({
+      chatReply: () => {
+        posts += 1;
+        return posts === 1
+          ? json({ error: 'image_unavailable', detail: 'one or more image references are unavailable' }, 422)
+          : successStream(20, 'Added.');
+      },
+    });
+    render(<StylistPage />);
+    await pickImage();
+    await screen.findByRole('button', { name: /Preview coat\.jpg/ });
+    await sendTurn('Add this coat.');
+
+    expect(await screen.findByText('The message could not be sent. Image unavailable.')).toBeInTheDocument();
+    // The official composer restored the whole draft, not just the text.
+    expect(screen.getByRole('textbox', { name: 'Message input' })).toHaveValue('Add this coat.');
+    const composerRoot = document.querySelector('.aui-composer-root');
+    expect(composerRoot?.querySelector('[aria-label="Preview coat.jpg"]')).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
+    expect(posts).toBe(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    expect(await screen.findByText('Added.')).toBeInTheDocument();
+    expect(posts).toBe(2);
+    const chatBodies = calls
+      .filter((call) => call.url.endsWith('/chat') && call.init?.method === 'POST')
+      .map((call) => JSON.parse(String(call.init?.body)));
+    const resentUser = [...chatBodies[1].messages].reverse().find((message: { role: string }) => message.role === 'user');
+    expect(resentUser.content.find((part: { type: string }) => part.type === 'text')?.text).toBe('Add this coat.');
+    expect(resentUser.content.find((part: { type: string }) => part.type === 'image')?.metadata.anywear.imageId).toBe(CHAT_IMAGE);
+    // The stale refusal banner cleared once the retried run started.
+    expect(screen.queryByText('The message could not be sent. Image unavailable.')).toBeNull();
+  });
+
+  it.each([
+    ['image_reference_invalid', 'The message could not be sent. The image reference is invalid.'],
+    ['image_input_unavailable', 'The message could not be sent. Image input is unavailable: the vision model is not configured. Text chat still works.'],
+  ] as const)('names %s in the banner and restores the text draft', async (code, message) => {
+    chatImageFetch({ chatReply: () => json({ error: code, detail: 'refused by the Agent' }, 422) });
+    render(<StylistPage />);
+    await sendTurn('Hello with an image.');
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Message input' })).toHaveValue('Hello with an image.');
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
+  });
+
+  it('restores a text draft and names the image service when admission answers 503 image_service_unavailable', async () => {
+    chatImageFetch({ chatReply: () => json({ error: 'image_service_unavailable', detail: 'unavailable' }, 503) });
+    render(<StylistPage />);
+    await sendTurn('Please look at this.');
+    expect(await screen.findByText('Image unavailable: the image service is unavailable right now. Your draft is still here; try sending again.')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Message input' })).toHaveValue('Please look at this.');
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
+  });
 });
 
 describe('StylistPage — conversation-wide image history reload (#500)', () => {

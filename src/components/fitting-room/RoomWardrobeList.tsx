@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item';
 import { Label } from '@/components/ui/label';
@@ -241,41 +242,44 @@ export default function RoomWardrobeList({ onToggle, stagedIds, isMutating = fal
             const label = itemLabel(item);
             const staged = stagedIds.includes(item.id);
             return (
-              <Item
-                key={item.id}
-                variant={staged ? 'muted' : 'outline'}
-                render={(
-                  <button
-                    type="button"
-                    onClick={() => onToggle(item.id)}
-                    disabled={isMutating}
-                    aria-pressed={staged}
-                    aria-label={staged ? `Remove ${label} from try on` : `Add ${label} to try on`}
-                  />
-                )}
-              >
-                <ItemMedia variant="image">
-                  {tileImage ? (
-                    <CachedImage
-                      src={tileImage.src}
-                      cacheKey={tileImage.cacheKey}
-                      alt=""
+              <Collapsible key={item.id}>
+                <CollapsibleTrigger
+                  nativeButton={false}
+                  disabled={isMutating}
+                  render={(
+                    <Item
+                      variant={staged ? 'muted' : 'outline'}
+                      aria-pressed={staged}
+                      aria-label={staged ? `Remove ${label} from try on` : `Add ${label} to try on`}
+                      onClick={() => {
+                        if (!isMutating) onToggle(item.id);
+                      }}
                     />
-                  ) : (
-                    <span className="text-xs text-muted-foreground">No Image</span>
                   )}
-                </ItemMedia>
-                <ItemContent>
-                  <ItemTitle>{label}</ItemTitle>
-                  <ItemDescription>{[item.category, itemColor, itemMaterial].filter(Boolean).join(' • ')}</ItemDescription>
-                </ItemContent>
-                {staged && (
-                  <Badge>
-                    <Check aria-hidden="true" />
-                    Selected
-                  </Badge>
-                )}
-              </Item>
+                >
+                  <ItemMedia variant="image">
+                    {tileImage ? (
+                      <CachedImage
+                        src={tileImage.src}
+                        cacheKey={tileImage.cacheKey}
+                        alt=""
+                      />
+                    ) : (
+                      <span className="text-xs text-muted-foreground">No Image</span>
+                    )}
+                  </ItemMedia>
+                  <ItemContent>
+                    <ItemTitle>{label}</ItemTitle>
+                    <ItemDescription>{[item.category, itemColor, itemMaterial].filter(Boolean).join(' • ')}</ItemDescription>
+                  </ItemContent>
+                  {staged && (
+                    <Badge>
+                      <Check aria-hidden="true" />
+                      Selected
+                    </Badge>
+                  )}
+                </CollapsibleTrigger>
+              </Collapsible>
             );
           })}
         </div>

@@ -3,6 +3,7 @@ import { Camera, Image as ImageIcon, Plus, Trash2 } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { Item } from '@/components/ui/item';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -347,34 +348,38 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                   setConfirmingId(null);
                 }}
               >
-                <Item
-                  variant="outline"
-                  render={(
-                    <button
-                      type="button"
-                      aria-pressed={selectedPhotoId === photo.id}
-                      aria-label={`${selectedPhotoId === photo.id ? 'Selected' : 'Select'} base photo ${index + 1}${photo.isDefault ? ', default' : ''}${isSystemPhoto ? ', shared system photo' : ''}`}
-                      onClick={() => onSelect(photo.id)}
-                      disabled={deletingId === photo.id}
-                    />
-                  )}
-                >
-                  <div className="relative w-full">
-                    {photo.url ? (
-                      <CachedImage
-                        src={photo.url}
-                        cacheKey={`vto-base-${photo.imageId}`}
-                        alt=""
-                        className="aspect-[4/5] w-full object-cover"
+                <Collapsible>
+                  <CollapsibleTrigger
+                    nativeButton={false}
+                    disabled={deletingId === photo.id}
+                    render={(
+                      <Item
+                        variant="outline"
+                        aria-pressed={selectedPhotoId === photo.id}
+                        aria-label={`${selectedPhotoId === photo.id ? 'Selected' : 'Select'} base photo ${index + 1}${photo.isDefault ? ', default' : ''}${isSystemPhoto ? ', shared system photo' : ''}`}
+                        onClick={() => {
+                          if (deletingId !== photo.id) onSelect(photo.id);
+                        }}
                       />
-                    ) : (
-                      <div className="aspect-[4/5] w-full bg-muted" aria-hidden="true" />
                     )}
-                    <span className="absolute left-2 top-2">
-                      {kindLabel}{selectedPhotoId === photo.id ? ' · Selected' : ''}
-                    </span>
-                  </div>
-                </Item>
+                  >
+                    <div className="relative w-full">
+                      {photo.url ? (
+                        <CachedImage
+                          src={photo.url}
+                          cacheKey={`vto-base-${photo.imageId}`}
+                          alt=""
+                          className="aspect-[4/5] w-full object-cover"
+                        />
+                      ) : (
+                        <div className="aspect-[4/5] w-full bg-muted" aria-hidden="true" />
+                      )}
+                      <span className="absolute left-2 top-2">
+                        {kindLabel}{selectedPhotoId === photo.id ? ' · Selected' : ''}
+                      </span>
+                    </div>
+                  </CollapsibleTrigger>
+                </Collapsible>
                 {photo.isDefault && (
                   <span className="sr-only">Default photo</span>
                 )}

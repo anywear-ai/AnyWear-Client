@@ -127,8 +127,10 @@ describe('RoomWardrobeList', () => {
     render(<RoomWardrobeList onToggle={onToggle} stagedIds={[]} />);
 
     const tile = screen.getByRole('button', { name: 'Add T-Shirt to try on' });
-    expect(tile.tagName).toBe('BUTTON');
-    expect(tile).toHaveAttribute('type', 'button');
+    // An official Base UI trigger supplies button semantics without a raw
+    // `<button>`; the Item owns the visible composition.
+    expect(tile.tagName).toBe('DIV');
+    expect(tile).toHaveAttribute('data-slot', 'collapsible-trigger');
     expect(tile).toHaveAttribute('aria-pressed', 'false');
     // The image, the name and the tag line are inside the control, not beside it.
     expect(tile.querySelector('img')).not.toBeNull();
@@ -171,7 +173,7 @@ describe('RoomWardrobeList', () => {
 
     const staged = screen.getByRole('button', { name: 'Remove T-Shirt from try on' });
     expect(staged).toHaveAttribute('aria-pressed', 'true');
-    expect(staged).toHaveAttribute('data-slot', 'item');
+    expect(staged).toHaveAttribute('data-slot', 'collapsible-trigger');
     // Colour is never the only carrier: the chip says so in words.
     expect(within(staged).getByText('Selected')).toBeInTheDocument();
     // The other card is untouched by the staged set.
@@ -195,8 +197,11 @@ describe('RoomWardrobeList', () => {
   it('holds every tile while a staging or removal request is out', () => {
     render(<RoomWardrobeList onToggle={onToggle} stagedIds={[]} isMutating />);
 
-    expect(screen.getByRole('button', { name: 'Add T-Shirt to try on' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Add Jeans to try on' })).toBeDisabled();
+    for (const name of ['Add T-Shirt to try on', 'Add Jeans to try on']) {
+      const held = screen.getByRole('button', { name });
+      expect(held).toHaveAttribute('aria-disabled', 'true');
+      expect(held).toHaveAttribute('tabindex', '-1');
+    }
   });
 
   it('never paints an archived piece, even from a stale cached list', () => {

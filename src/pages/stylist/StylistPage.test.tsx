@@ -93,6 +93,24 @@ function successStream(startSeq = 1, text = 'A warm coat.'): Response {
   ]);
 }
 
+/** A reply that streams an AG-UI reasoning message before its text. */
+function reasoningStream(): Response {
+  return sse([
+    event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#3` }),
+    event(2, { type: 'REASONING_START', messageId: 'reason-1' }),
+    event(3, { type: 'REASONING_MESSAGE_START', messageId: 'reason-1', role: 'reasoning' }),
+    event(4, { type: 'REASONING_MESSAGE_CONTENT', messageId: 'reason-1', delta: 'Checking the weather first.' }),
+    event(5, { type: 'REASONING_MESSAGE_END', messageId: 'reason-1' }),
+    event(6, { type: 'REASONING_END', messageId: 'reason-1' }),
+    event(7, { type: 'TEXT_MESSAGE_START', messageId: 'm-answer', role: 'assistant' }),
+    event(8, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-answer', delta: 'Wear a warm coat.' }),
+    event(9, { type: 'TEXT_MESSAGE_END', messageId: 'm-answer' }),
+    event(10, {
+      type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#3`, outcome: { type: 'success' },
+    }),
+  ]);
+}
+
 const GRANT = {
   id: 'grant-1',
   reason: 'anywear:authorization_required',
@@ -123,6 +141,24 @@ function parkedJournal(
       type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
       outcome: { type: 'interrupt', interrupts },
     }),
+  ]);
+}
+
+/** A settled journal snapshot that carries an AG-UI reasoning message. */
+function reasoningJournal(): Response {
+  return sse([
+    event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+    event(2, {
+      type: 'MESSAGES_SNAPSHOT',
+      messages: [
+        { id: 'u1', role: 'user', content: 'What should I wear?' },
+        { id: 'r1', role: 'reasoning', content: 'Checking the weather first.' },
+        { id: 'a1', role: 'assistant', content: 'Wear a warm coat.' },
+      ],
+    }),
+    // A parked snapshot owns the full local history (including its reasoning
+    // message); the non-parked fold only reconstructs text/tool rows.
+    event(3, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'interrupt', interrupts: [] } }),
   ]);
 }
 
@@ -180,7 +216,10 @@ beforeEach(() => {
   } as never);
   vi.mocked(signOut).mockResolvedValue(undefined);
 });
-afterEach(cleanup);
+afterEach(() => {
+  vi.useRealTimers();
+  cleanup();
+});
 
 describe('StylistPage — the official Thread', () => {
   it('mounts the official welcome, three suggestions and the composer with no autofocus', async () => {
@@ -214,6 +253,45 @@ describe('StylistPage — the official Thread', () => {
     expect(body.forwardedProps.turnId).toBeTruthy();
     // The app-owned chat store now knows the durable run named by RUN_STARTED.
     expect(useChatStore.getState().durableRunId).toBe(RUN);
+  });
+
+  it('renders the official Reasoning component for reasoning parts when showThinking is true', async () => {
+    useChatStore.setState({ thinkingVisible: true });
+    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => (
+      init?.method === 'POST' ? reasoningStream() : sse([])
+    )));
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+
+    expect(await screen.findByText('Wear a warm coat.')).toBeInTheDocument();
+    const root = document.querySelector('[data-slot="aui_assistant-message-root"][data-role="assistant"] [data-slot="reasoning-root"]');
+    expect(root).not.toBeNull();
+    expect(root).toHaveTextContent('Reasoning');
+    const trigger = root?.querySelector<HTMLElement>('[data-slot="reasoning-trigger"]');
+    expect(trigger).not.toBeNull();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    // The official Reasoning disclosure is collapsed by default; opening it
+    // reveals the reasoning text owned by the official ReasoningContent.
+    fireEvent.click(trigger!);
+    expect(await screen.findByText('Checking the weather first.')).toBeInTheDocument();
+    expect(root?.querySelector('[data-slot="reasoning-content"]')).toHaveTextContent('Checking the weather first.');
+  });
+
+  it('hides reasoning when showThinking is false while keeping the final reply', async () => {
+    useChatStore.setState({ thinkingVisible: false });
+    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => (
+      init?.method === 'POST' ? reasoningStream() : sse([])
+    )));
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+
+    expect(await screen.findByText('Wear a warm coat.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="reasoning-root"]')).toBeNull();
+    expect(document.querySelector('[data-slot="reasoning-trigger"]')).toBeNull();
+    expect(screen.queryByText('Checking the weather first.')).toBeNull();
+    expect(screen.queryByText('Reasoning')).toBeNull();
   });
 
   it('sends the official {approved:true} resume and reuses the turnId (Path A)', async () => {
@@ -302,6 +380,38 @@ describe('StylistPage — the official Thread', () => {
 });
 
 describe('StylistPage — authoritative cold rebuild (D22)', () => {
+  it('renders the official Reasoning component for a cold journal when showThinking is true', async () => {
+    seedRun();
+    useChatStore.setState({ thinkingVisible: true });
+    vi.stubGlobal('fetch', coldFetch({
+      journal: reasoningJournal, status: 'waiting_approval', terminal: false, approvals: [],
+    }));
+
+    render(<StylistPage />);
+
+    expect(await screen.findByText('Wear a warm coat.')).toBeInTheDocument();
+    const root = document.querySelector('[data-slot="aui_assistant-message-root"][data-role="assistant"] [data-slot="reasoning-root"]');
+    expect(root).not.toBeNull();
+    expect(root).toHaveTextContent('Reasoning');
+    fireEvent.click(root!.querySelector<HTMLElement>('[data-slot="reasoning-trigger"]')!);
+    expect(await screen.findByText('Checking the weather first.')).toBeInTheDocument();
+  });
+
+  it('hides cold-journal reasoning when showThinking is false', async () => {
+    seedRun();
+    useChatStore.setState({ thinkingVisible: false });
+    vi.stubGlobal('fetch', coldFetch({
+      journal: reasoningJournal, status: 'waiting_approval', terminal: false, approvals: [],
+    }));
+
+    render(<StylistPage />);
+
+    expect(await screen.findByText('Wear a warm coat.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="reasoning-root"]')).toBeNull();
+    expect(screen.queryByText('Checking the weather first.')).toBeNull();
+    expect(screen.queryByText('Reasoning')).toBeNull();
+  });
+
   it('attaches Client-side interrupt metadata for a pending gate and renders the official ToolFallback', async () => {
     seedRun();
     const fetchMock = coldFetch();
@@ -543,6 +653,169 @@ describe('StylistPage — authoritative reset after failures', () => {
     expect(await screen.findByText('Let me check.')).toBeInTheDocument();
     expect(useChatStore.getState().durableRunId).toBe(RUN);
     expect(useChatStore.getState().threadId).not.toBe(initialThread === null ? '' : null);
+  });
+
+  it('re-reads and repaints the official gate after a 409 on the approval resume', async () => {
+    let posts = 0;
+    let readsAfterDecision = 0;
+    let readingAfterDecision = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts += 1;
+        if (posts === 1) return parkStream();
+        readingAfterDecision = true;
+        return json({ error: 'run_active', run_id: RUN, status: 'running' }, 409);
+      }
+      const url = String(input);
+      if (readingAfterDecision) readsAfterDecision += 1;
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          return parkedJournal([gate()], undefined, 20);
+        }
+        return json({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 22, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [approval()] });
+      throw new Error(`unexpected ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('Try that coat on.');
+    fireEvent.click(await screen.findByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(posts).toBe(2));
+
+    // The 409 names the run that owns the conversation. The optimistic gate
+    // clear is not trusted: the authoritative reads must restore the gate while
+    // the conflict banner offers Reattach.
+    expect(await screen.findByText('Another reply is already running in this conversation.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reattach' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    expect(screen.queryByText('Allowed')).toBeNull();
+    expect(screen.queryByText('Denied')).toBeNull();
+    expect(readsAfterDecision).toBeGreaterThanOrEqual(3);
+
+    const readsBeforeReattach = readsAfterDecision;
+    fireEvent.click(screen.getByRole('button', { name: 'Reattach' }));
+    await waitFor(() => expect(
+      screen.queryByText('Another reply is already running in this conversation.'),
+    ).toBeNull());
+    expect(readsAfterDecision).toBeGreaterThanOrEqual(readsBeforeReattach + 2);
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    expect(screen.queryByText('Allowed')).toBeNull();
+  });
+
+  it('restores the official gate through Reconnect after a dropped resume and a running resync', async () => {
+    seedRun();
+    let phase: 'waiting' | 'running' | 'parked' = 'waiting';
+    let posts = 0;
+    let readsAfterReconnect = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts += 1;
+        // The gateway times out while the server may still own the run. The
+        // authoritative state is momentarily "running" with no pending gate.
+        phase = 'running';
+        return json({ error: 'gateway_timeout' }, 504);
+      }
+      const url = String(input);
+      if (phase === 'parked') readsAfterReconnect += 1;
+      const accept = new Headers(init?.headers).get('accept') ?? '';
+      if (url.includes('/chat/runs/')) {
+        if (accept.includes('text/event-stream')) {
+          const afterSeq = Number(new URL(url).searchParams.get('after_seq') ?? '0');
+          if (phase === 'parked' && afterSeq >= 32) {
+            // The warm read starts after the repainted cursor and finds the
+            // newly parked attempt.
+            return sse([event(33, {
+              type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
+              outcome: { type: 'interrupt', interrupts: [wireGate(gate())] },
+            })]);
+          }
+          return parkedJournal([gate()], undefined, 30);
+        }
+        if (phase === 'running') {
+          return json({ run_id: RUN, status: 'running', terminal: false, last_seq: 32, events: [] });
+        }
+        return json({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 32, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) {
+        return json({ approvals: phase === 'running' ? [] : [approval()] });
+      }
+      throw new Error(`unexpected ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    const allow = await screen.findByRole('button', { name: 'Allow' });
+    fireEvent.click(allow);
+    await waitFor(() => expect(posts).toBe(1));
+
+    // The 504 is a disconnected failure and its immediate resync paints the
+    // still-running authoritative state: no gate until a later warm read sees
+    // the parked journal.
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull());
+
+    phase = 'parked';
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(readsAfterReconnect).toBeGreaterThanOrEqual(4);
+    expect(screen.queryByText('Allowed')).toBeNull();
+    expect(screen.queryByText('Denied')).toBeNull();
+  });
+
+  it('re-reads and clears an expired approval gate instead of keeping usable Allow/Deny', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-15T00:00:00.000Z'));
+    seedRun();
+    let posts = 0;
+    let readsAfterAttempt = 0;
+    let attempted = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts += 1;
+        throw new Error('an expired approval must not be submitted');
+      }
+      if (attempted) readsAfterAttempt += 1;
+      const url = String(input);
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          return parkedJournal([gate()]);
+        }
+        return json({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 3, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [approval()] });
+      throw new Error(`unexpected ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+
+    // Time crosses the wire gate's expiresAt. The official runtime rejects the
+    // submission locally; the Client then re-reads the authoritative state and
+    // repaints without a usable gate (local history filters the expired gate).
+    attempted = true;
+    vi.setSystemTime(new Date('2031-01-01T00:00:00.000Z'));
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+
+    expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    expect(screen.queryByText('Allowed')).toBeNull();
+    expect(screen.queryByText('Denied')).toBeNull();
+    expect(posts).toBe(0);
+    await waitFor(() => expect(readsAfterAttempt).toBeGreaterThanOrEqual(3));
+    expect(screen.queryByText(
+      'A tool call in this reply needs your approval; choose Allow or Deny on the tool call to continue.',
+    )).toBeNull();
   });
 
   it('maps a 503 to the unavailable banner and Retry clears it', async () => {

@@ -455,7 +455,9 @@ describe('BasePhotoSelector', () => {
       // question replaced that card's action set, so its Set Default control is
       // absent rather than disabled. The other card's Delete is disabled and its
       // select control stays available.
-      expect(screen.getByRole('button', { name: 'Select base photo 2' })).toBeDisabled();
+      const blockedSelect = screen.getByRole('button', { name: 'Select base photo 2' });
+      expect(blockedSelect).toHaveAttribute('aria-disabled', 'true');
+      expect(blockedSelect).toHaveAttribute('tabindex', '-1');
       expect(screen.queryByRole('button', { name: 'Set this photo as default' })).toBeNull();
       expect(screen.getByRole('button', { name: 'Select base photo 1, default' })).toBeEnabled();
       expect(screen.getAllByRole('button', { name: 'Delete this base photo' })).toHaveLength(1);

@@ -2,6 +2,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
+import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible';
 import {
   Item,
   ItemContent,
@@ -618,47 +619,51 @@ export default function WardrobePage() {
                       key={item.id}
                       className="relative"
                     >
-                      <Item
-                        variant="outline"
-                        render={(
-                          <button
-                            type="button"
-                            disabled={isProcessing}
-                            aria-label={`View ${item.name || item.category || 'wardrobe item'} details`}
-                            onClick={() => setSelectedItem(item)}
-                          />
-                        )}
-                      >
-                        <div className="aspect-[4/5] w-full bg-muted">
-                          {gridImage ? (
-                            <CachedImage
-                              src={gridImage.src}
-                              cacheKey={gridImage.cacheKey}
-                              alt={item.category || 'Wardrobe item'}
-                              className="h-full w-full object-cover"
+                      <Collapsible>
+                        <CollapsibleTrigger
+                          nativeButton={false}
+                          disabled={isProcessing}
+                          render={(
+                            <Item
+                              variant="outline"
+                              aria-label={`View ${item.name || item.category || 'wardrobe item'} details`}
+                              onClick={() => {
+                                if (!isProcessing) setSelectedItem(item);
+                              }}
                             />
-                          ) : (
-                            <div className="flex h-full w-full items-center justify-center text-sm text-muted-foreground">
-                              No Image
-                            </div>
                           )}
-                        </div>
-                        <ItemContent>
-                          <div className="flex items-start justify-between gap-2">
-                            <ItemTitle>
-                              <h3 className="min-w-0 truncate">
-                                {item.name || item.category || 'Unknown'}
-                              </h3>
-                            </ItemTitle>
-                            {statusBadge}
+                        >
+                          <div className="aspect-[4/5] w-full bg-muted">
+                            {gridImage ? (
+                              <CachedImage
+                                src={gridImage.src}
+                                cacheKey={gridImage.cacheKey}
+                                alt={item.category || 'Wardrobe item'}
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center text-sm text-muted-foreground">
+                                No Image
+                              </div>
+                            )}
                           </div>
-                          {(color || material) && (
-                            <ItemDescription>
-                              {[color, material].filter(Boolean).join(' • ')}
-                            </ItemDescription>
-                          )}
-                        </ItemContent>
-                      </Item>
+                          <ItemContent>
+                            <div className="flex items-start justify-between gap-2">
+                              <ItemTitle>
+                                <h3 className="min-w-0 truncate">
+                                  {item.name || item.category || 'Unknown'}
+                                </h3>
+                              </ItemTitle>
+                              {statusBadge}
+                            </div>
+                            {(color || material) && (
+                              <ItemDescription>
+                                {[color, material].filter(Boolean).join(' • ')}
+                              </ItemDescription>
+                            )}
+                          </ItemContent>
+                        </CollapsibleTrigger>
+                      </Collapsible>
                       {view === 'storage' ? (
                         <div className="mt-1 flex justify-end gap-1">
                           <Button
@@ -750,50 +755,52 @@ export default function WardrobePage() {
                   key={outfit.id}
                   className="relative"
                 >
-                  <Item
-                    variant="outline"
-                    render={(
-                      <button
-                        type="button"
-                        onClick={() => handleOutfitClick(outfit)}
-                        aria-label={`Edit ${outfit.name || 'outfit'}`}
-                      />
-                    )}
-                  >
-                    <div className="aspect-[4/5] w-full bg-muted">
-                      {coverState === 'look' && lookImage ? (
-                        <CachedImage
-                          src={lookImage.src}
-                          cacheKey={lookImage.cacheKey}
-                          alt={outfit.name || 'Outfit'}
-                          data-testid={`outfit-thumbnail-${outfit.id}`}
-                          className="h-full w-full object-cover"
-                        />
-                      ) : coverState === 'never-generated' ? (
-                        // The bundled placeholder: `latestGeneration` and `look` are
-                        // both null, so this outfit has never been rendered. It is a
-                        // graphic plus `Generate look`, never the image-unavailable
-                        // state, and it makes no image request.
-                        <OutfitCoverPlaceholder caption={placeholder!} />
-                      ) : placeholder ? (
-                        <div className="flex h-full flex-col items-center justify-center gap-1 px-2 text-center text-sm text-muted-foreground">
-                          <span>{placeholder}</span>
-                        </div>
-                      ) : (
-                        <div
-                          data-testid={`outfit-cover-skeleton-${outfit.id}`}
-                          aria-busy="true"
-                          className="h-full w-full animate-pulse bg-muted"
+                  <Collapsible>
+                    <CollapsibleTrigger
+                      nativeButton={false}
+                      render={(
+                        <Item
+                          variant="outline"
+                          aria-label={`Edit ${outfit.name || 'outfit'}`}
+                          onClick={() => handleOutfitClick(outfit)}
                         />
                       )}
-                    </div>
-                    <ItemContent>
-                      <ItemTitle>
-                        <h3 className="truncate">{outfit.name || 'Untitled Outfit'}</h3>
-                      </ItemTitle>
-                      <ItemDescription>{outfit.wearableItems?.length ?? 0} items</ItemDescription>
-                    </ItemContent>
-                  </Item>
+                    >
+                      <div className="aspect-[4/5] w-full bg-muted">
+                        {coverState === 'look' && lookImage ? (
+                          <CachedImage
+                            src={lookImage.src}
+                            cacheKey={lookImage.cacheKey}
+                            alt={outfit.name || 'Outfit'}
+                            data-testid={`outfit-thumbnail-${outfit.id}`}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : coverState === 'never-generated' ? (
+                          // The bundled placeholder: `latestGeneration` and `look` are
+                          // both null, so this outfit has never been rendered. It is a
+                          // graphic plus `Generate look`, never the image-unavailable
+                          // state, and it makes no image request.
+                          <OutfitCoverPlaceholder caption={placeholder!} />
+                        ) : placeholder ? (
+                          <div className="flex h-full flex-col items-center justify-center gap-1 px-2 text-center text-sm text-muted-foreground">
+                            <span>{placeholder}</span>
+                          </div>
+                        ) : (
+                          <div
+                            data-testid={`outfit-cover-skeleton-${outfit.id}`}
+                            aria-busy="true"
+                            className="h-full w-full animate-pulse bg-muted"
+                          />
+                        )}
+                      </div>
+                      <ItemContent>
+                        <ItemTitle>
+                          <h3 className="truncate">{outfit.name || 'Untitled Outfit'}</h3>
+                        </ItemTitle>
+                        <ItemDescription>{outfit.wearableItems?.length ?? 0} items</ItemDescription>
+                      </ItemContent>
+                    </CollapsibleTrigger>
+                  </Collapsible>
                   {/* Sibling of the edit button: a button cannot be nested inside another. */}
                   <ItemFooter>
                     <OutfitLookBadge status={latestStatus} />

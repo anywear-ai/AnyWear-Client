@@ -495,7 +495,9 @@ describe('FittingRoomPage selection bounds', () => {
     renderPage();
 
     expect(screen.getByTestId('to-try-on-archived')).toHaveTextContent('Archived');
-    expect(screen.getByRole('button', { name: 'Select Jeans' })).toBeDisabled();
+    const archivedTile = screen.getByRole('button', { name: 'Select Jeans' });
+    expect(archivedTile).toHaveAttribute('aria-disabled', 'true');
+    expect(archivedTile).toHaveAttribute('tabindex', '-1');
     expect(toTryOn().getByRole('button', { name: 'Remove Jeans from try on' })).toBeEnabled();
   });
 

@@ -557,7 +557,7 @@ test.describe('Outfit Management (mocked Client integration)', () => {
       await expect(itemButton.locator('img')).toBeVisible();
       await expect(outfitButton.locator('img')).toBeVisible();
       const measurements = await page.evaluate(() => {
-        const measureCard = (button: HTMLButtonElement, article: HTMLElement) => {
+        const measureCard = (button: HTMLElement, article: HTMLElement) => {
           const image = button.querySelector('img');
           const title = button.querySelector('h3');
           if (!image || !title) throw new Error('Card image or title is missing');
@@ -574,13 +574,13 @@ test.describe('Outfit Management (mocked Client integration)', () => {
           };
         };
         const item = Array.from(document.querySelectorAll('article')).find((article) =>
-          article.querySelector('button[aria-label="View T-Shirt details"]'));
+          article.querySelector('[role="button"][aria-label="View T-Shirt details"]'));
         const outfit = Array.from(document.querySelectorAll('article')).find((article) =>
           Array.from(article.querySelectorAll('h3')).some((heading) => heading.textContent === 'Weekend Casual'));
-        const itemControl = item?.querySelector('button[aria-label="View T-Shirt details"]');
-        const outfitControl = outfit?.querySelector('button[aria-label="Edit Weekend Casual"]');
-        if (!(item instanceof HTMLElement) || !(itemControl instanceof HTMLButtonElement)
-          || !(outfit instanceof HTMLElement) || !(outfitControl instanceof HTMLButtonElement)) {
+        const itemControl = item?.querySelector('[role="button"][aria-label="View T-Shirt details"]');
+        const outfitControl = outfit?.querySelector('[role="button"][aria-label="Edit Weekend Casual"]');
+        if (!(item instanceof HTMLElement) || !(itemControl instanceof HTMLElement)
+          || !(outfit instanceof HTMLElement) || !(outfitControl instanceof HTMLElement)) {
           throw new Error('Wardrobe item or outfit card did not render');
         }
         return { item: measureCard(itemControl, item), outfit: measureCard(outfitControl, outfit) };

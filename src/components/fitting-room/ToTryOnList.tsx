@@ -3,6 +3,7 @@ import { Check } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item';
 import CachedImage from '../CachedImage';
 import { getPrimaryImageRendition } from '../../lib/image-utils';
@@ -84,51 +85,55 @@ export default function ToTryOnList({
           return (
             <li key={item.id} data-testid="to-try-on-row" className="flex flex-wrap items-center gap-3">
               <div className="min-w-0 flex-1">
-                <Item
-                  variant={isSelected ? 'muted' : 'outline'}
-                  render={(
-                    <button
-                      type="button"
-                      onClick={() => onToggle(item.id)}
-                      disabled={isArchived}
-                      aria-pressed={isSelected}
-                      aria-label={`${isSelected ? 'Selected' : 'Select'} ${label}`}
-                    />
-                  )}
-                >
-                  <ItemMedia variant="image">
-                    {tileImage ? (
-                      <CachedImage
-                        src={tileImage.src}
-                        cacheKey={tileImage.cacheKey}
-                        alt=""
+                <Collapsible>
+                  <CollapsibleTrigger
+                    nativeButton={false}
+                    disabled={isArchived}
+                    render={(
+                      <Item
+                        variant={isSelected ? 'muted' : 'outline'}
+                        aria-pressed={isSelected}
+                        aria-label={`${isSelected ? 'Selected' : 'Select'} ${label}`}
+                        onClick={() => {
+                          if (!isArchived) onToggle(item.id);
+                        }}
                       />
-                    ) : (
-                      <span className="text-[10px] text-muted-foreground">No Image</span>
                     )}
-                  </ItemMedia>
-                  <ItemContent>
-                    <ItemTitle>
-                      <span>{label}</span>
+                  >
+                    <ItemMedia variant="image">
+                      {tileImage ? (
+                        <CachedImage
+                          src={tileImage.src}
+                          cacheKey={tileImage.cacheKey}
+                          alt=""
+                        />
+                      ) : (
+                        <span className="text-[10px] text-muted-foreground">No Image</span>
+                      )}
+                    </ItemMedia>
+                    <ItemContent>
+                      <ItemTitle>
+                        <span>{label}</span>
+                        {isArchived && (
+                          <span data-testid="to-try-on-archived">
+                            <Badge variant="secondary">Archived</Badge>
+                          </span>
+                        )}
+                        {isSelected && (
+                          <Badge>
+                            <Check aria-hidden="true" />
+                            Selected
+                          </Badge>
+                        )}
+                      </ItemTitle>
                       {isArchived && (
-                        <span data-testid="to-try-on-archived">
-                          <Badge variant="secondary">Archived</Badge>
-                        </span>
+                        <ItemDescription>
+                          Restore this piece in the Storage Box to try it on again.
+                        </ItemDescription>
                       )}
-                      {isSelected && (
-                        <Badge>
-                          <Check aria-hidden="true" />
-                          Selected
-                        </Badge>
-                      )}
-                    </ItemTitle>
-                    {isArchived && (
-                      <ItemDescription>
-                        Restore this piece in the Storage Box to try it on again.
-                      </ItemDescription>
-                    )}
-                  </ItemContent>
-                </Item>
+                    </ItemContent>
+                  </CollapsibleTrigger>
+                </Collapsible>
               </div>
 
               <Button

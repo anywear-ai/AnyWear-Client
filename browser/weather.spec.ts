@@ -49,7 +49,7 @@ test.describe('Weather Integration', () => {
     await page.getByRole('button', { name: 'Search' }).click();
     
     // 3. Wait for results and select
-    const resultButton = page.locator('ul button').filter({ hasText: 'Shanghai' });
+    const resultButton = page.locator('ul').getByRole('button', { name: /Shanghai/ });
     await expect(resultButton).toBeVisible();
     await resultButton.click();
 

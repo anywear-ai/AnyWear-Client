@@ -3,6 +3,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Empty } from '@/components/ui/empty';
 import {
   Dialog,
@@ -420,25 +421,27 @@ function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onReta
                 const thumbImage = getImageRendition(img, img.imageId, 'thumb');
                 return (
                   <div key={idx} className="flex items-start gap-1">
-                    <Item
-                      variant={idx === selectedImageIndex ? 'muted' : 'outline'}
-                      render={(
-                        <button
-                          type="button"
-                          aria-label={`Show image ${idx + 1}`}
-                          aria-pressed={idx === selectedImageIndex}
-                          onClick={() => setSelectedImageIndex(idx)}
-                        />
-                      )}
-                    >
-                      <ItemMedia variant="image">
-                        {thumbImage ? (
-                          <CachedImage src={thumbImage.src} cacheKey={thumbImage.cacheKey} alt={`Image ${idx + 1}`} />
-                        ) : (
-                          <span className="text-xs text-muted-foreground">No image</span>
+                    <Collapsible>
+                      <CollapsibleTrigger
+                        nativeButton={false}
+                        render={(
+                          <Item
+                            variant={idx === selectedImageIndex ? 'muted' : 'outline'}
+                            aria-label={`Show image ${idx + 1}`}
+                            aria-pressed={idx === selectedImageIndex}
+                            onClick={() => setSelectedImageIndex(idx)}
+                          />
                         )}
-                      </ItemMedia>
-                    </Item>
+                      >
+                        <ItemMedia variant="image">
+                          {thumbImage ? (
+                            <CachedImage src={thumbImage.src} cacheKey={thumbImage.cacheKey} alt={`Image ${idx + 1}`} />
+                          ) : (
+                            <span className="text-xs text-muted-foreground">No image</span>
+                          )}
+                        </ItemMedia>
+                      </CollapsibleTrigger>
+                    </Collapsible>
                     <Button
                       type="button"
                       variant="destructive"

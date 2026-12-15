@@ -144,6 +144,14 @@ export interface JournalStreamOptions {
    * first finish, including a park.
    */
   readonly continuePastInterrupts?: boolean;
+  /**
+   * Read the committed journal from zero as a replacement history, ignoring the
+   * live cursor dedupe. The cold rebuild resets/repaints the official thread
+   * from this read, so rows at or below the old cursor are still needed; any
+   * caller-held records are deduplicated through `alreadyApplied`/mergeJournal.
+   * Warm reattaches keep the cursor floor because they paint only a suffix.
+   */
+  readonly ignoreAppliedCursor?: boolean;
 }
 
 /** The drain window a read that asks only for committed events uses. */
@@ -645,7 +653,7 @@ export class AnyWearChatAgent extends HttpAgent {
     const seen = new Set<number>();
     // Everything at or below the cursor this read starts from is already applied
     // by definition, so a server that re-sends a row cannot duplicate a part.
-    const floor = this.#appliedSeq;
+    const floor = options.ignoreAppliedCursor === true ? 0 : this.#appliedSeq;
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
     /** Collects one decoded payload. Returns false once the stream must stop. */
@@ -781,6 +789,7 @@ export class AnyWearChatAgent extends HttpAgent {
       stream = await this.readJournalStream(runId, 0, {
         drainIdleMs: DEFAULT_DRAIN_IDLE_MS,
         continuePastInterrupts: true,
+        ignoreAppliedCursor: true,
       });
     } catch {
       return {

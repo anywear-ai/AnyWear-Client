@@ -54,8 +54,29 @@ function successEvents(): Record<string, unknown>[] {
   ];
 }
 
-const parkedMessages = [{ id: 'snapshot-1', role: 'assistant', content: 'Hello' }];
-const parkedInterrupts = [{ id: 'approval-1', reason: 'anywear:approval_required' }];
+/** The official Path A tool-approval gate (S1 wire schema). */
+function approvalGate(id = 'approval-1', toolCallId = 'call-1'): Record<string, unknown> {
+  return {
+    id,
+    reason: 'tool_call',
+    toolCallId,
+    message: 'approval required for start_vto',
+    expiresAt: '2030-01-01T00:00:00.000Z',
+    responseSchema: {
+      type: 'object',
+      properties: { approved: { type: 'boolean' }, reason: { type: 'string' } },
+      required: ['approved'],
+    },
+  };
+}
+
+const parkedMessages = [{
+  id: 'snapshot-1',
+  role: 'assistant',
+  content: 'Hello',
+  toolCalls: [{ id: 'call-1', type: 'function', function: { name: 'start_vto', arguments: '{}' } }],
+}];
+const parkedInterrupts = [approvalGate()];
 
 function parkedEvents(): Record<string, unknown>[] {
   return [
@@ -496,9 +517,27 @@ describe('AnyWearChatAgent — the journal', () => {
     expectOnlyReplayAndApprovals(calls);
   });
 
+  it('replays the complete journal for a cold rebuild after the warm cursor advanced', async () => {
+    const { agent, calls } = journalHarness(parkedEvents());
+    agent.adoptCursor(7);
+
+    const rebuilt = await agent.coldRebuild();
+
+    expect(rebuilt.events.map((event) => event.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(rebuilt.messages).toEqual(parkedMessages);
+    expect(rebuilt.interrupts).toEqual(parkedInterrupts);
+    expect(rebuilt.lastSeq).toBe(7);
+    expectOnlyReplayAndApprovals(calls);
+  });
+
   it('restores only the latest parked turn and its interrupts when a resume parks again', async () => {
-    const messages = [{ id: 'snapshot-2', role: 'assistant', content: 'A coat.' }];
-    const interrupts = [{ id: 'approval-2', reason: 'anywear:approval_required' }];
+    const messages = [{
+      id: 'snapshot-2',
+      role: 'assistant',
+      content: 'A coat.',
+      toolCalls: [{ id: 'call-2', type: 'function', function: { name: 'start_vto', arguments: '{}' } }],
+    }];
+    const interrupts = [approvalGate('approval-2', 'call-2')];
     const { agent, calls } = journalHarness([
       ...resumedEvents().slice(0, -1),
       withSeq({ type: 'STATE_SNAPSHOT', snapshot: {} }, 12),

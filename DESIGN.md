@@ -49,9 +49,10 @@ vendored. The `/stylist` page mounts the official `Thread` from
    `text-left`, `whitespace-normal`) or skeleton sizes. Put application layout
    classes on plain wrapper elements around the official component, or let the
    official primitive's own layout do the work (a flex-col parent stretches a
-   `Button`; `Item` with `render` is the clickable-row composition). The one
-   hidden file input path is a plain `hidden` wrapper around an unstyled
-   official `Input`.
+   `Button`). Clickable cards compose an official trigger (`CollapsibleTrigger`
+   with `nativeButton={false}`) `render`ing the official `Item` — never a raw
+   `<button>` render target. The one hidden file input path is a plain
+   `hidden` wrapper around an unstyled official `Input`.
 3. **No custom controls.** Production UI modules do not draw raw
    `<button>`, `<input>`, `<select>`, `<textarea>`, custom modals or custom SVG
    icons. Icons come from lucide. A native file input may stay in the DOM only

@@ -1,6 +1,7 @@
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Item, ItemContent, ItemDescription, ItemTitle } from '@/components/ui/item';
 import { Separator } from '@/components/ui/separator';
 import { useState, useCallback } from 'react';
@@ -225,20 +226,24 @@ export default function LocationSettingsPage() {
           <ul className="flex max-h-60 flex-col gap-1 overflow-y-auto">
             {cityResults.locations.map((city) => (
               <li key={city.id}>
-                <Item
-                  render={(
-                    <button
-                      type="button"
-                      onClick={() => handleSelectCity(city)}
-                      disabled={updateProfile.isPending}
-                    />
-                  )}
-                >
-                  <ItemContent>
-                    <ItemTitle>{city.name}</ItemTitle>
-                    <ItemDescription>{city.adm1}, {city.country}</ItemDescription>
-                  </ItemContent>
-                </Item>
+                <Collapsible>
+                  <CollapsibleTrigger
+                    nativeButton={false}
+                    disabled={updateProfile.isPending}
+                    render={(
+                      <Item
+                        onClick={() => {
+                          if (!updateProfile.isPending) handleSelectCity(city);
+                        }}
+                      />
+                    )}
+                  >
+                    <ItemContent>
+                      <ItemTitle>{city.name}</ItemTitle>
+                      <ItemDescription>{city.adm1}, {city.country}</ItemDescription>
+                    </ItemContent>
+                  </CollapsibleTrigger>
+                </Collapsible>
               </li>
             ))}
           </ul>

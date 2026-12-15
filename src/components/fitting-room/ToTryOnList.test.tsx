@@ -116,7 +116,7 @@ describe('ToTryOnList', () => {
 
     const tile = screen.getByRole('button', { name: 'Selected T-Shirt' });
     expect(tile).toHaveAttribute('aria-pressed', 'true');
-    expect(tile).toHaveAttribute('data-slot', 'item');
+    expect(tile).toHaveAttribute('data-slot', 'collapsible-trigger');
     expect(within(tile).getByText('Selected')).toBeInTheDocument();
     // No text Select/Deselect control survives beside the row.
     expect(screen.queryByRole('button', { name: 'Deselect T-Shirt' })).toBeNull();
@@ -148,7 +148,9 @@ describe('ToTryOnList', () => {
     );
 
     expect(screen.getByTestId('to-try-on-archived')).toHaveTextContent('Archived');
-    expect(screen.getByRole('button', { name: 'Select T-Shirt' })).toBeDisabled();
+    const held = screen.getByRole('button', { name: 'Select T-Shirt' });
+    expect(held).toHaveAttribute('aria-disabled', 'true');
+    expect(held).toHaveAttribute('tabindex', '-1');
     expect(screen.getByText('Restore this piece in the Storage Box to try it on again.')).toBeInTheDocument();
     // It is still removable: the staging row is a record, not a selection.
     expect(screen.getByRole('button', { name: 'Remove T-Shirt from try on' })).toBeEnabled();

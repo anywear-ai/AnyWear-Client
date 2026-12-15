@@ -3,6 +3,7 @@ import {
   amplifyAccessToken,
   chatBaseUrl,
 } from '../../lib/chat/agent-adapter';
+import { ChatImageService } from '../../lib/chat/image-service';
 import { useChatStore } from '../../store/chatStore';
 
 // The page's agent, built outside the component so the module has one job and the
@@ -34,6 +35,18 @@ export function createStylistAgent(
     onDurableRunId: (id) => {
       useChatStore.getState().setDurableRunId(id);
     },
+    ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }),
+  });
+}
+
+/** The Service image client the attachment adapter, history hydration and data renderer share. */
+export function createStylistImageService(
+  fetchImpl?: (url: string, init: RequestInit) => Promise<Response>,
+): ChatImageService {
+  return new ChatImageService({
+    baseUrl: stylistBaseUrl(),
+    clientVersion: __CLIENT_VERSION__,
+    getAuthToken: amplifyAccessToken,
     ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }),
   });
 }

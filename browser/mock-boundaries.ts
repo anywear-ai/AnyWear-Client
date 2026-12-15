@@ -21,6 +21,30 @@ export function expectOnlyMockedCalls(page: Page) {
   expect(unexpectedRequests.get(page), 'unexpected Service/cloud calls').toEqual([]);
 }
 
+/** The Agent's exact `GET /chat/capabilities` body with image input available (#500). */
+export const CHAT_CAPABILITIES = {
+  image_input: {
+    available: true,
+    types: ['image/jpeg', 'image/png', 'image/webp'],
+    max_bytes: 10485760,
+    min_side_px: 64,
+    max_side_px: 8192,
+    max_pixels: 50000000,
+    max_images_per_message: 4,
+    vision_model_configured: true,
+  },
+  image_output: { max_images_per_message: 4 },
+};
+
+/** Answers the capability read every `/stylist` mount makes. */
+export async function mockChatCapabilities(page: Page, body: unknown = CHAT_CAPABILITIES) {
+  await page.route('http://localhost:3000/chat/capabilities', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify(body),
+  }));
+}
+
 export interface MockFittingRoom {
   id: string;
   name?: string;

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { mockClientBoundaries, expectOnlyMockedCalls } from './mock-boundaries';
+import { mockClientBoundaries, expectOnlyMockedCalls, CHAT_CAPABILITIES } from './mock-boundaries';
 import { mockAmplifySession } from './auth-session';
 
 const WEATHER = {
@@ -33,6 +33,7 @@ async function mockService(page: Page) {
       '/outfits': { outfits: [] },
       '/weather/current': WEATHER,
       '/weather/top-cities': { locations: [] },
+      '/chat/capabilities': CHAT_CAPABILITIES,
     };
     if (!(path in responses)) return route.fallback();
     return route.fulfill({

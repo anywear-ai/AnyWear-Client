@@ -12,6 +12,14 @@ import { parseClientVersionRefusal, type ClientVersionRefusal } from '../client-
 import { useAuthStore } from '../../store/authStore';
 import { isClientVersionRefused, useClientVersionRefusalStore } from '../../store/clientVersionRefusalStore';
 import { foldJournalMessages, isParkedPage, isTerminator } from './journal-page';
+import {
+  HistoryReadError,
+  dedupeThreadHistoryEntries,
+  historyPath,
+  hydrateSnapshotImageRefs,
+  parseThreadHistoryPage,
+  type ThreadHistoryEntry,
+} from './history';
 
 export { isTerminator };
 
@@ -477,8 +485,19 @@ export class AnyWearChatAgent extends HttpAgent {
     this.#fetch = transport;
     // Live events arrive here before projection. The journal reader does not
     // dispatch them a second time; its caller acknowledges the repaint.
+    //
+    // Our subscriber is installed in the constructor, before the AG-UI runtime
+    // appends its per-run handler, so a live park's `MESSAGES_SNAPSHOT` is
+    // rewritten in place from the memory-only URL cache before the official
+    // `importMessagesSnapshot` turns the admitted user message into an
+    // attachment. Without this the snapshot's durable `anywear-image:<id>` ref
+    // would replace the optimistic composer preview with a non-loadable URL.
     this.subscribe({
       onEvent: ({ event }) => {
+        if (isRecord(event) && event.type === 'MESSAGES_SNAPSHOT' && Array.isArray(event.messages)) {
+          const hydrated = hydrateSnapshotImageRefs(event.messages);
+          if (hydrated !== event.messages) event.messages = hydrated as unknown[];
+        }
         this.noteApplied(event);
       },
     });
@@ -733,6 +752,43 @@ export class AnyWearChatAgent extends HttpAgent {
     const runId = durableRunId ?? this.#config.getDurableRunId();
     if (runId === null) throw new Error('There is no durable run to reattach to');
     return this.readJournalStream(runId, this.appliedSeq);
+  }
+
+  /**
+   * The conversation-wide history read: every committed run of one thread,
+   * page by page until `next_cursor` is null, deduplicated by
+   * `(run_id, message.id)` across pages. The caller drops the active durable
+   * run and hydrates the rest; this method never filters and never moves the
+   * warm journal cursor.
+   */
+  async readThreadHistory(
+    threadId: string,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<readonly ThreadHistoryEntry[]> {
+    const all: ThreadHistoryEntry[] = [];
+    let after: string | null = null;
+    for (;;) {
+      const response = await this.#fetch(this.#url(historyPath(threadId, after)), {
+        headers: { Accept: 'application/json' },
+        signal: options.signal,
+      });
+      if (!response.ok) {
+        let code: string | null;
+        try {
+          const body: unknown = await response.clone().json();
+          code = isRecord(body) && typeof body.error === 'string' ? body.error : null;
+        } catch {
+          code = null;
+        }
+        throw new HistoryReadError(response.status, code);
+      }
+      const page = parseThreadHistoryPage(await response.json(), threadId);
+      all.push(...page.entries);
+      if (page.nextCursor === null) break;
+      if (page.nextCursor === after) throw new Error('The conversation history cursor did not advance');
+      after = page.nextCursor;
+    }
+    return dedupeThreadHistoryEntries(all);
   }
 
   /** The approvals reconciliation read. */

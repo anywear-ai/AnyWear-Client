@@ -328,8 +328,25 @@ test('[c2] the transcript is the official vendored Thread, not an app-drawn fold
     /from '\.\.\/\.\.\/components\/assistant-ui\/elements\/thread\.aui'/,
     'the page mounts the official Thread from its vendored declared path',
   );
-  assert.match(page, /<Thread autoFocus=\{false\} \/>/, 'the official Thread renders the whole conversation with no custom slots');
-  assert.doesNotMatch(page, /components=\{/, 'no custom Thread component mapping is passed (D7/D16)');
+  // #500 registers the attachment adapter and the app-owned data renderer. The
+  // only Thread component seam it uses is the documented `ComposerExtra` slot
+  // (attachment capability/error text); every transcript, message, tool and
+  // approval slot stays the official default.
+  assert.match(
+    page,
+    /<Thread autoFocus=\{false\} components=\{threadComponents\} \/>/,
+    'the official Thread renders the whole conversation with the official defaults',
+  );
+  assert.match(
+    page,
+    /const threadComponents = useMemo\(\(\) => \(\{ ComposerExtra: StylistComposerStatus \}\), \[\]\);/,
+    'only the documented ComposerExtra slot is supplied',
+  );
+  assert.doesNotMatch(
+    page,
+    /(?:AssistantMessage|Welcome|Indicator|ToolFallback|ToolGroup|ReasoningGroup|TaskGroup)\s*:/,
+    'no transcript or approval component is overridden (#500)',
+  );
   assert.doesNotMatch(page, /ApprovalCard|InterruptCards|ToolCallCard|ChatInput|MessageList/, 'no app-drawn chat component remains');
 
   const transcript = read(join(sourceRoot, 'components', 'assistant-ui', 'elements', 'thread.aui.tsx'));

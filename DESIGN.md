@@ -14,6 +14,7 @@ the vendored files and the generated theme tokens stay pinned.
 | Generated helpers | `src/hooks/use-mobile.ts`, `src/lib/utils.ts` | same pinned generator output |
 | assistant-ui | `src/components/assistant-ui/**` plus `src/hooks/use-attachment-src.ts`, `src/hooks/use-copy-to-clipboard.ts` | `@assistant-ui/react@0.15.40`, source commit `49576871e4c83e55296ea9513da8532d8b50f76b`, `base-nova` `thread` registry closure: 18 registry items, 21 file entries, 20 unique files |
 | Theme | `src/index.css` | the default `base-nova` / neutral token blocks from the pinned generator; the app's touch stylesheet and password reveal rules sit outside the generated blocks |
+| Mobile layer | `src/mobile/**`, `src/mobile/mobile.css` | app-owned width store, shell, overlay coordination, scroll owner, and Android Back; the stylesheet is imported after `src/index.css` and only holds `@media (any-pointer: coarse)` geometry anchored on existing official hooks |
 
 The superseded `elements/approval-card` registry item is deliberately not
 vendored. The `/stylist` page mounts the official `Thread` from
@@ -56,15 +57,24 @@ vendored. The `/stylist` page mounts the official `Thread` from
    their look. Application error banners compose official `Alert` with
    `AlertTitle`/`AlertDescription` and an official `Button`. The blocking
    update-required region is layout-only around an official `Card` and `Field`.
-5. **Dialogs are official `Dialog` structures.** Use the controlled `open` /
-   `onOpenChange` contract for close protection. Size and compose
-   `DialogContent` through its call-site `className` when the content needs it
-   (Item Details uses a responsive `max-w-*` ladder); the #487 delivery accepted
-   the default close control, overlay, portal and geometry as shipped.
-6. **The shell is the official `Sidebar`.** Desktop shows the sidebar column;
-   mobile uses the sidebar's own `Sheet`. The former mobile bottom bar is
-   retired and not recreated. Navigation labels, active state and the
-   `Ask Stylist` entry are application data/props.
+5. **Overlays are official `Dialog` or the three pinned phone Drawer tasks.**
+   Desktop uses official `Dialog`; phone uses the official Base UI `Drawer` only
+   for `AddItemModal`, `RoomNameDialog`, and `PasswordChangeDialog`, through the
+   controlled `ResponsiveOverlay` API. Every other app-owned overlay is
+   `AppDialog` (official `Dialog` with bounded phone geometry and one internal
+   scroll body). `ResponsiveOverlay` latches its chosen primitive for the open
+   cycle. The official assistant-ui attachment-preview Dialog and `ImageZoom`
+   portal overlay are not wrapped or modified.
+6. **The shell swaps by width without remounting the route.** At 768 CSS px and
+   above, the official `Sidebar` renders only when the app width policy is
+   desktop and the Sidebar's own `isMobile` is false. Below 768, the signed-in
+   phone shell shows the app-owned five-slot `Mobile navigation` bar
+   (`Dashboard`, `Wardrobe`, centre `Add wardrobe photo`, `Fitting Room`,
+   `Settings`) and no `SidebarTrigger`, separator or Sheet. Ask Stylist remains
+   the top-row action at both widths. Phone ordinary routes scroll inside the
+   bounded route region; `/stylist` leaves scrolling to the official Thread
+   viewport. Root and Settings lateral links replace; task entries push through
+   the observed route ledger.
 7. **Approval is the official assistant-ui `ToolFallback`.** `/stylist` renders
    Allow/Deny through the official `ToolFallback`; the #487 delivery added no
    app-owned approval card, interrupt card or wrapper around it. The app
@@ -78,9 +88,14 @@ vendored. The `/stylist` page mounts the official `Thread` from
    approvals are re-read and the history is reset/repainted rather than keeping
    an optimistic receipt or stale gate.
 8. **Official controls stay available.** The official composer, message, tool
-   and attachment controls remain the base; the #487 delivery kept their labels
-   and geometry unchanged and hid none with CSS. Later customization follows
-   the call-site classes and documented props above.
+   and attachment controls remain the base. Coarse-pointer call-site classes
+   provide 44×44 CSS px hit geometry, and `src/mobile/mobile.css` sizes only
+   official internals with no className seam. It never unhides non-last
+   `autohide="not-last"` message action bars; final-message sizing is scoped to
+   the last rendered message root. The official attachment preview and
+   `ImageZoom` stay in place, with `Close zoomed image` allowed only inside its
+   pinned `data-slot="image-zoom-overlay"` anchor. The generated theme token
+   block and all vendored bytes stay pinned.
 
 From issue #497 onward, components may be customized through app-owned
 composition, documented component props and call-site classes. The user-approved

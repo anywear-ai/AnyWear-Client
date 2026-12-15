@@ -2,7 +2,7 @@ import { LogOut, UserRound } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
+import { Button } from '@/mobile/TouchButton';
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from '@/components/ui/sidebar';
 import { useAuthStore } from '../../store/authStore';
 

@@ -1,18 +1,11 @@
 import { useState } from 'react';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Button } from '@/mobile/TouchButton';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { ResponsiveOverlay } from '@/mobile/ResponsiveOverlay';
+import { COARSE_TARGET } from '@/mobile/touch';
 
 /** The Service's name bound, in UTF-16 code units, after trimming. */
 export const ROOM_NAME_MAX_LENGTH = 200;
@@ -91,16 +84,36 @@ export default function RoomNameDialog({
     : (mode === 'create' ? 'Create room' : 'Save name');
 
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => { if (!open && !isSubmitting) onCancel(); }}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>
-            {mode === 'create'
-              ? `Leave the name blank to store it as “${blankRoomName}”. A name is 1 to ${ROOM_NAME_MAX_LENGTH} characters.`
-              : `A room name is 1 to ${ROOM_NAME_MAX_LENGTH} characters.`}
-          </DialogDescription>
-        </DialogHeader>
+    <ResponsiveOverlay
+      open={isOpen}
+      onOpenChange={(open) => { if (!open && !isSubmitting) onCancel(); }}
+      title={title}
+      description={mode === 'create'
+        ? `Leave the name blank to store it as “${blankRoomName}”. A name is 1 to ${ROOM_NAME_MAX_LENGTH} characters.`
+        : `A room name is 1 to ${ROOM_NAME_MAX_LENGTH} characters.`}
+      footer={(
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            className={COARSE_TARGET}
+            onClick={() => { if (!isSubmitting) onCancel(); }}
+            disabled={isSubmitting}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            className={COARSE_TARGET}
+            onClick={() => onSubmit(name)}
+            disabled={isSubmitting || refusal !== null}
+          >
+            {submitLabel}
+          </Button>
+        </>
+      )}
+    >
+      <div className="flex flex-col gap-4">
         <Field>
           <FieldLabel htmlFor="room-name-input">Room name</FieldLabel>
           <Input
@@ -123,13 +136,7 @@ export default function RoomNameDialog({
             <AlertDescription>{errorMessage}</AlertDescription>
           </Alert>
         )}
-        <DialogFooter>
-          <DialogClose disabled={isSubmitting} render={<Button variant="outline" />}>Cancel</DialogClose>
-          <Button type="button" onClick={() => onSubmit(name)} disabled={isSubmitting || refusal !== null}>
-            {submitLabel}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      </div>
+    </ResponsiveOverlay>
   );
 }

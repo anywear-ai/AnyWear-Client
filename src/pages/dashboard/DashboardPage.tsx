@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 
-import { buttonVariants } from '@/components/ui/button';
+import { buttonVariants } from '@/mobile/touchButtonVariants';
 import {
   Card,
   CardContent,

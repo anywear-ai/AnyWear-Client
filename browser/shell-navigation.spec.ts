@@ -56,13 +56,6 @@ function chatEntry(page: Page) {
   return page.getByRole('link', { name: 'Ask Stylist', exact: true });
 }
 
-async function openMobileSidebar(page: Page) {
-  await sidebarToggle(page).click();
-  const sheet = page.getByRole('dialog', { name: 'Sidebar' });
-  await expect(sheet).toBeVisible();
-  return sheet;
-}
-
 async function waitForStylist(page: Page) {
   await expect(page.getByRole('heading', { level: 1, name: 'Stylist' })).toBeAttached();
   await expect(page.getByText('Checking your profile...', { exact: true })).toHaveCount(0);
@@ -70,33 +63,30 @@ async function waitForStylist(page: Page) {
 
 test.afterEach(({ page }) => expectOnlyMockedCalls(page));
 
-test.describe('official Sidebar + mobile Sheet navigation (D14)', () => {
-  test('the 320px shell opens the official Sheet with every root and has no bottom bar', async ({ page }) => {
+test.describe('phone five-slot navigation', () => {
+  test('the 320px shell shows the persistent bar with every root and no mobile Sheet', async ({ page }) => {
     await mockService(page);
     await page.setViewportSize({ width: 320, height: 568 });
     await page.goto('/settings');
     await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
 
-    // There is no bottom bar and no permanently visible navigation below `md`.
-    await expect(page.getByRole('navigation', { name: 'Mobile navigation' })).toHaveCount(0);
-    await expect(page.locator('nav[aria-label="Mobile navigation"]')).toHaveCount(0);
+    const mobileNav = page.getByRole('navigation', { name: 'Mobile navigation' });
+    await expect(mobileNav).toBeVisible();
     await expect(primaryNav(page)).toBeHidden();
-    await expect(sidebarToggle(page)).toBeVisible();
-
-    const sheet = await openMobileSidebar(page);
+    await expect(sidebarToggle(page)).toHaveCount(0);
+    await expect(page.getByRole('dialog', { name: 'Sidebar' })).toHaveCount(0);
     for (const label of ['Dashboard', 'Wardrobe', 'Fitting Room', 'Settings']) {
-      await expect(sheet.getByRole('link', { name: label, exact: true })).toBeVisible();
+      await expect(mobileNav.getByRole('link', { name: label, exact: true })).toBeVisible();
     }
-    await expect(sheet.getByRole('link', { name: 'Settings', exact: true }))
+    await expect(mobileNav.getByRole('button', { name: 'Add wardrobe photo', exact: true })).toBeVisible();
+    await expect(mobileNav.getByRole('link', { name: 'Settings', exact: true }))
       .toHaveAttribute('aria-current', 'page');
-    await expect(sheet.getByRole('link', { name: 'Account settings', exact: true })).toBeVisible();
-    await expect(sheet.getByRole('button', { name: 'Logout', exact: true })).toBeVisible();
 
-    // Choosing a destination navigates in the same document and closes the Sheet.
-    await sheet.getByRole('link', { name: 'Wardrobe', exact: true }).click();
+    // Choosing a destination navigates in the same document; the bar persists.
+    await mobileNav.getByRole('link', { name: 'Wardrobe', exact: true }).click();
     await expect(page).toHaveURL(/\/wardrobe$/);
-    await expect(page.getByRole('dialog', { name: 'Sidebar' })).toBeHidden();
     await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible();
+    await expect(mobileNav).toBeVisible();
 
     await expect.poll(async () => page.evaluate(() => ({
       scroll: document.documentElement.scrollWidth,
@@ -190,7 +180,7 @@ test.describe('aria-current names one level at a time', () => {
 });
 
 test.describe('the account names the cross-repository scenarios keep', () => {
-  test('Logout and Account settings at 1280, the Sheet path at 320', async ({ page }) => {
+  test('Logout and Account settings at 1280, Settings then Log out on phone', async ({ page }) => {
     await mockService(page);
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto('/dashboard');
@@ -199,17 +189,13 @@ test.describe('the account names the cross-repository scenarios keep', () => {
     await expect(page.getByRole('link', { name: 'Account settings', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Logout', exact: true })).toBeVisible();
 
-    // Below `md` the official Sheet is the navigation: closed, neither name renders.
+    // Phone uses Settings then its live Log out entry; the bar persists.
     await page.setViewportSize({ width: 320, height: 568 });
     await expect(page.getByRole('link', { name: 'Account settings', exact: true })).toBeHidden();
     await expect(page.getByRole('button', { name: 'Logout', exact: true })).toBeHidden();
-
-    const sheet = await openMobileSidebar(page);
-    await expect(sheet.getByRole('link', { name: 'Account settings', exact: true })).toBeVisible();
-    await expect(sheet.getByRole('button', { name: 'Logout', exact: true })).toBeVisible();
-    await sheet.getByRole('link', { name: 'Settings', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Mobile navigation' })
+      .getByRole('link', { name: 'Settings', exact: true }).click();
     await expect(page).toHaveURL(/\/settings$/);
-    await expect(page.getByRole('dialog', { name: 'Sidebar' })).toBeHidden();
 
     await page.getByRole('button', { name: 'Log out' }).click();
     await expect(page).toHaveURL(/\/login$/);

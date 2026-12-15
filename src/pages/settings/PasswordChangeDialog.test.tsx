@@ -45,7 +45,7 @@ function renderDialog(onClose = vi.fn(), federated = false) {
 function submitPassword(current = 'old-password', next = 'New-password-1!') {
   fireEvent.change(screen.getByLabelText('Current password'), { target: { value: current } });
   fireEvent.change(screen.getByLabelText('New password'), { target: { value: next } });
-  fireEvent.submit(screen.getByRole('button', { name: 'Save password' }).closest('form')!);
+  fireEvent.click(screen.getByRole('button', { name: 'Save password' }));
 }
 
 beforeEach(() => {

@@ -2,7 +2,7 @@ import { ChevronRight } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
+import { Button } from '@/mobile/TouchButton';
 import {
   Item,
   ItemActions,
@@ -62,6 +62,7 @@ export default function SettingsHubPage() {
             ) : entry.kind === 'route' ? (
               <Item
                 variant="outline"
+                className="[@media(any-pointer:coarse)]:min-h-11"
                 render={<Link to={entry.to} />}
               >
                 <ItemContent>

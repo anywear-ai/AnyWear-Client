@@ -78,3 +78,12 @@ export function topRowState(pathname: string): TopRowState {
   );
   return { kind: 'label', label: root?.label ?? 'Stylist' };
 }
+
+/** The one root-activity rule: a root or its descendant; `/stylist` matches none. */
+export function activeShellRoot(pathname: string): ShellRoot | undefined {
+  const normalized = pathname === '/' ? '/dashboard' : pathname;
+  return SHELL_ROOTS.find(
+    (candidate) => normalized === candidate.to
+      || (candidate.end !== true && normalized.startsWith(`${candidate.to}/`)),
+  );
+}

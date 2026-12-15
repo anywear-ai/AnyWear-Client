@@ -66,16 +66,14 @@ function sidebarLink(page: Page, name: string) {
   return primaryNav(page).getByRole('link', { name, exact: true });
 }
 
-/** D14: the official Sidebar on desktop, its own Sheet below `md`. */
+/** The official Sidebar on desktop and the app-owned five-slot bar on phone. */
 async function navigateToDashboard(page: Page, layout: Layout) {
   if (layout === 'sidebar') {
     await sidebarLink(page, 'Dashboard').click();
     return;
   }
-  await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
-  const sheet = page.getByRole('dialog', { name: 'Sidebar' });
-  await expect(sheet).toBeVisible();
-  await sheet.getByRole('link', { name: 'Dashboard', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Mobile navigation' })
+    .getByRole('link', { name: 'Dashboard', exact: true }).click();
 }
 
 async function expectLayoutNavigation(page: Page, layout: Layout) {
@@ -83,7 +81,8 @@ async function expectLayoutNavigation(page: Page, layout: Layout) {
     await expect(sidebarLink(page, 'Dashboard')).toBeVisible();
   } else {
     await expect(primaryNav(page)).toBeHidden();
-    await expect(page.getByRole('button', { name: 'Toggle Sidebar' })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Mobile navigation' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Toggle Sidebar' })).toHaveCount(0);
   }
 }
 

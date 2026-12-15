@@ -13,28 +13,21 @@ interface ViewportCase {
 }
 
 // Above `md` the official shadcn `Sidebar` is the permanent navigation column;
-// below it the same sidebar is the official `Sheet` opened from the sidebar
-// trigger (D14 — the former mobile bottom bar is retired).
+// below it the signed-in shell owns the persistent five-slot phone bar.
 const VIEWPORTS: ViewportCase[] = [
   { name: '1280x720', width: 1280, height: 720, layout: 'top' },
   { name: '375x667', width: 375, height: 667, layout: 'mobile' },
 ];
 
-function topDashboardLink(page: Page) {
-  return page.locator('nav').first().getByRole('link', { name: 'Dashboard', exact: true });
-}
-
 async function expectLayoutNavigation(page: Page, layout: ViewportCase['layout']) {
   if (layout === 'top') {
-    await expect(topDashboardLink(page)).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Primary navigation' })
+      .getByRole('link', { name: 'Dashboard', exact: true })).toBeVisible();
   } else {
-    await expect(topDashboardLink(page)).toBeHidden();
-    await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
-    const sheet = page.getByRole('dialog', { name: 'Sidebar' });
-    await expect(sheet).toBeVisible();
-    await expect(sheet.getByRole('link', { name: 'Dashboard', exact: true })).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(sheet).toBeHidden();
+    await expect(page.getByRole('navigation', { name: 'Mobile navigation' })
+      .getByRole('link', { name: 'Dashboard', exact: true })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Primary navigation' })).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Toggle Sidebar' })).toHaveCount(0);
   }
 }
 

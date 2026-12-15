@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { fetchAuthSession, updatePassword } from 'aws-amplify/auth';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Button } from '@/mobile/TouchButton';
 import { Input } from '@/components/ui/input';
+import { ResponsiveOverlay } from '@/mobile/ResponsiveOverlay';
+import { COARSE_TARGET } from '@/mobile/touch';
 import { readAccountCapabilities, thirdPartyAccountNote } from '../../lib/account-capabilities';
 
 /** The pool's declared policy, stated verbatim when Cognito refuses a password. */
@@ -96,20 +97,34 @@ export default function PasswordChangeDialog({
     onClose();
   }
 
+  const formId = 'password-change-form';
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !isPending) onClose(); }}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Change password</DialogTitle>
-        </DialogHeader>
-        {providerManaged ? (
-          <DialogDescription>{thirdPartyAccountNote(noteProvider)}</DialogDescription>
-        ) : (
-          <form onSubmit={(event) => { void handleSubmit(event); }} className="space-y-4">
-            <DialogDescription>
-              Enter your current password, then the new one. You stay signed in.
-            </DialogDescription>
-
+    <ResponsiveOverlay
+      open
+      onOpenChange={(open) => { if (!open && !isPending) onClose(); }}
+      title="Change password"
+      description={providerManaged
+        ? thirdPartyAccountNote(noteProvider)
+        : 'Enter your current password, then the new one. You stay signed in.'}
+      footer={providerManaged ? undefined : (
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            className={COARSE_TARGET}
+            onClick={() => { if (!isPending) onClose(); }}
+            disabled={isPending}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" form={formId} className={COARSE_TARGET} disabled={isPending}>
+            {isPending ? 'Saving...' : 'Save password'}
+          </Button>
+        </>
+      )}
+    >
+      {providerManaged ? null : (
+          <form id={formId} onSubmit={(event) => { void handleSubmit(event); }} className="space-y-4">
             <div>
               <label htmlFor="password-change-current" className="block text-sm font-medium text-muted-foreground">
                 Current password
@@ -146,15 +161,8 @@ export default function PasswordChangeDialog({
               </Alert>
             )}
 
-            <DialogFooter>
-              <DialogClose disabled={isPending} render={<Button variant="outline" />}>Cancel</DialogClose>
-              <Button type="submit" disabled={isPending}>
-                {isPending ? 'Saving...' : 'Save password'}
-              </Button>
-            </DialogFooter>
           </form>
-        )}
-      </DialogContent>
-    </Dialog>
+      )}
+    </ResponsiveOverlay>
   );
 }

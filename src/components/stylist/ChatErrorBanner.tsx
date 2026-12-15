@@ -1,5 +1,5 @@
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
+import { Button } from '@/mobile/TouchButton';
 import type { ChatFailure } from '../../lib/chat/failure';
 
 /** What the banner can offer. `null` means the banner states and offers nothing. */

@@ -777,7 +777,9 @@ test.describe('VTO history rating overlay (mocked Client integration)', () => {
   });
 
   for (const width of [390, 1440]) {
-    test(`the action set fits inside the media box at ${width} px`, async ({ page }) => {
+    test.describe(`action geometry at ${width} px`, () => {
+      if (width < 768) test.use({ hasTouch: true });
+      test(`the action set stays bounded at ${width} px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
       const state = createState();
       await setupFittingRoom(page, state);
@@ -803,24 +805,41 @@ test.describe('VTO history rating overlay (mocked Client integration)', () => {
         const mediaBox = await media.boundingBox();
         expect(overlayBox, `row ${index} overlay has no layout box`).not.toBeNull();
         expect(mediaBox, `row ${index} media has no layout box`).not.toBeNull();
-        for (const edge of ['x', 'y', 'width', 'height'] as const) {
-          expect(overlayBox![edge], `row ${index} overlay ${edge} matches the media ${edge}`)
-            .toBeCloseTo(mediaBox![edge], 2);
+        if (width < 768) {
+          // On phone the actions are normal-flow touch cells below the image.
+          await expect(overlay).toBeVisible();
+          expect(overlayBox!.y, `row ${index} actions follow the image`).toBeGreaterThanOrEqual(mediaBox!.y);
+          expect(overlayBox!.y + overlayBox!.height, `row ${index} actions end within the media wrapper`)
+            .toBeLessThanOrEqual(mediaBox!.y + mediaBox!.height + 1);
+          for (const button of await overlay.locator('button').all()) {
+            const box = await button.boundingBox();
+            expect(box, `row ${index} action has a real layout box`).not.toBeNull();
+            expect(box!.width, `row ${index} action width`).toBeGreaterThanOrEqual(44);
+            expect(box!.height, `row ${index} action height`).toBeGreaterThanOrEqual(44);
+          }
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+        } else {
+          for (const edge of ['x', 'y', 'width', 'height'] as const) {
+            expect(overlayBox![edge], `row ${index} overlay ${edge} matches the media ${edge}`)
+              .toBeCloseTo(mediaBox![edge], 2);
+          }
+          const lowest = await overlay.locator('button').last().boundingBox();
+          expect(lowest, `row ${index} lowest action has no layout box`).not.toBeNull();
+          expect(lowest!.y + lowest!.height, `row ${index} lowest action sits above the media box's bottom`)
+            .toBeLessThan(mediaBox!.y + mediaBox!.height);
         }
-
-        const lowest = await overlay.locator('button').last().boundingBox();
-        expect(lowest, `row ${index} lowest action has no layout box`).not.toBeNull();
-        expect(lowest!.y + lowest!.height, `row ${index} lowest action sits above the media box's bottom`)
-          .toBeLessThan(mediaBox!.y + mediaBox!.height);
       }
 
       // The failed row renders no star, so its geometry is not an artefact of the
       // complete rows' rating control.
       await expect(rowMedia(page, 2).locator('[role="radio"]')).toHaveCount(0);
+      });
     });
   }
 
-  test('the five star controls fit inside the card at 320 px', async ({ page }) => {
+  test.describe('coarse-pointer star geometry at 320 px', () => {
+    test.use({ hasTouch: true });
+    test('the five star controls fit inside the card at 320 px', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 900 });
     const state = createState();
     await setupFittingRoom(page, state);
@@ -836,6 +855,8 @@ test.describe('VTO history rating overlay (mocked Client integration)', () => {
     const boxes = await radioBoxes(card);
     expect(boxes).toHaveLength(5);
     for (const [index, box] of boxes.entries()) {
+      expect(box.width, `star control ${index + 1} has a real 44 px width`).toBeGreaterThanOrEqual(44);
+      expect(box.height, `star control ${index + 1} has a real 44 px height`).toBeGreaterThanOrEqual(44);
       expect(box.x, `star control ${index + 1} starts inside the card`).toBeGreaterThanOrEqual(cardBox!.x - 0.5);
       expect(box.x + box.width, `star control ${index + 1} ends inside the card`)
         .toBeLessThanOrEqual(cardBox!.x + cardBox!.width + 0.5);
@@ -848,5 +869,6 @@ test.describe('VTO history rating overlay (mocked Client integration)', () => {
       expect(boxes[index].x, 'the five controls sit side by side at 320 px')
         .toBeGreaterThan(boxes[index - 1].x);
     }
+    });
   });
 });

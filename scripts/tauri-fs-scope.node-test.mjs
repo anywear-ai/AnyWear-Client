@@ -31,6 +31,7 @@ export const CACHE_DIRECTORY = '$APPDATA/cache/images';
 export const CACHE_DESCENDANTS = `${CACHE_DIRECTORY}/**`;
 export const ASSET_SCOPE = [CACHE_DESCENDANTS];
 export const CAPABILITY_FILE = 'src-tauri/capabilities/default.json';
+export const ANDROID_BACK_CAPABILITY_FILE = 'src-tauri/capabilities/android-back.json';
 export const CONFIG_FILE = 'src-tauri/tauri.conf.json';
 export const CAPABILITIES_DIRECTORY = 'src-tauri/capabilities';
 
@@ -97,10 +98,14 @@ export function readConfiguration(path, file) {
 
 /** The checked-in inputs: both parsed documents and every entry under `capabilities/`. */
 function checkedInConfiguration() {
+  const capabilityFiles = readdirSync(capabilitiesDirectory).sort();
   return {
     capability: readConfiguration(capabilityPath, CAPABILITY_FILE),
     config: readConfiguration(configPath, CONFIG_FILE),
-    capabilityFiles: readdirSync(capabilitiesDirectory).sort(),
+    capabilityFiles,
+    androidBack: capabilityFiles.includes('android-back.json')
+      ? readConfiguration(join(capabilitiesDirectory, 'android-back.json'), ANDROID_BACK_CAPABILITY_FILE)
+      : undefined,
   };
 }
 
@@ -339,24 +344,67 @@ export function validateAssetScope(config) {
   return violations;
 }
 
+/** The one Android-only Back capability admitted beside the desktop default. */
+export function validateAndroidBackCapability(capability) {
+  const file = ANDROID_BACK_CAPABILITY_FILE;
+  if (!isPlainObject(capability)) return [`${file}: the capability must be a JSON object`];
+  const violations = [];
+  const required = ['identifier', 'windows', 'platforms', 'permissions'];
+  const allowed = new Set([...required, '$schema', 'description']);
+  for (const key of Object.keys(capability)) {
+    if (!allowed.has(key)) {
+      violations.push(`${file}: the reviewed android-back capability cannot carry \`${key}\`; only the four required keys and optional string \`$schema\`/\`description\` metadata are allowed`);
+    }
+  }
+  for (const key of ['$schema', 'description']) {
+    if (Object.hasOwn(capability, key) && typeof capability[key] !== 'string') {
+      violations.push(`${file}: optional \`${key}\` metadata must be a string`);
+    }
+  }
+  if (capability.identifier !== 'android-back') {
+    violations.push(`${file}: identifier must be exactly \`android-back\`, found ${describe(capability.identifier)}`);
+  }
+  const exactArrays = [
+    ['windows', ['main']],
+    ['platforms', ['android']],
+    ['permissions', ['core:app:allow-exit']],
+  ];
+  for (const [key, expected] of exactArrays) {
+    const actual = capability[key];
+    if (!Array.isArray(actual)) {
+      violations.push(`${file}: \`${key}\` must be exactly ${JSON.stringify(expected)}`);
+    } else if (actual.length !== expected.length || actual.some((entry, index) => entry !== expected[index])) {
+      violations.push(`${file}: \`${key}\` must be exactly ${JSON.stringify(expected)}, found ${JSON.stringify(actual)}`);
+    }
+  }
+  return violations;
+}
+
 /**
  * Every way the two parsed documents depart from the reviewed boundary: exactly one
  * capability file, the eight reviewed permissions with `$APPDATA/cache`-confined
  * per-command scopes, and an asset protocol whose scope is the single image-cache
  * descendant entry.
  */
-export function validateTauriFsScope({ capability, config, capabilityFiles = ['default.json'] }) {
+export function validateTauriFsScope({ capability, config, capabilityFiles = ['default.json'], androidBack }) {
   const violations = [];
 
-  // Tauri loads every capability file in the directory, so a second file is a
-  // grant path neither guarded file shows.
+  // Tauri loads every capability file in the directory, so the only extra file
+  // admitted is the exact reviewed Android Back exit grant.
   const files = [...capabilityFiles].sort();
   if (!files.includes('default.json')) {
     violations.push(`${CAPABILITIES_DIRECTORY}: \`default.json\` is missing; the guarded capability cannot be deleted or renamed away`);
   }
   for (const file of files) {
-    if (file === 'default.json') continue;
+    if (file === 'default.json' || file === 'android-back.json') continue;
     violations.push(`${CAPABILITIES_DIRECTORY}: \`${file}\` is a second capability file; Tauri enables every capability file in this directory, so it could grant a scope neither guarded file shows`);
+  }
+  if (files.includes('android-back.json')) {
+    if (androidBack === undefined) {
+      violations.push(`${ANDROID_BACK_CAPABILITY_FILE}: the admitted Android Back capability was not supplied to the guard`);
+    } else {
+      violations.push(...validateAndroidBackCapability(androidBack));
+    }
   }
 
   violations.push(...validateCapability(capability));
@@ -723,4 +771,80 @@ test('an unreadable or unparsable configuration fails instead of passing silentl
   const emptied = validateTauriFsScope({ capability: {}, config: {}, capabilityFiles: ['default.json'] });
   assert.ok(emptied.some((violation) => violation.includes('must declare a `permissions` array')));
   assert.ok(emptied.some((violation) => violation.includes('assetProtocol must be present')));
+});
+
+function validAndroidBack() {
+  return {
+    identifier: 'android-back',
+    windows: ['main'],
+    platforms: ['android'],
+    permissions: ['core:app:allow-exit'],
+  };
+}
+
+function validatePair(mutate) {
+  const capability = structuredClone(validCapability());
+  const config = structuredClone(validConfig());
+  const androidBack = structuredClone(validAndroidBack());
+  mutate?.({ capability, config, androidBack });
+  return validateTauriFsScope({
+    capability,
+    config,
+    capabilityFiles: ['default.json', 'android-back.json'],
+    androidBack,
+  });
+}
+
+test('accepts exactly the reviewed Android Back capability beside the unchanged default', () => {
+  assert.deepEqual(validatePair(), []);
+  const withMetadata = validatePair(({ androidBack }) => {
+    androidBack.$schema = '../gen/schemas/android-schema.json';
+    androidBack.description = 'Android hardware and gesture Back';
+  });
+  assert.deepEqual(withMetadata, []);
+  assert.deepEqual(checkedInConfiguration().androidBack, validAndroidBack());
+});
+
+test('rejects any identifier, window, platform, or permission that widens Android Back', () => {
+  assert.ok(validatePair(({ androidBack }) => { androidBack.identifier = 'default'; })
+    .some((violation) => violation.includes('identifier must be exactly')));
+  assert.ok(validatePair(({ androidBack }) => { androidBack.windows = ['other']; })
+    .some((violation) => violation.includes('`windows` must be exactly')));
+  assert.ok(validatePair(({ androidBack }) => { androidBack.platforms = []; })
+    .some((violation) => violation.includes('`platforms` must be exactly')));
+  assert.ok(validatePair(({ androidBack }) => { androidBack.platforms = ['android', 'ios']; })
+    .some((violation) => violation.includes('`platforms` must be exactly')));
+  assert.ok(validatePair(({ androidBack }) => { androidBack.permissions = ['core:default']; })
+    .some((violation) => violation.includes('`permissions` must be exactly')));
+  assert.ok(validatePair(({ androidBack }) => { androidBack.permissions.push('fs:default'); })
+    .some((violation) => violation.includes('`permissions` must be exactly')));
+  assert.ok(validatePair(({ androidBack }) => { androidBack.permissions.push('core:app:allow-exit'); })
+    .some((violation) => violation.includes('`permissions` must be exactly')));
+  assert.ok(validatePair(({ androidBack }) => { androidBack.permissions = [{ identifier: 'core:app:allow-exit', allow: [] }]; })
+    .some((violation) => violation.includes('`permissions` must be exactly')));
+});
+
+test('rejects metadata widening, remote/webview keys, and any non-reviewed extra capability', () => {
+  for (const key of ['remote', 'webviews', 'local', 'extra']) {
+    assert.ok(validatePair(({ androidBack }) => { androidBack[key] = { urls: ['*'] }; })
+      .some((violation) => violation.includes(`cannot carry \`${key}\``)), key);
+  }
+  assert.ok(validatePair(({ androidBack }) => { androidBack.description = { text: 'x' }; })
+    .some((violation) => violation.includes('metadata must be a string')));
+  assert.ok(validatePair(({ androidBack }) => { androidBack.$schema = 7; })
+    .some((violation) => violation.includes('metadata must be a string')));
+  const extra = validateTauriFsScope({
+    capability: validCapability(),
+    config: validConfig(),
+    capabilityFiles: ['default.json', 'android-back.json', 'another.json'],
+    androidBack: validAndroidBack(),
+  });
+  assert.ok(extra.some((violation) => violation.includes('`another.json`') && violation.includes('second capability file')));
+  const wrong = validateTauriFsScope({
+    capability: validCapability(),
+    config: validConfig(),
+    capabilityFiles: ['default.json', 'android-back.json'],
+    androidBack: { ...validAndroidBack(), identifier: 'android-back-extra' },
+  });
+  assert.ok(wrong.some((violation) => violation.includes('identifier must be exactly')));
 });

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button } from '@/mobile/TouchButton';
 import { Card, CardContent } from '@/components/ui/card';
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import { TrackedSelect as Select } from '@/mobile/TrackedSelect';
+import { AppDialog } from '@/mobile/ResponsiveOverlay';
+import { useAppMode } from '@/mobile/widthPolicy';
+import { COARSE_TARGET } from '@/mobile/touch';
 import useVtoHistory from '../../hooks/useVtoHistory';
 import CachedImage from '../CachedImage';
 import RatingWidget from './RatingWidget';
@@ -130,6 +133,7 @@ export default function VtoHistorySection({
     ratingEchoResetTokens,
   } = useVtoHistory(settledStatus);
   const [viewImageUrl, setViewImageUrl] = useState<string | null>(null);
+  const isPhone = useAppMode() === 'phone';
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [retryError, setRetryError] = useState<string | null>(null);
@@ -232,7 +236,7 @@ export default function VtoHistorySection({
         </Card>
       ) : (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+          <div className={cn('grid gap-3', isPhone ? 'grid-cols-1' : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4')}>
             {generations.map((gen: GetVtoGenerations200GenerationsItem) => {
               const wearableItemIds = gen.items?.map((item) => item.id) ?? [];
               // The history grid is list-sized: the generation's thumb rendition,
@@ -242,17 +246,23 @@ export default function VtoHistorySection({
               // the list-sized derivative the card paints.
               const imageUrl = gen.url;
               return (
-                <div key={gen.id} className="relative">
-                  <div data-testid="vto-history-media" className="group relative aspect-[3/4] bg-muted overflow-hidden">
+                <div key={gen.id} className="relative min-w-0">
+                  <div
+                    data-testid="vto-history-media"
+                    className={cn(
+                      'group relative min-w-0 bg-muted',
+                      isPhone ? 'flex flex-col' : 'aspect-[3/4] overflow-hidden',
+                    )}
+                  >
                     {historyImage ? (
                       <CachedImage
                         src={historyImage.src}
                         cacheKey={historyImage.cacheKey}
                         alt="Try-on history"
-                        className="w-full h-full object-cover"
+                        className={isPhone ? 'h-auto w-full object-cover' : 'w-full h-full object-cover'}
                       />
                     ) : (
-                      <div className="flex items-center justify-center h-full text-muted-foreground text-xs">
+                      <div className={cn('flex items-center justify-center text-muted-foreground text-xs', isPhone ? 'aspect-[3/4]' : 'h-full')}>
                         {gen.status === 'Failed' ? 'Generation failed' : 'No image'}
                       </div>
                     )}
@@ -262,6 +272,7 @@ export default function VtoHistorySection({
                         and ignores pointer input, but stays focusable; hover or
                         focus-within reveals it, and an open delete confirmation
                         forces it visible until answered. */}
+                    {!isPhone && (
                     <div
                       data-testid="vto-history-actions"
                       className={cn(
@@ -306,6 +317,7 @@ export default function VtoHistorySection({
                               type="button"
                               variant="outline"
                               size="sm"
+                              className={COARSE_TARGET}
                               onClick={() => setViewImageUrl(imageUrl)}
                             >
                               View Full
@@ -316,6 +328,7 @@ export default function VtoHistorySection({
                               type="button"
                               variant="outline"
                               size="sm"
+                              className={COARSE_TARGET}
                               onClick={() => onReuseOutfit(wearableItemIds)}
                             >
                               Reuse Outfit
@@ -326,6 +339,7 @@ export default function VtoHistorySection({
                               type="button"
                               variant="outline"
                               size="sm"
+                              className={COARSE_TARGET}
                               onClick={() => handleRetry(gen)}
                               aria-disabled={blockedReason || retryingId === gen.id ? 'true' : undefined}
                               aria-describedby={blockedReason ? RETRY_BLOCKED_REASON_ID : undefined}
@@ -337,6 +351,7 @@ export default function VtoHistorySection({
                             type="button"
                             variant="destructive"
                             size="sm"
+                            className={COARSE_TARGET}
                             ref={(node) => {
                               if (node) deleteButtonRefs.current.set(gen.id, node);
                               else deleteButtonRefs.current.delete(gen.id);
@@ -351,6 +366,99 @@ export default function VtoHistorySection({
                         </>
                       )}
                     </div>
+                    )}
+                    {isPhone && (
+                      <div
+                        data-testid="vto-history-actions"
+                        className="flex flex-col gap-2 border-b p-3"
+                      >
+                        {confirmDeleteId === gen.id ? (
+                          <>
+                            <p className="text-center text-xs font-medium">Delete this try-on?</p>
+                            <Button
+                              type="button"
+                              variant="destructive"
+                              size="sm"
+                              className={COARSE_TARGET}
+                              onClick={() => {
+                                restoreDeleteFocusId.current = null;
+                                deleteGeneration(gen.id);
+                                setConfirmDeleteId(null);
+                              }}
+                            >
+                              Yes, Delete
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className={COARSE_TARGET}
+                              ref={cancelButtonRef}
+                              onClick={() => {
+                                restoreDeleteFocusId.current = gen.id;
+                                setConfirmDeleteId(null);
+                              }}
+                            >
+                              Cancel
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            {imageUrl && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className={COARSE_TARGET}
+                                onClick={() => setViewImageUrl(imageUrl)}
+                              >
+                                View Full
+                              </Button>
+                            )}
+                            {wearableItemIds.length > 0 && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className={COARSE_TARGET}
+                                onClick={() => onReuseOutfit(wearableItemIds)}
+                              >
+                                Reuse Outfit
+                              </Button>
+                            )}
+                            {gen.status === 'Failed' && gen.items.length > 0 && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className={COARSE_TARGET}
+                                onClick={() => handleRetry(gen)}
+                                aria-disabled={blockedReason || retryingId === gen.id ? 'true' : undefined}
+                                aria-describedby={blockedReason ? RETRY_BLOCKED_REASON_ID : undefined}
+                              >
+                                {retryingId === gen.id ? 'Retrying…' : 'Retry'}
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              variant="destructive"
+                              size="sm"
+                              className={COARSE_TARGET}
+                              ref={(node) => {
+                                if (node) deleteButtonRefs.current.set(gen.id, node);
+                                else deleteButtonRefs.current.delete(gen.id);
+                              }}
+                              onClick={() => {
+                                restoreDeleteFocusId.current = null;
+                                setConfirmDeleteId(gen.id);
+                              }}
+                            >
+                              Delete
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div className="p-2">
                     <div className="flex items-center justify-between mb-1">
@@ -394,6 +502,7 @@ export default function VtoHistorySection({
               <Button
                 variant="outline"
                 size="sm"
+                className={COARSE_TARGET}
                 onClick={() => goToPage(page - 1)}
                 disabled={page <= 1}
               >
@@ -403,6 +512,7 @@ export default function VtoHistorySection({
                 <Button
                   variant="outline"
                   size="sm"
+                  className={COARSE_TARGET}
                   onClick={() => goToPage(nextPage)}
                 >
                   Next
@@ -427,11 +537,13 @@ interface VtoImageViewerProps {
 
 function VtoImageViewer({ url, onClose }: VtoImageViewerProps) {
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent>
-        <DialogTitle><span className="sr-only">Try-on full view</span></DialogTitle>
-        <img src={url} alt="Full view" className="max-h-[90vh] max-w-full object-contain" />
-      </DialogContent>
-    </Dialog>
+    <AppDialog
+      open
+      onOpenChange={(open) => { if (!open) onClose(); }}
+      title={<span className="sr-only">Try-on full view</span>}
+      maxWidthClassName="sm:max-w-3xl"
+    >
+      <img src={url} alt="Full view" className="max-h-[70dvh] w-full object-contain" />
+    </AppDialog>
   );
 }

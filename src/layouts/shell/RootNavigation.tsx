@@ -14,8 +14,9 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from '@/components/ui/sidebar';
+import { useAppMode } from '@/mobile/widthPolicy';
 import AccountCluster from './AccountCluster';
-import { SHELL_ROOTS } from './shellRoutes';
+import { activeShellRoot, SHELL_ROOTS } from './shellRoutes';
 
 const ROOT_ICONS = {
   '/dashboard': LayoutDashboard,
@@ -30,7 +31,13 @@ const ROOT_ICONS = {
  */
 export default function RootNavigation() {
   const { pathname } = useLocation();
-  const { setOpenMobile } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebar();
+  const appMode = useAppMode();
+
+  // Two guards: the app-owned width policy and the vendor's own mobile flag.
+  // The second prevents the vendored Sheet from mounting during resize lag.
+  if (appMode !== 'desktop' || isMobile) return null;
+  const active = activeShellRoot(pathname);
 
   return (
     <Sidebar variant="inset" collapsible="icon">
@@ -51,13 +58,12 @@ export default function RootNavigation() {
               <SidebarMenu>
                 {SHELL_ROOTS.map((root) => {
                   const Icon = ROOT_ICONS[root.to as keyof typeof ROOT_ICONS];
-                  const active = pathname === root.to
-                    || (root.end !== true && pathname.startsWith(`${root.to}/`));
+                  const isActive = active?.to === root.to;
                   return (
                     <SidebarMenuItem key={root.to}>
                       <SidebarMenuButton
                         tooltip={root.label}
-                        isActive={active}
+                        isActive={isActive}
                         render={<NavLink to={root.to} end={root.end} onClick={() => setOpenMobile(false)} />}
                       >
                         {Icon === undefined ? null : <Icon />}

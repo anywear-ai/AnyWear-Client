@@ -1,4 +1,4 @@
-﻿import { expect, test } from './fixtures';
+import { expect, test } from './fixtures';
 
 // Client-owned browser coverage for #500: real Chromium decode/dimension checks,
 // the official composer attachment flow, the official ToolFallback approval gate
@@ -313,4 +313,123 @@ test('shows the explicit Image unavailable placeholder with Retry when signing f
   );
   await expect(page.getByText('Image unavailable', { exact: true })).toHaveCount(0);
   expect(urlRequests.filter((ids) => ids.includes(WARDROBE_IMAGE)).length).toBeGreaterThanOrEqual(2);
+});
+
+test.describe('phone coarse-pointer official ImageZoom', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test('sizes the official trigger and Close zoomed image at 44 px and restores focus', async ({
+    authenticatedPage: page,
+  }) => {
+    await mockImages(page);
+    await page.route('http://localhost:3000/chat', (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      return route.fulfill({
+        contentType: 'text/event-stream',
+        body: sse([
+          event(1, { type: 'RUN_STARTED', threadId: body.threadId, runId: `${RUN_BASE}#1` }),
+          event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
+          event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Here is your coat.' }),
+          event(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
+          event(5, {
+            type: 'ACTIVITY_SNAPSHOT', messageId: 'm1:image', activityType: 'anywear.image', replace: true,
+            content: { version: 1, images: [{ imageId: CHAT_IMAGE, name: 'Mobile Coat' }] },
+          }),
+          event(6, { type: 'RUN_FINISHED', threadId: body.threadId, runId: `${RUN_BASE}#1`, outcome: { type: 'success' } }),
+        ]),
+      });
+    });
+
+    await page.goto('/stylist');
+    const input = page.getByRole('textbox', { name: 'Message input', exact: true });
+    await input.fill('Show my coat.');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const image = page.locator('[data-slot="anywear-image-item"] img').first();
+    await expectImageLoaded(image, CHAT_DISPLAY);
+    const trigger = page.getByRole('button', { name: 'Click to zoom image', exact: true });
+    await expect(trigger).toBeVisible();
+    const triggerBox = await trigger.boundingBox();
+    expect(triggerBox!.width).toBeGreaterThanOrEqual(44);
+    expect(triggerBox!.height).toBeGreaterThanOrEqual(44);
+    await trigger.click();
+    const overlay = page.locator('[data-slot="image-zoom-overlay"]');
+    await expect(overlay).toBeVisible();
+    const close = overlay.getByRole('button', { name: 'Close zoomed image', exact: true });
+    const closeBox = await close.boundingBox();
+    expect(closeBox!.width).toBeGreaterThanOrEqual(44);
+    expect(closeBox!.height).toBeGreaterThanOrEqual(44);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await close.click();
+    await expect(overlay).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+
+  test('sizes the official Path A Allow and Deny controls at 44 px', async ({
+    authenticatedPage: page,
+  }) => {
+    await mockImages(page);
+    const chatBodies: Array<Record<string, unknown>> = [];
+    await page.route('http://localhost:3000/chat', (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      chatBodies.push(body);
+      if (chatBodies.length === 1) {
+        return route.fulfill({
+          contentType: 'text/event-stream',
+          body: sse([
+            event(1, { type: 'RUN_STARTED', threadId: body.threadId, runId: `${RUN_BASE}#1` }),
+            event(2, { type: 'TEXT_MESSAGE_START', messageId: 'a1', role: 'assistant' }),
+            event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a1', delta: 'I can add that coat.' }),
+            event(4, { type: 'TEXT_MESSAGE_END', messageId: 'a1' }),
+            event(5, { type: 'TOOL_CALL_START', toolCallId: 'call-add', toolCallName: 'add_wardrobe_item' }),
+            event(6, { type: 'TOOL_CALL_ARGS', toolCallId: 'call-add', delta: JSON.stringify({ imageId: CHAT_IMAGE }) }),
+            event(7, { type: 'TOOL_CALL_END', toolCallId: 'call-add' }),
+            event(8, {
+              type: 'RUN_FINISHED', threadId: body.threadId, runId: `${RUN_BASE}#1`,
+              outcome: {
+                type: 'interrupt',
+                interrupts: [{
+                  id: 'approval-add', reason: 'tool_call', message: 'approval required for add_wardrobe_item',
+                  toolCallId: 'call-add', expiresAt: '2030-01-01T00:00:00.000Z',
+                  responseSchema: { type: 'object', properties: { approved: { type: 'boolean' } }, required: ['approved'] },
+                }],
+              },
+            }),
+          ]),
+        });
+      }
+      return route.fulfill({
+        contentType: 'text/event-stream',
+        body: sse([
+          event(20, { type: 'RUN_STARTED', threadId: body.threadId, runId: `${RUN_BASE}#2` }),
+          event(21, { type: 'TEXT_MESSAGE_START', messageId: 'a2', role: 'assistant' }),
+          event(22, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a2', delta: 'Approval handled.' }),
+          event(23, { type: 'TEXT_MESSAGE_END', messageId: 'a2' }),
+          event(24, { type: 'RUN_FINISHED', threadId: body.threadId, runId: `${RUN_BASE}#2`, outcome: { type: 'success' } }),
+        ]),
+      });
+    });
+
+    await page.goto('/stylist');
+    const input = page.getByRole('textbox', { name: 'Message input', exact: true });
+    await input.fill('Add the coat.');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    const allow = page.getByRole('button', { name: 'Allow', exact: true });
+    const deny = page.getByRole('button', { name: 'Deny', exact: true });
+    await expect(allow).toBeVisible();
+    await expect(deny).toBeVisible();
+    for (const control of [allow, deny]) {
+      const box = await control.boundingBox();
+      expect(box!.width).toBeGreaterThanOrEqual(44);
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+    }
+    await expect(allow).toBeInViewport();
+    await expect(deny).toBeInViewport();
+    await deny.click();
+    await expect(page.getByText('Approval handled.', { exact: true })).toBeVisible();
+    expect(chatBodies[1]?.resume).toEqual([
+      { interruptId: 'approval-add', status: 'resolved', payload: { approved: false } },
+    ]);
+  });
 });

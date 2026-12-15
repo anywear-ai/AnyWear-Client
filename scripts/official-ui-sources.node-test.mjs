@@ -67,10 +67,10 @@ test('the manifest pins shadcn 4.24.1 base-nova and the assistant-ui 0.15.40 thr
   );
 
   const shadcn = JSON.parse(readFileSync(join(REPOSITORY_ROOT, SHADCN_SNAPSHOT_PATH), 'utf8'));
-  assert.equal(shadcn.files.length, 35, '33 official ui components + use-mobile + utils');
-  assert.equal(shadcn.files.filter((file) => file.path.startsWith('src/components/ui/')).length, 33);
+  assert.equal(shadcn.files.length, 36, '34 official ui components + use-mobile + utils');
+  assert.equal(shadcn.files.filter((file) => file.path.startsWith('src/components/ui/')).length, 34);
 
-  assert.equal(expected.size, 55, 'every vendored official file has a manifest entry');
+  assert.equal(expected.size, 56, 'every vendored official file has a manifest entry');
   for (const file of manifest.files) {
     assert.match(file.sha256, /^[0-9a-f]{64}$/, `${file.path} has a SHA-256`);
     assert.equal(file.sha256, sha256(readFileSync(join(REPOSITORY_ROOT, file.path))), `${file.path} matches its manifest hash`);
@@ -84,7 +84,7 @@ test('the vendored tree is byte-identical to the frozen snapshots', () => {
   const report = verifyOfficialUi();
   assert.deepEqual(report.errors, []);
   assert.equal(report.ok, true);
-  assert.equal(report.counts.files, 55);
+  assert.equal(report.counts.files, 56);
 });
 
 test('the materializer is deterministic and rebuilds the same bytes', () => {

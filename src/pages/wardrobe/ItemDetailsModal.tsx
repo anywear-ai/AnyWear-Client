@@ -1,27 +1,21 @@
 import { Plus, X } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button } from '@/mobile/TouchButton';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Empty } from '@/components/ui/empty';
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { DialogClose } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Item, ItemMedia } from '@/components/ui/item';
 import { Label } from '@/components/ui/label';
 import {
-  Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { TrackedSelect as Select } from '@/mobile/TrackedSelect';
 import { useState, useRef } from 'react';
 import { usePatchWardrobeItemsId, usePostWardrobeItemsItemIdArchive, usePostWardrobeItemsItemIdRestore, usePostWardrobeItemsItemIdRetag } from '../../api/endpoints/wardrobe/wardrobe';
 import { GetWardrobe200Item } from '../../api/model/getWardrobe200Item';
@@ -36,6 +30,7 @@ import { describeWardrobeItemLifecycleFailure } from '../../lib/wardrobeItemDele
 import { getImageRendition, type ImageUrls } from '../../lib/image-utils';
 import { isAndroidApp } from '../../lib/platform';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
+import { AppDialog } from '@/mobile/ResponsiveOverlay';
 
 /** #140's terminal code: the provider cannot decode the stored image format. */
 const INPUT_IMAGE_UNSUPPORTED_FORMAT_CODE = 'input_image_unsupported_format';
@@ -353,13 +348,13 @@ function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onReta
   const android = isAndroidApp();
 
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => { if (!open) requestClose(); }}>
-      <DialogContent className="max-h-[calc(100svh-2rem)] grid-rows-[auto_minmax(0,1fr)] sm:max-w-xl md:max-w-2xl lg:max-w-4xl">
-        <DialogHeader>
-          <DialogTitle>Item Details</DialogTitle>
-        </DialogHeader>
-
-        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+    <AppDialog
+      open={isOpen}
+      onOpenChange={(open) => { if (!open) requestClose(); }}
+      title="Item Details"
+      maxWidthClassName="sm:max-w-xl md:max-w-2xl lg:max-w-4xl"
+      bodyClassName="flex flex-col gap-4"
+    >
           <div className="flex flex-wrap items-center gap-2">
             {item.taggingStatus === 'failed' && (
               <Badge variant="destructive">Tagging Failed</Badge>
@@ -596,8 +591,6 @@ function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onReta
               </div>
             </form>
           </div>
-        </div>
-      </DialogContent>
-    </Dialog>
+    </AppDialog>
   );
 }

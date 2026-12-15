@@ -33,6 +33,7 @@ import {
 } from '../../api/endpoints/fitting-rooms/fitting-rooms';
 import { resolveBasePhotoSelection } from '../../lib/basePhotoSelection';
 import { describeSelectionRefusal } from '../../lib/fittingRoomRefusal';
+import { scrollOwnerTo } from '../../mobile/scrollOwner';
 import { describeSavedOutfitNotice } from '../../lib/outfitCover';
 import { getErrorMessage } from '../../lib/errors';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
@@ -320,7 +321,7 @@ export default function FittingRoomPage() {
       setTickedIds(wearableItemIds);
       await refetchRoom();
       await queryClient.invalidateQueries({ queryKey: ['/fitting-rooms'] as const });
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      scrollOwnerTo({ behavior: 'smooth' });
     } catch (error) {
       handleRefusal(error);
     }

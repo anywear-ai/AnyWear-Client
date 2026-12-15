@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { DataMessagePartProps } from '@assistant-ui/react';
 import { Image as MessageImage } from '@/components/assistant-ui/elements/image';
-import { Button } from '@/components/ui/button';
+import { Button } from '@/mobile/TouchButton';
 import { chatImageUrlCache } from '../../lib/chat/image-url-cache';
 import { useChatImageResolver } from './chat-image-context';
 

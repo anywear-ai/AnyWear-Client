@@ -2,8 +2,9 @@ import { useEffect } from 'react';
 import { MessageSquarePlus } from 'lucide-react';
 import { NavLink, useNavigate } from 'react-router-dom';
 
-import { buttonVariants } from '@/components/ui/button';
+import { buttonVariants } from '@/mobile/touchButtonVariants';
 import { cn } from '@/lib/utils';
+import { useAppMode } from '@/mobile/widthPolicy';
 
 /**
  * The `Ask Stylist` action at the right end of the top row.
@@ -15,6 +16,7 @@ import { cn } from '@/lib/utils';
  */
 export default function ChatEntry() {
   const navigate = useNavigate();
+  const isPhone = useAppMode() === 'phone';
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -36,7 +38,10 @@ export default function ChatEntry() {
     <NavLink
       to="/stylist"
       aria-keyshortcuts="Control+/"
-      className={cn(buttonVariants({ variant: 'outline', size: 'sm' }))}
+      className={cn(
+        buttonVariants({ variant: 'outline', size: 'sm' }),
+        isPhone ? 'min-h-11 min-w-11 shrink-0 px-3' : undefined,
+      )}
     >
       <MessageSquarePlus data-icon="inline-start" />
       <span>Ask Stylist</span>

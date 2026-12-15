@@ -1,0 +1,6 @@
+{
+  "identifier": "android-back",
+  "windows": ["main"],
+  "platforms": ["android"],
+  "permissions": ["core:app:allow-exit"]
+}

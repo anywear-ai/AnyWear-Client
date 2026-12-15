@@ -1529,11 +1529,12 @@ describe('WardrobePage Storage Box lifecycle', () => {
     await screen.findByRole('button', { name: 'Delete Coat permanently' });
   }
 
-  it('offers Archive on an active card and no permanent Delete', () => {
+  it('offers neither Archive nor permanent Delete on an active card', () => {
     renderPage({ seed: [wardrobeItem()] });
 
-    expect(screen.getByRole('button', { name: 'Archive Coat' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Archive Coat' })).toBeNull();
     expect(screen.queryByRole('button', { name: /Delete Coat/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'View Coat details' })).toBeInTheDocument();
   });
 
   it('reads the Storage Box with archive_status=archived', async () => {
@@ -1878,17 +1879,6 @@ describe('WardrobePage Storage Box lifecycle', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('cleaned up in the background'));
   });
 
-  it('archives from the active view with one request and no confirmation', async () => {
-    renderPage({ seed: [wardrobeItem()] });
-
-    fireEvent.click(screen.getByRole('button', { name: 'Archive Coat' }));
-
-    await waitFor(() => expect(customInstanceMock.mock.calls.some(([config]) =>
-      (config as Record<string, any>).method === 'POST'
-      && String((config as Record<string, any>).url).endsWith('/archive'))).toBe(true));
-    expect(deleteRequests()).toEqual([]);
-  });
-
   it('restores from the Storage Box with one request', async () => {
     await openStorageBox([archivedItem()]);
 
@@ -1945,15 +1935,13 @@ describe('WardrobePage Storage Box lifecycle', () => {
     expect(await cacheStore.read('outfit-look-gen-gone')).not.toBeNull();
   });
 
-  /** Archive and restore are lifecycle moves, not deletions: no cache cleanup. */
+  /** Archiving from Item Details is a lifecycle move, not a deletion: no cache cleanup. */
   it('forgets nothing when an item is archived', async () => {
     await seedCachedImage('image-1');
     renderPage({ seed: [wardrobeItem()] });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Archive Coat' }));
-    await waitFor(() => expect(customInstanceMock.mock.calls.some(([config]) =>
-      (config as Record<string, any>).method === 'POST'
-      && String((config as Record<string, any>).url).endsWith('/archive'))).toBe(true));
+    const props = openItemDetailsDialog();
+    act(() => props.onDeleted?.('deleted'));
 
     expect(await cacheStore.read('image-1')).not.toBeNull();
   });

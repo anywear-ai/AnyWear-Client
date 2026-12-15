@@ -17,32 +17,39 @@ import ShellTopRow from './shell/ShellTopRow';
  */
 export default function MainLayout() {
   const location = useLocation();
+  const isStylist = location.pathname === '/stylist';
 
   return (
     <TooltipProvider>
-      <SidebarProvider>
-        <RootNavigation />
+      <div className={isStylist ? 'flex h-svh flex-col overflow-hidden' : undefined}>
+        <SidebarProvider>
+          <RootNavigation />
 
-        <SidebarInset>
-          <ShellTopRow />
+          <SidebarInset>
+            <ShellTopRow />
 
-          <div className="flex flex-1 flex-col gap-4 p-4 lg:p-6">
-            <ProfileSyncStatus />
-            {/* Keyed by path so a navigation mounts a boundary with no revealed
-                content: the fallback can then name the destination instead of the
-                transition retaining the previous page. The error boundary sits
-                outside the Suspense so a rejected route module lands in it. */}
-            <RouteErrorBoundary key={location.pathname}>
-              <Suspense
-                key={location.pathname}
-                fallback={<RouteLoading destination={routeDestinationName(location.pathname)} />}
-              >
-                <Outlet />
-              </Suspense>
-            </RouteErrorBoundary>
-          </div>
-        </SidebarInset>
-      </SidebarProvider>
+            <div
+              className={isStylist
+                ? 'flex min-h-0 flex-1 flex-col gap-4 p-4 lg:p-6'
+                : 'flex flex-1 flex-col gap-4 p-4 lg:p-6'}
+            >
+              <ProfileSyncStatus />
+              {/* Keyed by path so a navigation mounts a boundary with no revealed
+                  content: the fallback can then name the destination instead of the
+                  transition retaining the previous page. The error boundary sits
+                  outside the Suspense so a rejected route module lands in it. */}
+              <RouteErrorBoundary key={location.pathname}>
+                <Suspense
+                  key={location.pathname}
+                  fallback={<RouteLoading destination={routeDestinationName(location.pathname)} />}
+                >
+                  <Outlet />
+                </Suspense>
+              </RouteErrorBoundary>
+            </div>
+          </SidebarInset>
+        </SidebarProvider>
+      </div>
     </TooltipProvider>
   );
 }

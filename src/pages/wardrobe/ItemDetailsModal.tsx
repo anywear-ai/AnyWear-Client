@@ -354,245 +354,249 @@ function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onReta
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => { if (!open) requestClose(); }}>
-      <DialogContent>
+      <DialogContent className="max-h-[calc(100svh-2rem)] grid-rows-[auto_minmax(0,1fr)] sm:max-w-xl md:max-w-2xl lg:max-w-4xl">
         <DialogHeader>
           <DialogTitle>Item Details</DialogTitle>
         </DialogHeader>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {item.taggingStatus === 'failed' && (
-            <Badge variant="destructive">Tagging Failed</Badge>
-          )}
-          {isProcessing && (
-            <Badge variant="secondary">Analyzing...</Badge>
-          )}
-        </div>
-
-        {isUnsupportedFormatFailure && item.taggingErrorMessage && (
-          <Alert variant="destructive">
-            <AlertDescription>{item.taggingErrorMessage}</AlertDescription>
-          </Alert>
-        )}
-
-        {/* Image gallery */}
-        <div>
-          <div className="flex justify-center">
-            {currentImageDisplay ? (
-              <CachedImage src={currentImageDisplay.src} cacheKey={currentImageDisplay.cacheKey} alt="Item" className="max-h-64 object-contain" />
-            ) : (
-              <Empty>
-                <p className="text-sm text-muted-foreground">No Image</p>
-              </Empty>
+        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+          <div className="flex flex-wrap items-center gap-2">
+            {item.taggingStatus === 'failed' && (
+              <Badge variant="destructive">Tagging Failed</Badge>
+            )}
+            {isProcessing && (
+              <Badge variant="secondary">Analyzing...</Badge>
             )}
           </div>
 
-          {/* Per-image controls: view + primary */}
-          {currentImage && (
-            <div className="mt-2 flex flex-wrap items-center justify-center gap-3 text-xs">
-              <Label htmlFor="item-details-view">View</Label>
-              <Select
-                value={currentImage.view || 'none'}
-                onValueChange={(value) => handleViewChange(selectedImageIndex, value === 'none' ? '' : (value ?? ''))}
-              >
-                <SelectTrigger id="item-details-view">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {VIEW_OPTIONS.map((v) => (
-                    <SelectItem key={v} value={v || 'none'}>{v || '(no view)'}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <div className="flex items-center gap-1">
-                <Checkbox
-                  id="item-details-primary"
-                  checked={currentImage.isPrimary === true}
-                  onCheckedChange={() => handleSetPrimary(selectedImageIndex)}
-                />
-                <Label htmlFor="item-details-primary">Primary</Label>
-              </div>
-            </div>
-          )}
-
-          {/* Thumbnail row */}
-          {images.length > 0 && (
-            <div className="mt-3 flex justify-center gap-2">
-              {images.map((img, idx) => {
-                const thumbImage = getImageRendition(img, img.imageId, 'thumb');
-                return (
-                  <div key={idx} className="flex items-start gap-1">
-                    <Collapsible>
-                      <CollapsibleTrigger
-                        nativeButton={false}
-                        render={(
-                          <Item
-                            variant={idx === selectedImageIndex ? 'muted' : 'outline'}
-                            aria-label={`Show image ${idx + 1}`}
-                            aria-pressed={idx === selectedImageIndex}
-                            onClick={() => setSelectedImageIndex(idx)}
-                          />
-                        )}
-                      >
-                        <ItemMedia variant="image">
-                          {thumbImage ? (
-                            <CachedImage src={thumbImage.src} cacheKey={thumbImage.cacheKey} alt={`Image ${idx + 1}`} />
-                          ) : (
-                            <span className="text-xs text-muted-foreground">No image</span>
-                          )}
-                        </ItemMedia>
-                      </CollapsibleTrigger>
-                    </Collapsible>
-                    <Button
-                      type="button"
-                      variant="destructive"
-                      size="icon-xs"
-                      aria-label={`Remove image ${idx + 1}`}
-                      onClick={(e) => { e.stopPropagation(); handleRemoveImage(idx); }}
-                    >
-                      <X aria-hidden="true" />
-                    </Button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* The platform decides the entry row: the web build and the desktop
-            client keep one `+` tile, Android keeps its pair. The tile sits
-            outside the gallery list, so an item with no images can still
-            gain its first one. */}
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          {android ? (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => libraryInputRef.current?.click()}
-                disabled={isAddingImage}
-              >
-                {isAddingImage ? 'Uploading...' : 'Choose from library'}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => cameraInputRef.current?.click()}
-                disabled={isAddingImage}
-              >
-                Take photo
-              </Button>
-              <div className="hidden">
-                <Input
-                  ref={libraryInputRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={handleAddImage}
-                />
-              </div>
-              <div className="hidden">
-                <Input
-                  ref={cameraInputRef}
-                  type="file"
-                  // `image/*` is the branch wry sends to ACTION_IMAGE_CAPTURE;
-                  // with only JPEG/PNG/WebP listed it opens the file picker.
-                  accept="image/*"
-                  capture="environment"
-                  onChange={handleAddImage}
-                />
-              </div>
-            </>
-          ) : (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                aria-label="Add image"
-                onClick={() => libraryInputRef.current?.click()}
-                disabled={isAddingImage}
-              >
-                <Plus aria-hidden="true" />
-              </Button>
-              <div className="hidden">
-                <Input
-                  ref={libraryInputRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={handleAddImage}
-                />
-              </div>
-            </>
-          )}
-        </div>
-        {addImageError && (
-          <Alert variant="destructive">
-            <AlertDescription>{addImageError}</AlertDescription>
-          </Alert>
-        )}
-
-        <form onSubmit={handleUpdate} className="flex max-h-[50vh] flex-col gap-3 overflow-y-auto">
-          <div className="grid grid-cols-2 gap-3">
-            <div className="flex flex-col gap-1">
-              <Label htmlFor="item-details-name">Name</Label>
-              <Input type="text" id="item-details-name" value={name} onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. My favorite hoodie" />
-            </div>
-            <div className="flex flex-col gap-1">
-              <Label htmlFor="item-details-category">Category<span aria-hidden="true"> *</span></Label>
-              <Input type="text" id="item-details-category" value={category} onChange={(e) => setCategory(e.target.value)}
-                placeholder="e.g. Top" />
-            </div>
-          </div>
-
-          {ATTRIBUTE_FIELDS.map(({ key, label, placeholder }) => (
-            <div key={key} className="flex flex-col gap-1">
-              <Label htmlFor={`item-details-attr-${key}`}>
-                {label}{(key === 'color' || key === 'material') && <span aria-hidden="true"> *</span>}
-              </Label>
-              <Input type="text" id={`item-details-attr-${key}`} value={attrs[key]} onChange={(e) => setAttrs((prev) => ({ ...prev, [key]: e.target.value }))}
-                placeholder={placeholder} />
-            </div>
-          ))}
-
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="item-details-weather-tags">Weather Tags</Label>
-            <Input type="text" id="item-details-weather-tags" value={weatherTagsInput}
-              onChange={(e) => setWeatherTagsInput(e.target.value)}
-              placeholder="e.g. Cold, Windy, Warm" />
-            <p className="mt-0.5 text-xs text-muted-foreground">Comma-separated</p>
-          </div>
-
-          {actionError && (
+          {isUnsupportedFormatFailure && item.taggingErrorMessage && (
             <Alert variant="destructive">
-              <AlertDescription>{actionError}</AlertDescription>
+              <AlertDescription>{item.taggingErrorMessage}</AlertDescription>
             </Alert>
           )}
 
-          <div className="flex flex-wrap gap-2 border-t pt-3">
-            <Button type="submit" disabled={isUpdating || isProcessing}>
-              {isUpdating ? 'Saving...' : 'Save Changes'}
-            </Button>
-            {!isUnsupportedFormatFailure && (
-              <Button type="button" variant="outline" disabled={isRetagging || isProcessing}
-                onClick={handleRetag}>
-                {isRetagging ? 'Re-tagging...' : 'Re-tag'}
-              </Button>
-            )}
-            <Button ref={deleteButtonRef} type="button" variant="outline" disabled={isArchiving || isRestoring}
-              data-testid="item-lifecycle-action"
-              onClick={handleArchiveToggle}>
-              {isArchiving ? 'Archiving...' : isRestoring ? 'Restoring...' : item.archivedAt ? 'Restore' : 'Archive'}
-            </Button>
-            {lifecycleFailure && (
-              <Alert variant="destructive">
-                <AlertDescription>{lifecycleFailure}</AlertDescription>
-              </Alert>
-            )}
-            <DialogClose disabled={isArchiving || isRestoring} render={<Button type="button" variant="outline" />}>
-              Cancel
-            </DialogClose>
+          <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
+            {/* Image gallery */}
+            <div className="flex min-w-0 flex-col gap-3">
+              <div className="flex justify-center">
+                {currentImageDisplay ? (
+                  <CachedImage src={currentImageDisplay.src} cacheKey={currentImageDisplay.cacheKey} alt="Item" className="max-h-[min(45svh,24rem)] w-full object-contain" />
+                ) : (
+                  <Empty>
+                    <p className="text-sm text-muted-foreground">No Image</p>
+                  </Empty>
+                )}
+              </div>
+
+              {/* Per-image controls: view + primary */}
+              {currentImage && (
+                <div className="flex flex-wrap items-center justify-center gap-3 text-xs">
+                  <Label htmlFor="item-details-view">View</Label>
+                  <Select
+                    value={currentImage.view || 'none'}
+                    onValueChange={(value) => handleViewChange(selectedImageIndex, value === 'none' ? '' : (value ?? ''))}
+                  >
+                    <SelectTrigger id="item-details-view">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {VIEW_OPTIONS.map((v) => (
+                        <SelectItem key={v} value={v || 'none'}>{v || '(no view)'}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <div className="flex items-center gap-1">
+                    <Checkbox
+                      id="item-details-primary"
+                      checked={currentImage.isPrimary === true}
+                      onCheckedChange={() => handleSetPrimary(selectedImageIndex)}
+                    />
+                    <Label htmlFor="item-details-primary">Primary</Label>
+                  </div>
+                </div>
+              )}
+
+              {/* Thumbnail row */}
+              {images.length > 0 && (
+                <div className="flex justify-center gap-2">
+                  {images.map((img, idx) => {
+                    const thumbImage = getImageRendition(img, img.imageId, 'thumb');
+                    return (
+                      <div key={idx} className="flex items-start gap-1">
+                        <Collapsible>
+                          <CollapsibleTrigger
+                            nativeButton={false}
+                            render={(
+                              <Item
+                                variant={idx === selectedImageIndex ? 'muted' : 'outline'}
+                                aria-label={`Show image ${idx + 1}`}
+                                aria-pressed={idx === selectedImageIndex}
+                                onClick={() => setSelectedImageIndex(idx)}
+                              />
+                            )}
+                          >
+                            <ItemMedia variant="image">
+                              {thumbImage ? (
+                                <CachedImage src={thumbImage.src} cacheKey={thumbImage.cacheKey} alt={`Image ${idx + 1}`} />
+                              ) : (
+                                <span className="text-xs text-muted-foreground">No image</span>
+                              )}
+                            </ItemMedia>
+                          </CollapsibleTrigger>
+                        </Collapsible>
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          size="icon-xs"
+                          aria-label={`Remove image ${idx + 1}`}
+                          onClick={(e) => { e.stopPropagation(); handleRemoveImage(idx); }}
+                        >
+                          <X aria-hidden="true" />
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* The platform decides the entry row: the web build and the desktop
+                  client keep one `+` tile, Android keeps its pair. The tile sits
+                  outside the gallery list, so an item with no images can still
+                  gain its first one. */}
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {android ? (
+                  <>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => libraryInputRef.current?.click()}
+                      disabled={isAddingImage}
+                    >
+                      {isAddingImage ? 'Uploading...' : 'Choose from library'}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => cameraInputRef.current?.click()}
+                      disabled={isAddingImage}
+                    >
+                      Take photo
+                    </Button>
+                    <div className="hidden">
+                      <Input
+                        ref={libraryInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={handleAddImage}
+                      />
+                    </div>
+                    <div className="hidden">
+                      <Input
+                        ref={cameraInputRef}
+                        type="file"
+                        // `image/*` is the branch wry sends to ACTION_IMAGE_CAPTURE;
+                        // with only JPEG/PNG/WebP listed it opens the file picker.
+                        accept="image/*"
+                        capture="environment"
+                        onChange={handleAddImage}
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      aria-label="Add image"
+                      onClick={() => libraryInputRef.current?.click()}
+                      disabled={isAddingImage}
+                    >
+                      <Plus aria-hidden="true" />
+                    </Button>
+                    <div className="hidden">
+                      <Input
+                        ref={libraryInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={handleAddImage}
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+              {addImageError && (
+                <Alert variant="destructive">
+                  <AlertDescription>{addImageError}</AlertDescription>
+                </Alert>
+              )}
+            </div>
+
+            <form onSubmit={handleUpdate} className="flex min-w-0 flex-col gap-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor="item-details-name">Name</Label>
+                  <Input type="text" id="item-details-name" value={name} onChange={(e) => setName(e.target.value)}
+                    placeholder="e.g. My favorite hoodie" />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor="item-details-category">Category<span aria-hidden="true"> *</span></Label>
+                  <Input type="text" id="item-details-category" value={category} onChange={(e) => setCategory(e.target.value)}
+                    placeholder="e.g. Top" />
+                </div>
+              </div>
+
+              {ATTRIBUTE_FIELDS.map(({ key, label, placeholder }) => (
+                <div key={key} className="flex flex-col gap-1">
+                  <Label htmlFor={`item-details-attr-${key}`}>
+                    {label}{(key === 'color' || key === 'material') && <span aria-hidden="true"> *</span>}
+                  </Label>
+                  <Input type="text" id={`item-details-attr-${key}`} value={attrs[key]} onChange={(e) => setAttrs((prev) => ({ ...prev, [key]: e.target.value }))}
+                    placeholder={placeholder} />
+                </div>
+              ))}
+
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="item-details-weather-tags">Weather Tags</Label>
+                <Input type="text" id="item-details-weather-tags" value={weatherTagsInput}
+                  onChange={(e) => setWeatherTagsInput(e.target.value)}
+                  placeholder="e.g. Cold, Windy, Warm" />
+                <p className="mt-0.5 text-xs text-muted-foreground">Comma-separated</p>
+              </div>
+
+              {actionError && (
+                <Alert variant="destructive">
+                  <AlertDescription>{actionError}</AlertDescription>
+                </Alert>
+              )}
+
+              <div className="flex flex-wrap gap-2 border-t pt-3">
+                <Button type="submit" disabled={isUpdating || isProcessing}>
+                  {isUpdating ? 'Saving...' : 'Save Changes'}
+                </Button>
+                {!isUnsupportedFormatFailure && (
+                  <Button type="button" variant="outline" disabled={isRetagging || isProcessing}
+                    onClick={handleRetag}>
+                    {isRetagging ? 'Re-tagging...' : 'Re-tag'}
+                  </Button>
+                )}
+                <Button ref={deleteButtonRef} type="button" variant="outline" disabled={isArchiving || isRestoring}
+                  data-testid="item-lifecycle-action"
+                  onClick={handleArchiveToggle}>
+                  {isArchiving ? 'Archiving...' : isRestoring ? 'Restoring...' : item.archivedAt ? 'Restore' : 'Archive'}
+                </Button>
+                {lifecycleFailure && (
+                  <Alert variant="destructive">
+                    <AlertDescription>{lifecycleFailure}</AlertDescription>
+                  </Alert>
+                )}
+                <DialogClose disabled={isArchiving || isRestoring} render={<Button type="button" variant="outline" />}>
+                  Cancel
+                </DialogClose>
+              </div>
+            </form>
           </div>
-        </form>
+        </div>
       </DialogContent>
     </Dialog>
   );

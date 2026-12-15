@@ -16,7 +16,6 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   useDeleteWardrobeItemsItemId,
   useGetWardrobeCategories,
-  usePostWardrobeItemsItemIdArchive,
   usePostWardrobeItemsItemIdRestore,
 } from '../../api/endpoints/wardrobe/wardrobe';
 import { useGetOutfits } from '../../api/endpoints/outfits/outfits';
@@ -150,7 +149,8 @@ export default function WardrobePage() {
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [filters, setFilters] = useState<GetWardrobeParams>({});
   // Issue 332 — the Active / Storage Box switch. The Storage Box is the only view
-  // that offers a permanent delete; the active view offers Archive instead.
+  // that offers a permanent delete; the active view exposes no lifecycle action on
+  // its cards (archiving lives inside Item Details).
   const [view, setView] = useState<WardrobeView>('active');
   const [lifecycleFailure, setLifecycleFailure] = useState<string | null>(null);
   const [lookTarget, setLookTarget] = useState<{ id: string; name?: string | null } | null>(null);
@@ -194,7 +194,6 @@ export default function WardrobePage() {
   // The delete is awaited in the panel's handler: the outcome has to be known to
   // decide whether the card leaves and where the sentence goes.
   const { mutateAsync: deleteItem, isPending: isDeleting } = useDeleteWardrobeItemsItemId();
-  const { mutateAsync: archiveItem, isPending: isArchiving } = usePostWardrobeItemsItemIdArchive();
   const { mutateAsync: restoreItem, isPending: isRestoring } = usePostWardrobeItemsItemIdRestore();
   // Issue 332/350 — the delete confirmation renders from this preview. The dialog
   // enables confirmation only when the page holds every entry the Service counts,
@@ -397,19 +396,17 @@ export default function WardrobePage() {
   };
 
   /**
-   * Issue 332 — the two Storage Box transitions. Both are one request and one row
-   * write, and the list is re-read afterwards because the item leaves the view it
-   * was in: an archived item is not in the active list, and a restored one is not
-   * in the Storage Box.
+   * Issue 332 — returning a Storage Box item to the active view is one request
+   * and one row write, and the list is re-read afterwards because the restored
+   * item leaves the archived list it was in.
    */
-  const runLifecycle = async (id: string, action: 'archive' | 'restore') => {
+  const runRestore = async (id: string) => {
     setLifecycleFailure(null);
     try {
-      if (action === 'archive') await archiveItem({ itemId: id });
-      else await restoreItem({ itemId: id });
+      await restoreItem({ itemId: id });
     } catch (error) {
       if (isClientVersionRefused()) return;
-      setLifecycleFailure(describeWardrobeItemLifecycleFailure(error, action));
+      setLifecycleFailure(describeWardrobeItemLifecycleFailure(error, 'restore'));
       return;
     }
     removeItemFromLists(id);
@@ -516,7 +513,7 @@ export default function WardrobePage() {
       </div>
 
       {/* Issue 332 — the two lifecycle layers. The Storage Box is the only view
-          that offers a permanent delete; the active view offers Archive. */}
+          that offers a permanent delete; active-item Archive lives in Item Details. */}
       <div className="mb-5">
       <Tabs
         value={view}
@@ -664,7 +661,7 @@ export default function WardrobePage() {
                           </ItemContent>
                         </CollapsibleTrigger>
                       </Collapsible>
-                      {view === 'storage' ? (
+                      {view === 'storage' && (
                         <div className="mt-1 flex justify-end gap-1">
                           <Button
                             type="button"
@@ -672,9 +669,9 @@ export default function WardrobePage() {
                             size="sm"
                             onClick={(e) => {
                               e.stopPropagation();
-                              void runLifecycle(item.id, 'restore');
+                              void runRestore(item.id);
                             }}
-                            disabled={isRestoring || isArchiving}
+                            disabled={isRestoring}
                             aria-label={`Restore ${item.name || item.category || 'wardrobe item'}`}
                           >
                             Restore
@@ -688,22 +685,6 @@ export default function WardrobePage() {
                             aria-label={`Delete ${item.name || item.category || 'wardrobe item'} permanently`}
                           >
                             Delete
-                          </Button>
-                        </div>
-                      ) : (
-                        <div className="mt-1 flex justify-end">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void runLifecycle(item.id, 'archive');
-                            }}
-                            disabled={isArchiving || isRestoring}
-                            aria-label={`Archive ${item.name || item.category || 'wardrobe item'}`}
-                          >
-                            Archive
                           </Button>
                         </div>
                       )}

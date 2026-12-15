@@ -3,14 +3,79 @@ import type { ThreadMessageLike } from '@assistant-ui/react';
 import { fromAgUiMessages } from '@assistant-ui/react-ag-ui';
 
 import {
+  ANYWEAR_USER_IMAGE_DATA_PART,
   historyEntriesExcludingRun,
   hydrateMessageImages,
+  type AnywearUserImagePlaceholder,
   type ThreadHistoryEntry,
 } from '../../lib/chat/history';
 import type { ChatImageUrlLookup } from '../../lib/chat/image-service';
 import { settleUnattachedActionState } from '../../lib/chat/local-history';
 
 export type StylistThreadMessage = ReturnType<typeof fromAgUiMessages>[number];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The imageIds an official converted user attachment carries. */
+function attachmentImageIds(attachment: unknown): string[] {
+  if (!isRecord(attachment) || !Array.isArray(attachment.content)) return [];
+  const ids: string[] = [];
+  for (const part of attachment.content) {
+    if (!isRecord(part) || part.type !== 'image') continue;
+    const provider = isRecord(part.providerMetadata) ? part.providerMetadata : undefined;
+    const agui = provider !== undefined && isRecord(provider.agui) ? provider.agui : undefined;
+    const anywear = agui !== undefined && isRecord(agui.anywear) ? agui.anywear : undefined;
+    if (typeof anywear?.imageId === 'string' && anywear.imageId !== '') ids.push(anywear.imageId);
+  }
+  return ids;
+}
+
+/**
+ * Replaces a user-message attachment the Service could not sign with the
+ * app-owned `anywear.user-image` data part (rendered by
+ * `AnywearUserImagePlaceholder`: explicit "Image unavailable" + Retry).
+ *
+ * The message text and every other image part stay untouched; only the failed
+ * image's attachment is removed from the official attachment tile list. The
+ * payload carries the stable `imageId` only — never a signed URL or bytes.
+ */
+export function withUnavailableUserImages(
+  messages: readonly StylistThreadMessage[],
+  unavailable: ReadonlySet<string>,
+): readonly StylistThreadMessage[] {
+  if (unavailable.size === 0) return messages;
+  let changedAny = false;
+  const transformed = messages.map((raw) => {
+    if (!isRecord(raw) || raw.role !== 'user' || !Array.isArray(raw.attachments)) return raw;
+    const lost: string[] = [];
+    const kept: unknown[] = [];
+    for (const attachment of raw.attachments) {
+      const ids = attachmentImageIds(attachment);
+      const failed = ids.filter((imageId) => unavailable.has(imageId));
+      if (failed.length > 0) lost.push(...failed);
+      else kept.push(attachment);
+    }
+    if (lost.length === 0) return raw;
+    changedAny = true;
+    const placeholders = [...new Set(lost)].map((imageId) => ({
+      type: 'data',
+      name: ANYWEAR_USER_IMAGE_DATA_PART,
+      data: { imageId } satisfies AnywearUserImagePlaceholder,
+    }));
+    const content = raw.content;
+    const nextContent = typeof content === 'string'
+      ? [...(content === '' ? [] : [{ type: 'text', text: content }]), ...placeholders]
+      : [...(Array.isArray(content) ? content : []), ...placeholders];
+    return {
+      ...raw,
+      content: nextContent,
+      ...(kept.length > 0 ? { attachments: kept } : { attachments: undefined }),
+    };
+  });
+  return changedAny ? transformed as unknown as StylistThreadMessage[] : messages;
+}
 
 /**
  * Merges a freshly converted history projection into the live thread by
@@ -68,21 +133,21 @@ export async function buildConversationHistory(
   const priorEntries = historyEntriesExcludingRun(input.historyEntries, input.currentRunId);
   const priorRaw: readonly Message[] = priorEntries.map((entry) => entry.message);
   const currentRaw = input.currentMessages as readonly Message[];
-  const { messages } = await hydrateMessageImages(
+  const { messages, unavailable } = await hydrateMessageImages(
     [...priorRaw, ...currentRaw],
     input.resolveImages,
   );
   const priorHydrated = messages.slice(0, priorRaw.length);
   const currentHydrated = messages.slice(priorRaw.length);
-  const priorThread = settleUnattachedActionState(
+  const priorThread = withUnavailableUserImages(settleUnattachedActionState(
     fromAgUiMessages(priorHydrated, { showThinking: input.showThinking }),
-  );
+  ), unavailable);
   const prepared = input.prepareCurrent === undefined
     ? currentHydrated
     : input.prepareCurrent(currentHydrated);
-  const currentThread = settleUnattachedActionState(
+  const currentThread = withUnavailableUserImages(settleUnattachedActionState(
     fromAgUiMessages(prepared, { showThinking: input.showThinking }),
-  );
+  ), unavailable);
   return mergeThreadMessages(priorThread, currentThread) as StylistThreadMessage[];
 }
 
@@ -92,12 +157,12 @@ export async function buildPriorHistory(
   currentRunId: string | null,
   showThinking: boolean,
   resolveImages: (imageIds: readonly string[]) => Promise<ChatImageUrlLookup>,
-): Promise<StylistThreadMessage[]> {
+): Promise<readonly StylistThreadMessage[]> {
   const entries = historyEntriesExcludingRun(historyEntries, currentRunId);
   const raw = entries.map((entry) => entry.message);
   if (raw.length === 0) return [];
-  const { messages } = await hydrateMessageImages(raw, resolveImages);
-  return settleUnattachedActionState(
+  const { messages, unavailable } = await hydrateMessageImages(raw, resolveImages);
+  return withUnavailableUserImages(settleUnattachedActionState(
     fromAgUiMessages(messages, { showThinking }),
-  ) as StylistThreadMessage[];
+  ), unavailable);
 }

@@ -13,6 +13,19 @@ import type { ChatImageUrlLookup } from './image-service';
 // through `POST /images/urls`. Signed display URLs live only in the page's
 // memory — never in the journal, the stored chat pointer or localStorage.
 
+/**
+ * The app-owned data-part name for a user-message image the Service could not
+ * sign. The history assembly replaces the unresolved attachment with this part
+ * so an official `useAssistantDataUI` renderer shows an explicit "Image
+ * unavailable" + Retry state instead of a broken attachment tile.
+ */
+export const ANYWEAR_USER_IMAGE_DATA_PART = 'anywear.user-image';
+
+/** The payload of one {@link ANYWEAR_USER_IMAGE_DATA_PART} part. */
+export interface AnywearUserImagePlaceholder {
+  readonly imageId: string;
+}
+
 /** One history entry as the Agent read returns it: the run that owns the message. */
 export interface ThreadHistoryEntry {
   readonly runId: string;

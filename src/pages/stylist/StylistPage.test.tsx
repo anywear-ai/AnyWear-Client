@@ -1403,3 +1403,239 @@ describe('StylistPage — conversation-wide image history reload (#500)', () => 
     expect(calls.some((call) => call.url.endsWith('/chat') && call.init?.method === 'POST')).toBe(false);
   });
 });
+
+describe('StylistPage — user-image unavailable state and image warm reattach (#500 round 2)', () => {
+  const CHAT_IMAGE = '33333333-3333-4333-8333-333333333333';
+  const WARDROBE_IMAGE = '66666666-6666-4666-8666-666666666666';
+  const CDN = 'https://cdn.anywear.test';
+  const CHAT_DISPLAY = `${CDN}/chat-display.webp`;
+  const WARDROBE_DISPLAY = `${CDN}/wardrobe-display.webp`;
+
+  function imageUserMessage(id: string, text: string, imageId: string) {
+    return {
+      id,
+      role: 'user',
+      content: [
+        { type: 'text', text },
+        { type: 'image', source: { type: 'url', value: `anywear-image:${imageId}`, mimeType: 'image/jpeg' }, metadata: { anywear: { imageId } } },
+      ],
+    };
+  }
+
+  function imageActivity(id: string, imageId: string, name: string) {
+    return { id, role: 'activity', activityType: 'anywear.image', content: { version: 1, images: [{ imageId, itemId: `item-${imageId}`, name }] } };
+  }
+
+  it('shows the explicit Image unavailable placeholder with Retry for an unsignable user image after reload, and resolves only that image', async () => {
+    seedRun();
+    clearChatImageUrlCache();
+    let chatImageAvailable = false;
+    const urlCalls: string[][] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/images/urls')) {
+        const ids = (JSON.parse(String(init.body)) as { imageIds: string[] }).imageIds;
+        urlCalls.push(ids);
+        return json({
+          items: ids.map((imageId) => {
+            if (imageId === CHAT_IMAGE) {
+              return chatImageAvailable
+                ? { imageId, status: 'ok', urls: { original: CHAT_DISPLAY, display: CHAT_DISPLAY } }
+                : { imageId, status: 'unavailable' };
+            }
+            if (imageId === WARDROBE_IMAGE) {
+              return { imageId, status: 'ok', urls: { original: WARDROBE_DISPLAY, display: WARDROBE_DISPLAY } };
+            }
+            return { imageId, status: 'unavailable' };
+          }),
+        });
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: [
+            { run_id: 'run-prior', message: imageUserMessage('u1', 'Show my coat', CHAT_IMAGE) },
+            { run_id: 'run-prior', message: { id: 'history:prior:0', role: 'assistant', content: 'Here is your coat.' } },
+            { run_id: 'run-prior', message: imageActivity('history:prior:0:image', WARDROBE_IMAGE, 'Wool Coat') },
+          ],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          return sse([
+            event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+            event(2, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-current', delta: 'Current reply.' }),
+            event(3, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }),
+          ]);
+        }
+        return json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: 3, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistPage />);
+
+    expect(await screen.findByText('Current reply.')).toBeInTheDocument();
+    expect(await screen.findByText('Wool Coat')).toBeInTheDocument();
+    expect(await screen.findByText('Image unavailable')).toBeInTheDocument();
+
+    const userRoot = document.querySelector('[data-slot="aui_user-message-root"]');
+    expect(userRoot?.textContent).toContain('Show my coat');
+    expect(userRoot?.textContent).toContain('Image unavailable');
+    // The unresolved user attachment is gone; no broken attachment <img> remains in the bubble.
+    expect(userRoot?.querySelector('img')).toBeNull();
+    // The other, signable image is still painted from fresh signed URLs.
+    expect(document.querySelector('[data-slot="anywear-image-item"] img')?.getAttribute('src')).toBe(WARDROBE_DISPLAY);
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    const callsBeforeRetry = urlCalls.length;
+
+    chatImageAvailable = true;
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(
+      document.querySelector('[data-slot="aui_user-message-root"] [data-slot="anywear-user-image"] img')?.getAttribute('src'),
+    ).toBe(CHAT_DISPLAY));
+    expect(screen.queryByText('Image unavailable')).toBeNull();
+    expect(screen.getByText('Show my coat')).toBeInTheDocument();
+    expect(screen.getByText('Wool Coat')).toBeInTheDocument();
+    expect(urlCalls.length).toBeGreaterThan(callsBeforeRetry);
+    // Retry re-requests POST /images/urls for only that user imageId.
+    expect(urlCalls[urlCalls.length - 1]).toEqual([CHAT_IMAGE]);
+    expect(JSON.stringify(localStorage)).not.toContain(CDN);
+  });
+
+  it('cold-rebuilds on a warm suffix with image rows, merges without duplicates or loss, and does not refetch thread history', async () => {
+    clearChatImageUrlCache();
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: 'turn-1' });
+    let phase: 'prefix' | 'full' = 'prefix';
+    let historyCalls = 0;
+    const afterSeqCalls: number[] = [];
+    let capturedUser: { id: string; role: string } | undefined;
+
+    const journalPrefix = () => [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+      event(2, {
+        type: 'CUSTOM', name: 'anywear.user_message',
+        value: {
+          message: {
+            id: capturedUser!.id,
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Add this coat.' },
+              { type: 'image', source: { type: 'url', value: `anywear-image:${CHAT_IMAGE}`, mimeType: 'image/jpeg' }, metadata: { anywear: { imageId: CHAT_IMAGE } } },
+            ],
+          },
+        },
+      }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'a1', delta: 'Here is your coat.' }),
+    ];
+    const warmSuffix = () => [
+      event(4, {
+        type: 'ACTIVITY_SNAPSHOT', messageId: 'a1:image', activityType: 'anywear.image', replace: true,
+        content: { version: 1, images: [{ imageId: WARDROBE_IMAGE, itemId: 'item-w', name: 'Wool Coat' }] },
+      }),
+      event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }),
+    ];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) {
+          const ids = (JSON.parse(String(init.body)) as { imageIds: string[] }).imageIds;
+          return json({
+            items: ids.map((imageId) => {
+              if (imageId === CHAT_IMAGE) return { imageId, status: 'ok', urls: { original: CHAT_DISPLAY, display: CHAT_DISPLAY } };
+              if (imageId === WARDROBE_IMAGE) return { imageId, status: 'ok', urls: { original: WARDROBE_DISPLAY, display: WARDROBE_DISPLAY } };
+              return { imageId, status: 'unavailable' };
+            }),
+          });
+        }
+        if (url.endsWith('/chat')) {
+          const body = JSON.parse(String(init.body)) as { messages: Array<{ role: string; id: string }> };
+          capturedUser = [...body.messages].reverse().find((message) => message.role === 'user');
+          const encoder = new TextEncoder();
+          let errored = false;
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }))}\n\n`));
+            },
+            pull(controller) {
+              if (errored) return;
+              errored = true;
+              controller.error(new TypeError('network connection dropped'));
+            },
+          });          return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        }
+        throw new Error(`unexpected POST ${url}`);
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        historyCalls += 1;
+        return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      }
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        if (accept.includes('text/event-stream')) {
+          const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
+          afterSeqCalls.push(after);
+          if (after === 0) return sse(phase === 'full' ? [...journalPrefix(), ...warmSuffix()] : journalPrefix());
+          if (after === 3) {
+            phase = 'full';
+            return sse(warmSuffix());
+          }
+          throw new Error(`unexpected after_seq ${after}`);
+        }
+        return json({
+          run_id: RUN,
+          status: phase === 'full' ? 'succeeded' : 'running',
+          terminal: phase === 'full',
+          last_seq: phase === 'full' ? 5 : 3,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistPage />);
+
+    // The saved conversation reads the thread history once on this cold mount.
+    await waitFor(() => expect(historyCalls).toBe(1));
+    await sendTurn('Add this coat.');
+
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Preview image/ })).toBeInTheDocument();
+    expect(screen.getByText('Here is your coat.')).toBeInTheDocument();
+    const historyCallsBeforeReconnect = historyCalls;
+    expect(afterSeqCalls).toEqual([0]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+
+    expect(await screen.findByText('Wool Coat')).toBeInTheDocument();
+    expect(screen.queryByText('Connection lost.')).toBeNull();
+    expect(screen.getByText('Here is your coat.')).toBeInTheDocument();
+    expect(screen.getByText('Add this coat.')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-slot="aui_user-message-root"]')).toHaveLength(1);
+    // The runtime's failed-attempt bubble stays; the committed reply is not duplicated.
+    expect(screen.getAllByText('Here is your coat.')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-slot="anywear-image-item"]')).toHaveLength(1);
+    expect(document.querySelector('[data-slot="anywear-image-item"] img')?.getAttribute('src')).toBe(WARDROBE_DISPLAY);
+    expect(screen.getByRole('button', { name: /Preview image/ })).toBeInTheDocument();
+    expect(screen.queryByText('Image unavailable')).toBeNull();
+    const text = document.body.textContent ?? '';
+    expect(text.indexOf('Add this coat.')).toBeLessThan(text.indexOf('Here is your coat.'));
+    expect(text.indexOf('Here is your coat.')).toBeLessThan(text.indexOf('Wool Coat'));
+
+    // The warm read started after the resync cursor (3); the image suffix forced a full cold rebuild (0 again).
+    expect(afterSeqCalls).toContain(3);
+    expect(afterSeqCalls.filter((after) => after === 0)).toHaveLength(2);
+    // Warm reattach does not refetch the conversation-wide thread history.
+    expect(historyCalls).toBe(historyCallsBeforeReconnect);
+    expect(historyCalls).toBe(1);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/chat/threads/'))).toHaveLength(1);
+  });
+});

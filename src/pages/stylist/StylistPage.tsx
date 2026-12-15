@@ -39,7 +39,7 @@ import { settleUnattachedActionState, withAuthoritativeInterrupts } from '../../
 import { blocksSend, failureFor, type ChatFailure } from '../../lib/chat/failure';
 import { useChatStore } from '../../store/chatStore';
 import { createStylistAgent, createStylistImageService } from './stylistAgent';
-import { buildConversationHistory, buildPriorHistory, mergeThreadMessages } from './stylistHistory';
+import { buildConversationHistory, buildPriorHistory, mergeThreadMessages, withUnavailableUserImages } from './stylistHistory';
 
 // The stylist chat surface (`stylist_chat_frontend.md` §4.1, ADR-0048).
 //
@@ -266,10 +266,12 @@ export default function StylistPage() {
   }, [imageService]);
 
   /** Hydrates a current-run read's image refs into the memory-only URL cache. */
-  const hydrateRead = useCallback(async (read: ColdRebuild): Promise<ColdRebuild> => {
-    if (!read.reachable) return read;
+  const hydrateRead = useCallback(async (
+    read: ColdRebuild,
+  ): Promise<{ read: ColdRebuild; unavailable: ReadonlySet<string> }> => {
+    if (!read.reachable) return { read, unavailable: new Set<string>() };
     const hydrated = await hydrateMessageImages(read.messages as readonly Message[], resolveImages);
-    return { ...read, messages: hydrated.messages };
+    return { read: { ...read, messages: hydrated.messages }, unavailable: hydrated.unavailable };
   }, [resolveImages]);
 
   /**
@@ -371,7 +373,10 @@ export default function StylistPage() {
   const applyRead = useCallback(async (read: ColdRebuild): Promise<void> => {
     agent.adoptCursor(read.lastSeq);
     const hydrated = await hydrateRead(read);
-    const incoming = localHistory(hydrated, thinkingVisible);
+    const incoming = withUnavailableUserImages(
+      localHistory(hydrated.read, thinkingVisible),
+      hydrated.unavailable,
+    );
     const existing = runtime.thread.getState().messages;
     runtime.thread.reset(mergeThreadMessages(existing, incoming));
     setEpoch((value) => value + 1);

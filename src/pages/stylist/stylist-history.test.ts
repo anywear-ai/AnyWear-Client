@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Message } from '@ag-ui/client';
 
 import { foldJournalMessages } from '../../lib/chat/journal-page';
+import { clearChatImageUrlCache } from '../../lib/chat/image-url-cache';
 import type { ThreadHistoryEntry } from '../../lib/chat/history';
 import type { ChatImageUrlLookup } from '../../lib/chat/image-service';
-import { buildConversationHistory, buildPriorHistory, mergeThreadMessages } from './stylistHistory';
+import { buildConversationHistory, buildPriorHistory, mergeThreadMessages, withUnavailableUserImages } from './stylistHistory';
 
 const RUN_1 = '11111111-1111-4111-8111-111111111111';
 const RUN_2 = '22222222-2222-4222-8222-222222222222';
@@ -174,5 +175,71 @@ describe('conversation-wide history assembly (#500)', () => {
     const justSent = { id: 'u2', role: 'user', content: 'typed just now' };
     const merged = mergeThreadMessages([justSent] as never[], thread as never[]) as Array<{ id: string; role: string }>;
     expect(merged.map((message) => `${message.role}:${message.id}`)).toEqual(['user:u2', 'assistant:a2']);
+  });
+});
+
+describe('unavailable user-message images become the app-owned placeholder part (#500 review round 2)', () => {
+  it('replaces only the failed attachment with an anywear.user-image data part, keeping text and other images', async () => {
+    clearChatImageUrlCache();
+    const thread = await buildConversationHistory({
+      historyEntries: entries(),
+      currentRunId: RUN_2,
+      currentMessages: [],
+      showThinking: true,
+      resolveImages: async (ids) => new Map(ids.map((id) => [
+        id,
+        id === WARDROBE_1
+          ? { status: 'ok' as const, url: URLS[WARDROBE_1] }
+          : { status: 'unavailable' as const },
+      ] as const)),
+    });
+
+    const user = thread[0] as unknown as {
+      role: string;
+      content: Array<{ type: string; name?: string; data?: unknown; text?: string }>;
+      attachments?: unknown[];
+    };
+    expect(user.role).toBe('user');
+    expect(user.attachments ?? []).toHaveLength(0);
+    expect(JSON.stringify(user.content)).toContain('Show me my coat');
+    const dataPart = user.content.find((part) => part.type === 'data');
+    expect(dataPart?.name).toBe('anywear.user-image');
+    expect(dataPart?.data).toEqual({ imageId: CHAT_1 });
+    expect(JSON.stringify(user)).not.toContain(`anywear-image:${CHAT_1}`);
+
+    // The other, signable image (the assistant activity) is untouched.
+    const assistant = thread[1] as unknown as { content: Array<{ type: string; name?: string; data?: { images: Array<{ name: string }> } }> };
+    const activity = assistant.content.find((part) => part.type === 'data');
+    expect(activity?.name).toBe('agui-activity/anywear.image');
+    expect(activity?.data?.images[0].name).toBe('Wool Coat');
+    expect(JSON.stringify(assistant)).toContain(WARDROBE_1);
+    expect(JSON.stringify(assistant)).not.toContain('https://signed.test/');
+  });
+
+  it('leaves an available user attachment as the official attachment tile', () => {
+    const message = {
+      id: 'u1',
+      role: 'user',
+      content: 'hello',
+      attachments: [{
+        id: 'a1',
+        type: 'image',
+        name: 'coat.jpg',
+        status: { type: 'complete' },
+        content: [{
+          type: 'image',
+          image: 'https://signed.test/ok.webp',
+          providerMetadata: { agui: { anywear: { imageId: CHAT_1 } } },
+        }],
+      }],
+    };
+    const out = withUnavailableUserImages([message] as never[], new Set(['some-other-id']));
+    expect(out[0]).toBe(message);
+  });
+
+  it('leaves a message with no failed attachment by reference', () => {
+    const message = { id: 'u1', role: 'user', content: 'plain text' };
+    const out = withUnavailableUserImages([message] as never[], new Set([CHAT_1]));
+    expect(out[0]).toBe(message);
   });
 });

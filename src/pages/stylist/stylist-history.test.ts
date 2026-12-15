@@ -5,7 +5,7 @@ import { foldJournalMessages } from '../../lib/chat/journal-page';
 import { clearChatImageUrlCache } from '../../lib/chat/image-url-cache';
 import type { ThreadHistoryEntry } from '../../lib/chat/history';
 import type { ChatImageUrlLookup } from '../../lib/chat/image-service';
-import { buildConversationHistory, buildPriorHistory, mergeThreadMessages, withUnavailableUserImages } from './stylistHistory';
+import { buildConversationHistory, buildPriorHistory, mergeThreadMessages, unresolvedUserImageIds, withUnavailableUserImages } from './stylistHistory';
 
 const RUN_1 = '11111111-1111-4111-8111-111111111111';
 const RUN_2 = '22222222-2222-4222-8222-222222222222';
@@ -241,5 +241,18 @@ describe('unavailable user-message images become the app-owned placeholder part 
     const message = { id: 'u1', role: 'user', content: 'plain text' };
     const out = withUnavailableUserImages([message] as never[], new Set([CHAT_1]));
     expect(out[0]).toBe(message);
+  });
+});
+
+describe('live thread unresolved user-image detection (#500 round 3)', () => {
+  it('finds only stable anywear-image refs in user attachments or user content parts', () => {
+    const messages = [
+      { id: 'u1', role: 'user', content: 'text', attachments: [{ type: 'image', content: [{ type: 'image', image: `anywear-image:${CHAT_1}` }] }] },
+      { id: 'u2', role: 'user', content: [{ type: 'image', image: `anywear-image:${CHAT_1}` }] },
+      { id: 'a1', role: 'assistant', content: 'reply' },
+      { id: 'u3', role: 'user', content: 'ok', attachments: [{ type: 'image', content: [{ type: 'image', image: 'https://signed.test/a.webp' }] }] },
+    ];
+    expect([...unresolvedUserImageIds(messages)]).toEqual([CHAT_1]);
+    expect(unresolvedUserImageIds([{ id: 'u3', role: 'user', content: 'text', attachments: [] }]).size).toBe(0);
   });
 });

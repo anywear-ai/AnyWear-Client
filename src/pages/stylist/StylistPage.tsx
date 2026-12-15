@@ -39,7 +39,14 @@ import { settleUnattachedActionState, withAuthoritativeInterrupts } from '../../
 import { blocksSend, failureFor, type ChatFailure } from '../../lib/chat/failure';
 import { useChatStore } from '../../store/chatStore';
 import { createStylistAgent, createStylistImageService } from './stylistAgent';
-import { buildConversationHistory, buildPriorHistory, mergeThreadMessages, withUnavailableUserImages } from './stylistHistory';
+import {
+  buildConversationHistory,
+  buildPriorHistory,
+  mergeThreadMessages,
+  unresolvedUserImageIds,
+  withUnavailableUserImages,
+  type StylistThreadMessage,
+} from './stylistHistory';
 
 // The stylist chat surface (`stylist_chat_frontend.md` §4.1, ADR-0048).
 //
@@ -351,6 +358,34 @@ export default function StylistPage() {
       }
     },
   });
+
+  // Live parked `MESSAGES_SNAPSHOT` import: the pinned runtime turns an
+  // uncached user ImagePart ref into an ordinary attachment with a
+  // non-loadable `anywear-image:<imageId>` source (the pre-import cache rewrite
+  // only sees URLs already in the memory-only cache). Reconcile the thread
+  // store as soon as it changes — before React paints the imported message —
+  // replacing that attachment with the same app-owned `anywear.user-image`
+  // data part (`Image unavailable` + Retry) the cold/history paths use.
+  useEffect(() => {
+    let repairing = false;
+    const repair = (): void => {
+      if (repairing) return;
+      const messages = runtime.thread.getState().messages;
+      const unresolved = unresolvedUserImageIds(messages);
+      if (unresolved.size === 0) return;
+      repairing = true;
+      try {
+        runtime.thread.reset(withUnavailableUserImages(
+          messages as unknown as readonly StylistThreadMessage[],
+          unresolved,
+        ));
+      } finally {
+        repairing = false;
+      }
+    };
+    repair();
+    return runtime.thread.subscribe(repair);
+  }, [runtime]);
 
   const running = useThreadRunning(runtime);
   const pending = useRuntimePendingInterrupts(runtime, epoch);

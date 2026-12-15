@@ -1639,3 +1639,129 @@ describe('StylistPage — user-image unavailable state and image warm reattach (
     expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/chat/threads/'))).toHaveLength(1);
   });
 });
+
+describe('StylistPage — live parked snapshot with an unresolved user image (#500 round 3)', () => {
+  const CHAT_IMAGE = '33333333-3333-4333-8333-333333333333';
+  const WARDROBE_IMAGE = '66666666-6666-4666-8666-666666666666';
+  const CDN = 'https://cdn.anywear.test';
+  const CHAT_DISPLAY = `${CDN}/chat-display.webp`;
+  const WARDROBE_DISPLAY = `${CDN}/wardrobe-display.webp`;
+
+  it('replaces an uncached, unsignable snapshot user image with Image unavailable + Retry before paint and re-signs on Retry', async () => {
+    clearChatImageUrlCache();
+    let chatAvailable = false;
+    const urlCalls: string[][] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) {
+          const ids = (JSON.parse(String(init.body)) as { imageIds: string[] }).imageIds;
+          urlCalls.push(ids);
+          return json({
+            items: ids.map((imageId) => {
+              if (imageId === CHAT_IMAGE) {
+                return chatAvailable
+                  ? { imageId, status: 'ok', urls: { original: CHAT_DISPLAY, display: CHAT_DISPLAY } }
+                  : { imageId, status: 'unavailable' };
+              }
+              if (imageId === WARDROBE_IMAGE) {
+                return { imageId, status: 'ok', urls: { original: WARDROBE_DISPLAY, display: WARDROBE_DISPLAY } };
+              }
+              return { imageId, status: 'unavailable' };
+            }),
+          });
+        }
+        if (url.endsWith('/chat')) {
+          const body = JSON.parse(String(init.body)) as { messages: Array<{ role: string; id: string }> };
+          const user = [...body.messages].reverse().find((message) => message.role === 'user')!;
+          return sse([
+            event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+            event(2, {
+              type: 'MESSAGES_SNAPSHOT',
+              messages: [
+                {
+                  id: user.id,
+                  role: 'user',
+                  content: [
+                    { type: 'text', text: 'Show my coat.' },
+                    {
+                      type: 'image',
+                      source: { type: 'url', value: `anywear-image:${CHAT_IMAGE}`, mimeType: 'image/jpeg' },
+                      metadata: { anywear: { imageId: CHAT_IMAGE } },
+                    },
+                  ],
+                },
+                {
+                  id: 'a1',
+                  role: 'assistant',
+                  content: 'Here is your coat.',
+                  toolCalls: [{ id: 'call-add', type: 'function', function: { name: 'add_wardrobe_item', arguments: JSON.stringify({ imageId: CHAT_IMAGE }) } }],
+                },
+                {
+                  id: 'a1:image',
+                  role: 'activity',
+                  activityType: 'anywear.image',
+                  content: { version: 1, images: [{ imageId: WARDROBE_IMAGE, itemId: 'item-w', name: 'Other Wardrobe Item' }] },
+                },
+              ],
+            }),
+            event(3, {
+              type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
+              outcome: {
+                type: 'interrupt',
+                interrupts: [{
+                  id: 'approval-add', reason: 'tool_call', message: 'approval required for add_wardrobe_item',
+                  toolCallId: 'call-add', expiresAt: '2030-01-01T00:00:00.000Z',
+                  responseSchema: { type: 'object', properties: { approved: { type: 'boolean' } }, required: ['approved'] },
+                }],
+              },
+            }),
+          ]);
+        }
+        throw new Error(`unexpected POST ${url}`);
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      throw new Error(`unexpected GET ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistPage />);
+
+    await sendTurn('Show my coat.');
+
+    // Live park: the gate arrives through the official ToolFallback seam.
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    // With an empty URL cache and signing unavailable the snapshot user image is
+    // reconciled into the explicit placeholder (not a broken attachment tile).
+    expect(await screen.findByText('Image unavailable')).toBeInTheDocument();
+    const userRoot = document.querySelector('[data-slot="aui_user-message-root"]');
+    expect(userRoot?.textContent).toContain('Show my coat.');
+    expect(userRoot?.textContent).toContain('Image unavailable');
+    expect(userRoot?.querySelector('img')).toBeNull();
+    const retry = screen.getByRole('button', { name: 'Retry' });
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+
+    // Text and the other (signable) activity image stay intact.
+    expect(screen.getByText('Here is your coat.')).toBeInTheDocument();
+    expect(await screen.findByText('Other Wardrobe Item')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="anywear-image-item"] img')?.getAttribute('src')).toBe(WARDROBE_DISPLAY);
+    // No signed URL existed in the cache before Retry; the user image was never signed.
+    expect(urlCalls.flat()).not.toContain(CHAT_IMAGE);
+    expect(screen.getByText('Here is your coat.')).toBeInTheDocument();
+
+    chatAvailable = true;
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(
+      document.querySelector('[data-slot="aui_user-message-root"] [data-slot="anywear-user-image"] img')?.getAttribute('src'),
+    ).toBe(CHAT_DISPLAY));
+    expect(screen.queryByText('Image unavailable')).toBeNull();
+    expect(screen.getByText('Show my coat.')).toBeInTheDocument();
+    expect(screen.getByText('Here is your coat.')).toBeInTheDocument();
+    expect(screen.getByText('Other Wardrobe Item')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="anywear-image-item"] img')?.getAttribute('src')).toBe(WARDROBE_DISPLAY);
+    // Retry re-requests only the one unresolved user imageId.
+    expect(urlCalls[urlCalls.length - 1]).toEqual([CHAT_IMAGE]);
+    expect(JSON.stringify(localStorage)).not.toContain(CDN);
+  });
+});

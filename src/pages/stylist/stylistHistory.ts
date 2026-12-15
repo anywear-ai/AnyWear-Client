@@ -10,6 +10,7 @@ import {
   type ThreadHistoryEntry,
 } from '../../lib/chat/history';
 import type { ChatImageUrlLookup } from '../../lib/chat/image-service';
+import { imageIdFromRef } from '../../lib/chat/image-limits';
 import { settleUnattachedActionState } from '../../lib/chat/local-history';
 
 export type StylistThreadMessage = ReturnType<typeof fromAgUiMessages>[number];
@@ -28,6 +29,43 @@ function attachmentImageIds(attachment: unknown): string[] {
     const agui = provider !== undefined && isRecord(provider.agui) ? provider.agui : undefined;
     const anywear = agui !== undefined && isRecord(agui.anywear) ? agui.anywear : undefined;
     if (typeof anywear?.imageId === 'string' && anywear.imageId !== '') ids.push(anywear.imageId);
+    else if (typeof part.image === 'string') {
+      const imageId = imageIdFromRef(part.image);
+      if (imageId !== null) ids.push(imageId);
+    }
+  }
+  return ids;
+}
+
+/**
+ * The user-message image refs a live thread still carries as the durable
+ * `anywear-image:<imageId>` source. On the live parked `MESSAGES_SNAPSHOT`
+ * import path the pinned runtime turns an uncached image part into an ordinary
+ * attachment with that non-loadable source; the page reconciles those
+ * attachments into `anywear.user-image` placeholders as soon as the thread
+ * store changes (before React paints the imported message).
+ */
+export function unresolvedUserImageIds(messages: readonly unknown[]): Set<string> {
+  const ids = new Set<string>();
+  for (const raw of messages) {
+    if (!isRecord(raw) || raw.role !== 'user') continue;
+    if (Array.isArray(raw.attachments)) {
+      for (const attachment of raw.attachments) {
+        if (!isRecord(attachment) || !Array.isArray(attachment.content)) continue;
+        for (const part of attachment.content) {
+          if (!isRecord(part) || part.type !== 'image' || typeof part.image !== 'string') continue;
+          const imageId = imageIdFromRef(part.image);
+          if (imageId !== null) ids.add(imageId);
+        }
+      }
+    }
+    if (Array.isArray(raw.content)) {
+      for (const part of raw.content) {
+        if (!isRecord(part) || part.type !== 'image' || typeof part.image !== 'string') continue;
+        const imageId = imageIdFromRef(part.image);
+        if (imageId !== null) ids.add(imageId);
+      }
+    }
   }
   return ids;
 }

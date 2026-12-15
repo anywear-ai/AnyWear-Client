@@ -102,19 +102,37 @@ describe('VtoHistorySection action reveal', () => {
     cleanup();
   });
 
-  it('keeps the official action overlay always present over the media wrapper', () => {
+  it('hides the actions at rest on the media wrapper and reveals them on hover or focus-within', () => {
     renderSection();
+    const media = screen.getByTestId('vto-history-media');
     const overlay = screen.getByTestId('vto-history-actions');
+    const card = media.parentElement;
 
-    // D20: the official controls are never hidden by CSS. The overlay's box is
-    // the media wrapper and its actions stay in the accessibility tree.
-    const media = overlay.parentElement;
-    expect(media).toHaveAttribute('data-testid', 'vto-history-media');
-    expect(overlay.className).toContain('absolute inset-0');
+    // The reveal scope is the media wrapper only: hovering the timestamp or a
+    // rating star on the card body must not reveal the actions.
+    expect(media).toHaveClass('group');
+    expect(card).not.toHaveClass('group');
+
+    expect(overlay).toHaveClass('absolute', 'inset-0', 'transition-opacity');
+    expect(overlay).toHaveClass('opacity-0', 'pointer-events-none');
+    expect(overlay).toHaveClass('group-hover:opacity-100', 'group-hover:pointer-events-auto');
+    expect(overlay).toHaveClass('focus-within:opacity-100', 'focus-within:pointer-events-auto');
+    expect(overlay).not.toHaveClass('opacity-100');
+    expect(overlay).not.toHaveClass('pointer-events-auto');
+
+    // Hiding is opacity only: the overlay and controls stay in the DOM, tab
+    // order and accessibility tree.
+    expect(overlay).not.toHaveAttribute('aria-hidden');
+    expect(overlay.className).not.toMatch(/(^|\s)(hidden|invisible)(\s|$)/);
     for (const name of ['View Full', 'Reuse Outfit', 'Delete']) {
       const control = screen.getByRole('button', { name });
       expect(control).toHaveAttribute('data-slot', 'button');
+      expect(control.tabIndex).toBe(0);
+      expect(control).not.toHaveAttribute('aria-hidden');
+      expect(control).not.toHaveAttribute('hidden');
+      expect(control).not.toHaveAttribute('disabled');
       expect(control.className).not.toContain('hidden');
+      expect(control.className).not.toContain('invisible');
       expect(control.className).not.toContain('opacity-0');
     }
   });
@@ -164,25 +182,84 @@ describe('VtoHistorySection action reveal', () => {
     expect(overlay.contains(alert)).toBe(false);
   });
 
-  it('keeps the actions visible through the delete confirmation', () => {
+  it('forces the overlay visible with pointer events while the delete confirmation is open', () => {
     renderSection();
     const overlay = screen.getByTestId('vto-history-actions');
 
     expect(overlay.className).toContain('absolute inset-0');
+    expect(overlay).toHaveClass('opacity-0', 'pointer-events-none');
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect(screen.getByText('Delete this try-on?')).toBeInTheDocument();
+    expect(overlay).toHaveClass('opacity-100', 'pointer-events-auto', 'transition-opacity');
+    expect(overlay).not.toHaveClass('opacity-0');
+    expect(overlay).not.toHaveClass('pointer-events-none');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText('Delete this try-on?')).toBeNull();
+    expect(overlay).toHaveClass('opacity-0', 'pointer-events-none');
+    expect(screen.getByRole('button', { name: 'Delete' })).toHaveFocus();
   });
 
-  it('renders a rated card as read-only text with no pressable star', () => {
+  it('lets a Complete card replace a saved rating and clears its echo from the reset-token map', () => {
     rows = [generation({ id: 'gen-1', status: 'Complete', rating: 4 })];
+    mockHistory({ ratingEchoResetTokens: { 'gen-1': 3 } });
+    const { props, rerender } = renderSection();
+
+    expect(screen.getByRole('radiogroup', { name: 'Rate this result' })).toBeInTheDocument();
+    expect(screen.getAllByRole('radio')).toHaveLength(5);
+    expect(screen.getByRole('radio', { name: '4 stars' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByText('Your rating: 4/5')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('radio', { name: '2 stars' }));
+    expect(rateGeneration).toHaveBeenCalledWith('gen-1', 2);
+    expect(screen.getByText('2 of 5 selected')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: '2 stars' })).toHaveAttribute('aria-checked', 'true');
+
+    // The hook bumps the per-generation reset token when the save settles; the
+    // widget forwards it from the map and drops the unacknowledged echo.
+    mockHistory({ ratingEchoResetTokens: { 'gen-1': 4 } });
+    rerender(<VtoHistorySection {...props} />);
+
+    expect(screen.queryByText('2 of 5 selected')).toBeNull();
+    expect(screen.getByRole('radio', { name: '4 stars' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByText('Your rating: 4/5')).toBeInTheDocument();
+  });
+
+  it('keeps a Complete card with stored rating 0 editable with five empty stars', () => {
+    rows = [generation({ id: 'gen-1', status: 'Complete', rating: 0 })];
     mockHistory();
     renderSection();
 
-    expect(screen.getByText('Your rating: 4/5')).toBeInTheDocument();
+    expect(screen.getByText('Your rating: 0/5')).toBeInTheDocument();
+    expect(screen.getByText('Your rating: 0 out of 5')).toBeInTheDocument();
+    const radios = screen.getAllByRole('radio');
+    expect(radios).toHaveLength(5);
+    for (const radio of radios) expect(radio).toHaveAttribute('aria-checked', 'false');
+
+    const stars = screen.getByRole('radiogroup').querySelectorAll('svg.lucide-star');
+    expect(stars).toHaveLength(5);
+    for (const icon of stars) {
+      expect(icon).toHaveClass('text-muted-foreground');
+      expect(icon).not.toHaveClass('fill-primary');
+    }
+
+    fireEvent.click(screen.getByRole('radio', { name: '3 stars' }));
+    expect(rateGeneration).toHaveBeenCalledWith('gen-1', 3);
+  });
+
+  it.each(['Failed', 'Pending', 'Processing'])('keeps a %s card with a stored rating display-only', (status) => {
+    rows = [generation({ id: 'gen-1', status, rating: 3 })];
+    mockHistory();
+    const { container } = renderSection();
+
     expect(screen.queryByRole('radiogroup')).toBeNull();
     expect(screen.queryAllByRole('radio')).toHaveLength(0);
     expect(screen.getByTestId('vto-history-media').querySelector('[role="radio"]')).toBeNull();
+    expect(screen.getByText('Your rating: 3/5')).toBeInTheDocument();
+    const stars = container.querySelectorAll('svg.lucide-star');
+    expect(stars).toHaveLength(5);
+    expect(Array.from(stars).filter((icon) => icon.classList.contains('fill-primary'))).toHaveLength(3);
   });
 
   it('keeps the actions in the tab order and the accessibility tree while hidden', () => {
@@ -722,5 +799,43 @@ describe('VtoHistorySection rating save', () => {
     // The other card and the section-level surface show nothing.
     expect(otherCard?.querySelector('[role="alert"]')).toBeNull();
     expect(screen.getAllByRole('radio', { name: '4 stars' })[1]).toHaveAttribute('aria-checked', 'false');
+  });
+});
+
+describe('VtoHistorySection saved rating edit', () => {
+  const NOT_FOUND_FAILURE = 'This try-on no longer exists, so your rating was not saved.';
+
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    rows = [generation({ id: 'gen-1', status: 'Complete', rating: 4 })];
+    mockHistory();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('shows the existing alert outside the media wrapper and keeps the stored star when an edit fails', () => {
+    const { props, rerender } = renderSection();
+
+    fireEvent.click(screen.getByRole('radio', { name: '2 stars' }));
+    expect(rateGeneration).toHaveBeenCalledWith('gen-1', 2);
+    expect(screen.getByText('2 of 5 selected')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: '2 stars' })).toHaveAttribute('aria-checked', 'true');
+
+    mockHistory({
+      ratingFailures: { 'gen-1': NOT_FOUND_FAILURE },
+      ratingEchoResetTokens: { 'gen-1': 1 },
+    });
+    rerender(<VtoHistorySection {...props} />);
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent(NOT_FOUND_FAILURE);
+    expect(screen.getByTestId('vto-history-media').contains(alert)).toBe(false);
+    expect(screen.queryByText('2 of 5 selected')).toBeNull();
+    expect(screen.getByRole('radio', { name: '4 stars' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('radio', { name: '2 stars' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText('Your rating: 4/5')).toBeInTheDocument();
   });
 });

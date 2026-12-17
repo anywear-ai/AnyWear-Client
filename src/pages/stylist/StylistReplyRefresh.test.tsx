@@ -235,22 +235,21 @@ describe('Reply refresh probe', () => {
 
     render(<StylistPage />);
     expect(await screen.findByText('Earlier reply.')).toBeInTheDocument();
-    expect(screen.getByText('Target reply.')).toBeInTheDocument();
-    expect(screen.getByText('Target tail.')).toBeInTheDocument();
+    // #509: both committed root steps of run-r1 are one visible reply.
+    expect(document.body.textContent).toContain('Target reply.Target tail.');
     expect(screen.getByText('Show my outfit')).toBeInTheDocument();
 
     const roots = document.querySelectorAll('[data-slot="aui_assistant-message-root"]');
-    expect(roots).toHaveLength(3);
+    expect(roots).toHaveLength(2);
     fireEvent.mouseEnter(roots[1]);
     fireEvent.click(within(roots[1] as HTMLElement).getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(posts).toBe(1));
     expect(postBodies[0]?.forwardedProps?.runConfig).toEqual({
-      anywear: { reloadTarget: { version: 1, targetAssistantId: 'history:r1:1' } },
+      anywear: { reloadTarget: { version: 1, targetAssistantId: 'history:r1:2' } },
     });
 
     expect(await screen.findByText('Fresh reply.')).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByText('Target reply.')).toBeNull());
-    expect(screen.queryByText('Target tail.')).toBeNull();
+    await waitFor(() => expect(document.body.textContent).not.toContain('Target reply.'));
     // r0 and the visible parent user predate the selected r1 reply and stay.
     expect(screen.getByText('Earlier reply.')).toBeInTheDocument();
     expect(screen.getByText('Show my outfit')).toBeInTheDocument();

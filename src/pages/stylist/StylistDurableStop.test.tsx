@@ -381,12 +381,12 @@ describe('durable Stop — cold-reopened lost-race success retains earlier repli
 
     render(<StylistPage />);
     expect(await screen.findByText('Earlier reply.')).toBeInTheDocument();
-    expect(screen.getByText('Target reply.')).toBeInTheDocument();
-    expect(screen.getByText('Target tail.')).toBeInTheDocument();
+    // #509: both committed root steps of run-r1 are one visible reply.
+    expect(document.body.textContent).toContain('Target reply.Target tail.');
     expect(screen.getByText('Show my outfit')).toBeInTheDocument();
 
     const roots = document.querySelectorAll('[data-slot="aui_assistant-message-root"]');
-    expect(roots).toHaveLength(3);
+    expect(roots).toHaveLength(2);
     fireEvent.mouseEnter(roots[1]);
     fireEvent.click(within(roots[1] as HTMLElement).getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(useChatStore.getState().durableRunId).toBe(REPLACING));
@@ -394,8 +394,7 @@ describe('durable Stop — cold-reopened lost-race success retains earlier repli
     fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
 
     expect(await screen.findByText('Fresh reply.')).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByText('Target reply.')).toBeNull());
-    expect(screen.queryByText('Target tail.')).toBeNull();
+    await waitFor(() => expect(document.body.textContent).not.toContain('Target reply.'));
     expect(screen.getByText('Earlier reply.')).toBeInTheDocument();
     expect(screen.getByText('Show my outfit')).toBeInTheDocument();
     expect(screen.queryByText('The reply failed.')).toBeNull();

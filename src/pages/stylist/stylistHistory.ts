@@ -1,6 +1,6 @@
 import type { Message } from '@ag-ui/client';
 import type { ThreadMessageLike } from '@assistant-ui/react';
-import { fromAgUiMessages } from '@assistant-ui/react-ag-ui';
+import { fromAgUiMessages, fromAgUiSnapshotMessages } from '@assistant-ui/react-ag-ui';
 
 import {
   ANYWEAR_USER_IMAGE_DATA_PART,
@@ -14,6 +14,24 @@ import { imageIdFromRef } from '../../lib/chat/image-limits';
 import { settleUnattachedActionState } from '../../lib/chat/local-history';
 
 export type StylistThreadMessage = ReturnType<typeof fromAgUiMessages>[number];
+
+/**
+ * The child-run to spawning task-call linkage the existing journal's
+ * `SUBAGENT_STARTED` events publish. The map-aware snapshot conversion needs
+ * it to nest a known child under its task call instead of promoting it.
+ */
+export function subagentParentLinks(
+  events: readonly { readonly payload: unknown }[],
+): Map<string, string | undefined> {
+  const links = new Map<string, string | undefined>();
+  for (const { payload } of events) {
+    if (!isRecord(payload) || payload.type !== 'SUBAGENT_STARTED') continue;
+    const runId = payload.subagentRunId;
+    if (typeof runId !== 'string' || runId === '') continue;
+    links.set(runId, typeof payload.parentToolCallId === 'string' ? payload.parentToolCallId : undefined);
+  }
+  return links;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -149,8 +167,36 @@ export interface ConversationHistoryInput {
   readonly currentMessages: readonly unknown[];
   /** Applies the Client-side authoritative interrupt metadata to the hydrated current messages. */
   readonly prepareCurrent?: (messages: readonly Message[]) => readonly unknown[];
+  /** `SUBAGENT_STARTED.parentToolCallId` links from the current run's journal. */
+  readonly currentParentToolCallIds?: ReadonlyMap<string, string | undefined>;
   readonly showThinking: boolean;
   readonly resolveImages: (imageIds: readonly string[]) => Promise<ChatImageUrlLookup>;
+}
+
+/**
+ * Canonical history may omit text-only user rows, so two different runs'
+ * assistant replies can sit next to each other in the returned list. Joining
+ * is only for steps inside one durable run: convert each run's entries on its
+ * own so a new turn always stays a separate top-level reply.
+ */
+function convertHistoryRuns(
+  entries: readonly ThreadHistoryEntry[],
+  hydrated: readonly Message[],
+  showThinking: boolean,
+): StylistThreadMessage[] {
+  const converted: StylistThreadMessage[] = [];
+  let start = 0;
+  while (start < entries.length) {
+    const runId = entries[start].runId;
+    let end = start + 1;
+    while (end < entries.length && entries[end].runId === runId) end += 1;
+    converted.push(...fromAgUiMessages(hydrated.slice(start, end), {
+      showThinking,
+      joinAdjacentAssistantMessages: true,
+    }));
+    start = end;
+  }
+  return converted;
 }
 
 /**
@@ -178,13 +224,16 @@ export async function buildConversationHistory(
   const priorHydrated = messages.slice(0, priorRaw.length);
   const currentHydrated = messages.slice(priorRaw.length);
   const priorThread = withUnavailableUserImages(settleUnattachedActionState(
-    fromAgUiMessages(priorHydrated, { showThinking: input.showThinking }),
+    convertHistoryRuns(priorEntries, priorHydrated, input.showThinking),
   ), unavailable);
   const prepared = input.prepareCurrent === undefined
     ? currentHydrated
     : input.prepareCurrent(currentHydrated);
   const currentThread = withUnavailableUserImages(settleUnattachedActionState(
-    fromAgUiMessages(prepared, { showThinking: input.showThinking }),
+    fromAgUiSnapshotMessages(prepared, {
+      showThinking: input.showThinking,
+      joinAdjacentAssistantMessages: true,
+    }, input.currentParentToolCallIds),
   ), unavailable);
   return mergeThreadMessages(priorThread, currentThread) as StylistThreadMessage[];
 }
@@ -201,6 +250,6 @@ export async function buildPriorHistory(
   if (raw.length === 0) return [];
   const { messages, unavailable } = await hydrateMessageImages(raw, resolveImages);
   return withUnavailableUserImages(settleUnattachedActionState(
-    fromAgUiMessages(messages, { showThinking }),
+    convertHistoryRuns(entries, messages, showThinking),
   ), unavailable);
 }

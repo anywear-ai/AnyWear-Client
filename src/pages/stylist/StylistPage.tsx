@@ -16,7 +16,7 @@ import {
   type ThreadMessage,
 } from '@assistant-ui/react';
 import {
-  fromAgUiMessages,
+  fromAgUiSnapshotMessages,
   useAgUiRuntime,
   type AgUiAssistantRuntime,
 } from '@assistant-ui/react-ag-ui';
@@ -71,6 +71,7 @@ import {
   buildConversationHistory,
   buildPriorHistory,
   mergeThreadMessages,
+  subagentParentLinks,
   unresolvedUserImageIds,
   withUnavailableUserImages,
   type StylistThreadMessage,
@@ -107,16 +108,17 @@ const STYLIST_SUGGESTIONS = [
  * authoritative run status and the pending-only approvals read still name.
  */
 function localHistory(
-  read: Pick<ColdRebuild, 'messages' | 'status' | 'interrupts' | 'approvals'>,
+  read: Pick<ColdRebuild, 'messages' | 'status' | 'interrupts' | 'approvals' | 'events'>,
   showThinking: boolean,
-): ReturnType<typeof fromAgUiMessages> {
-  return settleUnattachedActionState(fromAgUiMessages(
+): ReturnType<typeof fromAgUiSnapshotMessages> {
+  return settleUnattachedActionState(fromAgUiSnapshotMessages(
     withAuthoritativeInterrupts(read.messages, {
       status: read.status,
       interrupts: read.interrupts,
       approvals: read.approvals,
     }),
-    { showThinking },
+    { showThinking, joinAdjacentAssistantMessages: true },
+    subagentParentLinks(read.events),
   ));
 }
 
@@ -188,7 +190,10 @@ function paintSuffix(
   }, { messages: continued ? [continued.seed] : [] });
   if (paintedSeq === undefined) return;
 
-  const projected = fromAgUiMessages(folded.messages, { showThinking });
+  const projected = fromAgUiSnapshotMessages(folded.messages, {
+    showThinking,
+    joinAdjacentAssistantMessages: true,
+  });
   // A live start whose buffer never materialized a part leaves an empty
   // assistant message in the repository. It paints no bubble, so a repaint
   // keeps only the messages that carry something.
@@ -435,6 +440,7 @@ export default function StylistPage() {
             interrupts: reachable?.interrupts ?? [],
             approvals: reachable?.approvals ?? [],
           }),
+          currentParentToolCallIds: subagentParentLinks(reachable?.events ?? []),
           showThinking: thinkingVisible,
           resolveImages,
         });
@@ -468,6 +474,8 @@ export default function StylistPage() {
   const runtime = useAgUiRuntime({
     agent,
     showThinking: thinkingVisible,
+    joinStrategy: 'concat-content',
+    joinAdjacentAssistantMessages: true,
     isSendDisabled: sendDisabledState,
     suggestions: STYLIST_SUGGESTIONS,
     adapters,
@@ -1149,6 +1157,7 @@ export default function StylistPage() {
         interrupts: read.interrupts,
         approvals: read.approvals,
       }),
+      currentParentToolCallIds: subagentParentLinks(read.events),
       showThinking: thinkingVisible,
       resolveImages,
     });

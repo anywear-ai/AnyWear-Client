@@ -47,14 +47,14 @@ test('the manifest pins shadcn 4.24.1 base-nova and the assistant-ui 0.15.40 thr
   assert.equal(manifest.assistantUi.version, '0.15.40');
   assert.equal(manifest.assistantUi.sourceCommit, '49576871e4c83e55296ea9513da8532d8b50f76b');
   assert.deepEqual(manifest.assistantUi.registryClosure, {
-    item: 'thread', items: 18, fileEntries: 21, uniqueFiles: 20,
+    item: 'thread', items: 19, fileEntries: 22, uniqueFiles: 21,
   });
 
   const assistantUi = JSON.parse(readFileSync(join(REPOSITORY_ROOT, ASSISTANT_UI_SNAPSHOT_PATH), 'utf8'));
-  assert.equal(assistantUi.items.length, 18, '18 registry items');
+  assert.equal(assistantUi.items.length, 19, '19 registry items');
   const entries = assistantUi.items.flatMap(({ item }) => item.files);
-  assert.equal(entries.length, 21, '21 declared file entries');
-  assert.equal(new Set(entries.map((file) => file.path)).size, 20, '20 unique files');
+  assert.equal(entries.length, 22, '22 declared file entries');
+  assert.equal(new Set(entries.map((file) => file.path)).size, 21, '21 unique files');
   assert.deepEqual(
     entries.flatMap((file) => file.path).filter((path) => path.includes('approval-card')),
     [],
@@ -70,7 +70,7 @@ test('the manifest pins shadcn 4.24.1 base-nova and the assistant-ui 0.15.40 thr
   assert.equal(shadcn.files.length, 36, '34 official ui components + use-mobile + utils');
   assert.equal(shadcn.files.filter((file) => file.path.startsWith('src/components/ui/')).length, 34);
 
-  assert.equal(expected.size, 56, 'every vendored official file has a manifest entry');
+  assert.equal(expected.size, 57, 'every vendored official file has a manifest entry');
   for (const file of manifest.files) {
     assert.match(file.sha256, /^[0-9a-f]{64}$/, `${file.path} has a SHA-256`);
     assert.equal(file.sha256, sha256(readFileSync(join(REPOSITORY_ROOT, file.path))), `${file.path} matches its manifest hash`);
@@ -84,7 +84,7 @@ test('the vendored tree is byte-identical to the frozen snapshots', () => {
   const report = verifyOfficialUi();
   assert.deepEqual(report.errors, []);
   assert.equal(report.ok, true);
-  assert.equal(report.counts.files, 56);
+  assert.equal(report.counts.files, 57);
 });
 
 test('the materializer is deterministic and rebuilds the same bytes', () => {

@@ -18,9 +18,9 @@
     "sourceTag": "@assistant-ui/react@0.15.40",
     "registryClosure": {
       "item": "thread",
-      "items": 18,
-      "fileEntries": 21,
-      "uniqueFiles": 20
+      "items": 19,
+      "fileEntries": 22,
+      "uniqueFiles": 21
     },
     "excluded": [
       "elements/approval-card",
@@ -34,7 +34,7 @@
     },
     "assistantUi": {
       "path": "vendor/official-ui/assistant-ui-thread-registry.json",
-      "sha256": "44d870800e4b30bb01140677f971fe0b7153245a65d5a5adb90bc04e79a3f49a"
+      "sha256": "6a2a958bdf4bb384f6bd67840a8b62f61c5ea877d040ffc589c68492df013955"
     }
   },
   "materializer": {
@@ -42,10 +42,10 @@
     "manifest": "vendor/official-ui/official-ui-manifest.json"
   },
   "counts": {
-    "total": 56,
+    "total": 57,
     "shadcnUiComponents": 34,
     "shadcnHooksAndUtils": 2,
-    "assistantUiUniqueFiles": 20
+    "assistantUiUniqueFiles": 21
   },
   "files": [
     {
@@ -403,6 +403,13 @@
       "registryUrl": "https://r.assistant-ui.com/base/elements-surfaces.json",
       "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/surfaces.tsx",
       "sha256": "2b14eaf93589ff65b2458878c88345f1aa94b18dc826ca7b8158fcbc664234d9"
+    },
+    {
+      "path": "src/components/assistant-ui/elements/task-card.tsx",
+      "source": "assistant-ui-registry",
+      "registryUrl": "https://r.assistant-ui.com/styles/base-nova/elements-task-card.json",
+      "sourcePath": "packages/ui/src/components/react/assistant-ui/elements/task-card.tsx",
+      "sha256": "36397b2b4a16a090e2ea3ebd61b8d4712c33435a57fa9d926897e2e796c7401f"
     }
   ]
 }

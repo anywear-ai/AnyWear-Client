@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: false
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@assistant-ui/react-ag-ui@0.1.15': dea1af752782c01c9d3610aaf19a7a018470c2c14edd4662749c40dc58ef8c0c
+
 importers:
 
   .:
@@ -16,7 +19,7 @@ importers:
         version: 0.15.40(@opentelemetry/api@1.9.1)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(immer@11.1.15)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(use-sync-external-store@1.7.0(react@19.2.8))
       '@assistant-ui/react-ag-ui':
         specifier: 0.1.15
-        version: 0.1.15(@assistant-ui/react@0.15.40(@opentelemetry/api@1.9.1)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(immer@11.1.15)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(use-sync-external-store@1.7.0(react@19.2.8)))(@assistant-ui/store@0.3.26(@assistant-ui/tap@0.9.28(@types/react@19.2.17)(react@19.2.8))(@types/react@19.2.17)(react@19.2.8))(@assistant-ui/tap@0.9.28(@types/react@19.2.17)(react@19.2.8))(@opentelemetry/api@1.9.1)(@types/react@19.2.17)(react@19.2.8)(zod@4.6.7)
+        version: 0.1.15(patch_hash=dea1af752782c01c9d3610aaf19a7a018470c2c14edd4662749c40dc58ef8c0c)(@assistant-ui/react@0.15.40(@opentelemetry/api@1.9.1)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(immer@11.1.15)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(use-sync-external-store@1.7.0(react@19.2.8)))(@assistant-ui/store@0.3.26(@assistant-ui/tap@0.9.28(@types/react@19.2.17)(react@19.2.8))(@types/react@19.2.17)(react@19.2.8))(@assistant-ui/tap@0.9.28(@types/react@19.2.17)(react@19.2.8))(@opentelemetry/api@1.9.1)(@types/react@19.2.17)(react@19.2.8)(zod@4.6.7)
       '@assistant-ui/react-markdown':
         specifier: 0.14.27
         version: 0.14.27(@assistant-ui/react@0.15.40(@opentelemetry/api@1.9.1)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(immer@11.1.15)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(use-sync-external-store@1.7.0(react@19.2.8)))(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(supports-color@7.2.0)
@@ -4733,7 +4736,7 @@ snapshots:
       - ioredis
       - redis
 
-  '@assistant-ui/react-ag-ui@0.1.15(@assistant-ui/react@0.15.40(@opentelemetry/api@1.9.1)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(immer@11.1.15)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(use-sync-external-store@1.7.0(react@19.2.8)))(@assistant-ui/store@0.3.26(@assistant-ui/tap@0.9.28(@types/react@19.2.17)(react@19.2.8))(@types/react@19.2.17)(react@19.2.8))(@assistant-ui/tap@0.9.28(@types/react@19.2.17)(react@19.2.8))(@opentelemetry/api@1.9.1)(@types/react@19.2.17)(react@19.2.8)(zod@4.6.7)':
+  '@assistant-ui/react-ag-ui@0.1.15(patch_hash=dea1af752782c01c9d3610aaf19a7a018470c2c14edd4662749c40dc58ef8c0c)(@assistant-ui/react@0.15.40(@opentelemetry/api@1.9.1)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(immer@11.1.15)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(use-sync-external-store@1.7.0(react@19.2.8)))(@assistant-ui/store@0.3.26(@assistant-ui/tap@0.9.28(@types/react@19.2.17)(react@19.2.8))(@types/react@19.2.17)(react@19.2.8))(@assistant-ui/tap@0.9.28(@types/react@19.2.17)(react@19.2.8))(@opentelemetry/api@1.9.1)(@types/react@19.2.17)(react@19.2.8)(zod@4.6.7)':
     dependencies:
       '@ag-ui/client': 1.0.5(zod@4.6.7)
       '@assistant-ui/core': 0.3.40(@assistant-ui/store@0.3.26(@assistant-ui/tap@0.9.28(@types/react@19.2.17)(react@19.2.8))(@types/react@19.2.17)(react@19.2.8))(@assistant-ui/tap@0.9.28(@types/react@19.2.17)(react@19.2.8))(@opentelemetry/api@1.9.1)(@types/react@19.2.17)(react@19.2.8)

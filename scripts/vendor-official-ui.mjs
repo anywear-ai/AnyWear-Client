@@ -6,8 +6,8 @@
 //
 //   * shadcn/ui `base-nova` / neutral output of shadcn@4.24.1
 //     (`vendor/official-ui/shadcn-base-nova.generated.json`), and
-//   * the assistant-ui `thread` registry closure (18 registry items, 21 file
-//     entries, 20 unique files) pinned to @assistant-ui/react@0.15.40 at
+//   * the assistant-ui `thread` registry closure (19 registry items, 22 file
+//     entries, 21 unique files) pinned to @assistant-ui/react@0.15.40 at
 //     source commit 49576871e4c83e55296ea9513da8532d8b50f76b
 //     (`vendor/official-ui/assistant-ui-thread-registry.json`).
 //
@@ -44,7 +44,7 @@ const VENDORED_FILES = [
   'src/lib/utils.ts',
 ];
 const EXCLUDED_ASSISTANT_UI = ['elements/approval-card', 'elements/receipt-focus'];
-const EXPECTED_CLOSURE = { item: 'thread', items: 18, fileEntries: 21, uniqueFiles: 20 };
+const EXPECTED_CLOSURE = { item: 'thread', items: 19, fileEntries: 22, uniqueFiles: 21 };
 
 export function sha256(content) {
   return createHash('sha256').update(content).digest('hex');
@@ -105,13 +105,13 @@ export function loadOfficialUiExpectations(root = REPOSITORY_ROOT) {
     || assistantUi.registryClosure?.items !== EXPECTED_CLOSURE.items
     || assistantUi.registryClosure?.fileEntries !== EXPECTED_CLOSURE.fileEntries
     || assistantUi.registryClosure?.uniqueFiles !== EXPECTED_CLOSURE.uniqueFiles) {
-    throw new Error('the assistant-ui closure is not the pinned thread closure (18/21/20)');
+    throw new Error('the assistant-ui closure is not the pinned thread closure (19/22/21)');
   }
   if (manifest.assistantUi?.version !== '0.15.40'
     || manifest.assistantUi?.sourceCommit !== '49576871e4c83e55296ea9513da8532d8b50f76b'
-    || manifest.assistantUi?.registryClosure?.items !== 18
-    || manifest.assistantUi?.registryClosure?.fileEntries !== 21
-    || manifest.assistantUi?.registryClosure?.uniqueFiles !== 20) {
+    || manifest.assistantUi?.registryClosure?.items !== 19
+    || manifest.assistantUi?.registryClosure?.fileEntries !== 22
+    || manifest.assistantUi?.registryClosure?.uniqueFiles !== 21) {
     throw new Error('the manifest assistant-ui pin is not 0.15.40 at the approved source commit');
   }
 
@@ -168,7 +168,7 @@ export function loadOfficialUiExpectations(root = REPOSITORY_ROOT) {
     if (recorded.sha256 !== expectation.sha256) throw new Error(`manifest SHA-256 mismatch for ${filePath}`);
     if (recorded.source !== expectation.source) throw new Error(`manifest source mismatch for ${filePath}`);
   }
-  if (expected.size !== 56) throw new Error(`expected 56 vendored official files, found ${expected.size}`);
+  if (expected.size !== 57) throw new Error(`expected 57 vendored official files, found ${expected.size}`);
 
   return { manifest, expected };
 }

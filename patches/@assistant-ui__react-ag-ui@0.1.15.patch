@@ -1,0 +1,806 @@
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 0532d34596ef0766b769810b10baf569c7066cbd..66f581a4af981f18888a6ad7c77ecb4d0807e23d 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -1,7 +1,7 @@
+ export { useAgUiRuntime } from "./useAgUiRuntime.js";
+ export type { AgUiAssistantRuntime } from "./useAgUiRuntime.js";
+ export { useAgUiInterrupts, useAgUiSendA2uiAction, useAgUiSubmitInterruptResponses, useAgUiSteerAway, useAgUiState, useAgUiSetState, } from "./hooks.js";
+-export { fromAgUiMessages, toAgUiMessages, } from "./runtime/adapter/conversions.js";
++export { fromAgUiMessages, fromAgUiSnapshotMessages, toAgUiMessages, } from "./runtime/adapter/conversions.js";
+ export type { AgUiMessage, FromAgUiMessagesOptions, } from "./runtime/adapter/conversions.js";
+ export type { AgUiInterrupt, AgUiInterruptReason, AgUiResumeEntry, AgUiResumeTranscript, AgUiRunFinishedOutcome, UseAgUiRuntimeOptions, UseAgUiRuntimeAdapters, UseAgUiThreadListAdapter, } from "./runtime/types.js";
+ //# sourceMappingURL=index.d.ts.map
+diff --git a/dist/index.js b/dist/index.js
+index 35c33c7830259b5cdc424e24c492f77a31be449c..fab3a8dc975ad91d6684acf7e20f05d404eb64ac 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,5 +1,5 @@
+ import { useAgUiRuntime } from "./useAgUiRuntime.js";
+ import { useAgUiInterrupts, useAgUiSendA2uiAction, useAgUiSetState, useAgUiState, useAgUiSteerAway, useAgUiSubmitInterruptResponses } from "./hooks.js";
+-import { fromAgUiMessages } from "./runtime/adapter/from-ag-ui-messages.js";
++import { fromAgUiMessages, fromAgUiSnapshotMessages } from "./runtime/adapter/from-ag-ui-messages.js";
+ import { toAgUiMessages } from "./runtime/adapter/to-ag-ui-messages.js";
+-export { fromAgUiMessages, toAgUiMessages, useAgUiInterrupts, useAgUiRuntime, useAgUiSendA2uiAction, useAgUiSetState, useAgUiState, useAgUiSteerAway, useAgUiSubmitInterruptResponses };
++export { fromAgUiMessages, fromAgUiSnapshotMessages, toAgUiMessages, useAgUiInterrupts, useAgUiRuntime, useAgUiSendA2uiAction, useAgUiSetState, useAgUiState, useAgUiSteerAway, useAgUiSubmitInterruptResponses };
+diff --git a/dist/runtime/AgUiThreadController.js b/dist/runtime/AgUiThreadController.js
+index d45a5c0ca45578ba5106215b7d4de50f70ae385c..058e4d3f2f5e244796ac34ba6454b041df4f6940 100644
+--- a/dist/runtime/AgUiThreadController.js
++++ b/dist/runtime/AgUiThreadController.js
+@@ -282,6 +282,7 @@ var AgUiThreadController = class {
+ 			this.snapshotHeadMovedAssistantIds.clear();
+ 			this.historyWriter.pendingParents.clear();
+ 			this.subagentParentToolCallIds.clear();
++			this.learnSubagentParentLinks(repo.messages);
+ 			this.interruptNamedToolCallIds.clear();
+ 			this.snapshotHistoryIds.clear();
+ 			this.persistedHistoryIds.clear();
+@@ -1016,6 +1017,7 @@ var AgUiThreadController = class {
+ 		}
+ 		this.snapshotHistoryIds.clear();
+ 		this.wireMessageIds.clear();
++		this.learnSubagentParentLinks(messages);
+ 		for (const { message } of this.getMessageRepository().messages) {
+ 			this.snapshotHistoryIds.add(message.id);
+ 			this.wireMessageIds.set(agUiWireMessageId(message), message.id);
+@@ -1148,7 +1150,10 @@ var AgUiThreadController = class {
+ 		const joinStrategy = this.joinStrategy;
+ 		const hasRunUserBoundary = parent?.message.role === "user" && !resume;
+ 		const assistantParentId = parent ? parentId : this.session.headId;
+-		let assistantMessageId;
++		const continuationItem = resume !== void 0 && joinStrategy === "concat-content" ? this.session.tryGetMessage(resume.interruptedMessageId) : void 0;
++		const continuationAssistant = continuationItem?.message.role === "assistant" && continuationItem.message.content.length > 0 ? continuationItem.message : void 0;
++		let assistantMessageId = continuationAssistant?.id;
++		if (continuationAssistant && continuationItem) this.markPendingAssistantHistory(continuationAssistant.id, continuationItem.parentId);
+ 		let assistantWireMessageId;
+ 		let snapshotAssistantId;
+ 		let replayInterruptMessageId;
+@@ -1411,6 +1416,7 @@ var AgUiThreadController = class {
+ 		};
+ 		const run = new AgUiRun(this.agent, {
+ 			showThinking: this.showThinking,
++			...continuationAssistant !== void 0 ? { continuationContent: continuationAssistant.content } : {},
+ 			resolveMessageId: (wireId) => (assistantWireMessageId === wireId ? assistantMessageId : void 0) ?? this.findMessageByWireId(wireId)?.message.id ?? wireId,
+ 			joinStrategy,
+ 			logger: this.logger,
+@@ -1897,6 +1903,24 @@ var AgUiThreadController = class {
+ 		const localId = this.wireMessageIds.get(wireId);
+ 		return localId === void 0 ? void 0 : this.session.tryGetMessage(localId);
+ 	}
++	/**
++	* Restores child-run to spawning-call links from nested task parts the
++	* loaded/imported messages carry. Existing links stay; a thread switch
++	* clears them with the rest of the thread state.
++	*/
++	learnSubagentParentLinks(messages) {
++		const visit = (content) => {
++			for (const part of content) {
++				if (part.type !== "tool-call") continue;
++				for (const nested of part.messages ?? []) {
++					if (nested.role !== "assistant") continue;
++					this.subagentParentToolCallIds.set(nested.id, part.toolCallId);
++					visit(nested.content);
++				}
++			}
++		};
++		for (const message of messages) if (message.role === "assistant") visit(message.content);
++	}
+ 	adoptAssistantWireId(localId, wireId, followsRun, deferNotification = false) {
+ 		const item = this.session.tryGetMessage(localId);
+ 		if (!item) return void 0;
+@@ -2046,6 +2070,7 @@ var AgUiThreadController = class {
+ 					const movedToAssistantHead = head?.role === "assistant" && activeAssistantId !== nextActiveAssistantId;
+ 					const previousActiveId = activeAssistantId !== nextActiveAssistantId ? activeAssistantId : void 0;
+ 					const retained = movedToAssistantHead && nextActiveAssistantId !== void 0 && joinStrategy !== "concat-content" && aggregator.rebaseMessage(agUiWireMessageId(head), previousActiveId);
++					if (movedToAssistantHead && joinStrategy === "concat-content" && head?.role === "assistant" && nextActiveAssistantId !== void 0) aggregator.adoptSnapshotMessage(agUiWireMessageId(head), head.content);
+ 					if (previousActiveId && !retained) {
+ 						const previous = this.session.tryGetMessage(previousActiveId)?.message;
+ 						if (previous?.role === "assistant" && previous.status?.type === "running") this.updateAssistantMessage(previousActiveId, {
+diff --git a/dist/runtime/adapter/from-ag-ui-messages.js b/dist/runtime/adapter/from-ag-ui-messages.js
+index 5928badaee3a611975a263996a9f844d829db2fe..117c091af1dc53ae870408a852b8998ddd8fb803 100644
+--- a/dist/runtime/adapter/from-ag-ui-messages.js
++++ b/dist/runtime/adapter/from-ag-ui-messages.js
+@@ -35,7 +35,6 @@ function fromAgUiSnapshotMessages(messages, options, subagentParentToolCallIds,
+ 		const toolCallId = subagentParentToolCallIds?.get(runId);
+ 		if (toolCallId !== void 0 && callOwners.has(toolCallId)) spawningCalls.set(runId, toolCallId);
+ 	}
+-	if (spawningCalls.size === 0) return convertAgUiMessages(messages, options, preservedAssistantIds);
+ 	const reachesRoot = (runId) => {
+ 		let current = runId;
+ 		for (let depth = 0; current !== void 0; depth++) {
+@@ -51,6 +50,7 @@ function fromAgUiSnapshotMessages(messages, options, subagentParentToolCallIds,
+ 		const ownRunId = readSubagentRunId(record);
+ 		const answered = getString(record, "role") === "tool" ? getToolCallId(record) : void 0;
+ 		const runId = answered !== void 0 && callOwners.has(answered) ? callOwners.get(answered) : ownRunId;
++		if (runId !== void 0 && !nestedRuns.has(runId)) continue;
+ 		const role = getString(record, "role");
+ 		const group = role !== "user" && role !== "system" && role !== "developer" && runId !== void 0 && nestedRuns.has(runId) ? runId : void 0;
+ 		const members = groups.get(group) ?? [];
+diff --git a/dist/runtime/adapter/run-aggregator.js b/dist/runtime/adapter/run-aggregator.js
+index 05fabfc435814255074d26788a84434b69db31b1..cd5dd20a1161fe30a8ff18b24ea5713a3390d467 100644
+--- a/dist/runtime/adapter/run-aggregator.js
++++ b/dist/runtime/adapter/run-aggregator.js
+@@ -1,7 +1,7 @@
+ "use client";
+ import { AG_UI_METADATA_NAMESPACE } from "../types.js";
+ import { handleActivityDelta, handleActivitySnapshot } from "./run-activity.js";
+-import { createMessageBuffer, partKey, scopeOf } from "./run-message-buffer.js";
++import { createMessageBuffer, partKey, scopeOf, seedMessageBuffer } from "./run-message-buffer.js";
+ import { buffers, ownerOf } from "./run-message-routing.js";
+ import { buildMessageSnapshot } from "./run-message-snapshot.js";
+ import { handleReasoningContent, handleReasoningEncryptedValue, handleReasoningEnd, handleReasoningStart, restoreReasoning, takeTrailingReasoning } from "./run-reasoning.js";
+@@ -57,6 +57,7 @@ var RunAggregator = class {
+ 		this.onRetainedMessage = options.onRetainedMessage;
+ 		this.canRetainMessage = options.canRetainMessage;
+ 		this.resolveMessageId = options.resolveMessageId ?? ((id) => id);
++		this.continuationContent = options.continuationContent;
+ 	}
+ 	hasToolCall(toolCallId) {
+ 		return buffers(this.message).some((buffer) => buffer.toolCalls.has(toolCallId));
+@@ -82,6 +83,20 @@ var RunAggregator = class {
+ 		this.unannounced = void 0;
+ 		if (buffer && this.message.retained.get(buffer.id) === buffer) this.withBuffer(buffer, () => this.emit());
+ 	}
++	/**
++	* Re-seeds the current buffer from an assistant snapshot message the run
++	* continues (concat-content keeps one visible reply).
++	*/
++	adoptSnapshotMessage(wireId, content) {
++		const next = createMessageBuffer(this.resolveMessageId(wireId));
++		seedMessageBuffer(next, content);
++		next.reportedServerMessageId = wireId;
++		this.message.current = next;
++		this.message.buffer = next;
++		this.lastTextMessageId = wireId;
++		this.serverMessageIdReported = true;
++		this.message.pendingSnapshotText.delete(wireId);
++	}
+ 	handle(event) {
+ 		const owner = this.joinStrategy === "concat-content" ? this.message.current : ownerOf(this.message, event, this.ownerForMessage);
+ 		if (owner === this.message.current) this.apply(event);
+@@ -141,6 +156,7 @@ var RunAggregator = class {
+ 				this.unannounced = void 0;
+ 				const { hasEmittedOpaqueReasoning } = this.message.current;
+ 				this.message.current = createMessageBuffer();
++				if (this.continuationContent) seedMessageBuffer(this.message.current, this.continuationContent);
+ 				this.message.current.hasEmittedOpaqueReasoning = hasEmittedOpaqueReasoning;
+ 				this.message.buffer = this.message.current;
+ 				this.message.pendingSnapshotText.clear();
+diff --git a/dist/runtime/adapter/run-message-buffer.js b/dist/runtime/adapter/run-message-buffer.js
+index ac01dc6c1a289c387dd38e7ea5515f25a9565154..4b00a94d2167c57cb3cc822bb7989904dcb5a12e 100644
+--- a/dist/runtime/adapter/run-message-buffer.js
++++ b/dist/runtime/adapter/run-message-buffer.js
+@@ -1,3 +1,5 @@
++import { AG_UI_METADATA_NAMESPACE } from "../types.js";
++import { readAgUiReasoningMeta } from "./conversion-metadata.js";
+ // src/runtime/adapter/run-message-buffer.ts
+ const ROOT_SCOPE = "";
+ const createMessageBuffer = (id) => ({
+@@ -36,6 +38,101 @@ function scopeOf(event) {
+ function partKey(scope, id) {
+ 	return scope === "" ? id : `${scope}\u0000${id}`;
+ }
+-export { ROOT_SCOPE, createMessageBuffer, partKey, scopeOf };
++/**
++* Rebuilds a run buffer from the parked assistant message a resume continues.
++*
++* The resumed attempt re-announces its child continuation and streams only new
++* frames, so its aggregator needs the existing tool calls, their subagent runs
++* and the already recorded gate decisions to attach those frames to the same
++* parts. Only the facts the visible message already carries are restored.
++*/
++function seedMessageBuffer(buffer, content) {
++	const seedScope = (scope, parts) => {
++		for (const raw of parts) {
++			const part = raw;
++			if (part.type === "text") {
++				const key = partKey(scope, `seed:${buffer.textPartCounter += 1}`);
++				buffer.textParts.set(key, { buffer: part.text });
++				buffer.partOrder.push(scope === "" ? {
++					kind: "text",
++					key
++				} : {
++					kind: "text",
++					key,
++					subagentRunId: scope
++				});
++			} else if (part.type === "reasoning") {
++				const key = partKey(scope, `seed:${buffer.textPartCounter += 1}`);
++				buffer.reasoningParts.set(key, {
++					buffer: part.text,
++					...part.timing !== void 0 ? { timing: part.timing } : {}
++				});
++				const meta = readAgUiReasoningMeta(part.providerMetadata);
++				if (meta.reasoningId !== void 0) buffer.reasoningMessageIds.set(key, meta.reasoningId);
++				if (meta.encryptedValue !== void 0) buffer.reasoningSignatures.set(key, meta.encryptedValue);
++				buffer.partOrder.push(scope === "" ? {
++					kind: "reasoning",
++					key
++				} : {
++					kind: "reasoning",
++					key,
++					subagentRunId: scope
++				});
++			} else if (part.type === "tool-call") {
++				const state = {
++					toolCallId: part.toolCallId,
++					toolCallName: part.toolName ?? "tool",
++					argsText: part.argsText ?? (part.args !== void 0 ? JSON.stringify(part.args) : ""),
++					parsedArgs: part.args,
++					result: part.result,
++					isError: part.isError,
++					snapshotResultApplied: false,
++					...part.approval !== void 0 ? { approval: part.approval } : {},
++					...part.artifact !== void 0 ? { artifact: part.artifact } : {},
++					...part.modelContent !== void 0 ? { modelContent: part.modelContent } : {},
++					...scope !== "" ? { subagentRunId: scope } : {}
++				};
++				buffer.toolCalls.set(part.toolCallId, state);
++				buffer.partOrder.push({
++					kind: "tool-call",
++					toolCallId: part.toolCallId
++				});
++				for (const child of part.messages ?? []) {
++					if (child.role !== "assistant") continue;
++					const custom = child.metadata.custom[AG_UI_METADATA_NAMESPACE];
++					buffer.subagentRuns.set(child.id, {
++						subagentRunId: child.id,
++						name: typeof custom?.name === "string" ? custom.name : part.toolName,
++						...typeof custom?.description === "string" ? { description: custom.description } : {},
++						...typeof custom?.parentSubagentRunId === "string" ? { parentSubagentRunId: custom.parentSubagentRunId } : {},
++						parentToolCallId: part.toolCallId,
++						createdAt: child.createdAt ?? new Date(0),
++						status: child.status ?? { type: "complete", reason: "unknown" },
++						...custom?.result !== void 0 ? { result: custom.result } : {},
++						...Array.isArray(custom?.interruptIds) ? { interruptIds: custom.interruptIds } : {},
++						...typeof custom?.errorCode === "string" ? { errorCode: custom.errorCode } : {}
++					});
++					seedScope(child.id, child.content);
++				}
++			} else if (part.type === "data") {
++				const entry = scope === "" ? {
++					kind: "data",
++					name: part.name,
++					value: part.data
++				} : {
++					kind: "data",
++					name: part.name,
++					value: part.data,
++					subagentRunId: scope
++				};
++				buffer.partOrder.push(entry);
++				if (part.name.startsWith("agui-activity/")) buffer.activityParts.set(partKey(scope, `type:${part.name.slice("agui-activity/".length)}`), entry);
++			}
++		}
++	};
++	seedScope("", content);
++	buffer.nestingMemo = void 0;
++}
++export { ROOT_SCOPE, createMessageBuffer, partKey, scopeOf, seedMessageBuffer };
+ 
+ //# sourceMappingURL=run-message-buffer.js.map
+diff --git a/dist/runtime/adapter/run-message-snapshot.js b/dist/runtime/adapter/run-message-snapshot.js
+index 6c815bb5f3fc48b84a409dd478b0e47dbc522e53..0b4d12b857ccab69fc76597b02db17cc2ce6b7d6 100644
+--- a/dist/runtime/adapter/run-message-snapshot.js
++++ b/dist/runtime/adapter/run-message-snapshot.js
+@@ -77,7 +77,7 @@ function buildParts(scope, depth, ctx) {
+ 		if (part.kind === "tool-call") {
+ 			const entry = ctx.buffer.toolCalls.get(part.toolCallId);
+ 			if (!entry) continue;
+-			const approval = ctx.approvals.get(entry.toolCallId);
++			const approval = ctx.approvals.get(entry.toolCallId) ?? entry.approval;
+ 			const nestedMessages = (ctx.subagentsByParentToolCallId.get(entry.toolCallId) ?? []).filter((id) => ctx.reachable.has(id)).map((id) => materializeSubagentMessage(id, depth, ctx)).filter((m) => m !== void 0);
+ 			const toolPart = {
+ 				type: "tool-call",
+@@ -177,7 +177,8 @@ function buildMessageSnapshot(message, approvals) {
+ 	const partsByScope = /* @__PURE__ */ new Map();
+ 	for (const [index, part] of message.buffer.partOrder.entries()) {
+ 		const rawScope = part.kind === "tool-call" ? message.buffer.toolCalls.get(part.toolCallId)?.subagentRunId ?? "" : "subagentRunId" in part ? part.subagentRunId ?? "" : "";
+-		const bucketScope = rawScope === "" || reachable.has(rawScope) ? rawScope : "";
++		if (rawScope !== "" && !reachable.has(rawScope)) continue;
++		const bucketScope = rawScope;
+ 		const bucket = partsByScope.get(bucketScope);
+ 		if (bucket) bucket.push({
+ 			index,
+diff --git a/dist/useAgUiRuntime.d.ts b/dist/useAgUiRuntime.d.ts
+index c5c8b15b0fdd976c40c28edf63fcd3a2b15265ac..1057fecc032760d1810649bc0bd400ca357e1474 100644
+--- a/dist/useAgUiRuntime.d.ts
++++ b/dist/useAgUiRuntime.d.ts
+@@ -12,6 +12,15 @@ export type AgUiAssistantRuntime = AssistantRuntime & {
+      * major release.
+      */
+     unstable_submitInterruptResponses: (responses: readonly AgUiResumeEntry[]) => Promise<void>;
++    /**
++     * Answers one original gate by its existing approval id through the same
++     * responder as `respondToToolApproval`.
++     */
++    unstable_respondToToolApproval: (approvalId: string, response: {
++        approved: boolean;
++        reason?: string;
++        text?: string;
++    }) => Promise<void>;
+ };
+ export declare function useAgUiRuntime(options: UseAgUiRuntimeOptions): AgUiAssistantRuntime;
+ //# sourceMappingURL=useAgUiRuntime.d.ts.map
+diff --git a/dist/useAgUiRuntime.js b/dist/useAgUiRuntime.js
+index 7daa239ffc8a1475d5a2e08893c03cb1c9a592d4..6f3069e2f6d8177e01e19388d4bf27ae4645e52a 100644
+--- a/dist/useAgUiRuntime.js
++++ b/dist/useAgUiRuntime.js
+@@ -238,7 +238,11 @@ function useAgUiRuntime(options) {
+ 			},
+ 			registerModelContextProvider: (provider) => baseRuntime.registerModelContextProvider(provider),
+ 			unstable_getPendingInterrupts: () => core.getPendingInterrupts()?.interrupts ?? [],
+-			unstable_submitInterruptResponses: (responses_1) => core.submitInterruptResponses(responses_1)
++			unstable_submitInterruptResponses: (responses_1) => core.submitInterruptResponses(responses_1),
++			unstable_respondToToolApproval: (approvalId, response) => core.respondToToolApproval({
++				approvalId,
++				...response
++			})
+ 		};
+ 	};
+ 	const [pinnedRuntime, setPinnedRuntime] = useState(() => ({
+diff --git a/src/index.ts b/src/index.ts
+index 51c7e0172eb305b22716ddae5ac2ae98431b5689..91da643fdc9a11319b40076720f2856146293a81 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -10,6 +10,7 @@ export {
+ } from "./hooks";
+ export {
+   fromAgUiMessages,
++  fromAgUiSnapshotMessages,
+   toAgUiMessages,
+ } from "./runtime/adapter/conversions";
+ export type {
+diff --git a/src/runtime/AgUiThreadController.ts b/src/runtime/AgUiThreadController.ts
+index 43b2be00e0ed03b7f1eb96103b535ed0224c464c..317ac877be77a403bf616b3e15408ea1c40e3d7b 100644
+--- a/src/runtime/AgUiThreadController.ts
++++ b/src/runtime/AgUiThreadController.ts
+@@ -555,6 +555,7 @@ export class AgUiThreadController {
+       this.snapshotHeadMovedAssistantIds.clear();
+       this.historyWriter.pendingParents.clear();
+       this.subagentParentToolCallIds.clear();
++      this.learnSubagentParentLinks(repo.messages);
+       this.interruptNamedToolCallIds.clear();
+       this.snapshotHistoryIds.clear();
+       this.persistedHistoryIds.clear();
+@@ -1740,6 +1741,10 @@ export class AgUiThreadController {
+ 
+     this.snapshotHistoryIds.clear();
+     this.wireMessageIds.clear();
++    // A loaded thread already carries its task parts with nested children;
++    // keep the known child-to-call links so a later snapshot nests the same
++    // child continuation under its existing task part.
++    this.learnSubagentParentLinks(messages);
+     for (const { message } of this.getMessageRepository().messages) {
+       this.snapshotHistoryIds.add(message.id);
+       this.wireMessageIds.set(agUiWireMessageId(message), message.id);
+@@ -1946,7 +1951,27 @@ export class AgUiThreadController {
+     const hasRunUserBoundary = parent?.message.role === "user" && !resume;
+ 
+     const assistantParentId = parent ? parentId : this.session.headId;
+-    let assistantMessageId: string | undefined;
++    // Resuming a parked reply continues the same visible root message. The
++    // approved whole-reply projection joins a run into one message, so the
++    // resumed attempt streams into the message the interrupt was opened on
++    // instead of opening a fresh sibling placeholder. The aggregator seeds
++    // its buffer from that message below.
++    const continuationItem =
++      resume !== undefined && joinStrategy === "concat-content"
++        ? this.session.tryGetMessage(resume.interruptedMessageId)
++        : undefined;
++    const continuationAssistant =
++      continuationItem?.message.role === "assistant" &&
++      continuationItem.message.content.length > 0
++        ? continuationItem.message
++        : undefined;
++    let assistantMessageId: string | undefined = continuationAssistant?.id;
++    if (continuationAssistant && continuationItem) {
++      this.markPendingAssistantHistory(
++        continuationAssistant.id,
++        continuationItem.parentId,
++      );
++    }
+     let assistantWireMessageId: string | undefined;
+     let snapshotAssistantId: string | undefined;
+     let replayInterruptMessageId: string | undefined;
+@@ -2503,6 +2528,9 @@ export class AgUiThreadController {
+ 
+     const run = new AgUiRun(this.agent, {
+       showThinking: this.showThinking,
++      ...(continuationAssistant !== undefined
++        ? { continuationContent: continuationAssistant.content }
++        : {}),
+       resolveMessageId: (wireId) =>
+         (assistantWireMessageId === wireId ? assistantMessageId : undefined) ??
+         this.findMessageByWireId(wireId)?.message.id ??
+@@ -3312,6 +3340,27 @@ export class AgUiThreadController {
+       : this.session.tryGetMessage(localId);
+   }
+ 
++  /**
++   * Restores child-run to spawning-call links from nested task parts the
++   * loaded/imported messages carry. Existing links stay; a thread switch
++   * clears them with the rest of the thread state.
++   */
++  private learnSubagentParentLinks(messages: readonly ThreadMessage[]): void {
++    const visit = (content: ThreadAssistantMessage["content"]): void => {
++      for (const part of content) {
++        if (part.type !== "tool-call") continue;
++        for (const nested of part.messages ?? []) {
++          if (nested.role !== "assistant") continue;
++          this.subagentParentToolCallIds.set(nested.id, part.toolCallId);
++          visit(nested.content);
++        }
++      }
++    };
++    for (const message of messages) {
++      if (message.role === "assistant") visit(message.content);
++    }
++  }
++
+   private adoptAssistantWireId(
+     localId: string,
+     wireId: string,
+@@ -3655,6 +3704,17 @@ export class AgUiThreadController {
+               agUiWireMessageId(head!),
+               previousActiveId,
+             );
++          if (
++            movedToAssistantHead &&
++            joinStrategy === "concat-content" &&
++            head?.role === "assistant" &&
++            nextActiveAssistantId !== undefined
++          ) {
++            aggregator.adoptSnapshotMessage(
++              agUiWireMessageId(head),
++              head.content,
++            );
++          }
+           if (previousActiveId && !retained) {
+             const previous =
+               this.session.tryGetMessage(previousActiveId)?.message;
+diff --git a/src/runtime/adapter/from-ag-ui-messages.ts b/src/runtime/adapter/from-ag-ui-messages.ts
+index 942a67fbd27375796239eca25108a1e978c5f9e7..d3fa885ce362da735fc35e3d7628f76539c63b4d 100644
+--- a/src/runtime/adapter/from-ag-ui-messages.ts
++++ b/src/runtime/adapter/from-ag-ui-messages.ts
+@@ -44,7 +44,8 @@ export function fromAgUiMessages(
+  * Converts AG-UI messages, nesting each subagent run's messages under the tool
+  * call `SUBAGENT_STARTED.parentToolCallId` announced for it. A message's
+  * `subagentRunId` names its run; a run with no announced spawning call in
+- * `messages` stays in the parent thread.
++ * `messages` has no root-reachable parent and is quarantined from top-level
++ * display. Unattributed legacy records (no run id) keep their old rendering.
+  */
+ export function fromAgUiSnapshotMessages(
+   messages: readonly unknown[],
+@@ -69,9 +70,6 @@ export function fromAgUiSnapshotMessages(
+     if (toolCallId !== undefined && callOwners.has(toolCallId))
+       spawningCalls.set(runId, toolCallId);
+   }
+-  if (spawningCalls.size === 0)
+-    return convertAgUiMessages(messages, options, preservedAssistantIds);
+-
+   const reachesRoot = (runId: string) => {
+     let current: string | undefined = runId;
+     for (let depth = 0; current !== undefined; depth++) {
+@@ -92,6 +90,12 @@ export function fromAgUiSnapshotMessages(
+       answered !== undefined && callOwners.has(answered)
+         ? callOwners.get(answered)
+         : ownRunId;
++    // A record that names a child run is never promoted to the parent's group:
++    // without a root-reachable spawning call (missing mapping, cycle, excess
++    // depth, an incomplete page) it is quarantined from top-level display.
++    // Truly unattributed legacy records carry no run id and keep their old
++    // rendering.
++    if (runId !== undefined && !nestedRuns.has(runId)) continue;
+     const role = getString(record, "role");
+     const group =
+       role !== "user" &&
+diff --git a/src/runtime/adapter/run-aggregator.ts b/src/runtime/adapter/run-aggregator.ts
+index 51afe8e22b650cdb085ff0fe7af7218f78d8d325..840ff4ecd7c101aa5f648a9f08b01b308d45e789 100644
+--- a/src/runtime/adapter/run-aggregator.ts
++++ b/src/runtime/adapter/run-aggregator.ts
+@@ -4,6 +4,7 @@ import type {
+   ChatModelRunResult,
+   MessageStatus,
+   MessageTiming,
++  ThreadAssistantMessage,
+ } from "@assistant-ui/core";
+ import type { JoinStrategy } from "@assistant-ui/core/react";
+ import {
+@@ -19,6 +20,7 @@ import {
+   partKey,
+   ROOT_SCOPE,
+   scopeOf,
++  seedMessageBuffer,
+   type MessageBuffer,
+   type RunMessageContext,
+ } from "./run-message-buffer";
+@@ -60,6 +62,13 @@ export type RetainedMessageState = {
+ export type RunAggregatorOptions = {
+   showThinking: boolean;
+   joinStrategy?: JoinStrategy | undefined;
++  /**
++   * The parked assistant message a resume continues. The first RUN_STARTED
++   * seeds the fresh run buffer from it so re-announced child continuation
++   * frames attach to the existing task part and already recorded gate
++   * decisions stay on their calls.
++   */
++  continuationContent?: ThreadAssistantMessage["content"] | undefined;
+   logger: Logger;
+   emit: Emit;
+   onRetainedMessage?: (
+@@ -95,6 +104,9 @@ export class RunAggregator {
+   private readonly onRetainedMessage: RunAggregatorOptions["onRetainedMessage"];
+   private readonly canRetainMessage: RunAggregatorOptions["canRetainMessage"];
+   private readonly resolveMessageId: (wireId: string) => string;
++  private readonly continuationContent:
++    | ThreadAssistantMessage["content"]
++    | undefined;
+ 
+   private status: ChatModelRunResult["status"] | undefined;
+   private interrupts: AgUiInterrupt[] | undefined;
+@@ -126,6 +138,7 @@ export class RunAggregator {
+     this.onRetainedMessage = options.onRetainedMessage;
+     this.canRetainMessage = options.canRetainMessage;
+     this.resolveMessageId = options.resolveMessageId ?? ((id) => id);
++    this.continuationContent = options.continuationContent;
+   }
+ 
+   hasToolCall(toolCallId: string): boolean {
+@@ -159,6 +172,26 @@ export class RunAggregator {
+       this.withBuffer(buffer, () => this.emit());
+   }
+ 
++  /**
++   * Re-seeds the current buffer from an assistant snapshot message the run
++   * continues. `concat-content` keeps streaming into the same visible reply, so
++   * the snapshot's text, tool calls and nested child runs must already be in
++   * that reply's buffer before the next emit replaces its content.
++   */
++  adoptSnapshotMessage(
++    wireId: string,
++    content: ThreadAssistantMessage["content"],
++  ): void {
++    const next = createMessageBuffer(this.resolveMessageId(wireId));
++    seedMessageBuffer(next, content);
++    next.reportedServerMessageId = wireId;
++    this.message.current = next;
++    this.message.buffer = next;
++    this.lastTextMessageId = wireId;
++    this.serverMessageIdReported = true;
++    this.message.pendingSnapshotText.delete(wireId);
++  }
++
+   handle(event: AgUiEvent): void {
+     const owner =
+       this.joinStrategy === "concat-content"
+@@ -249,6 +282,8 @@ export class RunAggregator {
+         this.unannounced = undefined;
+         const { hasEmittedOpaqueReasoning } = this.message.current;
+         this.message.current = createMessageBuffer();
++        if (this.continuationContent)
++          seedMessageBuffer(this.message.current, this.continuationContent);
+         // A resumed message must still retract what the previous run published.
+         this.message.current.hasEmittedOpaqueReasoning =
+           hasEmittedOpaqueReasoning;
+diff --git a/src/runtime/adapter/run-message-buffer.ts b/src/runtime/adapter/run-message-buffer.ts
+index 5b45719a2dfa21a45129933972aebbc9bbbf9a1a..5a923a2e69a3baf8e5316c50259e7f2dfce99bc8 100644
+--- a/src/runtime/adapter/run-message-buffer.ts
++++ b/src/runtime/adapter/run-message-buffer.ts
+@@ -1,7 +1,13 @@
+-import type { MessagePartTiming, MessageStatus } from "@assistant-ui/core";
++import type {
++  MessagePartTiming,
++  MessageStatus,
++  ThreadAssistantMessage,
++} from "@assistant-ui/core";
+ import type { A2uiState } from "@assistant-ui/generative-ui/a2ui";
+ import type { Logger } from "../logger";
+ import type { ToolCallState } from "./run-tool-calls";
++import { AG_UI_METADATA_NAMESPACE } from "../types";
++import { readAgUiReasoningMeta } from "./conversion-metadata";
+ 
+ export const ROOT_SCOPE = "";
+ 
+@@ -124,3 +130,118 @@ export function scopeOf(event: { subagentRunId?: string }): string {
+ export function partKey(scope: string, id: string): string {
+   return scope === ROOT_SCOPE ? id : `${scope}\u0000${id}`;
+ }
++
++/**
++ * Rebuilds a run buffer from the parked assistant message a resume continues.
++ *
++ * The resumed attempt re-announces its child continuation and streams only new
++ * frames, so its aggregator needs the existing tool calls, their subagent runs
++ * and the already recorded gate decisions to attach those frames to the same
++ * parts. Only the facts the visible message already carries are restored: no
++ * historical detail is invented.
++ */
++export function seedMessageBuffer(
++  buffer: MessageBuffer,
++  content: ThreadAssistantMessage["content"],
++): void {
++  const seedScope = (scope: string, parts: readonly unknown[]): void => {
++    for (const raw of parts) {
++      const part = raw as ThreadAssistantMessage["content"][number];
++      if (part.type === "text") {
++        const key = partKey(scope, `seed:${(buffer.textPartCounter += 1)}`);
++        buffer.textParts.set(key, { buffer: part.text });
++        buffer.partOrder.push(
++          scope === ROOT_SCOPE
++            ? { kind: "text", key }
++            : { kind: "text", key, subagentRunId: scope },
++        );
++      } else if (part.type === "reasoning") {
++        const key = partKey(scope, `seed:${(buffer.textPartCounter += 1)}`);
++        buffer.reasoningParts.set(key, {
++          buffer: part.text,
++          ...(part.timing !== undefined ? { timing: part.timing } : {}),
++        });
++        const meta = readAgUiReasoningMeta(part.providerMetadata);
++        if (meta.reasoningId !== undefined)
++          buffer.reasoningMessageIds.set(key, meta.reasoningId);
++        if (meta.encryptedValue !== undefined)
++          buffer.reasoningSignatures.set(key, meta.encryptedValue);
++        buffer.partOrder.push(
++          scope === ROOT_SCOPE
++            ? { kind: "reasoning", key }
++            : { kind: "reasoning", key, subagentRunId: scope },
++        );
++      } else if (part.type === "tool-call") {
++        const state: ToolCallState = {
++          toolCallId: part.toolCallId,
++          toolCallName: part.toolName ?? "tool",
++          argsText:
++            part.argsText ??
++            (part.args !== undefined ? JSON.stringify(part.args) : ""),
++          parsedArgs: part.args as Record<string, unknown> | undefined,
++          result: part.result,
++          isError: part.isError,
++          snapshotResultApplied: false,
++          ...(part.approval !== undefined ? { approval: part.approval } : {}),
++          ...(part.artifact !== undefined ? { artifact: part.artifact } : {}),
++          ...(part.modelContent !== undefined
++            ? { modelContent: part.modelContent }
++            : {}),
++          ...(scope !== ROOT_SCOPE ? { subagentRunId: scope } : {}),
++        };
++        buffer.toolCalls.set(part.toolCallId, state);
++        buffer.partOrder.push({
++          kind: "tool-call",
++          toolCallId: part.toolCallId,
++        });
++        for (const child of part.messages ?? []) {
++          if (child.role !== "assistant") continue;
++          const custom = child.metadata.custom[AG_UI_METADATA_NAMESPACE] as
++            | Record<string, unknown>
++            | undefined;
++          buffer.subagentRuns.set(child.id, {
++            subagentRunId: child.id,
++            name:
++              typeof custom?.name === "string" ? custom.name : part.toolName,
++            ...(typeof custom?.description === "string"
++              ? { description: custom.description }
++              : {}),
++            ...(typeof custom?.parentSubagentRunId === "string"
++              ? { parentSubagentRunId: custom.parentSubagentRunId }
++              : {}),
++            parentToolCallId: part.toolCallId,
++            createdAt: child.createdAt ?? new Date(0),
++            status: child.status ?? { type: "complete", reason: "unknown" },
++            ...(custom?.result !== undefined ? { result: custom.result } : {}),
++            ...(Array.isArray(custom?.interruptIds)
++              ? { interruptIds: custom.interruptIds as string[] }
++              : {}),
++            ...(typeof custom?.errorCode === "string"
++              ? { errorCode: custom.errorCode }
++              : {}),
++          });
++          seedScope(child.id, child.content);
++        }
++      } else if (part.type === "data") {
++        const entry =
++          scope === ROOT_SCOPE
++            ? { kind: "data" as const, name: part.name, value: part.data }
++            : {
++                kind: "data" as const,
++                name: part.name,
++                value: part.data,
++                subagentRunId: scope,
++              };
++        buffer.partOrder.push(entry);
++        if (part.name.startsWith("agui-activity/")) {
++          buffer.activityParts.set(
++            partKey(scope, `type:${part.name.slice("agui-activity/".length)}`),
++            entry,
++          );
++        }
++      }
++    }
++  };
++  seedScope(ROOT_SCOPE, content);
++  buffer.nestingMemo = undefined;
++}
+diff --git a/src/runtime/adapter/run-message-snapshot.ts b/src/runtime/adapter/run-message-snapshot.ts
+index 0a78d73d7d7497afa829142796ba9b6a4d2a38fb..8a808f7aa8c1f904ab610cce565bac62b6f75d87 100644
+--- a/src/runtime/adapter/run-message-snapshot.ts
++++ b/src/runtime/adapter/run-message-snapshot.ts
+@@ -155,7 +155,10 @@ function buildParts(
+     if (part.kind === "tool-call") {
+       const entry = ctx.buffer.toolCalls.get(part.toolCallId);
+       if (!entry) continue;
+-      const approval = ctx.approvals.get(entry.toolCallId);
++      // A continued run carries the gate decisions its parked message already
++      // recorded; the live interrupt map only covers a currently open park.
++      const approval =
++        ctx.approvals.get(entry.toolCallId) ?? entry.approval;
+       const nestedMessages = (
+         ctx.subagentsByParentToolCallId.get(entry.toolCallId) ?? []
+       )
+@@ -312,10 +315,10 @@ export function buildMessageSnapshot(
+         : "subagentRunId" in part
+           ? (part.subagentRunId ?? ROOT_SCOPE)
+           : ROOT_SCOPE;
+-    const bucketScope =
+-      rawScope === ROOT_SCOPE || reachable.has(rawScope)
+-        ? rawScope
+-        : ROOT_SCOPE;
++    // A part that names a child run with no root-reachable parent is
++    // quarantined from the snapshot: it is never promoted into the root reply.
++    if (rawScope !== ROOT_SCOPE && !reachable.has(rawScope)) continue;
++    const bucketScope = rawScope;
+     const bucket = partsByScope.get(bucketScope);
+     if (bucket) bucket.push({ index, part });
+     else partsByScope.set(bucketScope, [{ index, part }]);
+diff --git a/src/runtime/adapter/run-tool-calls.ts b/src/runtime/adapter/run-tool-calls.ts
+index 7645d9620642da82544b0c8be7cd59ecc4454bd0..8a488ab0c99e46e570ee621a23346c2d96d104b0 100644
+--- a/src/runtime/adapter/run-tool-calls.ts
++++ b/src/runtime/adapter/run-tool-calls.ts
+@@ -1,4 +1,7 @@
+-import type { ToolModelContentPart } from "@assistant-ui/core";
++import type {
++  ToolCallMessagePart,
++  ToolModelContentPart,
++} from "@assistant-ui/core";
+ import type { ContentPart } from "@ag-ui/client";
+ import { IncrementalJsonObjectParser } from "assistant-stream/utils";
+ import { readMcpAppResourceUri, toolContentText } from "../mcp-tool-result";
+@@ -36,6 +39,8 @@ export type ToolCallState = {
+   resultEncryptedValue?: string;
+   snapshotResultApplied: boolean;
+   subagentRunId?: string;
++  // A gate decision carried by the parked message this run continues.
++  approval?: ToolCallMessagePart["approval"];
+ };
+ 
+ type JSONContainerScanner = {
+diff --git a/src/useAgUiRuntime.ts b/src/useAgUiRuntime.ts
+index 92418c99e7340c2b4364360798d7efacf0c89dc8..7574919c95d74c8d2e4a72ad0337306fb0449f72 100644
+--- a/src/useAgUiRuntime.ts
++++ b/src/useAgUiRuntime.ts
+@@ -57,6 +57,15 @@ export type AgUiAssistantRuntime = AssistantRuntime & {
+   unstable_submitInterruptResponses: (
+     responses: readonly AgUiResumeEntry[],
+   ) => Promise<void>;
++  /**
++   * Answers one original gate by its existing approval id through the same
++   * responder as `respondToToolApproval`. This is the binding for an original
++   * child gate rendered outside the read-only task transcript.
++   */
++  unstable_respondToToolApproval: (
++    approvalId: string,
++    response: { approved: boolean; reason?: string; text?: string },
++  ) => Promise<void>;
+ };
+ 
+ export function useAgUiRuntime(
+@@ -397,6 +406,8 @@ export function useAgUiRuntime(
+         core.getPendingInterrupts()?.interrupts ?? [],
+       unstable_submitInterruptResponses: (responses) =>
+         core.submitInterruptResponses(responses),
++      unstable_respondToToolApproval: (approvalId, response) =>
++        core.respondToToolApproval({ approvalId, ...response }),
+     };
+   };
+   const [pinnedRuntime, setPinnedRuntime] = useState(() => ({

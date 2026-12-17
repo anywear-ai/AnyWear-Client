@@ -49,6 +49,7 @@ import { cn } from '@/lib/utils';
 import type { FileMessagePartComponent, ImageMessagePartComponent } from '@assistant-ui/react';
 import { verifiedReloadRunConfig, visibleReplyAnchor } from '@/lib/chat/reply-refresh';
 import { useReplyRefreshControls } from './reply-refresh-context';
+import StylistTaskGroup from './StylistTaskCard';
 
 // The official Thread's `components.AssistantMessage` composition point.
 //
@@ -66,6 +67,23 @@ const messageGroupBy = groupPartByType({
   'tool-call': ['group-chainOfThought', 'group-tool'],
   'standalone-tool-call': [],
 });
+
+// #509: the same task-aware path the vendored Thread uses when its
+// `components.TaskGroup` slot is set. A tool call that carries its nested
+// conversation renders through the app-owned TaskGroup composition.
+type TaskGroupKey = 'group-chainOfThought' | 'group-reasoning' | 'group-tool' | 'group-task';
+const taskAwareGroupBy = (
+  part: Parameters<typeof messageGroupBy>[0],
+  context: Parameters<typeof messageGroupBy>[1],
+): readonly TaskGroupKey[] => {
+  const path = messageGroupBy(part, context);
+  return part.type === 'tool-call'
+    && part.messages !== undefined
+    && path.length > 0
+    && !context?.toolUIs?.[part.toolName]?.length
+    ? ['group-chainOfThought', 'group-task']
+    : path;
+};
 
 type ThreadGroupPart = MessagePrimitive.GroupedParts.GroupPart;
 
@@ -334,13 +352,15 @@ const VerifiedAssistantMessage: FC = () => {
         data-slot="aui_assistant-message-content"
         className="text-foreground px-2 leading-relaxed wrap-break-word"
       >
-        <MessagePrimitive.GroupedParts groupBy={messageGroupBy}>
+        <MessagePrimitive.GroupedParts groupBy={taskAwareGroupBy}>
           {({ part, children }) => {
             switch (part.type) {
               case 'group-chainOfThought':
                 return <div data-slot="aui_chain-of-thought">{children}</div>;
               case 'group-tool':
                 return <DefaultToolGroup group={part}>{children}</DefaultToolGroup>;
+              case 'group-task':
+                return <StylistTaskGroup group={part} />;
               case 'group-reasoning': {
                 const running = part.status.type === 'running';
                 return (

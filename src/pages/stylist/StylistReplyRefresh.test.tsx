@@ -280,11 +280,28 @@ describe('Reply refresh probe', () => {
     expect(posts[2].forwardedProps.turnId).not.toBe(posts[1].forwardedProps.turnId);
   });
 
-  it('cancels a pending replacement, restoring the old reply and leaving no failure banner', async () => {
+  it('a confirmed durable Stop cancels a pending replacement, restores the old reply and clears pointers without an error banner', async () => {
     useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const REPLACING = '66666666-6666-4666-8666-666666666666';
     const posts: Record<string, any>[] = [];
+    const cancels: Array<{ url: string; init: RequestInit }> = [];
+    let releaseCancel: (() => void) | null = null;
+    const cancelGate = new Promise<void>((resolve) => { releaseCancel = resolve; });
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/cancel')) {
+        cancels.push({ url, init });
+        await cancelGate;
+        return json({
+          run_id: REPLACING,
+          status: 'cancelled',
+          terminal: true,
+          outcome: 'cancelled',
+          stop_reason: 'client_cancel',
+          error_code: null,
+          last_seq: 50,
+        });
+      }
       if (init?.method === 'POST') {
         posts.push(JSON.parse(String(init.body)));
         if (posts.length === 1) {
@@ -292,7 +309,7 @@ describe('Reply refresh probe', () => {
         }
         return new Response(new ReadableStream({
           start(controller) {
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(40, { type: 'RUN_STARTED', threadId: THREAD, runId: '66666666-6666-4666-8666-666666666666#1' }))}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(40, { type: 'RUN_STARTED', threadId: THREAD, runId: `${REPLACING}#1` }))}\n\n`));
             controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(41, { type: 'TEXT_MESSAGE_START', messageId: 'm5', role: 'assistant' }))}\n\n`));
             controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(42, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm5', delta: 'Pending replacement.' }))}\n\n`));
           },
@@ -321,11 +338,28 @@ describe('Reply refresh probe', () => {
     expect(screen.queryByText('Pending replacement.')).toBeNull();
 
     fireEvent.click(stop);
-    await waitFor(() => expect(screen.queryByText('Refreshing the reply...')).toBeNull());
+    expect(await screen.findByText('Stopping…')).toBeInTheDocument();
+    await waitFor(() => expect(cancels).toHaveLength(1));
+    expect(cancels[0].url).toBe(`http://localhost:3000/chat/runs/${REPLACING}/cancel`);
+    expect(cancels[0].init.method).toBe('POST');
+    expect(cancels[0].init.body).toBeUndefined();
+    const cancelHeaders = new Headers(cancels[0].init.headers);
+    expect(cancelHeaders.get('Authorization')).toBe('Bearer access-token');
+    expect(cancelHeaders.get('X-AnyWear-Client-Version')).toBeTruthy();
+    // While the cancel response is in flight the stream, pending view and old
+    // visible branch are still kept.
+    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Pending replacement.')).toBeNull();
+
+    releaseCancel!();
+    await waitFor(() => expect(screen.queryByText('Stopping…')).toBeNull());
     expect(screen.getByText('Old reply.')).toBeInTheDocument();
     expect(screen.queryByText('Pending replacement.')).toBeNull();
     expect(screen.queryByText('The reply failed.')).toBeNull();
-    expect(useChatStore.getState().durableRunId).toBe(RUN);
+    await waitFor(() => expect(screen.queryByText('Refreshing the reply...')).toBeNull());
+    expect(useChatStore.getState().durableRunId).toBeNull();
+    expect(useChatStore.getState().turnId).toBeNull();
+    expect(useChatStore.getState().threadId).toBe(THREAD);
   });
 
   it('warm-replays a dropped pending replacement stream and still reconciles only after canonical success', async () => {
@@ -509,6 +543,9 @@ describe('Reply refresh probe', () => {
     expect(screen.queryByText('Updating the conversation...')).toBeNull();
     expect(screen.queryByText('The reply failed.')).toBeNull();
     phase = 'done';
+    expect(fetchMock.mock.calls.some(
+      ([input, init]) => init?.method === 'POST' && String(input).endsWith('/cancel'),
+    )).toBe(false);
   });
 
   it('ordinary active-run re-entry uses the general pending label and still settles through canonical history', async () => {

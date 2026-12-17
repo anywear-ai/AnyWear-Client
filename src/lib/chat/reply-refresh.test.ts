@@ -89,6 +89,7 @@ function fakeHost(initial: {
     restoreDurableRunId: (durableRunId) => { state.durableRunId = durableRunId; },
     getFailure: () => state.failure,
     setFailure: (failure) => { state.failure = failure; },
+    wasRunCancelled: () => false,
     getPendingInterrupts: () => state.pendingInterrupts,
     subscribe: (listener) => {
       state.listener = listener;

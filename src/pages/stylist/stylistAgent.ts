@@ -70,8 +70,14 @@ class StylistChatAgent extends AnyWearChatAgent {
 }
 
 /** The one agent this surface talks to. */
+export interface StylistAgentHooks {
+  /** Observes each live wire event (used for durable Stop terminal observations). */
+  readonly onEvent?: (event: unknown) => void;
+}
+
 export function createStylistAgent(
   fetchImpl?: (url: string, init: RequestInit) => Promise<Response>,
+  hooks?: StylistAgentHooks,
 ): AnyWearChatAgent {
   return new StylistChatAgent({
     baseUrl: stylistBaseUrl(),
@@ -86,6 +92,7 @@ export function createStylistAgent(
     onDurableRunId: (id) => {
       useChatStore.getState().setDurableRunId(id);
     },
+    ...(hooks?.onEvent === undefined ? {} : { onEvent: hooks.onEvent }),
     ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }),
   });
 }

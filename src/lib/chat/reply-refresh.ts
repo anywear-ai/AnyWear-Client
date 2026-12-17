@@ -98,6 +98,8 @@ export interface ReplyRefreshHost {
   restoreDurableRunId(durableRunId: string | null): void;
   getFailure(): ChatFailure;
   setFailure(failure: ChatFailure): void;
+  /** Whether an authoritative terminal cancelled observation named this run. */
+  wasRunCancelled(runId: string | null): boolean;
   getPendingInterrupts(): readonly { readonly id?: string; readonly reason?: string }[];
   subscribe(listener: () => void): () => void;
   /**
@@ -403,15 +405,22 @@ export class ReplyRefreshOrchestrator {
     if (this.#settling) return;
     this.#settling = true;
     try {
+      const resolved: PendingReplacement = pending.replacingRunId === null
+        ? { ...pending, replacingRunId: this.#host.getDurableRunId() }
+        : pending;
+      // A durable Stop/cancellation terminal is an authoritative non-success:
+      // roll the snapshot back silently (no failed banner, no canonical GET
+      // activation probe). The page performs the shared confirmed cleanup.
+      if (this.#host.wasRunCancelled(resolved.replacingRunId)) {
+        this.#rollback(pending, pending.snapshot.failure);
+        return;
+      }
       // A parked replacement is not a success: the park is non-success and the
       // old branch stays canonical. Rollback also drops the parked gate.
       if (this.#host.getPendingInterrupts().length > 0) {
         this.#rollback(pending, pending.snapshot.failure);
         return;
       }
-      const resolved: PendingReplacement = pending.replacingRunId === null
-        ? { ...pending, replacingRunId: this.#host.getDurableRunId() }
-        : pending;
       const result = await this.#host.reconcileActivated(resolved);
       if (this.#pending !== pending) return;
       if (result.kind === 'activated') {

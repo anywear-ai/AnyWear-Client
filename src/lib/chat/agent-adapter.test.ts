@@ -789,3 +789,45 @@ describe('AnyWearChatAgent — reset', () => {
     expect(agent.latch).toEqual({ kind: 'idle' });
   });
 });
+
+describe('AnyWearChatAgent — durable Stop cancel command', () => {
+  it('POSTs /chat/runs/{runId}/cancel with the shared authenticated transport and no body, then parses the reconciled result', async () => {
+    const { agent, calls } = harness({
+      transport: async () => jsonResponse({
+        run_id: RUN,
+        status: 'cancelled',
+        terminal: true,
+        outcome: 'cancelled',
+        stop_reason: 'client_cancel',
+        error_code: null,
+        last_seq: 17,
+      }),
+    });
+    await expect(agent.cancelRun(RUN)).resolves.toEqual({
+      runId: RUN,
+      status: 'cancelled',
+      terminal: true,
+      outcome: 'cancelled',
+      stopReason: 'client_cancel',
+      errorCode: null,
+      lastSeq: 17,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(`${BASE}/chat/runs/${RUN}/cancel`);
+    expect(calls[0].init.method).toBe('POST');
+    expect(calls[0].init.body).toBeUndefined();
+    const headers = headersOf(calls[0].init);
+    expect(headers.get('authorization')).toBe('Bearer token-abc');
+    expect(headers.get('X-AnyWear-Client-Version')).toBe('21');
+  });
+
+  it('rejects a non-200 or malformed 200 so the caller treats the Stop as unconfirmed, never as cancelled', async () => {
+    const unavailable = harness({ transport: async () => jsonResponse({ error: 'temporary_failure' }, 503) });
+    await expect(unavailable.agent.cancelRun(RUN)).rejects.toThrow('status 503');
+
+    const malformed = harness({
+      transport: async () => jsonResponse({ run_id: RUN, status: 'cancelled', terminal: true }),
+    });
+    await expect(malformed.agent.cancelRun(RUN)).rejects.toThrow('not recognised');
+  });
+});

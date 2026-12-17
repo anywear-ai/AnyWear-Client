@@ -175,6 +175,98 @@ describe('whole-reply Refresh wire contract (#508)', () => {
     expect(visibleReplyPrefix(messages, 'wire-m1')?.map((item) => item.id)).toEqual(['u1']);
   });
 
+  it('keeps earlier retained replies when a cold reopen omitted the text-only users between them', () => {
+    const messages = [
+      message('visible-image-user', 'user'),
+      message('history:r0:1'),
+      message('history:r1:1'),
+    ];
+    expect(visibleReplyPrefix(messages, 'history:r1:1')?.map((item) => item.id)).toEqual([
+      'visible-image-user',
+      'history:r0:1',
+    ]);
+
+    // Several consecutive earlier retained replies, with no visible user row
+    // between any of them, all stay in the prefix.
+    const consecutive = [
+      message('history:r0:1'),
+      message('history:r1:1'),
+      message('history:r2:1'),
+    ];
+    expect(visibleReplyPrefix(consecutive, 'history:r2:1')?.map((item) => item.id)).toEqual([
+      'history:r0:1',
+      'history:r1:1',
+    ]);
+
+    // A non-leaf target still retires its whole run while keeping earlier
+    // retained replies and the visible user that predates them.
+    const nonLeaf = [
+      message('visible-image-user', 'user'),
+      message('history:r0:1'),
+      message('history:r1:1'),
+      message('history:r1:2'),
+      message('history:r1:3'),
+    ];
+    expect(visibleReplyPrefix(nonLeaf, 'history:r1:2')?.map((item) => item.id)).toEqual([
+      'visible-image-user',
+      'history:r0:1',
+    ]);
+  });
+
+  it('cuts at the target run deterministic activity/assistant entries while keeping the shared-run parent user', () => {
+    const messages = [
+      message('history:r1:0', 'user'),
+      message('history:r1:1'),
+      message('history:r1:1:image'),
+      message('history:r1:2'),
+      message('history:r2:1'),
+      message('history:r2:1:image'),
+    ];
+    // The user shares the GET run_id pattern but is the retained parent; the
+    // whole selected run (all steps and paired activity ids) is cut.
+    expect(visibleReplyPrefix(messages, 'history:r1:2')?.map((item) => item.id)).toEqual([
+      'history:r1:0',
+    ]);
+    expect(visibleReplyPrefix(messages, 'history:r2:1')?.map((item) => item.id)).toEqual([
+      'history:r1:0',
+      'history:r1:1',
+      'history:r1:1:image',
+      'history:r1:2',
+    ]);
+  });
+
+  it('preserves earlier deterministic retained replies before a live in-session anchor and excludes the live reply block', () => {
+    const earlier = [
+      message('visible-image-user', 'user'),
+      message('history:r0:1'),
+      message('history:r0:2'),
+    ];
+    const live = message('runtime-local', 'assistant', {
+      custom: { agui: { messageId: 'wire-m1' } },
+    });
+    expect(visibleReplyPrefix([...earlier, live], 'wire-m1')?.map((item) => item.id)).toEqual(
+      earlier.map((item) => item.id),
+    );
+
+    const liveStep = message('runtime-local-step', 'assistant', {
+      custom: { agui: { messageId: 'wire-step' } },
+    });
+    expect(visibleReplyPrefix([...earlier, liveStep, live], 'wire-m1')?.map((item) => item.id)).toEqual(
+      earlier.map((item) => item.id),
+    );
+
+    // Within a normal live snapshot the visible parent user remains the
+    // boundary for the whole contiguous live reply block.
+    const liveSnapshot = [
+      message('u1', 'user'),
+      message('live-step'),
+      message('runtime-local', 'assistant', {
+        custom: { agui: { messageId: 'wire-m1' } },
+      }),
+    ];
+    expect(visibleReplyPrefix(liveSnapshot, 'wire-m1')?.map((item) => item.id)).toEqual(['u1']);
+  });
+
   it('compares the visible branch by value, not array identity', () => {
     expect(sameVisibleMessages([message('a')], [message('a')])).toBe(true);
     expect(sameVisibleMessages([message('a')], [message('b')])).toBe(false);

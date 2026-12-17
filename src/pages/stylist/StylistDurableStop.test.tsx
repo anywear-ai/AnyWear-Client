@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { fetchAuthSession, signOut } from 'aws-amplify/auth';
 
 vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn(), signOut: vi.fn() }));
@@ -303,6 +303,103 @@ describe('durable Stop — confirmed cancellation', () => {
     expect(screen.queryByText('The reply failed.')).toBeNull();
     expect(useChatStore.getState().durableRunId).toBeNull();
     expect(useChatStore.getState().turnId).toBeNull();
+  });
+});
+
+describe('durable Stop — cold-reopened lost-race success retains earlier replies', () => {
+  it('imports an already_terminal success prefix without dropping retained replies when text-only users are missing', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const REPLACING = 'fafafafa-fafa-4afa-8afa-fafafafafafa';
+    const CHAT_IMAGE = 'efefefef-efef-4fef-8fef-efefefefefef';
+    let activated = false;
+    const oldEntries = [
+      {
+        run_id: 'run-r0',
+        message: {
+          id: 'visible-image-user',
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Show my outfit' },
+            {
+              type: 'image',
+              source: { type: 'url', value: `anywear-image:${CHAT_IMAGE}`, mimeType: 'image/jpeg' },
+              metadata: { anywear: { imageId: CHAT_IMAGE } },
+            },
+          ],
+        },
+      },
+      { run_id: 'run-r0', message: { id: 'history:r0:1', role: 'assistant', content: 'Earlier reply.' } },
+      { run_id: 'run-r1', message: { id: 'history:r1:1', role: 'assistant', content: 'Target reply.' } },
+      { run_id: 'run-r1', message: { id: 'history:r1:2', role: 'assistant', content: 'Target tail.' } },
+    ];
+    const stream = openSse([
+      event(40, { type: 'RUN_STARTED', threadId: THREAD, runId: `${REPLACING}#1` }),
+      event(41, { type: 'TEXT_MESSAGE_START', messageId: 'new-wire', role: 'assistant' }),
+      event(42, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'new-wire', delta: 'Fresh reply.' }),
+    ]);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) {
+          const { imageIds } = JSON.parse(String(init.body)) as { imageIds: string[] };
+          return json({
+            items: imageIds.map((imageId) => ({
+              imageId,
+              status: 'ok',
+              urls: {
+                original: `https://cdn.anywear.test/${imageId}-original.jpg`,
+                display: `https://cdn.anywear.test/${imageId}-display.webp`,
+              },
+            })),
+          });
+        }
+        if (url.endsWith('/cancel')) {
+          activated = true;
+          return json(cancelBody(REPLACING, 'succeeded', 'already_terminal'));
+        }
+        if (url.endsWith('/chat')) return stream.response;
+        throw new Error(`unexpected POST ${url}`);
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: activated
+            ? [{ run_id: REPLACING, message: { id: `history:${REPLACING}:1`, role: 'assistant', content: 'Fresh reply.' } }]
+            : oldEntries,
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return json({ run_id: REPLACING, status: 'running', terminal: false, last_seq: 42, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    expect(await screen.findByText('Earlier reply.')).toBeInTheDocument();
+    expect(screen.getByText('Target reply.')).toBeInTheDocument();
+    expect(screen.getByText('Target tail.')).toBeInTheDocument();
+    expect(screen.getByText('Show my outfit')).toBeInTheDocument();
+
+    const roots = document.querySelectorAll('[data-slot="aui_assistant-message-root"]');
+    expect(roots).toHaveLength(3);
+    fireEvent.mouseEnter(roots[1]);
+    fireEvent.click(within(roots[1] as HTMLElement).getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(useChatStore.getState().durableRunId).toBe(REPLACING));
+    await screen.findByRole('button', { name: 'Stop generating' });
+    fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
+
+    expect(await screen.findByText('Fresh reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Target reply.')).toBeNull());
+    expect(screen.queryByText('Target tail.')).toBeNull();
+    expect(screen.getByText('Earlier reply.')).toBeInTheDocument();
+    expect(screen.getByText('Show my outfit')).toBeInTheDocument();
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    expect(useChatStore.getState().durableRunId).toBe(REPLACING);
   });
 });
 

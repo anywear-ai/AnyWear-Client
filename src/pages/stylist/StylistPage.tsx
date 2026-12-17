@@ -14,6 +14,7 @@ import {
   ExportedMessageRepository,
   type ThreadHistoryAdapter,
   type ThreadMessage,
+  type ThreadMessageLike,
 } from '@assistant-ui/react';
 import {
   fromAgUiSnapshotMessages,
@@ -29,6 +30,7 @@ import StylistComposerStatus from '../../components/stylist/StylistComposerStatu
 import StylistImageDataRenderer from '../../components/stylist/StylistImageDataRenderer';
 import VerifiedAssistantMessage from '../../components/stylist/VerifiedAssistantMessage';
 import StylistTaskGroup from '../../components/stylist/StylistTaskCard';
+import { StylistRunActivityContext } from '../../components/stylist/stylist-run-activity-context';
 import {
   ChildGateApprovalContext,
   type ChildGateResponder,
@@ -106,6 +108,15 @@ const STYLIST_SUGGESTIONS = [
   { title: 'Find me a casual weekend outfit', prompt: 'Find me a casual weekend outfit' },
   { title: 'I need something warm for a rainy day', prompt: 'I need something warm for a rainy day' },
 ];
+
+/**
+ * Whether a run row status is a nonterminal active run with work in flight.
+ * Only these runs' rebuilt replies may hold a delegated card in the honest
+ * reconnecting state: the authoritative state has not settled yet.
+ */
+function runIsActive(status: string, terminal: boolean): boolean {
+  return !terminal && (status === 'running' || status === 'waiting_children');
+}
 
 /**
  * The official local history for one authoritative journal read.
@@ -234,7 +245,11 @@ function paintSuffix(
     const settled = continued.owner.content.filter((part) => part.type === 'tool-call' && part.result !== undefined);
     const content = typeof replacement.content === 'string'
       ? [{ type: 'text' as const, text: replacement.content }] : replacement.content;
-    const updated = { ...replacement, id: continued.owner.id, content: [...content, ...settled] };
+    const updated = {
+      ...replacement,
+      id: continued.owner.id,
+      content: [...carryNestedTrace(content, continued.owner), ...settled],
+    };
     const merged = kept.map((message) => message === continued.owner ? updated : message);
     runtime.thread.reset(mergeThreadMessages(merged, added));
   } else {
@@ -243,6 +258,25 @@ function paintSuffix(
     runtime.thread.reset(mergeThreadMessages(kept, projected));
   }
   return paintedSeq;
+}
+
+type MessageLikeContent = Exclude<ThreadMessageLike['content'], string>;
+
+/**
+ * A continued root step can resolve the tool call that spawned a delegated
+ * task: the re-projected call carries the new result but, as a wire tool call,
+ * no nested child transcript. Keep the read-only child trace the visible
+ * message already had for that same call (#509).
+ */
+function carryNestedTrace(content: MessageLikeContent, owner: ThreadMessage): MessageLikeContent {
+  return content.map((part) => {
+    if (part.type !== 'tool-call' || part.messages !== undefined) return part;
+    const prior = owner.content.find(
+      (candidate) => candidate.type === 'tool-call' && candidate.toolCallId === part.toolCallId,
+    );
+    if (prior === undefined || prior.type !== 'tool-call' || prior.messages === undefined) return part;
+    return { ...part, messages: prior.messages };
+  });
 }
 
 /** Whether a warm suffix carries journal-only image rows that need a full rebuild. */
@@ -305,6 +339,10 @@ export default function StylistPage() {
   }, [failure]);
   // True while a same-session whole-reply Refresh is pending (transient only).
   const [refreshPending, setRefreshPending] = useState(false);
+  // The latest authoritative read says the current durable run is still active
+  // (nonterminal `running` / `waiting_children`). A rebuilt reply from such a
+  // run must not let an unresolved delegated task card settle to Done.
+  const [activeRun, setActiveRun] = useState(false);
   // The persisted durable run of a reopened, still-active run whose journal is
   // replayed into an isolated pending view until canonical history settles it.
   const [recoveryRunId, setRecoveryRunId] = useState<string | null>(null);
@@ -418,6 +456,7 @@ export default function StylistPage() {
       if (reachable !== null) {
         agent.adoptCursor(reachable.lastSeq);
         rememberSubagentLinks(subagentLinksRef.current, reachable.events);
+        setActiveRun(runIsActive(reachable.status, reachable.terminal));
       }
       // A terminal failed run contributes no assistant reply: its journal's
       // partial output is pending-only and the canonical history stays prior.
@@ -584,6 +623,7 @@ export default function StylistPage() {
       return { kind: 'not-activated', failure: { kind: 'failed' } };
     }
     runtime.thread.reset([...prefix, ...reply]);
+    setActiveRun(false);
     setEpoch((value) => value + 1);
     return { kind: 'activated' };
   }, [agent, thinkingVisible, resolveImages, runtime]);
@@ -665,6 +705,7 @@ export default function StylistPage() {
       if (useChatStore.getState().durableRunId !== null) return;
       const canonical = await buildPriorHistory(entries, null, thinkingVisible, resolveImages);
       runtime.thread.reset(canonical);
+      setActiveRun(false);
       setEpoch((value) => value + 1);
     } catch {
       // The old canonical branch already shown by history.load remains valid.
@@ -740,6 +781,7 @@ export default function StylistPage() {
 
     useChatStore.getState().resetConversation();
     verifiedRunIdRef.current = null;
+    setActiveRun(false);
     setFailure({ kind: 'none' });
     setRecoveryRunId(null);
     setEpoch((value) => value + 1);
@@ -794,6 +836,7 @@ export default function StylistPage() {
         // branch must keep showing rather than being silently lost.
         refreshOrchestrator?.handleCancel();
         runtime.thread.reset([...prefix, ...reply]);
+        setActiveRun(false);
         setEpoch((value) => value + 1);
         setFailure({ kind: 'none' });
         useChatStore.getState().setDurableRunId(runId);
@@ -824,6 +867,7 @@ export default function StylistPage() {
         }
       }
       runtime.thread.reset([...current.slice(0, end), ...reply]);
+      setActiveRun(false);
       setEpoch((value) => value + 1);
       setFailure({ kind: 'none' });
       useChatStore.getState().setDurableRunId(runId);
@@ -924,10 +968,13 @@ export default function StylistPage() {
       readonly type?: unknown;
       readonly outcome?: { readonly type?: unknown } | null;
     };
+    if (record.type === EventType.RUN_STARTED) setActiveRun(false);
     if (record.type === EventType.RUN_FINISHED) {
       const outcome = record.outcome?.type;
+      setActiveRun(false);
       if (outcome !== 'interrupt') clearStopRequest();
     } else if (record.type === EventType.RUN_ERROR) {
+      setActiveRun(false);
       clearStopRequest();
     }
   }, [clearStopRequest, finishConfirmedCancellation, refreshOrchestrator]);
@@ -1052,6 +1099,7 @@ export default function StylistPage() {
     if (read.terminal && (pendingStopRef.current === null || read.runId === verifiedRunIdRef.current)) {
       clearStopRequest();
     }
+    setActiveRun(runIsActive(read.status, read.terminal));
     agent.adoptCursor(read.lastSeq);
     rememberSubagentLinks(subagentLinksRef.current, read.events);
     const hydrated = await hydrateRead(read);
@@ -1157,6 +1205,7 @@ export default function StylistPage() {
     const entries = threadId === null ? [] : await agent.readThreadHistory(threadId);
     const prior = await buildPriorHistory(entries, durableRunId, thinkingVisible, resolveImages);
     runtime.thread.reset(prior);
+    setActiveRun(false);
     setEpoch((value) => value + 1);
   }, [agent, runtime, thinkingVisible, resolveImages]);
 
@@ -1176,6 +1225,7 @@ export default function StylistPage() {
       finishConfirmedCancellation(durableRunId);
       return;
     }
+    setActiveRun(runIsActive(read.status, read.terminal));
     if (read.terminal) clearStopRequest();
     const threadId = useChatStore.getState().threadId;
     const entries = threadId === null ? [] : await agent.readThreadHistory(threadId);
@@ -1365,6 +1415,7 @@ export default function StylistPage() {
       const last = events[events.length - 1];
       const current = runtime.thread.getState();
       if (current.isRunning || current.messages !== messages || useChatStore.getState().durableRunId !== durableRunId) return;
+      if (terminated) setActiveRun(false);
       if (!terminated) {
         // The replay ended without a wire terminator. The run's events page
         // (JSON) may still authoritatively report terminal cancelled (for
@@ -1372,6 +1423,7 @@ export default function StylistPage() {
         try {
           const state = await agent.readTerminalState(durableRunId, agent.appliedSeq);
           if (useChatStore.getState().durableRunId !== durableRunId) return;
+          setActiveRun(runIsActive(state.status, state.terminal));
           if (state.terminal && state.status === 'cancelled') {
             finishConfirmedCancellation(durableRunId);
             return;
@@ -1418,6 +1470,7 @@ export default function StylistPage() {
             return;
           }
           rememberSubagentLinks(subagentLinksRef.current, read.events);
+          setActiveRun(runIsActive(read.status, read.terminal));
           const hydrated = await hydrateRead(read);
           const rebuilt = withUnavailableUserImages(
             localHistory(hydrated.read, thinkingVisible),
@@ -1542,9 +1595,11 @@ export default function StylistPage() {
                 onKeyDownCapture={onStopCaptureKeyDown}
               >
                 <StylistImageDataRenderer />
-                <ChildGateApprovalContext.Provider value={respondToChildGate}>
-                  <Thread autoFocus={false} components={threadComponents} />
-                </ChildGateApprovalContext.Provider>
+                <StylistRunActivityContext.Provider value={activeRun}>
+                  <ChildGateApprovalContext.Provider value={respondToChildGate}>
+                    <Thread autoFocus={false} components={threadComponents} />
+                  </ChildGateApprovalContext.Provider>
+                </StylistRunActivityContext.Provider>
               </div>
             </div>
           </StylistComposerStatusContext.Provider>

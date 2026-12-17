@@ -438,3 +438,126 @@ describe('/stylist warm Reconnect of a delegated reply (#509)', () => {
     ]);
   });
 });
+
+/** The delegated wire while the child is still active: no terminal event, no task result. */
+function activeChildPrefix(): Record<string, unknown>[] {
+  return [
+    seq(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+    seq(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
+    seq(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Let me check your wardrobe.' }),
+    seq(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
+    seq(5, { type: 'TOOL_CALL_START', toolCallId: 'tc-task', toolCallName: 'task', parentMessageId: 'm1' }),
+    seq(6, { type: 'TOOL_CALL_ARGS', toolCallId: 'tc-task', delta: '{"subagent_type":"wardrobe_scout"}' }),
+    seq(7, { type: 'TOOL_CALL_END', toolCallId: 'tc-task' }),
+    seq(8, {
+      type: 'SUBAGENT_STARTED', subagentRunId: 'child-1', name: 'wardrobe_scout',
+      parentToolCallId: 'tc-task', parentMessageId: 'm1',
+    }),
+    seq(9, { type: 'TEXT_MESSAGE_START', messageId: 'cm1', role: 'assistant', subagentRunId: 'child-1' }),
+    seq(10, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'cm1', delta: 'Still looking for the coat.', subagentRunId: 'child-1' }),
+  ];
+}
+
+/** The rest of the delegated turn after the drop: child finishes, task result, root final. */
+function activeChildSuffix(): Record<string, unknown>[] {
+  return [
+    seq(11, { type: 'TEXT_MESSAGE_END', messageId: 'cm1', subagentRunId: 'child-1' }),
+    seq(12, { type: 'SUBAGENT_FINISHED', subagentRunId: 'child-1' }),
+    seq(13, { type: 'TOOL_CALL_RESULT', toolCallId: 'tc-task', content: 'null', role: 'tool', messageId: 'tc-task:result' }),
+    seq(14, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
+    seq(15, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Wear the coat with the boots.' }),
+    seq(16, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }),
+    seq(17, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }),
+  ];
+}
+
+describe('/stylist active delegated disconnect (#509)', () => {
+  it('a stream drop while the child is still active keeps the card Reconnecting… (not Done/failed), then Reconnect resolves it to Done', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
+    const prefix = activeChildPrefix();
+    const suffix = activeChildSuffix();
+    const encoder = new TextEncoder();
+    const afterSeqs: number[] = [];
+    // The drop's error resync reads the journal while the child is still
+    // active (prefix only). After Reconnect the run's remainder is available.
+    let suffixAvailable = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/chat')) {
+        let errored = false;
+        const stream = new ReadableStream({
+          start(controller) {
+            for (const payload of prefix) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+            }
+          },
+          pull(controller) {
+            if (errored) return;
+            errored = true;
+            controller.error(new TypeError('network connection dropped'));
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) {
+        return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      }
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
+        if (accept.includes('text/event-stream')) {
+          afterSeqs.push(after);
+          if (after === 0) return sse(suffixAvailable ? [...prefix, ...suffix] : prefix);
+          if (after === 10) return sse(suffix);
+          throw new Error(`unexpected after_seq ${after}`);
+        }
+        return json({
+          run_id: RUN,
+          status: suffixAvailable ? 'succeeded' : 'running',
+          terminal: suffixAvailable,
+          last_seq: suffixAvailable ? 17 : 10,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendWarmTurn('show me my clothes');
+
+    // The stream drops while the child is still active: no SUBAGENT_FINISHED,
+    // no task result. The disconnect's authoritative resync read says the run
+    // is still running (nonterminal).
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    await waitFor(() => expect(within(headerButton()).getByText('Reconnecting…', { exact: true })).toBeInTheDocument());
+    expect(card()).toHaveAttribute('data-state', 'working');
+    expect(within(headerButton()).queryByText('Done', { exact: true })).toBeNull();
+    expect(within(headerButton()).queryByText('Couldn’t finish', { exact: true })).toBeNull();
+    // Honest connecting/unknown text, no fabricated failure or local gate.
+    expect(screen.getByText('Reconnecting…', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('Done', { exact: true })).toBeNull();
+    expect(screen.queryByText('Couldn’t finish', { exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    // Still ONE root reply/action bar (cold rebuild adopts the live identity).
+    const roots = () => Array.from(document.querySelectorAll<HTMLElement>('[data-slot="aui_assistant-message-root"]'));
+    expect(roots()).toHaveLength(1);
+    expect(document.querySelectorAll('.aui-assistant-action-bar-root')).toHaveLength(1);
+
+    // Authoritative state resolves: the suffix finishes the child and the task.
+    suffixAvailable = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(await screen.findByText('Wear the coat with the boots.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(card()).toHaveAttribute('data-state', 'done');
+    expect(within(headerButton()).getByText('Done', { exact: true })).toBeInTheDocument();
+    expect(within(headerButton()).queryByText('Reconnecting…', { exact: true })).toBeNull();
+    expect(roots()).toHaveLength(1);
+    expect(afterSeqs).toContain(0);
+    expect(afterSeqs).toContain(10);
+  });
+});

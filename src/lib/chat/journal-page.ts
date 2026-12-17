@@ -58,9 +58,26 @@ function isAssistant(message: Message): message is AssistantMessage {
   return message.role === 'assistant';
 }
 
+/**
+ * The standard optional AG-UI attribution a child-scoped frame carries. Root
+ * frames omit it; attribution is never inferred from a name, text or adjacency.
+ */
+function subagentRunIdOf(event: Record<string, unknown>): string | undefined {
+  const value = event.subagentRunId;
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function scopeOf(message: { readonly subagentRunId?: unknown }): string | undefined {
+  return typeof message.subagentRunId === 'string' && message.subagentRunId.length > 0
+    ? message.subagentRunId
+    : undefined;
+}
+
 function putAssistant(state: JournalMessageState, message: AssistantMessage): JournalMessageState {
   const messages = [...state.messages];
-  const index = messages.findIndex((item) => item.role === 'assistant' && item.id === message.id);
+  const scope = scopeOf(message);
+  const index = messages.findIndex((item) => item.role === 'assistant' && item.id === message.id
+    && scopeOf(item) === scope);
   if (index < 0) messages.push(message);
   else messages[index] = message;
   return { messages };
@@ -136,9 +153,14 @@ export function applyJournalEvent(state: JournalMessageState, row: JournalEventL
   const assistants = state.messages.filter(isAssistant);
   if (type === EventType.TEXT_MESSAGE_CONTENT) {
     if (!hasText(messageId) || !hasText(delta)) return state;
-    const existing = assistants.find((message) => message.id === messageId);
+    const scope = subagentRunIdOf(event);
+    const existing = assistants.find((message) => message.id === messageId && scopeOf(message) === scope);
     return putAssistant(state, {
-      ...existing, role: 'assistant', id: messageId, content: (existing?.content ?? '') + delta,
+      ...existing,
+      role: 'assistant',
+      id: messageId,
+      ...(scope === undefined ? {} : { subagentRunId: scope }),
+      content: (existing?.content ?? '') + delta,
     });
   }
 
@@ -147,9 +169,16 @@ export function applyJournalEvent(state: JournalMessageState, row: JournalEventL
   if (type === EventType.TOOL_CALL_START) {
     const { parentMessageId, toolCallName } = event;
     if (!hasText(toolCallName)) return state;
+    const scope = subagentRunIdOf(event);
+    // A child-scoped call belongs to a message of its own run. A root record
+    // with the same id is never its owner, and a root call keeps the old
+    // trailing-assistant fallback when the wire names no parent.
     const parent = owner ?? (hasText(parentMessageId)
-      ? assistants.find((message) => message.id === parentMessageId)
-      : assistants[assistants.length - 1]);
+      ? assistants.find((message) => message.id === parentMessageId && scopeOf(message) === scope)
+      : scope === undefined ? assistants[assistants.length - 1] : undefined);
+    const parentIdTaken = hasText(parentMessageId)
+      && assistants.some((message) => message.id === parentMessageId && scopeOf(message) !== scope);
+    const id = parent?.id ?? (hasText(parentMessageId) && !parentIdTaken ? parentMessageId : `call:${toolCallId}`);
     const calls = [...(parent?.toolCalls ?? [])];
     const index = calls.findIndex((call) => call.id === toolCallId);
     if (index < 0) {
@@ -161,8 +190,9 @@ export function applyJournalEvent(state: JournalMessageState, row: JournalEventL
     }
     return putAssistant(state, {
       ...parent,
-      id: parent?.id ?? (hasText(parentMessageId) ? parentMessageId : `call:${toolCallId}`),
+      id,
       role: 'assistant',
+      ...(scope === undefined ? {} : { subagentRunId: scope }),
       toolCalls: calls,
     });
   }
@@ -181,7 +211,13 @@ export function applyJournalEvent(state: JournalMessageState, row: JournalEventL
   if (type === EventType.TOOL_CALL_RESULT && typeof event.content === 'string') {
     if (state.messages.some((message) => message.role === 'tool' && message.toolCallId === toolCallId)) return state;
     const id = hasText(messageId) ? messageId : `${toolCallId}:result`;
-    return { messages: [...state.messages, { role: 'tool', id, toolCallId, content: event.content }] };
+    const scope = subagentRunIdOf(event);
+    return {
+      messages: [...state.messages, {
+        role: 'tool', id, toolCallId, content: event.content,
+        ...(scope === undefined ? {} : { subagentRunId: scope }),
+      }],
+    };
   }
   return state;
 }

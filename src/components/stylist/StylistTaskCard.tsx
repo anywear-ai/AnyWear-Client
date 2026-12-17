@@ -16,7 +16,12 @@ import {
 
 import { TaskCard, type TaskCardState } from '@/components/assistant-ui/elements/task-card';
 import { MarkdownText } from '@/components/assistant-ui/elements/markdown-text';
-import { Reasoning } from '@/components/assistant-ui/elements/reasoning.aui';
+import {
+  ReasoningContent,
+  ReasoningRoot,
+  ReasoningText,
+  ReasoningTrigger,
+} from '@/components/assistant-ui/elements/reasoning.aui';
 import { ToolFallback } from '@/components/assistant-ui/elements/tool-fallback.aui';
 import { useChildGateApproval } from './delegated-approval-context';
 
@@ -83,11 +88,20 @@ function stateOf(part: TaskPart): TaskCardState {
   if (nested.some((message) => message.role === 'assistant' && message.status.type === 'incomplete'
     && message.status.reason === 'cancelled')) return 'cancelled';
   if (nested.some((message) => message.role === 'assistant' && message.status.type === 'incomplete')) return 'failed';
+  // "Waiting for your approval" requires an actual pending original-child
+  // approval gate. A requires-action status on the container (or on a nested
+  // message) is not enough: the pinned runtime derives a tool part's status
+  // from the root message and can carry requires-action while the child works.
   if (pendingGateOf(nested) !== undefined) return 'waiting';
-  if (nested.some((message) => message.role === 'assistant' && message.status.type === 'requires-action')) return 'waiting';
-  if (part.status?.type === 'requires-action') return 'waiting';
-  if (part.status?.type === 'running'
-    || nested.some((message) => message.role === 'assistant' && message.status.type === 'running')) return 'working';
+  // Streaming nested work is the truthful live signal; it wins over any
+  // requires-action the container still reports.
+  if (nested.some((message) => message.role === 'assistant' && message.status.type === 'running')) return 'working';
+  if (part.status?.type === 'running') return 'working';
+  // A nested turn still asking for something that is not an approval gate
+  // (for example unresolved tool calls) is not a finished task, and it is not
+  // a gate this card can answer either. Never fabricate either state.
+  if (nested.some((message) => message.role === 'assistant' && message.status.type === 'requires-action')) return 'working';
+  if (part.status?.type === 'requires-action') return 'working';
   return 'done';
 }
 
@@ -129,7 +143,21 @@ const isPendingGate = (part: ToolCallMessagePart): boolean => part.approval !== 
 const NestedToolCall: ToolCallMessagePartComponent = (part) =>
   isPendingGate(part) ? null : <ToolFallback {...part} />;
 
-const NestedReasoning: ReasoningMessagePartComponent = (part) => <Reasoning {...part} />;
+// The official Reasoning primitives composed the same way the official
+// Thread's group-reasoning case composes them. The bare `Reasoning` message
+// part renderer is only its markdown body; the disclosure — and therefore the
+// child's reasoning being hidden until the person opens it — needs the
+// official Root/Trigger/Content/Text composition around that body.
+const NestedReasoning: ReasoningMessagePartComponent = () => (
+  <ReasoningRoot>
+    <ReasoningTrigger />
+    <ReasoningContent>
+      <ReasoningText>
+        <MarkdownText />
+      </ReasoningText>
+    </ReasoningContent>
+  </ReasoningRoot>
+);
 
 const NestedMessage: FC = () => (
   <MessagePrimitive.Root

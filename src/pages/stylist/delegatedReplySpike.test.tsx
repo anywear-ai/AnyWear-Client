@@ -296,6 +296,58 @@ describe('#509 spike: delegated reply with pinned react-ag-ui 0.1.15', () => {
     expect(JSON.stringify(converted)).toContain('Root.');
   });
 
+  it('quarantines cyclic and over-depth known-child attribution in the snapshot converter', async () => {
+    const api = await import('@assistant-ui/react-ag-ui') as any;
+    const convert = api.fromAgUiSnapshotMessages as (
+      messages: readonly Record<string, unknown>[],
+      options: Record<string, unknown>,
+      links: ReadonlyMap<string, string | undefined>,
+    ) => unknown;
+
+    // A ↔ B: each child's spawning call is owned by the other child, so
+    // neither has a root-reachable parent chain.
+    const cycle = [
+      { id: 'root', role: 'assistant', content: 'Root text.' },
+      {
+        id: 'a', role: 'assistant', subagentRunId: 'child-a', content: 'CHILD A TEXT',
+        toolCalls: [{ id: 'call-a', type: 'function', function: { name: 'task', arguments: '{}' } }],
+      },
+      {
+        id: 'b', role: 'assistant', subagentRunId: 'child-b', content: 'CHILD B TEXT',
+        toolCalls: [{ id: 'call-b', type: 'function', function: { name: 'task', arguments: '{}' } }],
+      },
+    ];
+    const cycleLinks = new Map<string, string | undefined>([['child-a', 'call-b'], ['child-b', 'call-a']]);
+    const cycleText = JSON.stringify(convert(cycle, {
+      showThinking: true, joinAdjacentAssistantMessages: true,
+    }, cycleLinks));
+    expect(cycleText).toContain('Root text.');
+    expect(cycleText).not.toContain('CHILD A TEXT');
+    expect(cycleText).not.toContain('CHILD B TEXT');
+
+    // A chain deeper than the converter's 16-level parent bound: the deep
+    // child is quarantined rather than promoted. The near children remain
+    // nested under the root task call.
+    const deep: Record<string, unknown>[] = [{
+      id: 'root', role: 'assistant', content: 'Root text.',
+      toolCalls: [{ id: 'call-root', type: 'function', function: { name: 'task', arguments: '{}' } }],
+    }];
+    const deepLinks = new Map<string, string | undefined>([['child-0', 'call-root']]);
+    for (let index = 0; index < 18; index += 1) {
+      deep.push({
+        id: `c${index}`, role: 'assistant', subagentRunId: `child-${index}`, content: `CHILD ${index} TEXT`,
+        toolCalls: [{ id: `call-${index}`, type: 'function', function: { name: 'task', arguments: '{}' } }],
+      });
+      deepLinks.set(`child-${index + 1}`, `call-${index}`);
+    }
+    const deepText = JSON.stringify(convert(deep, {
+      showThinking: true, joinAdjacentAssistantMessages: true,
+    }, deepLinks));
+    expect(deepText).toContain('Root text.');
+    expect(deepText).toContain('CHILD 0 TEXT');
+    expect(deepText).not.toContain('CHILD 17 TEXT');
+  });
+
   it('derives Cancelled for the active delegated card from the authoritative root terminal state', async () => {
     const { agent } = scriptedAgent((subscriber) => {
       emit(subscriber, { type: 'RUN_STARTED', runId: 'run-cancel#1' });

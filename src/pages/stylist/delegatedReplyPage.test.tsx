@@ -13,6 +13,8 @@ import { fetchAuthSession, signOut } from 'aws-amplify/auth';
 vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn(), signOut: vi.fn() }));
 
 import StylistPage from './StylistPage';
+import { adoptRebuiltRootReply, currentRootReply } from './stylistHistory';
+import type { ThreadMessage, ThreadMessageLike } from '@assistant-ui/react';
 import { useChatStore } from '../../store/chatStore';
 import { useAuthStore } from '../../store/authStore';
 
@@ -224,5 +226,215 @@ describe('/stylist parked delegated reload (#509)', () => {
     expect(roots()).toHaveLength(1);
     expect(document.querySelectorAll('.aui-assistant-action-bar-root')).toHaveLength(1);
     expect(calls.some((call) => call.url.includes('/chat/runs/'))).toBe(true);
+  });
+});
+
+/**
+ * The target delegated wire up to a CONSUMED task result: root preamble, the
+ * task call, the attributed child, SUBAGENT_FINISHED and the transport-only
+ * task result. The connection drops here, before the root's next step.
+ */
+function delegatedPrefix(): Record<string, unknown>[] {
+  return [
+    seq(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+    seq(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
+    seq(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Let me check your wardrobe.' }),
+    seq(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
+    seq(5, { type: 'TOOL_CALL_START', toolCallId: 'tc-task', toolCallName: 'task', parentMessageId: 'm1' }),
+    seq(6, { type: 'TOOL_CALL_ARGS', toolCallId: 'tc-task', delta: '{"subagent_type":"wardrobe_scout"}' }),
+    seq(7, { type: 'TOOL_CALL_END', toolCallId: 'tc-task' }),
+    seq(8, {
+      type: 'SUBAGENT_STARTED', subagentRunId: 'child-1', name: 'wardrobe_scout',
+      parentToolCallId: 'tc-task', parentMessageId: 'm1',
+    }),
+    seq(9, { type: 'TEXT_MESSAGE_START', messageId: 'cm1', role: 'assistant', subagentRunId: 'child-1' }),
+    seq(10, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'cm1', delta: 'CHILD CATALOG TEXT', subagentRunId: 'child-1' }),
+    seq(11, { type: 'TEXT_MESSAGE_END', messageId: 'cm1', subagentRunId: 'child-1' }),
+    seq(12, { type: 'SUBAGENT_FINISHED', subagentRunId: 'child-1' }),
+    seq(13, { type: 'TOOL_CALL_RESULT', toolCallId: 'tc-task', content: 'null', role: 'tool', messageId: 'tc-task:result' }),
+  ];
+}
+
+/**
+ * The warm suffix the reconnect reads from after_seq=13: it starts with the
+ * root's NEXT text step (m2), then a second task call with its own attributed
+ * child (child-2) and the root's final answer.
+ */
+function delegatedWarmSuffix(): Record<string, unknown>[] {
+  return [
+    seq(14, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
+    seq(15, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'One more check.' }),
+    seq(16, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }),
+    seq(17, { type: 'TOOL_CALL_START', toolCallId: 'tc-task2', toolCallName: 'task', parentMessageId: 'm2' }),
+    seq(18, { type: 'TOOL_CALL_ARGS', toolCallId: 'tc-task2', delta: '{"subagent_type":"wardrobe_scout"}' }),
+    seq(19, { type: 'TOOL_CALL_END', toolCallId: 'tc-task2' }),
+    seq(20, {
+      type: 'SUBAGENT_STARTED', subagentRunId: 'child-2', name: 'wardrobe_scout',
+      parentToolCallId: 'tc-task2', parentMessageId: 'm2',
+    }),
+    seq(21, { type: 'TEXT_MESSAGE_START', messageId: 'cm2', role: 'assistant', subagentRunId: 'child-2' }),
+    seq(22, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'cm2', delta: 'SECOND CHILD ANSWER', subagentRunId: 'child-2' }),
+    seq(23, { type: 'TEXT_MESSAGE_END', messageId: 'cm2', subagentRunId: 'child-2' }),
+    seq(24, { type: 'SUBAGENT_FINISHED', subagentRunId: 'child-2' }),
+    seq(25, { type: 'TOOL_CALL_RESULT', toolCallId: 'tc-task2', content: 'null', role: 'tool', messageId: 'tc-task2:result' }),
+    seq(26, { type: 'TEXT_MESSAGE_START', messageId: 'm3', role: 'assistant' }),
+    seq(27, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm3', delta: 'Wear the coat with the boots.' }),
+    seq(28, { type: 'TEXT_MESSAGE_END', messageId: 'm3' }),
+    seq(29, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }),
+  ];
+}
+
+async function sendWarmTurn(text: string): Promise<void> {
+  const composer = await screen.findByRole('textbox', { name: 'Message input' });
+  fireEvent.change(composer, { target: { value: text } });
+  fireEvent.keyDown(composer, { key: 'Enter' });
+}
+
+describe('/stylist warm Reconnect of a delegated reply (#509)', () => {
+  it('reconciles a warm suffix that starts a new root step into the one existing durable reply (child attribution retained)', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
+    const prefix = delegatedPrefix();
+    const suffix = delegatedWarmSuffix();
+    const encoder = new TextEncoder();
+    const afterSeqs: number[] = [];
+    // At the moment the dropped stream's error resync runs, the server journal
+    // holds the prefix only. By the time the person presses Reconnect the run
+    // has produced the rest: the warm suffix starts with a NEW root step.
+    let suffixAvailable = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/chat')) {
+        let errored = false;
+        const stream = new ReadableStream({
+          start(controller) {
+            for (const payload of prefix) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+            }
+          },
+          pull(controller) {
+            if (errored) return;
+            errored = true;
+            controller.error(new TypeError('network connection dropped'));
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) {
+        return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      }
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
+        if (accept.includes('text/event-stream')) {
+          afterSeqs.push(after);
+          if (after === 0) return sse(suffixAvailable ? [...prefix, ...suffix] : prefix);
+          if (after === 13) return sse(suffix);
+          throw new Error(`unexpected after_seq ${after}`);
+        }
+        return json({
+          run_id: RUN,
+          status: suffixAvailable ? 'succeeded' : 'running',
+          terminal: suffixAvailable,
+          last_seq: suffixAvailable ? 29 : 13,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendWarmTurn('show me my clothes');
+
+    // Live prefix: the connection drops right after the consumed task result.
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    const roots = () => Array.from(document.querySelectorAll<HTMLElement>('[data-slot="aui_assistant-message-root"]'));
+    expect(roots()).toHaveLength(1);
+    expect(card()).toHaveAttribute('data-state', 'done');
+    expect(within(headerButton()).getByText('Done', { exact: true })).toBeInTheDocument();
+    expect(roots()[0]).toHaveTextContent('Let me check your wardrobe.');
+    expect(card().querySelector('[data-slot="task-card-transcript"]')).toBeNull();
+
+    suffixAvailable = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(await screen.findByText('Wear the coat with the boots.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+
+    // ONE top-level root reply and ONE action bar after the suffix opened the
+    // root's next step, not a second sibling message.
+    expect(roots()).toHaveLength(1);
+    expect(document.querySelectorAll('.aui-assistant-action-bar-root')).toHaveLength(1);
+    const root = roots()[0]!;
+    expect(root).toHaveTextContent('Let me check your wardrobe.');
+    expect(root).toHaveTextContent('One more check.');
+    expect(root).toHaveTextContent('Wear the coat with the boots.');
+    expect(root.textContent).not.toContain('CHILD CATALOG TEXT');
+    expect(root.textContent).not.toContain('SECOND CHILD ANSWER');
+
+    // Both task cards are nested in the SAME reply; the reconstructed one is
+    // rebuilt with the second child attributed (parent links from the run's
+    // events), and the first child's attribution survived the reconcile.
+    const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-slot="task-card"]'));
+    expect(cards).toHaveLength(2);
+    for (const item of cards) expect(item).toHaveAttribute('data-state', 'done');
+    const buttons = cards.map((item) => item.querySelector<HTMLButtonElement>('button[aria-expanded]')!);
+    fireEvent.click(buttons[0]!);
+    fireEvent.click(buttons[1]!);
+    const traces = Array.from(document.querySelectorAll<HTMLElement>('[data-slot="task-card-transcript"]'));
+    expect(traces).toHaveLength(2);
+    expect(traces[0]).toHaveTextContent('CHILD CATALOG TEXT');
+    expect(traces[1]).toHaveTextContent('SECOND CHILD ANSWER');
+    // No child text became a top-level sibling reply.
+    expect(screen.getAllByText('SECOND CHILD ANSWER')).toHaveLength(1);
+    expect(screen.getAllByText('Wear the coat with the boots.')).toHaveLength(1);
+
+    // The drop's error resync read from 0 (prefix only), the Reconnect read
+    // the suffix after the applied cursor (13), and the reconcile then re-read
+    // the run's journal from 0 so the whole reply is rebuilt with the run's
+    // published SUBAGENT_STARTED parent links.
+    expect(afterSeqs).toEqual([0, 13, 0]);
+  });
+
+  it('currentRootReply finds the durable root reply only within the current turn', () => {
+    const message = (role: string, id: string, content = 'text') => ({ role, id, content: [{ type: 'text', text: content }] }) as unknown as ThreadMessage;
+    expect(currentRootReply([])).toBeUndefined();
+    expect(currentRootReply([message('user', 'u1')])).toBeUndefined();
+    const old = message('assistant', 'old');
+    const live = message('assistant', 'live');
+    // Last user starts the current turn: the older reply is history, not this turn's root reply.
+    expect(currentRootReply([old, message('user', 'u1'), live])).toBe(live);
+    // An empty assistant message is not a visible reply.
+    const empty = { role: 'assistant', id: 'empty', content: [] } as unknown as ThreadMessage;
+    expect(currentRootReply([message('user', 'u1'), empty])).toBeUndefined();
+  });
+
+  it('adoptRebuiltRootReply replaces the existing durable reply in place and keeps its identity', () => {
+    const owner = { id: 'live-id', role: 'assistant', content: [{ type: 'text', text: 'old' }] } as unknown as ThreadMessage;
+    const user = { id: 'u1', role: 'user', content: [{ type: 'text', text: 'hi' }] } as const;
+    const rebuilt: ThreadMessageLike[] = [
+      { id: 'u1', role: 'user', content: 'hi' },
+      { id: 'wire-m1', role: 'assistant', content: [{ type: 'text', text: 'rebuilt whole reply' }] },
+    ];
+    const merged = adoptRebuiltRootReply([user as unknown as ThreadMessage, owner], rebuilt);
+    expect(merged.map((message) => `${message.role}:${message.id}`)).toEqual(['user:u1', 'assistant:live-id']);
+    expect(merged[1]).toMatchObject({ content: [{ type: 'text', text: 'rebuilt whole reply' }] });
+    expect(merged.filter((message) => message.role === 'assistant')).toHaveLength(1);
+  });
+
+  it('adoptRebuiltRootReply keeps the plain merge-by-id when the rebuilt view carries an unknown user occurrence', () => {
+    const owner = { id: 'live-id', role: 'assistant', content: [{ type: 'text', text: 'old' }] } as unknown as ThreadMessage;
+    const user = { id: 'live-user', role: 'user', content: [{ type: 'text', text: 'hi' }] } as unknown as ThreadMessage;
+    const rebuilt: ThreadMessageLike[] = [
+      { id: 'rebuilt-user', role: 'user', content: 'hi' },
+      { id: 'wire-m1', role: 'assistant', content: [{ type: 'text', text: 'rebuilt' }] },
+    ];
+    const merged = adoptRebuiltRootReply([user, owner], rebuilt);
+    // The unknown user occurrence would move the turn boundary; this path is
+    // left to the existing merge-by-id behaviour (the reply is not adopted).
+    expect(merged.map((message) => `${message.role}:${message.id}`)).toEqual([
+      'user:live-user', 'assistant:live-id', 'user:rebuilt-user', 'assistant:wire-m1',
+    ]);
   });
 });

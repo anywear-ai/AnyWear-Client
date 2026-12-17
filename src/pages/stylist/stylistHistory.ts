@@ -1,5 +1,5 @@
 import type { Message } from '@ag-ui/client';
-import type { ThreadMessageLike } from '@assistant-ui/react';
+import type { ThreadMessage, ThreadMessageLike } from '@assistant-ui/react';
 import { fromAgUiMessages, fromAgUiSnapshotMessages } from '@assistant-ui/react-ag-ui';
 
 import {
@@ -156,6 +156,50 @@ export function mergeThreadMessages(
     else merged.push(message);
   }
   return merged;
+}
+
+/**
+ * The current turn's durable root reply: the last non-empty assistant message
+ * after the last user message. A warm suffix that opens a new root step must
+ * reconcile into this reply (same message identity) instead of appending a
+ * second sibling reply (#509).
+ */
+export function currentRootReply(messages: readonly ThreadMessage[]): ThreadMessage | undefined {
+  let start = 0;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === 'user') {
+      start = index + 1;
+      break;
+    }
+  }
+  for (let index = messages.length - 1; index >= start; index -= 1) {
+    const message = messages[index];
+    if (message.role === 'assistant' && message.content.length > 0) return message;
+  }
+  return undefined;
+}
+
+/**
+ * Adopts the journal-rebuilt view of the current run into the visible thread
+ * without opening a second sibling reply (#509): the rebuilt visible root
+ * reply keeps the existing durable root reply's message identity and replaces
+ * it in place. Every other rebuilt message merges by its own id.
+ */
+export function adoptRebuiltRootReply(
+  messages: readonly ThreadMessage[],
+  rebuilt: readonly ThreadMessageLike[],
+): ReturnType<typeof mergeThreadMessages> {
+  const owner = currentRootReply(messages);
+  const replies = rebuilt.filter((message) => message.role === 'assistant' && message.content.length > 0);
+  const reply = replies[replies.length - 1];
+  // A rebuilt view carrying a user occurrence the visible thread does not know
+  // would append that occurrence and move the turn boundary this adoption
+  // relies on; keep the plain merge-by-id behavior for that case.
+  const known = new Set(messages.map((message) => `${message.role}:${message.id}`));
+  const addsUnknownUser = rebuilt.some((message) => message.role === 'user' && !known.has(`user:${message.id}`));
+  if (owner === undefined || reply === undefined || addsUnknownUser) return mergeThreadMessages(messages, rebuilt);
+  const adopted = rebuilt.map((message) => (message === reply ? { ...message, id: owner.id } : message));
+  return mergeThreadMessages(messages, adopted);
 }
 
 export interface ConversationHistoryInput {

@@ -73,8 +73,10 @@ import {
 import { useChatStore } from '../../store/chatStore';
 import { createStylistAgent, createStylistImageService } from './stylistAgent';
 import {
+  adoptRebuiltRootReply,
   buildConversationHistory,
   buildPriorHistory,
+  currentRootReply,
   mergeThreadMessages,
   subagentParentLinks,
   unresolvedUserImageIds,
@@ -170,12 +172,35 @@ function continuation(
   return { owner, seed };
 }
 
+/** Whether a warm suffix opens a new root-scope text or tool step. */
+function opensRootStep(events: readonly JournalEvent[]): boolean {
+  for (const { payload } of events) {
+    if (payload.subagentRunId !== undefined) continue;
+    if (payload.type === EventType.TEXT_MESSAGE_CONTENT
+      && typeof payload.delta === 'string' && payload.delta !== '') return true;
+    if (payload.type === EventType.TOOL_CALL_START
+      && typeof payload.toolCallId === 'string' && typeof payload.toolCallName === 'string') return true;
+  }
+  return false;
+}
+
+/** Records the run's published `SUBAGENT_STARTED` parent links for warm suffixes. */
+function rememberSubagentLinks(
+  target: Map<string, string | undefined>,
+  events: readonly { readonly payload: unknown }[],
+): void {
+  for (const [child, parent] of subagentParentLinks(events)) {
+    if (parent !== undefined || !target.has(child)) target.set(child, parent);
+  }
+}
+
 function paintSuffix(
   runtime: AgUiAssistantRuntime,
   messages: readonly ThreadMessage[],
   events: readonly JournalEvent[],
   showThinking: boolean,
   liveTextId: string | undefined,
+  parentLinks: ReadonlyMap<string, string | undefined>,
 ): number | undefined {
   const continued = continuation(messages, events, liveTextId);
   let paintedSeq: number | undefined;
@@ -198,7 +223,7 @@ function paintSuffix(
   const projected = fromAgUiSnapshotMessages(folded.messages, {
     showThinking,
     joinAdjacentAssistantMessages: true,
-  });
+  }, parentLinks);
   // A live start whose buffer never materialized a part leaves an empty
   // assistant message in the repository. It paints no bubble, so a repaint
   // keeps only the messages that carry something.
@@ -299,6 +324,10 @@ export default function StylistPage() {
   const reading = useRef(false);
   const resyncRef = useRef<() => void>(() => {});
   const historyFailed = useRef(false);
+  // The run's published SUBAGENT_STARTED parent links, from live events and
+  // cold reads. A warm suffix's child-attributed rows need the links even when
+  // the spawning task call was painted before the connection dropped.
+  const subagentLinksRef = useRef<Map<string, string | undefined>>(new Map());
   // True from a teardown/route-detach cleanup until the next mount. The pinned
   // runtime's detach aborts the active run and calls `onCancel`; that is not a
   // user Stop and must not roll a pending Refresh back.
@@ -386,7 +415,10 @@ export default function StylistPage() {
       historyFailed.current = failed;
       if (failed) setFailure({ kind: 'disconnected' });
       const reachable = read !== null && read.reachable ? read : null;
-      if (reachable !== null) agent.adoptCursor(reachable.lastSeq);
+      if (reachable !== null) {
+        agent.adoptCursor(reachable.lastSeq);
+        rememberSubagentLinks(subagentLinksRef.current, reachable.events);
+      }
       // A terminal failed run contributes no assistant reply: its journal's
       // partial output is pending-only and the canonical history stays prior.
       const terminalFailure = reachable !== null && reachable.terminal && reachable.status === 'failed';
@@ -874,6 +906,7 @@ export default function StylistPage() {
 
   /** Live wire events: authoritative cancellation and other terminal observations. */
   const handleAgentEvent = useCallback((event: unknown): void => {
+    rememberSubagentLinks(subagentLinksRef.current, [{ payload: event }]);
     const cancelledRunId = cancelledDurableRunIdOfEvent(event);
     if (cancelledRunId !== null) {
       const pending = refreshOrchestrator?.pendingReplacement ?? null;
@@ -1020,13 +1053,17 @@ export default function StylistPage() {
       clearStopRequest();
     }
     agent.adoptCursor(read.lastSeq);
+    rememberSubagentLinks(subagentLinksRef.current, read.events);
     const hydrated = await hydrateRead(read);
     const incoming = withUnavailableUserImages(
       localHistory(hydrated.read, thinkingVisible),
       hydrated.unavailable,
     );
     const existing = runtime.thread.getState().messages;
-    runtime.thread.reset(mergeThreadMessages(existing, incoming));
+    // A cold rebuild of the current run replaces the live attempt under its
+    // durable message identity; merging only by converted id would append the
+    // same reply a second time after a dropped stream or a warm reconnect.
+    runtime.thread.reset(adoptRebuiltRootReply(existing, incoming));
     setEpoch((value) => value + 1);
   }, [agent, runtime, thinkingVisible, hydrateRead, finishConfirmedCancellation, clearStopRequest]);
 
@@ -1362,7 +1399,41 @@ export default function StylistPage() {
         setFailure(read.terminal && read.status === 'failed' ? { kind: 'failed' } : { kind: 'none' });
         return;
       }
-      const paintedSeq = paintSuffix(runtime, messages, events, thinkingVisible, agent.liveTextMessageId);
+      rememberSubagentLinks(subagentLinksRef.current, events);
+      // A suffix that opens a NEW root step (its text/tool block did not start
+      // before the drop) must reconcile into the durable root reply that is
+      // already visible, never append a second sibling assistant reply. The
+      // suffix alone lacks the run's earlier child attribution too, so re-read
+      // the run's journal and adopt its one rebuilt reply under the existing
+      // message identity (child rows nest via SUBAGENT_STARTED parent links).
+      if (continuation(messages, events, agent.liveTextMessageId) === undefined && opensRootStep(events)) {
+        if (currentRootReply(messages) !== undefined) {
+          const read = await agent.coldRebuild(durableRunId);
+          if (!read.reachable) {
+            setFailure({ kind: 'disconnected' });
+            return;
+          }
+          if (read.terminal && read.status === 'cancelled') {
+            finishConfirmedCancellation(durableRunId);
+            return;
+          }
+          rememberSubagentLinks(subagentLinksRef.current, read.events);
+          const hydrated = await hydrateRead(read);
+          const rebuilt = withUnavailableUserImages(
+            localHistory(hydrated.read, thinkingVisible),
+            hydrated.unavailable,
+          );
+          runtime.thread.reset(adoptRebuiltRootReply(messages, rebuilt));
+          agent.adoptCursor(read.lastSeq);
+          setEpoch((value) => value + 1);
+          if (terminated) clearStopRequest();
+          setFailure(read.terminal && read.status === 'failed' ? { kind: 'failed' } : { kind: 'none' });
+          return;
+        }
+      }
+      const paintedSeq = paintSuffix(
+        runtime, messages, events, thinkingVisible, agent.liveTextMessageId, subagentLinksRef.current,
+      );
       if (paintedSeq !== undefined) agent.adoptCursor(paintedSeq);
       if (terminated) clearStopRequest();
       setFailure(terminated && last?.kind === EventType.RUN_ERROR ? { kind: 'failed' } : { kind: 'none' });
@@ -1382,6 +1453,7 @@ export default function StylistPage() {
     finishConfirmedCancellation,
     clearStopRequest,
     finishLostRaceSuccess,
+    hydrateRead,
   ]);
 
   /** The credential park's Continue action: an empty-object authorization resume. */

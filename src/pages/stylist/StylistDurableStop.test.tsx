@@ -731,10 +731,26 @@ describe('durable Stop — unconfirmed cancel command', () => {
     }));
     context.stream.close();
 
+    // The page observes RUN_FINISHED from the pre-projection subscriber; the
+    // pinned runtime may publish its final text one deferred notification
+    // later. Wait for the authoritative rendered reply, not merely for the
+    // Stop notice disappearing on an intermediate render.
+    await waitFor(() => expect(screen.getByText('Partial answer. Done.')).toBeInTheDocument());
     await waitFor(() => expect(screen.queryByText('Can’t confirm the stop yet; the reply may still be continuing.')).toBeNull());
     expect(screen.queryByText('Stopping…')).toBeNull();
     expect(screen.queryByText('Partial answer.')).toBeNull();
     expect(screen.getByText('Partial answer. Done.')).toBeInTheDocument();
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    expect(useChatStore.getState().durableRunId).toBe(RUN);
+    expect(useChatStore.getState().turnId).not.toBeNull();
+
+    // Follow-up tick: the final content and successful-run pointer stay
+    // settled (no stuck intermediate render or late rollback).
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(screen.getByText('Partial answer. Done.')).toBeInTheDocument();
+    expect(screen.queryByText('Partial answer.')).toBeNull();
+    expect(screen.queryByText('Can’t confirm the stop yet; the reply may still be continuing.')).toBeNull();
+    expect(screen.queryByText('Stopping…')).toBeNull();
     expect(screen.queryByText('The reply failed.')).toBeNull();
     expect(useChatStore.getState().durableRunId).toBe(RUN);
   });

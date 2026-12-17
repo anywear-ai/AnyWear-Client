@@ -302,6 +302,43 @@ index 6c815bb5f3fc48b84a409dd478b0e47dbc522e53..0b4d12b857ccab69fc76597b02db17cc
  		const bucket = partsByScope.get(bucketScope);
  		if (bucket) bucket.push({
  			index,
+diff --git a/dist/useAgUiRuntime.d.ts b/dist/useAgUiRuntime.d.ts
+index c5c8b15b0fdd976c40c28edf63fcd3a2b15265ac..1057fecc032760d1810649bc0bd400ca357e1474 100644
+--- a/dist/useAgUiRuntime.d.ts
++++ b/dist/useAgUiRuntime.d.ts
+@@ -12,6 +12,15 @@ export type AgUiAssistantRuntime = AssistantRuntime & {
+      * major release.
+      */
+     unstable_submitInterruptResponses: (responses: readonly AgUiResumeEntry[]) => Promise<void>;
++    /**
++     * Answers one original gate by its existing approval id through the same
++     * responder as `respondToToolApproval`.
++     */
++    unstable_respondToToolApproval: (approvalId: string, response: {
++        approved: boolean;
++        reason?: string;
++        text?: string;
++    }) => Promise<void>;
+ };
+ export declare function useAgUiRuntime(options: UseAgUiRuntimeOptions): AgUiAssistantRuntime;
+ //# sourceMappingURL=useAgUiRuntime.d.ts.map
+diff --git a/dist/useAgUiRuntime.js b/dist/useAgUiRuntime.js
+index 7daa239ffc8a1475d5a2e08893c03cb1c9a592d4..6f3069e2f6d8177e01e19388d4bf27ae4645e52a 100644
+--- a/dist/useAgUiRuntime.js
++++ b/dist/useAgUiRuntime.js
+@@ -238,7 +238,11 @@ function useAgUiRuntime(options) {
+ 			},
+ 			registerModelContextProvider: (provider) => baseRuntime.registerModelContextProvider(provider),
+ 			unstable_getPendingInterrupts: () => core.getPendingInterrupts()?.interrupts ?? [],
+-			unstable_submitInterruptResponses: (responses_1) => core.submitInterruptResponses(responses_1)
++			unstable_submitInterruptResponses: (responses_1) => core.submitInterruptResponses(responses_1),
++			unstable_respondToToolApproval: (approvalId, response) => core.respondToToolApproval({
++				approvalId,
++				...response
++			})
+ 		};
+ 	};
+ 	const [pinnedRuntime, setPinnedRuntime] = useState(() => ({
 diff --git a/src/index.ts b/src/index.ts
 index 51c7e0172eb305b22716ddae5ac2ae98431b5689..91da643fdc9a11319b40076720f2856146293a81 100644
 --- a/src/index.ts
@@ -738,3 +775,32 @@ index 7645d9620642da82544b0c8be7cd59ecc4454bd0..8a488ab0c99e46e570ee621a23346c2d
  };
  
  type JSONContainerScanner = {
+diff --git a/src/useAgUiRuntime.ts b/src/useAgUiRuntime.ts
+index 92418c99e7340c2b4364360798d7efacf0c89dc8..7574919c95d74c8d2e4a72ad0337306fb0449f72 100644
+--- a/src/useAgUiRuntime.ts
++++ b/src/useAgUiRuntime.ts
+@@ -57,6 +57,15 @@ export type AgUiAssistantRuntime = AssistantRuntime & {
+   unstable_submitInterruptResponses: (
+     responses: readonly AgUiResumeEntry[],
+   ) => Promise<void>;
++  /**
++   * Answers one original gate by its existing approval id through the same
++   * responder as `respondToToolApproval`. This is the binding for an original
++   * child gate rendered outside the read-only task transcript.
++   */
++  unstable_respondToToolApproval: (
++    approvalId: string,
++    response: { approved: boolean; reason?: string; text?: string },
++  ) => Promise<void>;
+ };
+ 
+ export function useAgUiRuntime(
+@@ -397,6 +406,8 @@ export function useAgUiRuntime(
+         core.getPendingInterrupts()?.interrupts ?? [],
+       unstable_submitInterruptResponses: (responses) =>
+         core.submitInterruptResponses(responses),
++      unstable_respondToToolApproval: (approvalId, response) =>
++        core.respondToToolApproval({ approvalId, ...response }),
+     };
+   };
+   const [pinnedRuntime, setPinnedRuntime] = useState(() => ({

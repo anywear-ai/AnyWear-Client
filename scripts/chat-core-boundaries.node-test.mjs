@@ -342,13 +342,13 @@ test('[c2] the transcript is the official vendored Thread, not an app-drawn fold
   );
   assert.match(
     page,
-    /const threadComponents = useMemo\(\(\) => \(\{\s*ComposerExtra: StylistComposerStatus,\s*AssistantMessage: VerifiedAssistantMessage,\s*\}\), \[\]\);/,
+    /const threadComponents = useMemo\(\(\) => \(\{\s*ComposerExtra: StylistComposerStatus,\s*AssistantMessage: VerifiedAssistantMessage,\s*TaskGroup: StylistTaskGroup,\s*\}\), \[\]\);/,
     'only the ComposerExtra and approved AssistantMessage composition slots are supplied',
   );
   assert.doesNotMatch(
     page,
-    /(?:Welcome|Indicator|ToolFallback|ToolGroup|ReasoningGroup|TaskGroup)\s*:/,
-    'no other transcript or approval component is overridden (#500, #508)',
+    /(?:Welcome|Indicator|ToolFallback|ToolGroup|ReasoningGroup)\s*:/,
+    'no other transcript or approval component is overridden (#500, #508, #509)',
   );
   assert.doesNotMatch(page, /ApprovalCard|InterruptCards|ToolCallCard|ChatInput|MessageList/, 'no app-drawn chat component remains');
 

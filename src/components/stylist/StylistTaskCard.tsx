@@ -1,0 +1,223 @@
+"use client";
+
+import { useEffect, useState, type FC } from 'react';
+import {
+  MessagePrimitive,
+  ReadonlyThreadProvider,
+  ThreadPrimitive,
+  useAuiState,
+  type ReasoningMessagePartComponent,
+  type ThreadMessage,
+  type ToolCallMessagePart,
+  type ToolCallMessagePartComponent,
+  type ToolCallMessagePartProps,
+  type ToolCallMessagePartStatus,
+} from '@assistant-ui/react';
+
+import { TaskCard, type TaskCardState } from '@/components/assistant-ui/elements/task-card';
+import { MarkdownText } from '@/components/assistant-ui/elements/markdown-text';
+import { Reasoning } from '@/components/assistant-ui/elements/reasoning.aui';
+import { ToolFallback } from '@/components/assistant-ui/elements/tool-fallback.aui';
+import { useChildGateApproval } from './delegated-approval-context';
+
+// The app-owned `Thread.components.TaskGroup` composition (#509).
+//
+// It is built only from the unchanged official primitives materialized in the
+// pinned registry closure: TaskCard (TaskCardBase), ReadonlyThreadProvider +
+// ThreadPrimitive.Messages for the live read-only child trace, the official
+// Reasoning component, MarkdownText and the official ToolFallback. The bound
+// stock task card is deliberately not mounted: its read-only transcript cannot
+// answer a child gate and its result body repeats the child text.
+
+type ThreadGroupPart = MessagePrimitive.GroupedParts.GroupPart;
+type TaskTiming = { readonly startedAt?: number; readonly completedAt?: number } | undefined;
+type TaskPart = ToolCallMessagePart & {
+  readonly status?: ToolCallMessagePartStatus;
+  readonly timing?: TaskTiming;
+};
+
+const STATE_LABELS: Record<TaskCardState, string> = {
+  working: 'Working',
+  waiting: 'Waiting for your approval',
+  done: 'Done',
+  failed: 'Couldn’t finish',
+  cancelled: 'Cancelled',
+};
+
+function pendingGateOf(messages: readonly ThreadMessage[] | undefined): ToolCallMessagePart | undefined {
+  for (const message of messages ?? []) {
+    if (message.role !== 'assistant') continue;
+    for (const part of message.content) {
+      if (part.type !== 'tool-call') continue;
+      if (part.approval && part.approval.approved === undefined && part.approval.resolution === undefined) {
+        return part as ToolCallMessagePart;
+      }
+      const inner = pendingGateOf(part.messages);
+      if (inner !== undefined) return inner;
+    }
+  }
+  return undefined;
+}
+
+function childErrorOf(messages: readonly ThreadMessage[] | undefined): string | undefined {
+  for (const message of messages ?? []) {
+    if (message.role !== 'assistant') continue;
+    if (message.status.type === 'incomplete') {
+      const error = (message.status as { error?: unknown }).error;
+      if (typeof error === 'string' && error.trim() !== '') return error;
+    }
+    for (const part of message.content) {
+      if (part.type !== 'tool-call') continue;
+      const inner = childErrorOf(part.messages);
+      if (inner !== undefined) return inner;
+    }
+  }
+  return undefined;
+}
+
+function stateOf(part: TaskPart): TaskCardState {
+  const nested = part.messages ?? [];
+  if (part.status?.type === 'incomplete') {
+    return part.status.reason === 'cancelled' ? 'cancelled' : 'failed';
+  }
+  if (nested.some((message) => message.role === 'assistant' && message.status.type === 'incomplete'
+    && message.status.reason === 'cancelled')) return 'cancelled';
+  if (nested.some((message) => message.role === 'assistant' && message.status.type === 'incomplete')) return 'failed';
+  if (pendingGateOf(nested) !== undefined) return 'waiting';
+  if (nested.some((message) => message.role === 'assistant' && message.status.type === 'requires-action')) return 'waiting';
+  if (part.status?.type === 'requires-action') return 'waiting';
+  if (part.status?.type === 'running'
+    || nested.some((message) => message.role === 'assistant' && message.status.type === 'running')) return 'working';
+  return 'done';
+}
+
+/** A user-term name for the delegated work, never the raw lifecycle state. */
+function workName(part: TaskPart): string {
+  const args = (part.args ?? {}) as Record<string, unknown>;
+  const scout = typeof args.subagent_type === 'string'
+    ? args.subagent_type
+    : typeof args.subagentType === 'string'
+      ? args.subagentType
+      : undefined;
+  if (scout === 'wardrobe_scout') return 'Wardrobe scout';
+  if (scout !== undefined && scout !== '') {
+    return scout.replace(/[_-]+/g, ' ').replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+  }
+  if (part.toolName === 'task') return 'Delegated task';
+  return part.toolName;
+}
+
+/** Live elapsed time from the timing the existing events expose; absent after a rebuild. */
+function useElapsed(timing: TaskTiming): string | undefined {
+  const active = timing?.startedAt !== undefined && timing.completedAt === undefined;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return undefined;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [active]);
+  if (timing?.startedAt === undefined) return undefined;
+  const ms = Math.max(0, (timing.completedAt ?? now) - timing.startedAt);
+  const seconds = Math.floor(ms / 1000);
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+const isPendingGate = (part: ToolCallMessagePart): boolean => part.approval !== undefined
+  && part.approval.approved === undefined && part.approval.resolution === undefined;
+
+/** Inside the read-only trace a pending gate is omitted: its one answerable copy is the action area. */
+const NestedToolCall: ToolCallMessagePartComponent = (part) =>
+  isPendingGate(part) ? null : <ToolFallback {...part} />;
+
+const NestedReasoning: ReasoningMessagePartComponent = (part) => <Reasoning {...part} />;
+
+const NestedMessage: FC = () => (
+  <MessagePrimitive.Root
+    data-slot="aui_task-transcript-message"
+    className="flex flex-col gap-1 text-xs leading-relaxed"
+  >
+    <MessagePrimitive.Parts
+      components={{ Text: MarkdownText, Reasoning: NestedReasoning, tools: { Fallback: NestedToolCall } }}
+    />
+  </MessagePrimitive.Root>
+);
+
+/** The unchanged official ToolFallback, bound to the original child gate's approval id. */
+const ChildGateAction: FC<{ gate: ToolCallMessagePart }> = ({ gate }) => {
+  const respond = useChildGateApproval();
+  const approval = gate.approval;
+  if (approval === undefined || respond === null) return null;
+  const respondToApproval = (response: Parameters<NonNullable<ToolCallMessagePartProps['respondToApproval']>>[0]) => {
+    const approved = 'approved' in response ? response.approved === true : false;
+    const note = 'text' in response && typeof response.text === 'string' && response.text !== ''
+      ? response.text
+      : 'reason' in response && typeof response.reason === 'string' && response.reason !== ''
+        ? response.reason
+        : undefined;
+    return respond(approval.id, { approved, ...(note !== undefined ? { reason: note } : {}) });
+  };
+  const props = {
+    ...gate,
+    status: { type: 'requires-action', reason: 'interrupt' },
+    respondToApproval,
+  } as unknown as ToolCallMessagePartProps;
+  return <ToolFallback {...props} />;
+};
+
+const TaskLane: FC<{
+  index: number;
+  isOpen: (toolCallId: string) => boolean;
+  onOpenChange: (toolCallId: string, open: boolean) => void;
+}> = ({ index, isOpen, onOpenChange }) => {
+  const part = useAuiState((state) => state.message.parts[index]) as unknown as TaskPart | undefined;
+  const elapsed = useElapsed(part?.timing);
+  if (part?.type !== 'tool-call') return null;
+  const state = stateOf(part);
+  const stateLabel = STATE_LABELS[state];
+  const messages = part.messages ?? [];
+  const gate = pendingGateOf(messages);
+  const childError = childErrorOf(messages);
+  return (
+    <div data-slot="stylist-task">
+      <span role="status" aria-live="polite" className="sr-only">{stateLabel}: {workName(part)}</span>
+      <TaskCard
+        label={workName(part)}
+        meta={stateLabel}
+        state={state}
+        elapsed={elapsed}
+        open={isOpen(part.toolCallId)}
+        onOpenChange={(next) => onOpenChange(part.toolCallId, next)}
+        actions={gate !== undefined ? <ChildGateAction gate={gate} /> : undefined}
+        result={childError !== undefined ? <p className="m-0 whitespace-pre-wrap">{childError}</p> : undefined}
+      >
+        {messages.length > 0 ? (
+          <ReadonlyThreadProvider messages={messages}>
+            <ThreadPrimitive.Messages>{() => <NestedMessage />}</ThreadPrimitive.Messages>
+          </ReadonlyThreadProvider>
+        ) : undefined}
+      </TaskCard>
+    </div>
+  );
+};
+
+/**
+ * The `Thread.components.TaskGroup` slot. A task card starts collapsed, keeps
+ * the person's open/closed choice across live updates, and its official
+ * disclosure button carries aria-expanded.
+ */
+const StylistTaskGroup: FC<{ group: ThreadGroupPart }> = ({ group }) => {
+  const [openById, setOpenById] = useState<Record<string, boolean>>({});
+  const isOpen = (toolCallId: string) => openById[toolCallId] === true;
+  const onOpenChange = (toolCallId: string, open: boolean) => {
+    setOpenById((current) => ({ ...current, [toolCallId]: open }));
+  };
+  return (
+    <div data-slot="stylist-task-group" className="my-2 flex flex-col gap-2">
+      {group.indices.map((index) => (
+        <TaskLane key={index} index={index} isOpen={isOpen} onOpenChange={onOpenChange} />
+      ))}
+    </div>
+  );
+};
+
+export default StylistTaskGroup;

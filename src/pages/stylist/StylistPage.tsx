@@ -28,6 +28,11 @@ import StopRequestNotice from '../../components/stylist/StopRequestNotice';
 import StylistComposerStatus from '../../components/stylist/StylistComposerStatus';
 import StylistImageDataRenderer from '../../components/stylist/StylistImageDataRenderer';
 import VerifiedAssistantMessage from '../../components/stylist/VerifiedAssistantMessage';
+import StylistTaskGroup from '../../components/stylist/StylistTaskCard';
+import {
+  ChildGateApprovalContext,
+  type ChildGateResponder,
+} from '../../components/stylist/delegated-approval-context';
 import {
   ReplyRefreshContext,
   type ReplyRefreshControls,
@@ -1412,7 +1417,13 @@ export default function StylistPage() {
   const threadComponents = useMemo(() => ({
     ComposerExtra: StylistComposerStatus,
     AssistantMessage: VerifiedAssistantMessage,
+    TaskGroup: StylistTaskGroup,
   }), []);
+
+  const respondToChildGate = useCallback<ChildGateResponder>(
+    (approvalId, response) => runtime.unstable_respondToToolApproval(approvalId, response),
+    [runtime],
+  );
 
   const replyRefreshControls = useMemo<ReplyRefreshControls>(() => ({
     beginVerifiedRefresh: (targetAssistantId, reload) => (
@@ -1459,7 +1470,9 @@ export default function StylistPage() {
                 onKeyDownCapture={onStopCaptureKeyDown}
               >
                 <StylistImageDataRenderer />
-                <Thread autoFocus={false} components={threadComponents} />
+                <ChildGateApprovalContext.Provider value={respondToChildGate}>
+                  <Thread autoFocus={false} components={threadComponents} />
+                </ChildGateApprovalContext.Provider>
               </div>
             </div>
           </StylistComposerStatusContext.Provider>

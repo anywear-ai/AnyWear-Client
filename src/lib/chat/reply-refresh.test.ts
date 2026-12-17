@@ -86,6 +86,7 @@ function fakeHost(initial: {
     getCursor: () => state.cursor,
     restoreCursor: (cursor) => { state.cursor = cursor; },
     getDurableRunId: () => state.durableRunId,
+    restoreDurableRunId: (durableRunId) => { state.durableRunId = durableRunId; },
     getFailure: () => state.failure,
     setFailure: (failure) => { state.failure = failure; },
     getPendingInterrupts: () => state.pendingInterrupts,
@@ -254,6 +255,9 @@ describe('ReplyRefreshOrchestrator', () => {
     expect(state.cursor).toBe(4);
     expect(state.messages.map((item) => item.id)).toEqual(['a1']);
     expect(state.failure).toEqual({ kind: 'failed' });
+    // The snapshot's persisted run pointer is put back too, so a reload never
+    // rebuilds with the unactivated replacing run as its current run.
+    expect(state.durableRunId).toBe('old-run');
     orchestrator.dispose();
   });
 
@@ -278,6 +282,7 @@ describe('ReplyRefreshOrchestrator', () => {
     expect(orchestrator.failPending({ kind: 'failed' })).toBe(true);
     expect(orchestrator.isPending).toBe(false);
     expect(state.cursor).toBe(4);
+    expect(state.durableRunId).toBe('old-run');
     expect(state.failure).toEqual({ kind: 'failed' });
   });
 
@@ -291,6 +296,7 @@ describe('ReplyRefreshOrchestrator', () => {
     expect(failed.handleRunError({ kind: 'failed' })).toBe(true);
     expect(failed.isPending).toBe(false);
     expect(first.state.cursor).toBe(4);
+    expect(first.state.durableRunId).toBe('old-run');
     expect(first.state.failure).toEqual({ kind: 'failed' });
 
     const second = fakeHost({ messages: [old], cursor: 4, durableRunId: 'old-run' });
@@ -301,6 +307,7 @@ describe('ReplyRefreshOrchestrator', () => {
     expect(cancelled.handleCancel()).toBe(true);
     expect(cancelled.isPending).toBe(false);
     expect(second.state.cursor).toBe(4);
+    expect(second.state.durableRunId).toBe('old-run');
     expect(second.state.failure).toEqual({ kind: 'none' });
   });
 

@@ -94,6 +94,8 @@ export interface ReplyRefreshHost {
   getCursor(): number;
   restoreCursor(cursor: number): void;
   getDurableRunId(): string | null;
+  /** Puts back the persisted run pointer captured by the branch snapshot. */
+  restoreDurableRunId(durableRunId: string | null): void;
   getFailure(): ChatFailure;
   setFailure(failure: ChatFailure): void;
   getPendingInterrupts(): readonly { readonly id?: string; readonly reason?: string }[];
@@ -433,6 +435,7 @@ export class ReplyRefreshOrchestrator {
       this.#setPending(null);
       this.#host.importRepository(pending.snapshot.repository);
       this.#host.restoreCursor(pending.snapshot.cursor);
+      this.#host.restoreDurableRunId(pending.snapshot.durableRunId);
     } finally {
       this.#restoring = false;
     }

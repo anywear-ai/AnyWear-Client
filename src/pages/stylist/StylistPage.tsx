@@ -338,11 +338,33 @@ export default function StylistPage() {
       // A terminal failed run contributes no assistant reply: its journal's
       // partial output is pending-only and the canonical history stays prior.
       const terminalFailure = reachable !== null && reachable.terminal && reachable.status === 'failed';
+      // A terminal run whose reply canonical GET does not carry did not
+      // activate (the replacement success gate failed, e.g. no visible root
+      // answer). Its journal output is discarded beside the old branch.
+      const currentRunHasAssistant = durableRunId !== null
+        && historyEntries.some(
+          (entry) => entry.runId === durableRunId && entry.message.role === 'assistant',
+        );
+      const terminalWithoutVisibleReply = reachable !== null
+        && reachable.terminal
+        && !terminalFailure
+        && !failed
+        && !currentRunHasAssistant;
+      // An active run's journal replay is the isolated pending view, not
+      // committed history: canonical GET supplies every committed row. The
+      // pending output becomes committed only through the terminal canonical
+      // re-read, so a reopened replacement's preamble never shows as a reply.
+      const activeRecovery = reachable !== null
+        && !terminalFailure
+        && durableRunId !== null
+        && (reachable.status === 'running' || reachable.status === 'waiting_children');
       try {
         const messages = await buildConversationHistory({
           historyEntries,
           currentRunId: durableRunId,
-          currentMessages: terminalFailure ? [] : reachable?.messages ?? [],
+          currentMessages: terminalFailure || activeRecovery || terminalWithoutVisibleReply
+            ? []
+            : reachable?.messages ?? [],
           prepareCurrent: (input) => withAuthoritativeInterrupts(input, {
             status: reachable?.status ?? 'unknown',
             interrupts: reachable?.interrupts ?? [],
@@ -351,16 +373,10 @@ export default function StylistPage() {
           showThinking: thinkingVisible,
           resolveImages,
         });
-        if (terminalFailure && !failed) setFailure({ kind: 'failed' });
+        if ((terminalFailure || terminalWithoutVisibleReply) && !failed) setFailure({ kind: 'failed' });
         // An active run is replayed from its journal into a pending view and
         // followed to its terminator; the canonical history read settles it.
-        if (
-          reachable !== null
-          && !failed
-          && !terminalFailure
-          && durableRunId !== null
-          && (reachable.status === 'running' || reachable.status === 'waiting_children')
-        ) {
+        if (activeRecovery && !failed && durableRunId !== null) {
           setRecoveryRunId(durableRunId);
         }
         return ExportedMessageRepository.fromArray(messages);
@@ -449,6 +465,9 @@ export default function StylistPage() {
       getCursor: () => agent.appliedSeq,
       restoreCursor: (cursor) => agent.restoreCursor(cursor),
       getDurableRunId: () => useChatStore.getState().durableRunId,
+      restoreDurableRunId: (durableRunId) => {
+        useChatStore.getState().setDurableRunId(durableRunId);
+      },
       getFailure: () => failureRef.current,
       setFailure: (next) => {
         failureRef.current = next;

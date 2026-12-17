@@ -165,6 +165,7 @@ describe('Reply refresh probe', () => {
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
     expect(screen.queryByText('Refreshing the reply...')).toBeNull();
     expect(screen.getByText('What should I wear?')).toBeInTheDocument();
+    expect(useChatStore.getState().durableRunId).toBe('33333333-3333-4333-8333-333333333333');
   });
 
   it('rolls a failed replacement back to the old reply after a partial preamble and shows the ordinary failed banner', async () => {
@@ -215,6 +216,9 @@ describe('Reply refresh probe', () => {
     expect(screen.queryByText('Partial preamble.')).toBeNull();
     await waitFor(() => expect(screen.queryByText('Refreshing the reply...')).toBeNull());
     expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    // Rollback also puts the old persisted run pointer back (not the failed
+    // unactivated replacement), so a reload rebuilds the old branch.
+    expect(useChatStore.getState().durableRunId).toBe(RUN);
 
     await sendTurn('Try again.');
     await waitFor(() => expect(posts.length).toBe(3));
@@ -321,6 +325,7 @@ describe('Reply refresh probe', () => {
     expect(screen.getByText('Old reply.')).toBeInTheDocument();
     expect(screen.queryByText('Pending replacement.')).toBeNull();
     expect(screen.queryByText('The reply failed.')).toBeNull();
+    expect(useChatStore.getState().durableRunId).toBe(RUN);
   });
 
   it('warm-replays a dropped pending replacement stream and still reconciles only after canonical success', async () => {
@@ -539,7 +544,9 @@ describe('Reply refresh probe', () => {
     render(<StylistPage />);
     expect(await screen.findByText('Old reply.')).toBeInTheDocument();
     expect(screen.getByText('Old tail.')).toBeInTheDocument();
-    expect(screen.getAllByText('Pending preamble.')).toHaveLength(1);
+    // The active run's journal replay stays an isolated pending view: its
+    // partial preamble is not spliced into the committed transcript.
+    expect(screen.queryByText('Pending preamble.')).toBeNull();
     expect(screen.queryByText('New reply.')).toBeNull();
     expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
 
@@ -623,7 +630,7 @@ describe('Reply refresh probe', () => {
 
     render(<StylistPage />);
     expect(await screen.findByText('Old reply.')).toBeInTheDocument();
-    expect(screen.getAllByText('Pending preamble.')).toHaveLength(1);
+    expect(screen.queryByText('Pending preamble.')).toBeNull();
     expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
 
     releaseWarm!();
@@ -789,5 +796,54 @@ describe('Normal provider failure surfacing (#508)', () => {
     expect(screen.getByText('Earlier reply.')).toBeInTheDocument();
     expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(1);
     expect(screen.queryByText(/reasoning_content|provider rejected/i)).toBeNull();
+  });
+
+  it('a terminal succeeded run without canonical assistant rows is not rendered as an activated replacement', async () => {
+    const REPLACING = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    useChatStore.setState({
+      thinkingVisible: true,
+      threadId: THREAD,
+      durableRunId: REPLACING,
+      turnId: 'turn-1',
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') throw new Error('a cold rebuild must not POST');
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: [
+            { run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Old reply.' } },
+            { run_id: RUN, message: { id: `history:${RUN}:2`, role: 'assistant', content: 'Old tail.' } },
+          ],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          return sse([
+            event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${REPLACING}#1` }),
+            event(2, { type: 'TEXT_MESSAGE_START', messageId: 'p1', role: 'assistant' }),
+            event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'p1', delta: 'Unactivated preamble.' }),
+            event(4, { type: 'TEXT_MESSAGE_END', messageId: 'p1' }),
+            event(5, {
+              type: 'RUN_FINISHED', threadId: THREAD, runId: `${REPLACING}#1`, outcome: { type: 'success' },
+            }),
+          ]);
+        }
+        return json({ run_id: REPLACING, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+    expect(screen.getByText('Old tail.')).toBeInTheDocument();
+    expect(screen.queryByText('Unactivated preamble.')).toBeNull();
+    expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
   });
 });

@@ -194,12 +194,16 @@ interface ColdRoutes {
   readonly status?: string;
   readonly terminal?: boolean;
   readonly approvals?: unknown[];
+  readonly messages?: readonly unknown[];
 }
 
 /** Answers the three cold-rebuild reads; anything else is unexpected. */
 function coldFetch(routes: ColdRoutes = {}) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url.includes('/chat/threads/')) {
+      return json({ thread_id: THREAD, messages: routes.messages ?? [], next_cursor: null });
+    }
     const auxiliary = auxiliaryRead(url, init);
     if (auxiliary !== null) return auxiliary;
     const accept = new Headers(init?.headers).get('accept') ?? '';
@@ -473,7 +477,16 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
 
   it('does not show a gate when the authoritative run status is not waiting_approval', async () => {
     seedRun();
-    vi.stubGlobal('fetch', coldFetch({ status: 'succeeded', terminal: true }));
+    vi.stubGlobal('fetch', coldFetch({
+      status: 'succeeded',
+      terminal: true,
+      // An ordinary run is active in canonical GET once its committed root
+      // steps exist; GET is the membership authority (#508).
+      messages: [{
+        run_id: RUN,
+        message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Let me check.' },
+      }],
+    }));
 
     render(<StylistPage />);
 
@@ -1516,6 +1529,7 @@ describe('StylistPage — user-image unavailable state and image warm reattach (
             { run_id: 'run-prior', message: imageUserMessage('u1', 'Show my coat', CHAT_IMAGE) },
             { run_id: 'run-prior', message: { id: 'history:prior:0', role: 'assistant', content: 'Here is your coat.' } },
             { run_id: 'run-prior', message: imageActivity('history:prior:0:image', WARDROBE_IMAGE, 'Wool Coat') },
+            { run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Current reply.' } },
           ],
           next_cursor: null,
         });

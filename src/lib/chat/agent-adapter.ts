@@ -668,7 +668,9 @@ export class AnyWearChatAgent extends HttpAgent {
   async cancelRun(durableRunId: string): Promise<CancelRunResult> {
     if (durableRunId === '') throw new Error('A durable run id is required to cancel');
     const response = await this.#fetch(this.#url(cancelRunPath(durableRunId)), { method: 'POST' });
-    if (!response.ok) throw new Error(`The chat cancel failed with status ${response.status}`);
+    // The reconciled cancel result is specifically HTTP 200. Any other 2xx
+    // (201, 202, 204) has no confirmed body/outcome and is not confirmation.
+    if (response.status !== 200) throw new Error(`The chat cancel failed with status ${response.status}`);
     const result = parseCancelRunResult(await response.json(), durableRunId);
     if (result === null) throw new Error('The chat cancel response was not recognised');
     return result;

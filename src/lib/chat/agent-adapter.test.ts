@@ -825,6 +825,15 @@ describe('AnyWearChatAgent — durable Stop cancel command', () => {
     const unavailable = harness({ transport: async () => jsonResponse({ error: 'temporary_failure' }, 503) });
     await expect(unavailable.agent.cancelRun(RUN)).rejects.toThrow('status 503');
 
+    for (const status of [201, 202, 204]) {
+      const otherSuccess = harness({
+        transport: async () => status === 204
+          ? new Response(null, { status })
+          : jsonResponse({ run_id: RUN, status: 'cancelled', terminal: true, outcome: 'cancelled' }, status),
+      });
+      await expect(otherSuccess.agent.cancelRun(RUN)).rejects.toThrow(`status ${status}`);
+    }
+
     const malformed = harness({
       transport: async () => jsonResponse({ run_id: RUN, status: 'cancelled', terminal: true }),
     });

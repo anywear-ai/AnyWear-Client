@@ -58,6 +58,7 @@ function fakeHost(initial: {
   readonly failure?: ChatFailure;
   readonly durableRunId?: string | null;
   readonly reconcile?: (pending: PendingReplacement) => Promise<ReplacementReconciliation>;
+  readonly committedSuccess?: boolean;
 }) {
   const state: FakeState = {
     messages: initial.messages,
@@ -90,6 +91,7 @@ function fakeHost(initial: {
     getFailure: () => state.failure,
     setFailure: (failure) => { state.failure = failure; },
     wasRunCancelled: () => false,
+    wasRunCommittedSuccess: () => initial.committedSuccess === true,
     getPendingInterrupts: () => state.pendingInterrupts,
     subscribe: (listener) => {
       state.listener = listener;
@@ -285,6 +287,66 @@ describe('ReplyRefreshOrchestrator', () => {
     expect(state.cursor).toBe(4);
     expect(state.durableRunId).toBe('old-run');
     expect(state.failure).toEqual({ kind: 'failed' });
+  });
+
+  it('never resolves a null replacement id to the snapshot old run on Reconnect', async () => {
+    const old = message('a1');
+    const { host, state, reconcileActivated } = fakeHost({
+      messages: [old],
+      cursor: 4,
+      durableRunId: 'old-run',
+    });
+    const orchestrator = new ReplyRefreshOrchestrator(host);
+    orchestrator.connect();
+    orchestrator.beginVerifiedRefresh('a1', vi.fn());
+
+    // The reload admission fails in transport before any RUN_STARTED names a
+    // replacement. The persisted durable id is still the old branch's.
+    expect(orchestrator.handleRunError({ kind: 'disconnected' })).toBe(true);
+    state.running = false;
+    state.listener?.();
+    expect(orchestrator.pendingReplacement?.replacingRunId).toBeNull();
+    expect(state.durableRunId).toBe('old-run');
+
+    await orchestrator.finishAfterReconnect();
+
+    expect(reconcileActivated).not.toHaveBeenCalled();
+    expect(orchestrator.isPending).toBe(false);
+    expect(state.messages.map((item) => item.id)).toEqual(['a1']);
+    expect(state.cursor).toBe(4);
+    expect(state.durableRunId).toBe('old-run');
+    expect(state.failure).toEqual({ kind: 'disconnected' });
+    orchestrator.dispose();
+  });
+
+  it('keeps a committed-success replacement pending when the canonical reconcile read rejects', async () => {
+    const old = message('a1');
+    const { host, state, reconcileActivated } = fakeHost({
+      messages: [old],
+      cursor: 4,
+      durableRunId: 'old-run',
+      committedSuccess: true,
+      reconcile: async () => { throw new Error('canonical read failed'); },
+    });
+    const orchestrator = new ReplyRefreshOrchestrator(host);
+    orchestrator.connect();
+    orchestrator.beginVerifiedRefresh('a1', vi.fn());
+    state.running = true;
+    state.listener?.();
+    state.durableRunId = 'new-run';
+    expect(orchestrator.handleRunError({ kind: 'disconnected' })).toBe(true);
+    state.running = false;
+    state.listener?.();
+
+    await orchestrator.finishAfterReconnect();
+
+    expect(reconcileActivated).toHaveBeenCalledTimes(1);
+    expect(orchestrator.pendingReplacement?.replacingRunId).toBe('new-run');
+    expect(state.messages.map((item) => item.id)).toEqual(['a1']);
+    expect(state.cursor).toBe(4);
+    expect(state.durableRunId).toBe('new-run');
+    expect(state.failure).toEqual({ kind: 'disconnected' });
+    orchestrator.dispose();
   });
 
   it('rolls the snapshot back on a failed replacement and on cancellation', () => {

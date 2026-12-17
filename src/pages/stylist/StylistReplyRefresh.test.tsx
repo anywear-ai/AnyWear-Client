@@ -431,6 +431,76 @@ describe('Reply refresh probe', () => {
     expect(posts).toHaveLength(2);
   });
 
+  it('does not let Reconnect adopt the old run for a Refresh whose admission failed before RUN_STARTED', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const RUN2 = '77777777-7777-4777-8777-777777777777';
+    let posts = 0;
+    let oldCanonicalVisible = false;
+    let oldRunReads = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts += 1;
+        if (posts === 1) return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'First reply.' });
+        if (posts === 2) return replyStream({ startSeq: 20, runId: RUN2, messageId: 'm2', text: 'Second reply.' });
+        // The replacement admission fails in transport before any RUN_STARTED
+        // or durable id exists; the persisted pointer is still RUN2 (old).
+        throw new TypeError('Failed to fetch');
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          // If Reconnect wrongly warm-reads the old run as the replacement,
+          // these old canonical assistant rows would falsely activate it.
+          messages: oldCanonicalVisible
+            ? [{ run_id: RUN2, message: { id: `history:${RUN2}:1`, role: 'assistant', content: 'Second reply.' } }]
+            : [],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        oldRunReads += 1;
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return json({ run_id: RUN2, status: 'succeeded', terminal: true, last_seq: 30, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('First question');
+    expect(await screen.findByText('First reply.')).toBeInTheDocument();
+    await sendTurn('Second question');
+    expect(await screen.findByText('Second reply.')).toBeInTheDocument();
+
+    const roots = document.querySelectorAll('[data-slot="aui_assistant-message-root"]');
+    expect(roots.length).toBe(2);
+    fireEvent.mouseEnter(roots[0]);
+    const refreshes = await screen.findAllByRole('button', { name: 'Refresh' });
+    fireEvent.click(refreshes[0]);
+    await waitFor(() => expect(posts).toBe(3));
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByText('First reply.')).toBeInTheDocument();
+    expect(screen.getByText('Second reply.')).toBeInTheDocument();
+    expect(screen.getByText('Second question')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
+
+    oldCanonicalVisible = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).toBeNull());
+    expect(oldRunReads).toBe(0);
+    expect(screen.getByText('First reply.')).toBeInTheDocument();
+    expect(screen.getByText('Second reply.')).toBeInTheDocument();
+    expect(screen.getByText('Second question')).toBeInTheDocument();
+    expect(screen.queryByText('Refreshing the reply...')).toBeNull();
+    expect(screen.getByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    expect(useChatStore.getState().durableRunId).toBe(RUN2);
+  });
+
   it('route leave/unmount does not cancel-rollback a pending Refresh: the replacement pointer survives for re-entry recovery', async () => {
     const REPLACING = 'acacacac-acac-4cac-8cac-acacacacacac';
     useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });

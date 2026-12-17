@@ -100,6 +100,8 @@ export interface ReplyRefreshHost {
   setFailure(failure: ChatFailure): void;
   /** Whether an authoritative terminal cancelled observation named this run. */
   wasRunCancelled(runId: string | null): boolean;
+  /** Whether an already_terminal success for this run awaits canonical import. */
+  wasRunCommittedSuccess(runId: string | null): boolean;
   getPendingInterrupts(): readonly { readonly id?: string; readonly reason?: string }[];
   subscribe(listener: () => void): () => void;
   /**
@@ -405,9 +407,19 @@ export class ReplyRefreshOrchestrator {
     if (this.#settling) return;
     this.#settling = true;
     try {
-      const resolved: PendingReplacement = pending.replacingRunId === null
-        ? { ...pending, replacingRunId: this.#host.getDurableRunId() }
+      const durableRunId = this.#host.getDurableRunId();
+      const resolved: PendingReplacement | null = pending.replacingRunId === null
+        ? durableRunId !== null && durableRunId !== pending.snapshot.durableRunId
+          ? { ...pending, replacingRunId: durableRunId }
+          : null
         : pending;
+      // The replacement never reported RUN_STARTED. The persisted durable id
+      // still belongs to the old branch (admission ended in transport failure
+      // or asked to reconnect): never substitute it as the replacement's id.
+      if (resolved === null) {
+        this.#rollback(pending, this.#host.getFailure());
+        return;
+      }
       // A durable Stop/cancellation terminal is an authoritative non-success:
       // roll the snapshot back silently (no failed banner, no canonical GET
       // activation probe). The page performs the shared confirmed cleanup.
@@ -415,9 +427,10 @@ export class ReplyRefreshOrchestrator {
         this.#rollback(pending, pending.snapshot.failure);
         return;
       }
+      const committedSuccess = this.#host.wasRunCommittedSuccess(resolved.replacingRunId);
       // A parked replacement is not a success: the park is non-success and the
       // old branch stays canonical. Rollback also drops the parked gate.
-      if (this.#host.getPendingInterrupts().length > 0) {
+      if (!committedSuccess && this.#host.getPendingInterrupts().length > 0) {
         this.#rollback(pending, pending.snapshot.failure);
         return;
       }
@@ -428,11 +441,23 @@ export class ReplyRefreshOrchestrator {
         this.#sawRunning = false;
         this.#transportDropped = false;
         this.#host.setFailure({ kind: 'none' });
+      } else if (committedSuccess) {
+        // A committed terminal success is preserved for retry: the canonical
+        // read did not import it yet, so the snapshot stays pending (never
+        // rolled back/lost) and the existing disconnected banner offers retry.
+        this.#host.setFailure({ kind: 'disconnected' });
       } else {
         this.#rollback(pending, result.failure ?? pending.snapshot.failure);
       }
     } catch {
-      if (this.#pending === pending) this.#rollback(pending, { kind: 'disconnected' });
+      if (this.#pending === pending) {
+        const runId = pending.replacingRunId ?? this.#host.getDurableRunId();
+        if (runId !== null && this.#host.wasRunCommittedSuccess(runId)) {
+          this.#host.setFailure({ kind: 'disconnected' });
+        } else {
+          this.#rollback(pending, { kind: 'disconnected' });
+        }
+      }
     } finally {
       this.#settling = false;
     }

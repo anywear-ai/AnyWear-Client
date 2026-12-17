@@ -303,6 +303,9 @@ export default function StylistPage() {
   const verifiedRunIdRef = useRef<string | null>(useChatStore.getState().durableRunId);
   const handledCancelledRunRef = useRef<string | null>(null);
   const terminalCancelledRunRef = useRef<string | null>(null);
+  // An already_terminal success whose canonical reply is not imported yet.
+  // Kept transiently until the canonical read succeeds, then cleared.
+  const lostRaceSuccessRef = useRef<{ readonly runId: string; readonly lastSeq?: number } | null>(null);
   // A run attached cold through Reattach is not the runtime's active run; its
   // cancellation view is canonical GET, not a trim of the previous branch.
   const reattachedRunIdRef = useRef<string | null>(null);
@@ -475,6 +478,14 @@ export default function StylistPage() {
         // intent across a 409 `run_active`: the conflict names the run to
         // Reattach to, after which the verified durable id may receive it.
         // No turn-id tombstone or admission redesign is involved.
+        //
+        // A pre-ID Stop belongs to that one stream-scoped admission. When the
+        // admission ends in transport failure before RUN_STARTED there is no
+        // durable id to cancel, so discard the intent; otherwise its stale
+        // token would be flushed by a later unrelated turn's RUN_STARTED.
+        if (next.kind === 'disconnected' && pendingStopRef.current !== null) {
+          clearStopRequest();
+        }
         const keepLostAdmissionStop = next.kind === 'conflict' && pendingStopRef.current !== null;
         // A pending whole-reply Refresh owns its own rollback: the failed
         // replacement's journal must never be merged into the visible branch.
@@ -555,10 +566,14 @@ export default function StylistPage() {
         setFailure(next);
       },
       wasRunCancelled: (runId) => runId !== null && terminalCancelledRunRef.current === runId,
+      wasRunCommittedSuccess: (runId) => runId !== null && lostRaceSuccessRef.current?.runId === runId,
       getPendingInterrupts: () => runtime.unstable_getPendingInterrupts(),
       subscribe: (listener) => runtime.thread.subscribe(listener),
       reconcileActivated: (pending) => reconcileActivatedRef.current(pending),
-      onPendingChange: (pending) => setRefreshPending(pending !== null),
+      onPendingChange: (pending) => {
+        setRefreshPending(pending !== null);
+        if (pending === null) lostRaceSuccessRef.current = null;
+      },
     });
     setRefreshOrchestrator(orchestrator);
     return () => {
@@ -697,63 +712,87 @@ export default function StylistPage() {
 
   /**
    * `already_terminal` success: the cancel lost the race. Clear Stop state,
-   * re-read canonical history and import the now-active whole reply. Never roll
-   * the successful reply back to a Refresh snapshot.
+   * re-read canonical history and import the now-active whole reply. The
+   * pending Refresh snapshot is preserved until that canonical read actually
+   * succeeds; a retryable read failure leaves it (or the ordinary run) in
+   * place for the existing Reconnect action and never rolls success back.
    */
   const finishLostRaceSuccess = useCallback(async (runId: string, lastSeq?: number): Promise<void> => {
     clearStopRequest();
+    lostRaceSuccessRef.current = { runId, lastSeq };
     const pending = refreshOrchestrator?.pendingReplacement ?? null;
-    if (pending !== null) {
-      // Success won the race. The replacement is now canonical, so clear the
-      // pending snapshot before importing the now-active whole reply. Doing
-      // this while the original stream still looks running must not let the
-      // pending orchestrator restore the old snapshot over the new reply.
-      const { snapshot, targetAssistantId } = pending;
-      refreshOrchestrator?.handleCancel();
-      // handleCancel restores the snapshot's previous durable-run pointer;
-      // the terminal outcome has already named the succeeded run, so keep
-      // that verified pointer (never the old run id) during the canonical read.
-      useChatStore.getState().setDurableRunId(runId);
-      verifiedRunIdRef.current = runId;
+    try {
       const threadId = useChatStore.getState().threadId;
-      if (threadId === null) return;
+      if (threadId === null) throw new Error('No thread to reconcile');
       const entries = await agent.readThreadHistory(threadId);
-      const replacementEntries = entries.filter(
-        (entry) => entry.runId === runId && entry.message.role !== 'user',
-      );
-      if (!replacementEntries.some((entry) => entry.message.role === 'assistant')) return;
-      const reply = await buildPriorHistory(replacementEntries, null, thinkingVisible, resolveImages);
-      const prefix = visibleReplyPrefix(snapshot.messages, targetAssistantId);
-      if (prefix === null) return;
-      runtime.thread.reset([...prefix, ...reply]);
+      if (pending !== null) {
+        if (refreshOrchestrator?.pendingReplacement !== pending) {
+          // Another path already completed or dropped the pending Refresh.
+          if (lostRaceSuccessRef.current?.runId === runId) lostRaceSuccessRef.current = null;
+          return;
+        }
+        const replacementEntries = entries.filter(
+          (entry) => entry.runId === runId && entry.message.role !== 'user',
+        );
+        if (!replacementEntries.some((entry) => entry.message.role === 'assistant')) {
+          throw new Error('The canonical replacement reply is not available yet');
+        }
+        const reply = await buildPriorHistory(replacementEntries, null, thinkingVisible, resolveImages);
+        const prefix = visibleReplyPrefix(pending.snapshot.messages, pending.targetAssistantId);
+        if (prefix === null) throw new Error('The pending Refresh target is not in the snapshot');
+        if (refreshOrchestrator?.pendingReplacement !== pending) {
+          if (lostRaceSuccessRef.current?.runId === runId) lostRaceSuccessRef.current = null;
+          return;
+        }
+        // Success won the race and the canonical reply is actually imported
+        // now. Only here clear the pending snapshot; before this point the old
+        // branch must keep showing rather than being silently lost.
+        refreshOrchestrator?.handleCancel();
+        runtime.thread.reset([...prefix, ...reply]);
+        setEpoch((value) => value + 1);
+        setFailure({ kind: 'none' });
+        useChatStore.getState().setDurableRunId(runId);
+        verifiedRunIdRef.current = runId;
+        if (lastSeq !== undefined) agent.adoptCursor(lastSeq);
+        lostRaceSuccessRef.current = null;
+        return;
+      }
+      if (useChatStore.getState().durableRunId !== runId) {
+        if (lostRaceSuccessRef.current?.runId === runId) lostRaceSuccessRef.current = null;
+        return;
+      }
+      const replyEntries = entries.filter((entry) => entry.runId === runId && entry.message.role !== 'user');
+      if (!replyEntries.some((entry) => entry.message.role === 'assistant')) {
+        throw new Error('The canonical reply is not available yet');
+      }
+      const reply = await buildPriorHistory(replyEntries, null, thinkingVisible, resolveImages);
+      if (useChatStore.getState().durableRunId !== runId) {
+        if (lostRaceSuccessRef.current?.runId === runId) lostRaceSuccessRef.current = null;
+        return;
+      }
+      const current = runtime.thread.getState().messages;
+      let end = current.length;
+      for (let index = current.length - 1; index >= 0; index -= 1) {
+        if (current[index].role === 'user') {
+          end = index + 1;
+          break;
+        }
+      }
+      runtime.thread.reset([...current.slice(0, end), ...reply]);
       setEpoch((value) => value + 1);
       setFailure({ kind: 'none' });
       useChatStore.getState().setDurableRunId(runId);
+      verifiedRunIdRef.current = runId;
       if (lastSeq !== undefined) agent.adoptCursor(lastSeq);
-      return;
+      lostRaceSuccessRef.current = null;
+    } catch {
+      // The cancel response already confirmed a terminal success. Keep the
+      // pending Refresh snapshot (or ordinary run) intact and reuse the
+      // existing disconnected banner's Reconnect action to retry canonical
+      // reconciliation. Never drop committed success on a read failure.
+      lostRaceSuccessRef.current = { runId, lastSeq };
+      setFailure({ kind: 'disconnected' });
     }
-    const threadId = useChatStore.getState().threadId;
-    if (threadId === null) return;
-    const entries = await agent.readThreadHistory(threadId);
-    const replyEntries = entries.filter((entry) => entry.runId === runId && entry.message.role !== 'user');
-    if (!replyEntries.some((entry) => entry.message.role === 'assistant')) {
-      // No canonical rows yet: keep the live success path authoritative, never
-      // roll the visible old branch back.
-      return;
-    }
-    const reply = await buildPriorHistory(replyEntries, null, thinkingVisible, resolveImages);
-    const current = runtime.thread.getState().messages;
-    let end = current.length;
-    for (let index = current.length - 1; index >= 0; index -= 1) {
-      if (current[index].role === 'user') {
-        end = index + 1;
-        break;
-      }
-    }
-    runtime.thread.reset([...current.slice(0, end), ...reply]);
-    setEpoch((value) => value + 1);
-    setFailure({ kind: 'none' });
-    if (lastSeq !== undefined) agent.adoptCursor(lastSeq);
   }, [refreshOrchestrator, agent, runtime, thinkingVisible, resolveImages, clearStopRequest, setFailure, setEpoch]);
 
   /** `already_terminal` failed: the normal existing failed path. */
@@ -776,7 +815,10 @@ export default function StylistPage() {
           return;
         }
         if (isSuccessfulTerminalCancelResult(result)) {
-          void finishLostRaceSuccess(runId, result.lastSeq);
+          void finishLostRaceSuccess(runId, result.lastSeq).catch(() => {
+            lostRaceSuccessRef.current = { runId, lastSeq: result.lastSeq };
+            setFailure({ kind: 'disconnected' });
+          });
           return;
         }
         if (isFailedTerminalCancelResult(result)) {
@@ -792,7 +834,7 @@ export default function StylistPage() {
         applyStopState('unconfirmed');
       },
     );
-  }, [agent, applyStopState, finishConfirmedCancellation, finishLostRaceSuccess, finishAlreadyTerminalFailed]);
+  }, [agent, applyStopState, finishConfirmedCancellation, finishLostRaceSuccess, finishAlreadyTerminalFailed, setFailure]);
 
   /**
    * Begin (or retry) a durable Stop. Only a genuinely running request is
@@ -800,15 +842,21 @@ export default function StylistPage() {
    * held in memory and never sent for an unknown or previous run id.
    */
   const requestStop = useCallback((): void => {
-    if (!runtime.thread.getState().isRunning) return;
     if (stopRequestStateRef.current === 'stopping') return;
+    const retryingUnconfirmed = stopRequestStateRef.current === 'unconfirmed';
+    if (!runtime.thread.getState().isRunning && !retryingUnconfirmed) return;
+    if (retryingUnconfirmed
+      && (verifiedRunIdRef.current === null || verifiedRunIdRef.current === '')) {
+      return;
+    }
     const token = stopAttemptRef.current + 1;
     stopAttemptRef.current = token;
     pendingStopRef.current = null;
     applyStopState('stopping');
     const runId = verifiedRunIdRef.current;
     if (runId !== null && runId !== '') cancelAttempt(token, runId);
-    else pendingStopRef.current = token;
+    else if (runtime.thread.getState().isRunning) pendingStopRef.current = token;
+    else applyStopState('unconfirmed');
   }, [runtime, applyStopState, cancelAttempt]);
 
   /** Live wire events: authoritative cancellation and other terminal observations. */
@@ -844,7 +892,10 @@ export default function StylistPage() {
   }, [agent, handleAgentEvent]);
 
   useEffect(() => useChatStore.subscribe((state, previous) => {
-    if (state.turnId !== previous.turnId) verifiedRunIdRef.current = null;
+    if (state.turnId !== previous.turnId) {
+      verifiedRunIdRef.current = null;
+      lostRaceSuccessRef.current = null;
+    }
     if (state.durableRunId !== previous.durableRunId) {
       verifiedRunIdRef.current = state.durableRunId;
       refreshOrchestrator?.noteDurableRunId(state.durableRunId);
@@ -1175,8 +1226,23 @@ export default function StylistPage() {
   /** Fold the committed tail on a terminator or clean EOF. A park is re-read
    * authoritatively (whole journal + run status + pending approvals). */
   const warmReattach = useCallback(async (): Promise<void> => {
-    const durableRunId = useChatStore.getState().durableRunId;
     if (reading.current) return;
+    const lostSuccess = lostRaceSuccessRef.current;
+    if (lostSuccess !== null) {
+      // An already_terminal success whose canonical GET failed: the existing
+      // Reconnect action retries only that read/import. Pending and committed
+      // success stay intact; the normal warm replay is not involved.
+      reading.current = true;
+      setReconnecting(true);
+      try {
+        await finishLostRaceSuccess(lostSuccess.runId, lostSuccess.lastSeq);
+      } finally {
+        reading.current = false;
+        setReconnecting(false);
+      }
+      return;
+    }
+    const durableRunId = useChatStore.getState().durableRunId;
     if (durableRunId === null) {
       setFailure({ kind: 'none' });
       return;
@@ -1194,6 +1260,16 @@ export default function StylistPage() {
         }
       }
       if (orchestrator?.isPending === true) {
+        const pendingReplacement = orchestrator.pendingReplacement;
+        if (pendingReplacement !== null
+          && pendingReplacement.replacingRunId === null
+          && (durableRunId === null || durableRunId === pendingReplacement.snapshot.durableRunId)) {
+          // The replacement admission ended before any RUN_STARTED named it.
+          // Reconnect must not warm-reattach the snapshot's old durable run
+          // and accept its canonical reply as this Refresh's success.
+          orchestrator.failPending(failureRef.current);
+          return;
+        }
         // A pending whole-reply Refresh keeps its snapshot published. The
         // warm replay only waits for the replacing run's terminator; it never
         // paints the replacement's output into the visible branch. Canonical
@@ -1291,6 +1367,7 @@ export default function StylistPage() {
     refreshOrchestrator,
     finishConfirmedCancellation,
     clearStopRequest,
+    finishLostRaceSuccess,
   ]);
 
   /** The credential park's Continue action: an empty-object authorization resume. */
@@ -1353,7 +1430,7 @@ export default function StylistPage() {
                 onReconnect={() => { void warmReattach(); }}
                 onContinueGrant={continueAfterGrant}
               />
-              {running ? (
+              {running || (stopRequestState === 'unconfirmed' && !parked) ? (
                 <StopRequestNotice state={stopRequestState} onRetryStop={requestStop} />
               ) : null}
               {pendingRefresh ? (

@@ -668,6 +668,33 @@ describe('durable Stop — unconfirmed cancel command', () => {
     expect(useChatStore.getState().turnId).toBeNull();
   });
 
+  it('keeps the unconfirmed Retry Stop reachable after the stream drops and retries the same verified durable run', async () => {
+    const context = await renderOpenOrdinaryRun((call) => {
+      if (call === 1) return json({ error: 'temporary_failure' }, 503);
+      return json(cancelBody(RUN, 'cancelled', 'cancelled'));
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
+    expect(await screen.findByText('Can’t confirm the stop yet; the reply may still be continuing.')).toBeInTheDocument();
+
+    context.stream.fail(new TypeError('network connection dropped'));
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    // The Stop state is still unconfirmed after the stream is gone: it must
+    // remain reachable, and its retry uses the already verified durable id.
+    expect(screen.getByText('Can’t confirm the stop yet; the reply may still be continuing.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try stopping again' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Stop generating' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try stopping again' }));
+    await waitFor(() => expect(context.cancels).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByText('Can’t confirm the stop yet; the reply may still be continuing.')).toBeNull());
+    expect(screen.queryByText('Partial answer.')).toBeNull();
+    expect(screen.getAllByText('Hello stylist')).toHaveLength(1);
+    expect(screen.queryByText('Connection lost.')).toBeNull();
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    expect(useChatStore.getState().durableRunId).toBeNull();
+    expect(useChatStore.getState().turnId).toBeNull();
+  });
+
   it('a 5xx unconfirmed cancel is superseded by an authoritative terminal cancelled live event, performing cleanup exactly once', async () => {
     const context = await renderOpenOrdinaryRun(() => json({ error: 'service_unavailable' }, 503));
     fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
@@ -1270,5 +1297,167 @@ describe('durable Stop — cold reopen and canonical GET membership', () => {
     expect(screen.queryByText('The reply failed.')).toBeNull();
     expect(useChatStore.getState().durableRunId).toBeNull();
     expect(useChatStore.getState().turnId).toBeNull();
+  });
+});
+
+describe('durable Stop — failed pre-ID admission', () => {
+  it('discards a pendingStop when admission ends in transport failure before RUN_STARTED, so a later unrelated turn is never cancelled', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const NEXT_RUN = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    let rejectAdmission: ((reason?: unknown) => void) | null = null;
+    const admission = new Promise<Response>((_resolve, reject) => { rejectAdmission = reject; });
+    let chatPosts = 0;
+    let cancels = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/cancel')) {
+        cancels += 1;
+        return json(cancelBody(NEXT_RUN, 'cancelled', 'cancelled'));
+      }
+      if (init?.method === 'POST') {
+        chatPosts += 1;
+        if (chatPosts === 1) return admission;
+        return replyStream({ startSeq: 20, runId: NEXT_RUN, messageId: 'm2', text: 'Unrelated reply.' });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/runs/')) return json({ run_id: NEXT_RUN, status: 'running', terminal: false, last_seq: 1, events: [] });
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('Question whose admission fails');
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop generating' }));
+    expect(await screen.findByText('Stopping…')).toBeInTheDocument();
+    rejectAdmission!(new TypeError('Failed to fetch'));
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Stopping…')).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Try stopping again' })).toBeNull();
+    expect(cancels).toBe(0);
+
+    await sendTurn('Next unrelated turn');
+    expect(await screen.findByText('Unrelated reply.')).toBeInTheDocument();
+    await waitFor(() => expect(useChatStore.getState().durableRunId).toBe(NEXT_RUN));
+    expect(cancels).toBe(0);
+    expect(fetchMock.mock.calls.some(
+      ([input, init]) => init?.method === 'POST' && String(input).endsWith('/cancel'),
+    )).toBe(false);
+  });
+});
+
+describe('durable Stop — already_terminal success reconciliation retry', () => {
+  it('keeps the pending Refresh snapshot and committed success when canonical GET rejects, then Reconnect retries and imports the reply', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const REPLACING = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    let chatPosts = 0;
+    let activated = false;
+    let rejectNextRead = false;
+    let threadReads = 0;
+    const stream = openSse([
+      event(40, { type: 'RUN_STARTED', threadId: THREAD, runId: `${REPLACING}#1` }),
+      event(41, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
+      event(42, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Pending replacement.' }),
+    ]);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/cancel')) {
+        activated = true;
+        rejectNextRead = true;
+        return json(cancelBody(REPLACING, 'succeeded', 'already_terminal'));
+      }
+      if (init?.method === 'POST') {
+        chatPosts += 1;
+        if (chatPosts === 1) return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Old reply.' });
+        return stream.response;
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        threadReads += 1;
+        if (rejectNextRead) {
+          rejectNextRead = false;
+          throw new TypeError('Failed to fetch');
+        }
+        return json({
+          thread_id: THREAD,
+          messages: activated
+            ? [{ run_id: REPLACING, message: { id: `history:${REPLACING}:1`, role: 'assistant', content: 'New reply.' } }]
+            : [],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(chatPosts).toBe(2));
+    await screen.findByRole('button', { name: 'Stop generating' });
+    fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
+
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    // The pending Refresh and its old branch are still intact after the read
+    // rejection; no committed success was dropped or rolled back.
+    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(screen.queryByText('New reply.')).toBeNull();
+    expect(screen.getByText('Refreshing the reply...')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
+    expect(screen.queryByText('Pending replacement.')).toBeNull();
+    expect(useChatStore.getState().durableRunId).toBe(REPLACING);
+    expect(threadReads).toBe(2);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(await screen.findByText('New reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
+    expect(screen.queryByText('Connection lost.')).toBeNull();
+    expect(screen.queryByText('Pending replacement.')).toBeNull();
+    expect(screen.queryByText('Refreshing the reply...')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).toBeNull();
+    expect(threadReads).toBe(3);
+    expect(useChatStore.getState().durableRunId).toBe(REPLACING);
+  });
+
+  it('ordinary already_terminal success read rejection keeps the run and Reconnect retries the canonical import', async () => {
+    let activated = false;
+    let rejectRead = false;
+    const context = await renderOpenOrdinaryRun(
+      () => {
+        activated = true;
+        rejectRead = true;
+        return json(cancelBody(RUN, 'succeeded', 'already_terminal'));
+      },
+      () => {
+        if (rejectRead) {
+          rejectRead = false;
+          throw new TypeError('Failed to fetch');
+        }
+        return activated
+          ? [{ run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Final canonical reply.' } }]
+          : [];
+      },
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByText('Partial answer.')).toBeInTheDocument();
+    expect(screen.queryByText('Final canonical reply.')).toBeNull();
+    expect(screen.queryByText('Stopping…')).toBeNull();
+    expect(useChatStore.getState().durableRunId).toBe(RUN);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(await screen.findByText('Final canonical reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Partial answer.')).toBeNull();
+    expect(screen.queryByText('Connection lost.')).toBeNull();
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    expect(useChatStore.getState().durableRunId).toBe(RUN);
+    expect(context.cancels).toHaveLength(1);
   });
 });

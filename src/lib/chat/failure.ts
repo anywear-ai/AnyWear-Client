@@ -39,6 +39,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+/**
+ * The closed terminal `RUN_ERROR` code vocabulary the Agent may put on the
+ * runtime error (`@assistant-ui/react-ag-ui` copies `RUN_ERROR.code` onto the
+ * thrown `Error`). A terminal run error is not a transport failure: its message
+ * can mention a provider's own words (for example "stream", "connection" or
+ * "fetch"), so the known code must classify it before the message heuristics
+ * below. No new `ChatFailure` kind is introduced for any of them.
+ */
+const TERMINAL_RUN_ERROR_CODES: ReadonlySet<string> = new Set([
+  'authorization_expired',
+  'approval_expired',
+  'model_error',
+  'storage_error',
+  'max_steps',
+  'child_failed',
+  'internal_error',
+]);
+
 /** The latch as the banner's own union. */
 export function failureForLatch(latch: ChatLatch): ChatFailure {
   switch (latch.kind) {
@@ -69,6 +87,13 @@ export function failureForLatch(latch: ChatLatch): ChatFailure {
  */
 export function failureFor(error: unknown): ChatFailure {
   if (isRecord(error) && error.name === 'AbortError') return { kind: 'none' };
+
+  // A terminal RUN_ERROR is a failed reply whatever words its bounded provider
+  // message carries. Check the known vocabulary before the transport-like
+  // message heuristics so `model_error` cannot be read as a dropped stream.
+  if (isRecord(error) && typeof error.code === 'string' && TERMINAL_RUN_ERROR_CODES.has(error.code)) {
+    return { kind: 'failed' };
+  }
 
   if (isRecord(error)) {
     const status = typeof error.status === 'number' ? error.status : undefined;

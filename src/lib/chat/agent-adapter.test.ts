@@ -399,6 +399,15 @@ describe('AnyWearChatAgent — the journal', () => {
     expect(agent.appliedSeq).toBe(7);
   });
 
+  it('restores a saved warm cursor for a whole-reply Refresh rollback', () => {
+    const { agent } = harness();
+    agent.adoptCursor(7);
+    agent.restoreCursor(3);
+    expect(agent.appliedSeq).toBe(3);
+    agent.restoreCursor(-1);
+    expect(agent.appliedSeq).toBe(0);
+  });
+
   it('returns the committed rows on clean EOF without acknowledging them or requesting JSON', async () => {
     const { agent, calls } = harness({ durableRunId: RUN, transport: async () => sseResponse([
       withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' tail' }, 6),

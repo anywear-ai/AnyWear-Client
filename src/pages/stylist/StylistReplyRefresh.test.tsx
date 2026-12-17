@@ -1,0 +1,793 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fetchAuthSession, signOut } from 'aws-amplify/auth';
+
+vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn(), signOut: vi.fn() }));
+
+import StylistPage from './StylistPage';
+import { useChatStore } from '../../store/chatStore';
+import { useAuthStore } from '../../store/authStore';
+
+const THREAD = '11111111-1111-4111-8111-111111111111';
+const RUN = '22222222-2222-4222-8222-222222222222';
+const encoder = new TextEncoder();
+
+function event(seq: number, body: Record<string, unknown>): Record<string, unknown> {
+  return { ...body, metadata: { anywear: { seq } } };
+}
+
+function sse(events: readonly Record<string, unknown>[]): Response {
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (const payload of events) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+      controller.close();
+    },
+  }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+}
+
+function replyStream(options: {
+  readonly startSeq: number;
+  readonly runId: string;
+  readonly messageId: string;
+  readonly text: string;
+}): Response {
+  return sse([
+    event(options.startSeq, { type: 'RUN_STARTED', threadId: THREAD, runId: `${options.runId}#1` }),
+    event(options.startSeq + 1, { type: 'TEXT_MESSAGE_START', messageId: options.messageId, role: 'assistant' }),
+    event(options.startSeq + 2, { type: 'TEXT_MESSAGE_CONTENT', messageId: options.messageId, delta: options.text }),
+    event(options.startSeq + 3, { type: 'TEXT_MESSAGE_END', messageId: options.messageId }),
+    event(options.startSeq + 4, {
+      type: 'RUN_FINISHED',
+      threadId: THREAD,
+      runId: `${options.runId}#1`,
+      outcome: { type: 'success' },
+    }),
+  ]);
+}
+
+function errorStream(options: {
+  readonly startSeq: number;
+  readonly runId: string;
+  readonly message: string;
+  readonly code?: string;
+}): Response {
+  return sse([
+    event(options.startSeq, { type: 'RUN_STARTED', threadId: THREAD, runId: `${options.runId}#1` }),
+    event(options.startSeq + 1, {
+      type: 'RUN_ERROR',
+      message: options.message,
+      ...(options.code === undefined ? {} : { code: options.code }),
+    }),
+  ]);
+}
+
+async function sendTurn(text: string) {
+  const composer = await screen.findByRole('textbox', { name: 'Message input' });
+  fireEvent.change(composer, { target: { value: text } });
+  fireEvent.keyDown(composer, { key: 'Enter' });
+  return composer;
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+  useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
+  useAuthStore.setState({ isAuthenticated: true, isSigningOut: false, logoutError: null });
+  vi.mocked(fetchAuthSession).mockResolvedValue({
+    tokens: { accessToken: { toString: () => 'access-token' } },
+  } as never);
+  vi.mocked(signOut).mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  cleanup();
+});
+
+describe('Reply refresh probe', () => {
+  it('keeps the old reply while a Refresh is pending, then reconciles canonical GET', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const posts: Record<string, any>[] = [];
+    let activated = false;
+    let resolveSecond: (() => void) | null = null;
+    const secondGate = new Promise<void>((resolve) => { resolveSecond = resolve; });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) {
+          return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Old reply.' });
+        }
+        await secondGate;
+        activated = true;
+        return replyStream({ startSeq: 30, runId: '33333333-3333-4333-8333-333333333333', messageId: 'm2', text: 'New reply.' });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: activated
+            ? [{ run_id: '33333333-3333-4333-8333-333333333333', message: { id: 'history:r:0', role: 'assistant', content: 'New reply.' } }]
+            : [],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+
+    const refresh = await screen.findByRole('button', { name: 'Refresh' });
+    fireEvent.click(refresh);
+    await waitFor(() => expect(posts.length).toBe(2));
+
+    const body = posts[1];
+    expect(body.threadId).toBe(THREAD);
+    expect(body.resume).toBeUndefined();
+    expect(body.forwardedProps.turnId).toBeTruthy();
+    expect(body.forwardedProps.turnId).not.toBe(posts[0].forwardedProps.turnId);
+    expect(body.forwardedProps.runConfig).toEqual({
+      anywear: { reloadTarget: { version: 1, targetAssistantId: 'm1' } },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(screen.queryByText('New reply.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
+    // Pending state is same-session only: localStorage keeps just the pointers.
+    const persisted = JSON.parse(localStorage.getItem('anywear-chat') ?? '{}') as {
+      state?: Record<string, unknown>;
+    };
+    expect(Object.keys(persisted.state ?? {}).sort()).toEqual([
+      'durableRunId', 'thinkingVisible', 'threadId', 'turnId',
+    ]);
+    expect(JSON.stringify(persisted)).not.toContain('reloadTarget');
+    expect(JSON.stringify(persisted)).not.toContain('snapshot');
+
+    resolveSecond!();
+    expect(await screen.findByText('New reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
+    expect(screen.queryByText('Refreshing the reply...')).toBeNull();
+    expect(screen.getByText('What should I wear?')).toBeInTheDocument();
+  });
+
+  it('rolls a failed replacement back to the old reply after a partial preamble and shows the ordinary failed banner', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const posts: Record<string, any>[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) {
+          return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Old reply.' });
+        }
+        if (posts.length === 2) {
+          return sse([
+            event(30, { type: 'RUN_STARTED', threadId: THREAD, runId: '33333333-3333-4333-8333-333333333333#1' }),
+            event(31, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
+            event(32, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Partial preamble.' }),
+            event(33, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }),
+            event(34, {
+              type: 'RUN_ERROR',
+              code: 'model_error',
+              message: 'provider rejected the stream: connection fetch reset while streaming',
+            }),
+          ]);
+        }
+        return replyStream({ startSeq: 50, runId: '44444444-4444-4444-8444-444444444444', messageId: 'm3', text: 'Next reply.' });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return json({ run_id: RUN, status: 'failed', terminal: true, last_seq: 5, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(posts.length).toBe(2));
+
+    expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('Partial preamble.')).toBeNull();
+    await waitFor(() => expect(screen.queryByText('Refreshing the reply...')).toBeNull());
+    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+
+    await sendTurn('Try again.');
+    await waitFor(() => expect(posts.length).toBe(3));
+    const next = posts[2];
+    expect(JSON.stringify(next.messages)).toContain('Old reply.');
+    expect(JSON.stringify(next.messages)).not.toContain('Partial preamble.');
+    expect(await screen.findByText('Next reply.')).toBeInTheDocument();
+  });
+
+  it('rolls a replacement admission refusal back, then lets Retry clear it and another Refresh succeed', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const posts: Record<string, any>[] = [];
+    let activated = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) {
+          return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Old reply.' });
+        }
+        if (posts.length === 2) return json({ error: 'not_configured' }, 503);
+        activated = true;
+        return replyStream({ startSeq: 70, runId: '55555555-5555-4555-8555-555555555555', messageId: 'm4', text: 'Replacement.' });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: activated
+            ? [{ run_id: '55555555-5555-4555-8555-555555555555', message: { id: 'history:r55:0', role: 'assistant', content: 'Replacement.' } }]
+            : [],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('The stylist is not available right now.')).toBeInTheDocument();
+    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText('The stylist is not available right now.')).toBeNull());
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Replacement.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
+    expect(posts).toHaveLength(3);
+    expect(posts[2].forwardedProps.turnId).not.toBe(posts[1].forwardedProps.turnId);
+  });
+
+  it('cancels a pending replacement, restoring the old reply and leaving no failure banner', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const posts: Record<string, any>[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) {
+          return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Old reply.' });
+        }
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(40, { type: 'RUN_STARTED', threadId: THREAD, runId: '66666666-6666-4666-8666-666666666666#1' }))}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(41, { type: 'TEXT_MESSAGE_START', messageId: 'm5', role: 'assistant' }))}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(42, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm5', delta: 'Pending replacement.' }))}\n\n`));
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(posts.length).toBe(2));
+    const stop = await screen.findByRole('button', { name: 'Stop generating' });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Pending replacement.')).toBeNull();
+
+    fireEvent.click(stop);
+    await waitFor(() => expect(screen.queryByText('Refreshing the reply...')).toBeNull());
+    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Pending replacement.')).toBeNull();
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+  });
+
+  it('warm-replays a dropped pending replacement stream and still reconciles only after canonical success', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const REPLACING = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const posts: Record<string, any>[] = [];
+    let activated = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) {
+          return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Old reply.' });
+        }
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(30, { type: 'RUN_STARTED', threadId: THREAD, runId: `${REPLACING}#1` }))}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(31, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }))}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(32, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Partial replacement.' }))}\n\n`));
+            setTimeout(() => controller.error(new TypeError('network connection dropped')), 8);
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: activated
+            ? [{ run_id: REPLACING, message: { id: `history:${REPLACING}:1`, role: 'assistant', content: 'New reply.' } }]
+            : [],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq'));
+        if (accept.includes('text/event-stream')) {
+          activated = true;
+          return sse([
+            event(33, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }),
+            event(34, {
+              type: 'RUN_FINISHED', threadId: THREAD, runId: `${REPLACING}#1`, outcome: { type: 'success' },
+            }),
+          ]);
+        }
+        return json({ run_id: REPLACING, status: 'running', terminal: false, last_seq: after, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Partial replacement.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(await screen.findByText('New reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
+    expect(screen.queryByText('Partial replacement.')).toBeNull();
+    expect(screen.queryByText('Connection lost.')).toBeNull();
+    expect(screen.queryByText('Refreshing the reply...')).toBeNull();
+    expect(posts).toHaveLength(2);
+  });
+
+  it('replaces a non-leaf reply and retires the old branch tail only after success', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const RUN2 = '88888888-8888-4888-8888-888888888888';
+    const NEW_RUN = '99999999-9999-4999-8999-999999999999';
+    const posts: Record<string, any>[] = [];
+    let activated = false;
+    let resolveReplacement: (() => void) | null = null;
+    const replacementGate = new Promise<void>((resolve) => { resolveReplacement = resolve; });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) {
+          return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'First reply.' });
+        }
+        if (posts.length === 2) {
+          return replyStream({ startSeq: 20, runId: RUN2, messageId: 'm2', text: 'Second reply.' });
+        }
+        await replacementGate;
+        activated = true;
+        return replyStream({ startSeq: 40, runId: NEW_RUN, messageId: 'm3', text: 'Fresh first reply.' });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: activated
+            ? [{ run_id: NEW_RUN, message: { id: `history:${NEW_RUN}:1`, role: 'assistant', content: 'Fresh first reply.' } }]
+            : [],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return json({ run_id: RUN2, status: 'succeeded', terminal: true, last_seq: 30, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('First question');
+    expect(await screen.findByText('First reply.')).toBeInTheDocument();
+    await sendTurn('Second question');
+    expect(await screen.findByText('Second reply.')).toBeInTheDocument();
+
+    // The official action bar autohides for a non-last message until hovered.
+    const roots = document.querySelectorAll('[data-slot="aui_assistant-message-root"]');
+    expect(roots.length).toBe(2);
+    fireEvent.mouseEnter(roots[0]);
+    const refreshes = await screen.findAllByRole('button', { name: 'Refresh' });
+    expect(refreshes.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(refreshes[0]);
+    await waitFor(() => expect(posts.length).toBe(3));
+    expect(posts[2].forwardedProps.runConfig).toEqual({
+      anywear: { reloadTarget: { version: 1, targetAssistantId: 'm1' } },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.getByText('First reply.')).toBeInTheDocument();
+    expect(screen.getByText('Second reply.')).toBeInTheDocument();
+    expect(screen.getByText('Second question')).toBeInTheDocument();
+    expect(screen.queryByText('Fresh first reply.')).toBeNull();
+
+    resolveReplacement!();
+    expect(await screen.findByText('Fresh first reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('First reply.')).toBeNull());
+    expect(screen.queryByText('Second reply.')).toBeNull();
+    expect(screen.queryByText('Second question')).toBeNull();
+    expect(screen.getByText('First question')).toBeInTheDocument();
+  });
+
+  it('reopens mid-pending: old branch canonical, journal replay isolated, then canonical GET settles success', async () => {
+    const REPLACING = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    useChatStore.setState({
+      thinkingVisible: true,
+      threadId: THREAD,
+      durableRunId: REPLACING,
+      turnId: 'turn-2',
+    });
+    const oldEntries = [
+      { run_id: RUN, message: { id: 'u1', role: 'user', content: 'What should I wear?' } },
+      { run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Old reply.' } },
+      { run_id: RUN, message: { id: `history:${RUN}:2`, role: 'assistant', content: 'Old tail.' } },
+    ];
+    const activatedEntries = [
+      { run_id: RUN, message: { id: 'u1', role: 'user', content: 'What should I wear?' } },
+      { run_id: REPLACING, message: { id: `history:${REPLACING}:1`, role: 'assistant', content: 'Pending preamble.' } },
+      { run_id: REPLACING, message: { id: `history:${REPLACING}:2`, role: 'assistant', content: 'New reply.' } },
+    ];
+    const partialEvents = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${REPLACING}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'p1', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'p1', delta: 'Pending preamble.' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'p1' }),
+    ];
+    const restEvents = [
+      event(5, { type: 'TEXT_MESSAGE_START', messageId: 'p2', role: 'assistant' }),
+      event(6, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'p2', delta: 'New reply.' }),
+      event(7, { type: 'TEXT_MESSAGE_END', messageId: 'p2' }),
+      event(8, {
+        type: 'RUN_FINISHED', threadId: THREAD, runId: `${REPLACING}#1`, outcome: { type: 'success' },
+      }),
+    ];
+    let completed = false;
+    let releaseWarm: (() => void) | null = null;
+    const warmGate = new Promise<void>((resolve) => { releaseWarm = resolve; });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') throw new Error('a reopen must not POST');
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: completed ? activatedEntries : oldEntries,
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq'));
+        if (accept.includes('text/event-stream')) {
+          if (after === 0) return sse(completed ? [...partialEvents, ...restEvents] : partialEvents);
+          if (after === 4) {
+            await warmGate;
+            completed = true;
+            return sse(restEvents);
+          }
+          throw new Error(`unexpected journal replay after_seq=${after}`);
+        }
+        return json({
+          run_id: REPLACING,
+          status: completed ? 'succeeded' : 'running',
+          terminal: completed,
+          last_seq: completed ? 8 : 4,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+    expect(screen.getByText('Old tail.')).toBeInTheDocument();
+    expect(screen.getAllByText('Pending preamble.')).toHaveLength(1);
+    expect(screen.queryByText('New reply.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
+
+    // Persistence stays pointer-only: no snapshot, target or pending mapping.
+    const persisted = JSON.parse(localStorage.getItem('anywear-chat') ?? '{}') as {
+      state?: Record<string, unknown>;
+    };
+    expect(Object.keys(persisted.state ?? {}).sort()).toEqual([
+      'durableRunId', 'thinkingVisible', 'threadId', 'turnId',
+    ]);
+    expect(JSON.stringify(persisted)).not.toContain('reloadTarget');
+    expect(JSON.stringify(persisted)).not.toContain('snapshot');
+
+    releaseWarm!();
+    expect(await screen.findByText('New reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
+    expect(screen.queryByText('Old tail.')).toBeNull();
+    expect(screen.getByText('What should I wear?')).toBeInTheDocument();
+    expect(screen.getAllByText('Pending preamble.')).toHaveLength(1);
+    await waitFor(() => expect(screen.queryByText('Refreshing the reply...')).toBeNull());
+  });
+
+  it('reopens mid-pending and discards the isolated replay when the replacement run fails', async () => {
+    const REPLACING = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    useChatStore.setState({
+      thinkingVisible: true,
+      threadId: THREAD,
+      durableRunId: REPLACING,
+      turnId: 'turn-2',
+    });
+    const oldEntries = [
+      { run_id: RUN, message: { id: 'u1', role: 'user', content: 'What should I wear?' } },
+      { run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Old reply.' } },
+      { run_id: RUN, message: { id: `history:${RUN}:2`, role: 'assistant', content: 'Old tail.' } },
+    ];
+    const partialEvents = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${REPLACING}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'p1', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'p1', delta: 'Pending preamble.' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'p1' }),
+    ];
+    const failureEvents = [
+      event(5, {
+        type: 'RUN_ERROR',
+        code: 'model_error',
+        message: 'provider stream connection reset while fetching the reply',
+      }),
+    ];
+    let releaseWarm: (() => void) | null = null;
+    const warmGate = new Promise<void>((resolve) => { releaseWarm = resolve; });
+    let failedTerminal = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') throw new Error('a reopen must not POST');
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: oldEntries, next_cursor: null });
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq'));
+        if (accept.includes('text/event-stream')) {
+          if (after === 0) return sse(failedTerminal ? [...partialEvents, ...failureEvents] : partialEvents);
+          if (after === 4) {
+            await warmGate;
+            failedTerminal = true;
+            return sse(failureEvents);
+          }
+          throw new Error(`unexpected journal replay after_seq=${after}`);
+        }
+        return json({
+          run_id: REPLACING,
+          status: failedTerminal ? 'failed' : 'running',
+          terminal: failedTerminal,
+          last_seq: failedTerminal ? 5 : 4,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+    expect(screen.getAllByText('Pending preamble.')).toHaveLength(1);
+    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
+
+    releaseWarm!();
+    expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Pending preamble.')).toBeNull());
+    expect(screen.queryByText('Refreshing the reply...')).toBeNull();
+    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(screen.getByText('Old tail.')).toBeInTheDocument();
+  });
+});
+
+describe('Normal provider failure surfacing (#508)', () => {
+  it('maps a live terminal RUN_ERROR with model_error and transport-like words to the ordinary failed banner', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const posts: Record<string, any>[] = [];
+    let first = true;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (first) {
+          first = false;
+          return errorStream({
+            startSeq: 1,
+            runId: RUN,
+            code: 'model_error',
+            message: 'provider stream connection fetch failed: reasoning_content rejected',
+          });
+        }
+        return replyStream({ startSeq: 30, runId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', messageId: 'm7', text: 'Recovered reply.' });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          return sse([
+            event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+            event(2, { type: 'RUN_ERROR', code: 'model_error', message: 'provider rejected' }),
+          ]);
+        }
+        return json({ run_id: RUN, status: 'failed', terminal: true, last_seq: 2, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('Hello stylist');
+
+    expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.getByText('Hello stylist')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /new chat|new conversation/i })).toBeNull();
+    // The normal app banner keeps its single ordinary copy; the provider's own
+    // bounded message only appears through the official message error surface.
+    expect(screen.getByText('The reply failed.').closest('[role="alert"]'))
+      .toHaveTextContent('The reply failed.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText('The reply failed.')).toBeNull());
+    await sendTurn('Try again');
+    expect(await screen.findByText('Recovered reply.')).toBeInTheDocument();
+    expect(posts).toHaveLength(2);
+  });
+
+  it('shows the ordinary failed banner on a warm replay of a terminal model_error journal', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }))}\n\n`));
+            setTimeout(() => controller.error(new TypeError('network connection dropped')), 5);
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq'));
+        if (accept.includes('text/event-stream')) {
+          if (after >= 1) {
+            return sse([
+              event(2, {
+                type: 'RUN_ERROR',
+                code: 'model_error',
+                message: 'provider stream connection reset: fetch failed while streaming',
+              }),
+            ]);
+          }
+          return sse([
+            event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+          ]);
+        }
+        if (after >= 1) {
+          return json({ run_id: RUN, status: 'failed', terminal: true, last_seq: 2, events: [] });
+        }
+        return json({ run_id: RUN, status: 'running', terminal: false, last_seq: 1, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('Hello stylist');
+
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+
+    expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.getByText('Hello stylist')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /new chat|new conversation/i })).toBeNull();
+  });
+
+  it('shows the ordinary failed banner and no assistant reply on a cold rebuild of a failed run', async () => {
+    useChatStore.setState({
+      thinkingVisible: true,
+      threadId: THREAD,
+      durableRunId: RUN,
+      turnId: 'turn-1',
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') throw new Error('a cold rebuild must not POST');
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: [
+            { run_id: 'previous-run', message: { id: 'history:previous-run:1', role: 'assistant', content: 'Earlier reply.' } },
+          ],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          return sse([
+            event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+            event(2, {
+              type: 'RUN_ERROR',
+              code: 'model_error',
+              message: 'provider rejected: stream connection fetch failed',
+            }),
+          ]);
+        }
+        return json({ run_id: RUN, status: 'failed', terminal: true, last_seq: 2, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+
+    expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.getByText('Earlier reply.')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(1);
+    expect(screen.queryByText(/reasoning_content|provider rejected/i)).toBeNull();
+  });
+});

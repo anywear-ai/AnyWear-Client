@@ -612,6 +612,18 @@ export class AnyWearChatAgent extends HttpAgent {
     this.#appliedSeq = lastSeq;
   }
 
+  /**
+   * Restores the warm cursor saved with a branch snapshot.
+   *
+   * A whole-reply Refresh that does not reach a terminal success rolls the
+   * surface back to that snapshot; the replacement run's applied events must
+   * not move the cursor past what the visible branch has acknowledged.
+   */
+  restoreCursor(lastSeq: number): void {
+    this.#appliedSeq = Number.isSafeInteger(lastSeq) && lastSeq >= 0 ? lastSeq : 0;
+    this.#liveTextMessageId = undefined;
+  }
+
   /** Forgets the cursor and the latch: a new conversation starts at zero. */
   reset(): void {
     this.#appliedSeq = 0;

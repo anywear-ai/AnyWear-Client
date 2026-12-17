@@ -328,10 +328,13 @@ test('[c2] the transcript is the official vendored Thread, not an app-drawn fold
     /from '\.\.\/\.\.\/components\/assistant-ui\/elements\/thread\.aui'/,
     'the page mounts the official Thread from its vendored declared path',
   );
-  // #500 registers the attachment adapter and the app-owned data renderer. The
-  // only Thread component seam it uses is the documented `ComposerExtra` slot
-  // (attachment capability/error text); every transcript, message, tool and
-  // approval slot stays the official default.
+  // #500 registers the attachment adapter and the app-owned data renderer.
+  // #508 uses the documented `AssistantMessage` composition prop so the
+  // Refresh action can carry the validated whole-reply reloadTarget through
+  // the public `message.reload({ runConfig })` seam; its app-owned component
+  // composes the same official primitives and vendored elements. Every other
+  // transcript, message, tool and approval slot stays the official default,
+  // and no vendored official file is edited.
   assert.match(
     page,
     /<Thread autoFocus=\{false\} components=\{threadComponents\} \/>/,
@@ -339,13 +342,13 @@ test('[c2] the transcript is the official vendored Thread, not an app-drawn fold
   );
   assert.match(
     page,
-    /const threadComponents = useMemo\(\(\) => \(\{ ComposerExtra: StylistComposerStatus \}\), \[\]\);/,
-    'only the documented ComposerExtra slot is supplied',
+    /const threadComponents = useMemo\(\(\) => \(\{\s*ComposerExtra: StylistComposerStatus,\s*AssistantMessage: VerifiedAssistantMessage,\s*\}\), \[\]\);/,
+    'only the ComposerExtra and approved AssistantMessage composition slots are supplied',
   );
   assert.doesNotMatch(
     page,
-    /(?:AssistantMessage|Welcome|Indicator|ToolFallback|ToolGroup|ReasoningGroup|TaskGroup)\s*:/,
-    'no transcript or approval component is overridden (#500)',
+    /(?:Welcome|Indicator|ToolFallback|ToolGroup|ReasoningGroup|TaskGroup)\s*:/,
+    'no other transcript or approval component is overridden (#500, #508)',
   );
   assert.doesNotMatch(page, /ApprovalCard|InterruptCards|ToolCallCard|ChatInput|MessageList/, 'no app-drawn chat component remains');
 

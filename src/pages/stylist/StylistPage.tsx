@@ -23,6 +23,11 @@ import { Thread } from '../../components/assistant-ui/elements/thread.aui';
 import ChatErrorBanner from '../../components/stylist/ChatErrorBanner';
 import StylistComposerStatus from '../../components/stylist/StylistComposerStatus';
 import StylistImageDataRenderer from '../../components/stylist/StylistImageDataRenderer';
+import VerifiedAssistantMessage from '../../components/stylist/VerifiedAssistantMessage';
+import {
+  ReplyRefreshContext,
+  type ReplyRefreshControls,
+} from '../../components/stylist/reply-refresh-context';
 import {
   ChatImageServiceContext,
   StylistComposerStatusContext,
@@ -37,6 +42,13 @@ import { applyJournalEvent, isParkedPage, type JournalMessageState } from '../..
 import { AUTHORIZATION_INTERRUPT_REASON, isExpired as isInterruptExpired, openInterrupt } from '../../lib/chat/interrupts';
 import { settleUnattachedActionState, withAuthoritativeInterrupts } from '../../lib/chat/local-history';
 import { blocksSend, failureFor, type ChatFailure } from '../../lib/chat/failure';
+import {
+  ReplyRefreshOrchestrator,
+  failureFromRunErrorEvent,
+  visibleReplyPrefix,
+  type PendingReplacement,
+  type ReplacementReconciliation,
+} from '../../lib/chat/reply-refresh';
 import { useChatStore } from '../../store/chatStore';
 import { createStylistAgent, createStylistImageService } from './stylistAgent';
 import {
@@ -236,6 +248,15 @@ export default function StylistPage() {
   const imageService = bootstrap.imageService;
   const hadConversation = useRef(bootstrap.hadConversation);
   const [failure, setFailure] = useState<ChatFailure>({ kind: 'none' });
+  const failureRef = useRef<ChatFailure>(failure);
+  useEffect(() => {
+    failureRef.current = failure;
+  }, [failure]);
+  // True while a same-session whole-reply Refresh is pending (transient only).
+  const [refreshPending, setRefreshPending] = useState(false);
+  // The persisted durable run of a reopened, still-active run whose journal is
+  // replayed into an isolated pending view until canonical history settles it.
+  const [recoveryRunId, setRecoveryRunId] = useState<string | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const [epoch, setEpoch] = useState(0);
   const [sendDisabledState, setSendDisabledState] = useState(false);
@@ -314,11 +335,14 @@ export default function StylistPage() {
       if (failed) setFailure({ kind: 'disconnected' });
       const reachable = read !== null && read.reachable ? read : null;
       if (reachable !== null) agent.adoptCursor(reachable.lastSeq);
+      // A terminal failed run contributes no assistant reply: its journal's
+      // partial output is pending-only and the canonical history stays prior.
+      const terminalFailure = reachable !== null && reachable.terminal && reachable.status === 'failed';
       try {
         const messages = await buildConversationHistory({
           historyEntries,
           currentRunId: durableRunId,
-          currentMessages: reachable?.messages ?? [],
+          currentMessages: terminalFailure ? [] : reachable?.messages ?? [],
           prepareCurrent: (input) => withAuthoritativeInterrupts(input, {
             status: reachable?.status ?? 'unknown',
             interrupts: reachable?.interrupts ?? [],
@@ -327,13 +351,25 @@ export default function StylistPage() {
           showThinking: thinkingVisible,
           resolveImages,
         });
+        if (terminalFailure && !failed) setFailure({ kind: 'failed' });
+        // An active run is replayed from its journal into a pending view and
+        // followed to its terminator; the canonical history read settles it.
+        if (
+          reachable !== null
+          && !failed
+          && !terminalFailure
+          && durableRunId !== null
+          && (reachable.status === 'running' || reachable.status === 'waiting_children')
+        ) {
+          setRecoveryRunId(durableRunId);
+        }
         return ExportedMessageRepository.fromArray(messages);
       } catch {
         setFailure({ kind: 'disconnected' });
         return { messages: [] };
       }
     },
-  }), [agent, resolveImages, thinkingVisible]);
+  }), [agent, resolveImages, thinkingVisible, setRecoveryRunId]);
 
   const imageInputAvailable = capabilities?.imageInput.available === true;
   const adapters = useMemo(() => ({
@@ -350,6 +386,9 @@ export default function StylistPage() {
     onError: (error) => {
       const next = failureFor(error);
       if (next.kind !== 'none') {
+        // A pending whole-reply Refresh owns its own rollback: the failed
+        // replacement's journal must never be merged into the visible branch.
+        if (refreshOrchestrator?.handleRunError(next) === true) return;
         setFailure(next);
         // D22: the official runtime clears its pending interrupt before sending
         // and never restores it on failure. Re-read the authoritative journal,
@@ -357,7 +396,81 @@ export default function StylistPage() {
         resyncRef.current();
       }
     },
+    onCancel: () => {
+      refreshOrchestrator?.handleCancel();
+    },
   });
+
+  /**
+   * The canonical success check for a pending whole-reply Refresh.
+   *
+   * Re-reads the conversation-wide history. Only when canonical GET shows the
+   * replacing run's committed assistant rows does it import the whole reply at
+   * the target position (the snapshot's old reply and later old-branch rows are
+   * the abandoned tail). GET is the membership authority; a pending, failed,
+   * cancelled, parked or answerless replacing run has no rows there.
+   */
+  const reconcileActivated = useCallback(async (
+    pending: PendingReplacement,
+  ): Promise<ReplacementReconciliation> => {
+    const threadId = useChatStore.getState().threadId;
+    const runId = pending.replacingRunId;
+    if (threadId === null || runId === null) {
+      return { kind: 'not-activated', failure: { kind: 'failed' } };
+    }
+    const entries = await agent.readThreadHistory(threadId);
+    const replacementEntries = entries.filter(
+      (entry) => entry.runId === runId && entry.message.role !== 'user',
+    );
+    if (!replacementEntries.some((entry) => entry.message.role === 'assistant')) {
+      return { kind: 'not-activated', failure: { kind: 'failed' } };
+    }
+    const reply = await buildPriorHistory(replacementEntries, null, thinkingVisible, resolveImages);
+    const prefix = visibleReplyPrefix(pending.snapshot.messages, pending.targetAssistantId);
+    if (prefix === null) {
+      return { kind: 'not-activated', failure: { kind: 'failed' } };
+    }
+    runtime.thread.reset([...prefix, ...reply]);
+    setEpoch((value) => value + 1);
+    return { kind: 'activated' };
+  }, [agent, thinkingVisible, resolveImages, runtime]);
+  const reconcileActivatedRef = useRef(reconcileActivated);
+  useEffect(() => {
+    reconcileActivatedRef.current = reconcileActivated;
+  }, [reconcileActivated]);
+
+  const [refreshOrchestrator, setRefreshOrchestrator] = useState<ReplyRefreshOrchestrator | null>(null);
+  useEffect(() => {
+    const orchestrator = new ReplyRefreshOrchestrator({
+      getMessages: () => runtime.thread.getState().messages,
+      isRunning: () => runtime.thread.getState().isRunning,
+      exportRepository: () => runtime.thread.export(),
+      importRepository: (repository) => runtime.thread.import(repository),
+      getCursor: () => agent.appliedSeq,
+      restoreCursor: (cursor) => agent.restoreCursor(cursor),
+      getDurableRunId: () => useChatStore.getState().durableRunId,
+      getFailure: () => failureRef.current,
+      setFailure: (next) => {
+        failureRef.current = next;
+        setFailure(next);
+      },
+      getPendingInterrupts: () => runtime.unstable_getPendingInterrupts(),
+      subscribe: (listener) => runtime.thread.subscribe(listener),
+      reconcileActivated: (pending) => reconcileActivatedRef.current(pending),
+      onPendingChange: (pending) => setRefreshPending(pending !== null),
+    });
+    setRefreshOrchestrator(orchestrator);
+    return () => {
+      orchestrator.dispose();
+    };
+  }, [runtime, agent]);
+
+  useEffect(() => refreshOrchestrator?.connect(), [refreshOrchestrator]);
+  useEffect(() => useChatStore.subscribe((state, previous) => {
+    if (state.durableRunId !== previous.durableRunId) {
+      refreshOrchestrator?.noteDurableRunId(state.durableRunId);
+    }
+  }), [refreshOrchestrator]);
 
   // Live parked `MESSAGES_SNAPSHOT` import: the pinned runtime turns an
   // uncached user ImagePart ref into an ordinary attachment with a
@@ -391,7 +504,9 @@ export default function StylistPage() {
   const pending = useRuntimePendingInterrupts(runtime, epoch);
   const parked = pending.length > 0;
   const grantPending = pending.some((interrupt) => interrupt.reason === AUTHORIZATION_INTERRUPT_REASON);
-  const nextSendDisabled = running || parked || reconnecting || blocksSend(failure) || attachmentBlocked;
+  const pendingRefresh = refreshPending || recoveryRunId !== null;
+  const nextSendDisabled = running || parked || reconnecting || pendingRefresh
+    || blocksSend(failure) || attachmentBlocked;
 
   /** Clears only the image-admission banners; other failure state is untouched. */
   const clearImageRefusal = useCallback((): void => {
@@ -508,6 +623,115 @@ export default function StylistPage() {
     repaint(failure.runId);
   }, [agent, failure, repaint]);
 
+  /** Drops a reopened pending run's replay: canonical GET's old branch stays. */
+  const discardRecoveredRun = useCallback(async (durableRunId: string): Promise<void> => {
+    const threadId = useChatStore.getState().threadId;
+    const entries = threadId === null ? [] : await agent.readThreadHistory(threadId);
+    const prior = await buildPriorHistory(entries, durableRunId, thinkingVisible, resolveImages);
+    runtime.thread.reset(prior);
+    setEpoch((value) => value + 1);
+  }, [agent, runtime, thinkingVisible, resolveImages]);
+
+  /**
+   * Settles a reopened active run from canonical state after its journal
+   * replay reached a terminator. Success re-reads GET (which now returns the
+   * activated replacement and omits the old tail); any other outcome discards
+   * the isolated pending output and keeps canonical history.
+   */
+  const reconcileRecoveredRun = useCallback(async (durableRunId: string): Promise<void> => {
+    const read = await agent.coldRebuild(durableRunId);
+    if (!read.reachable) {
+      setFailure({ kind: 'disconnected' });
+      return;
+    }
+    const threadId = useChatStore.getState().threadId;
+    const entries = threadId === null ? [] : await agent.readThreadHistory(threadId);
+    const activeReply = entries.some(
+      (entry) => entry.runId === durableRunId && entry.message.role === 'assistant',
+    );
+    if (read.terminal && (read.status === 'failed' || !activeReply)) {
+      const prior = await buildPriorHistory(entries, durableRunId, thinkingVisible, resolveImages);
+      agent.adoptCursor(read.lastSeq);
+      runtime.thread.reset(prior);
+      setEpoch((value) => value + 1);
+      setFailure({ kind: 'failed' });
+      return;
+    }
+    const messages = await buildConversationHistory({
+      historyEntries: entries,
+      currentRunId: durableRunId,
+      currentMessages: read.messages,
+      prepareCurrent: (input) => withAuthoritativeInterrupts(input, {
+        status: read.status,
+        interrupts: read.interrupts,
+        approvals: read.approvals,
+      }),
+      showThinking: thinkingVisible,
+      resolveImages,
+    });
+    agent.adoptCursor(read.lastSeq);
+    runtime.thread.reset(messages);
+    setEpoch((value) => value + 1);
+    if (read.terminal) setFailure({ kind: 'none' });
+  }, [agent, runtime, thinkingVisible, resolveImages]);
+
+  // Reopen mid-pending / mid-run: the persisted durableRunId's journal was
+  // replayed into the pending view by history.load. Follow the active run via
+  // the existing run-events read; no snapshot or target mapping was persisted.
+  useEffect(() => {
+    if (recoveryRunId === null) return;
+    let cancelled = false;
+    const recover = async (): Promise<void> => {
+      try {
+        const { events, terminated } = await agent.warmReattach(recoveryRunId);
+        if (cancelled) return;
+        const last = events[events.length - 1];
+        if (terminated && last?.kind === EventType.RUN_ERROR) {
+          await discardRecoveredRun(recoveryRunId);
+          if (cancelled) return;
+          setFailure(failureFromRunErrorEvent(last.payload));
+          setRecoveryRunId(null);
+          return;
+        }
+        if (!terminated) {
+          const state = await agent.readTerminalState(recoveryRunId, agent.appliedSeq);
+          if (cancelled) return;
+          if (!state.terminal) {
+            if (state.status === 'waiting_approval' || state.status === 'awaiting_grant') {
+              // A parked replacement is non-success: discard its pending view
+              // and keep the canonical old branch.
+              await discardRecoveredRun(recoveryRunId);
+              if (cancelled) return;
+              setRecoveryRunId(null);
+              return;
+            }
+            setFailure({ kind: 'disconnected' });
+            setRecoveryRunId(null);
+            return;
+          }
+          if (state.status === 'failed') {
+            await discardRecoveredRun(recoveryRunId);
+            if (cancelled) return;
+            setFailure({ kind: 'failed' });
+            setRecoveryRunId(null);
+            return;
+          }
+        }
+        await reconcileRecoveredRun(recoveryRunId);
+        if (cancelled) return;
+        setRecoveryRunId(null);
+      } catch {
+        if (cancelled) return;
+        setFailure({ kind: 'disconnected' });
+        setRecoveryRunId(null);
+      }
+    };
+    void recover();
+    return () => {
+      cancelled = true;
+    };
+  }, [recoveryRunId, agent, discardRecoveredRun, reconcileRecoveredRun]);
+
   /** Fold the committed tail on a terminator or clean EOF. A park is re-read
    * authoritatively (whole journal + run status + pending approvals). */
   const warmReattach = useCallback(async (): Promise<void> => {
@@ -519,6 +743,7 @@ export default function StylistPage() {
     }
     reading.current = true;
     setReconnecting(true);
+    const orchestrator = refreshOrchestrator;
     try {
       if (historyFailed.current) {
         try {
@@ -527,6 +752,37 @@ export default function StylistPage() {
           setFailure({ kind: 'disconnected' });
           return;
         }
+      }
+      if (orchestrator?.isPending === true) {
+        // A pending whole-reply Refresh keeps its snapshot published. The
+        // warm replay only waits for the replacing run's terminator; it never
+        // paints the replacement's output into the visible branch. Canonical
+        // GET decides success in finishAfterReconnect.
+        const { events, terminated } = await agent.warmReattach(durableRunId);
+        const last = events[events.length - 1];
+        if (terminated && last?.kind === EventType.RUN_ERROR) {
+          orchestrator.failPending(failureFromRunErrorEvent(last.payload));
+          return;
+        }
+        if (!terminated) {
+          const state = await agent.readTerminalState(durableRunId, agent.appliedSeq);
+          if (!state.terminal) {
+            if (state.status === 'waiting_approval' || state.status === 'awaiting_grant') {
+              orchestrator.failPending(
+                orchestrator.pendingReplacement?.snapshot.failure ?? { kind: 'none' },
+              );
+              return;
+            }
+            setFailure({ kind: 'disconnected' });
+            return;
+          }
+          if (state.status === 'failed') {
+            orchestrator.failPending({ kind: 'failed' });
+            return;
+          }
+        }
+        await orchestrator.finishAfterReconnect();
+        return;
       }
       const { messages } = runtime.thread.getState();
       const { events, terminated } = await agent.warmReattach(durableRunId);
@@ -540,7 +796,7 @@ export default function StylistPage() {
           return;
         }
         await applyRead(read);
-        setFailure({ kind: 'none' });
+        setFailure(read.terminal && read.status === 'failed' ? { kind: 'failed' } : { kind: 'none' });
         return;
       }
       const paintedSeq = paintSuffix(runtime, messages, events, thinkingVisible, agent.liveTextMessageId);
@@ -552,7 +808,7 @@ export default function StylistPage() {
       reading.current = false;
       setReconnecting(false);
     }
-  }, [agent, applyRead, retryPriorHistory, runtime, thinkingVisible]);
+  }, [agent, applyRead, retryPriorHistory, runtime, thinkingVisible, refreshOrchestrator]);
 
   /** The credential park's Continue action: an empty-object authorization resume. */
   const continueAfterGrant = useCallback((): void => {
@@ -584,7 +840,16 @@ export default function StylistPage() {
     onBlockingChange: setAttachmentBlocked,
   }), [capabilitiesLoaded, capabilities, issue]);
 
-  const threadComponents = useMemo(() => ({ ComposerExtra: StylistComposerStatus }), []);
+  const threadComponents = useMemo(() => ({
+    ComposerExtra: StylistComposerStatus,
+    AssistantMessage: VerifiedAssistantMessage,
+  }), []);
+
+  const replyRefreshControls = useMemo<ReplyRefreshControls>(() => ({
+    beginVerifiedRefresh: (targetAssistantId, reload) => (
+      refreshOrchestrator?.beginVerifiedRefresh(targetAssistantId, reload) ?? false
+    ),
+  }), [refreshOrchestrator]);
 
   const parkFailure: ChatFailure = parked
     ? (grantPending ? { kind: 'awaiting_grant' } : { kind: 'awaiting_approval' })
@@ -593,24 +858,35 @@ export default function StylistPage() {
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <ChatImageServiceContext.Provider value={imageService}>
-        <StylistComposerStatusContext.Provider value={composerStatus}>
-          <div className="flex min-h-0 flex-1 flex-col gap-4">
-            <h1 className="sr-only">Stylist</h1>
-            <ChatErrorBanner
-              failure={shown}
-              onReattach={reattach}
-              onRetry={() => { setFailure({ kind: 'none' }); }}
-              onReconnect={() => { void warmReattach(); }}
-              onContinueGrant={continueAfterGrant}
-            />
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              <StylistImageDataRenderer />
-              <Thread autoFocus={false} components={threadComponents} />
+      <ReplyRefreshContext.Provider value={replyRefreshControls}>
+        <ChatImageServiceContext.Provider value={imageService}>
+          <StylistComposerStatusContext.Provider value={composerStatus}>
+            <div className="flex min-h-0 flex-1 flex-col gap-4">
+              <h1 className="sr-only">Stylist</h1>
+              <ChatErrorBanner
+                failure={shown}
+                onReattach={reattach}
+                onRetry={() => { setFailure({ kind: 'none' }); }}
+                onReconnect={() => { void warmReattach(); }}
+                onContinueGrant={continueAfterGrant}
+              />
+              {pendingRefresh ? (
+                <p
+                  role="status"
+                  data-slot="aui_reply-refresh-pending"
+                  className="text-muted-foreground px-2 text-sm"
+                >
+                  Refreshing the reply...
+                </p>
+              ) : null}
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <StylistImageDataRenderer />
+                <Thread autoFocus={false} components={threadComponents} />
+              </div>
             </div>
-          </div>
-        </StylistComposerStatusContext.Provider>
-      </ChatImageServiceContext.Provider>
+          </StylistComposerStatusContext.Provider>
+        </ChatImageServiceContext.Provider>
+      </ReplyRefreshContext.Provider>
     </AssistantRuntimeProvider>
   );
 }

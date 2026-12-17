@@ -399,6 +399,15 @@ describe('AnyWearChatAgent — the journal', () => {
     expect(agent.appliedSeq).toBe(7);
   });
 
+  it('restores a saved warm cursor for a whole-reply Refresh rollback', () => {
+    const { agent } = harness();
+    agent.adoptCursor(7);
+    agent.restoreCursor(3);
+    expect(agent.appliedSeq).toBe(3);
+    agent.restoreCursor(-1);
+    expect(agent.appliedSeq).toBe(0);
+  });
+
   it('returns the committed rows on clean EOF without acknowledging them or requesting JSON', async () => {
     const { agent, calls } = harness({ durableRunId: RUN, transport: async () => sseResponse([
       withSeq({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: ' tail' }, 6),
@@ -778,5 +787,56 @@ describe('AnyWearChatAgent — reset', () => {
     agent.reset();
     expect(agent.appliedSeq).toBe(0);
     expect(agent.latch).toEqual({ kind: 'idle' });
+  });
+});
+
+describe('AnyWearChatAgent — durable Stop cancel command', () => {
+  it('POSTs /chat/runs/{runId}/cancel with the shared authenticated transport and no body, then parses the reconciled result', async () => {
+    const { agent, calls } = harness({
+      transport: async () => jsonResponse({
+        run_id: RUN,
+        status: 'cancelled',
+        terminal: true,
+        outcome: 'cancelled',
+        stop_reason: 'client_cancel',
+        error_code: null,
+        last_seq: 17,
+      }),
+    });
+    await expect(agent.cancelRun(RUN)).resolves.toEqual({
+      runId: RUN,
+      status: 'cancelled',
+      terminal: true,
+      outcome: 'cancelled',
+      stopReason: 'client_cancel',
+      errorCode: null,
+      lastSeq: 17,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(`${BASE}/chat/runs/${RUN}/cancel`);
+    expect(calls[0].init.method).toBe('POST');
+    expect(calls[0].init.body).toBeUndefined();
+    const headers = headersOf(calls[0].init);
+    expect(headers.get('authorization')).toBe('Bearer token-abc');
+    expect(headers.get('X-AnyWear-Client-Version')).toBe('21');
+  });
+
+  it('rejects a non-200 or malformed 200 so the caller treats the Stop as unconfirmed, never as cancelled', async () => {
+    const unavailable = harness({ transport: async () => jsonResponse({ error: 'temporary_failure' }, 503) });
+    await expect(unavailable.agent.cancelRun(RUN)).rejects.toThrow('status 503');
+
+    for (const status of [201, 202, 204]) {
+      const otherSuccess = harness({
+        transport: async () => status === 204
+          ? new Response(null, { status })
+          : jsonResponse({ run_id: RUN, status: 'cancelled', terminal: true, outcome: 'cancelled' }, status),
+      });
+      await expect(otherSuccess.agent.cancelRun(RUN)).rejects.toThrow(`status ${status}`);
+    }
+
+    const malformed = harness({
+      transport: async () => jsonResponse({ run_id: RUN, status: 'cancelled', terminal: true }),
+    });
+    await expect(malformed.agent.cancelRun(RUN)).rejects.toThrow('not recognised');
   });
 });

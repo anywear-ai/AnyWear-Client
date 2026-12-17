@@ -12,6 +12,7 @@ import { parseClientVersionRefusal, type ClientVersionRefusal } from '../client-
 import { useAuthStore } from '../../store/authStore';
 import { isClientVersionRefused, useClientVersionRefusalStore } from '../../store/clientVersionRefusalStore';
 import { foldJournalMessages, isParkedPage, isTerminator } from './journal-page';
+import { cancelRunPath, parseCancelRunResult, type CancelRunResult } from './durable-stop';
 import {
   HistoryReadError,
   dedupeThreadHistoryEntries,
@@ -256,6 +257,8 @@ export interface AnyWearChatAgentConfig {
   readonly startTurn?: () => void;
   /** Records the durable run id a `RUN_STARTED` names, so a reattach can find it. */
   readonly onDurableRunId?: (durableRunId: string) => void;
+  /** Observes each live wire event before the official runtime subscriber projects it. */
+  readonly onEvent?: (event: unknown) => void;
   /** The transport; defaults to the platform `fetch`. */
   readonly fetch?: ChatFetch;
 }
@@ -470,6 +473,7 @@ export class AnyWearChatAgent extends HttpAgent {
   readonly #fetch: ChatFetch;
   #appliedSeq = 0;
   #liveTextMessageId: string | undefined;
+  #eventHandler: ((event: unknown) => void) | undefined;
 
   constructor(config: AnyWearChatAgentConfig) {
     const latch = new LatchBox();
@@ -499,8 +503,15 @@ export class AnyWearChatAgent extends HttpAgent {
           if (hydrated !== event.messages) event.messages = hydrated as unknown[];
         }
         this.noteApplied(event);
+        this.#config.onEvent?.(event);
+        this.#eventHandler?.(event);
       },
     });
+  }
+
+  /** Installs the page's live-event observer (durable Stop terminal detection). */
+  setEventHandler(handler: ((event: unknown) => void) | undefined): void {
+    this.#eventHandler = handler;
   }
 
   /**
@@ -612,6 +623,18 @@ export class AnyWearChatAgent extends HttpAgent {
     this.#appliedSeq = lastSeq;
   }
 
+  /**
+   * Restores the warm cursor saved with a branch snapshot.
+   *
+   * A whole-reply Refresh that does not reach a terminal success rolls the
+   * surface back to that snapshot; the replacement run's applied events must
+   * not move the cursor past what the visible branch has acknowledged.
+   */
+  restoreCursor(lastSeq: number): void {
+    this.#appliedSeq = Number.isSafeInteger(lastSeq) && lastSeq >= 0 ? lastSeq : 0;
+    this.#liveTextMessageId = undefined;
+  }
+
   /** Forgets the cursor and the latch: a new conversation starts at zero. */
   reset(): void {
     this.#appliedSeq = 0;
@@ -634,6 +657,23 @@ export class AnyWearChatAgent extends HttpAgent {
     });
     if (!response.ok) throw new Error(`The chat run read failed with status ${response.status}`);
     return parseJournalPage(durableRunId, await response.json());
+  }
+
+  /**
+   * `POST /chat/runs/{durableRunId}/cancel`: the owner-scoped idempotent cancel
+   * command. The request has no body; the shared authorized transport adds the
+   * Bearer token and client-version header. A non-200 or malformed response is
+   * not confirmation, so it rejects and leaves the caller's Stop unconfirmed.
+   */
+  async cancelRun(durableRunId: string): Promise<CancelRunResult> {
+    if (durableRunId === '') throw new Error('A durable run id is required to cancel');
+    const response = await this.#fetch(this.#url(cancelRunPath(durableRunId)), { method: 'POST' });
+    // The reconciled cancel result is specifically HTTP 200. Any other 2xx
+    // (201, 202, 204) has no confirmed body/outcome and is not confirmation.
+    if (response.status !== 200) throw new Error(`The chat cancel failed with status ${response.status}`);
+    const result = parseCancelRunResult(await response.json(), durableRunId);
+    if (result === null) throw new Error('The chat cancel response was not recognised');
+    return result;
   }
 
   /**

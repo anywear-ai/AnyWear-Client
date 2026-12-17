@@ -1,4 +1,4 @@
-﻿import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { MessageNotSentError, isMessageNotSentError } from '@assistant-ui/react';
 
 import { blocksSend, failureFor } from '../../lib/chat/failure';
@@ -64,5 +64,33 @@ describe('image admission refusals (#500 AC8)', () => {
     });
     expect(messageNotSentForAdmissionRefusal(refusal)).toBe(refusal);
     expect(failureFor(refusal).kind).toBe('refusal');
+  });
+});
+
+describe('terminal RUN_ERROR mapping (#508)', () => {
+  it.each([
+    'authorization_expired',
+    'approval_expired',
+    'model_error',
+    'storage_error',
+    'max_steps',
+    'child_failed',
+    'internal_error',
+  ])('maps the known terminal code %s to generic failed before transport-like message heuristics', (code) => {
+    const error = Object.assign(
+      new Error('provider stream connection fetch failed while streaming'),
+      { code },
+    );
+    const failure = failureFor(error);
+    expect(failure).toEqual({ kind: 'failed' });
+    expect(blocksSend(failure)).toBe(false);
+  });
+
+  it('keeps the transport-message heuristics for an unknown error code and for a code-less network error', () => {
+    expect(failureFor(Object.assign(new TypeError('fetch failed'), { code: 'ECONNRESET' })))
+      .toEqual({ kind: 'disconnected' });
+    expect(failureFor(new TypeError('network connection lost'))).toEqual({ kind: 'disconnected' });
+    expect(failureFor(Object.assign(new Error('provider rejected'), { code: 'not_a_run_code' })))
+      .toEqual({ kind: 'failed' });
   });
 });

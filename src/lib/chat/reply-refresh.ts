@@ -168,11 +168,19 @@ export function visibleReplyAnchor(message: { readonly id: string; readonly meta
 /**
  * The rows that precede the whole visible reply the target belongs to.
  *
- * A reply is everything after its parent user message: the reply's root steps
- * and the abandoned old-branch tail are retired together on activation. When
- * the reopened history shows no text-only user rows (an existing display
- * limitation), the deterministic history id groups the reply's own run steps
- * and the earlier rows stay as the prefix.
+ * The whole reply is the run's root steps (assistant and paired activity
+ * entries) plus any old-branch tail after them. The deterministic history id
+ * is the primary grouping: a reopened GET omits text-only user rows but
+ * retains earlier assistant replies, so looking for an arbitrary visible user
+ * would wrongly discard those retained replies. Cut at the earliest
+ * deterministic message of the target run and keep everything before it —
+ * including all earlier retained users/replies and the target's parent user
+ * even when that user shares the run's GET id.
+ *
+ * Live in-session messages have no deterministic run id. For those, stop at
+ * the nearest visible parent user, or at an earlier deterministic history
+ * reply; only a contiguous non-deterministic assistant block is the live
+ * reply itself. Earlier retained replies are never part of the replacement.
  *
  * Returns `null` when the anchor is not a visible assistant message.
  */
@@ -185,21 +193,38 @@ export function visibleReplyPrefix(
   );
   if (targetIndex < 0) return null;
 
-  for (let index = targetIndex - 1; index >= 0; index -= 1) {
-    if (messages[index].role === 'user') return messages.slice(0, index + 1);
+  const runIdOf = (message: { readonly id: string; readonly metadata?: unknown }): string | null => {
+    const byId = historyRunIdOf(message.id);
+    if (byId !== null) return byId;
+    // A live wrapper may carry the deterministic wire id in its anchor while
+    // its runtime-local id remains opaque.
+    return historyRunIdOf(visibleReplyAnchor(message));
+  };
+
+  const targetRunId = runIdOf(messages[targetIndex]);
+  if (targetRunId !== null) {
+    for (let index = 0; index < messages.length; index += 1) {
+      const message = messages[index];
+      // A visible parent user may share the GET run_id with the reply. It is
+      // retained before the earliest assistant/activity step rather than
+      // treated as part of the reply run being cut.
+      if (message.role === 'user') continue;
+      if (runIdOf(message) === targetRunId) return messages.slice(0, index);
+    }
   }
 
-  const runId = historyRunIdOf(messages[targetIndex].id);
-  if (runId !== null) {
-    let start = targetIndex;
-    while (start > 0 && historyRunIdOf(messages[start - 1].id) === runId) start -= 1;
-    return messages.slice(0, start);
-  }
-
-  // No visible parent user and no deterministic history id: keep the
-  // contiguous assistant block that ends at the anchor as the reply.
+  // Live / non-deterministic anchor. Find the nearest visible parent user,
+  // while treating an earlier deterministic history reply as a retained reply
+  // (not as another step of the live reply). Do not walk past retained replies
+  // to an arbitrary earlier user.
   let start = targetIndex;
-  while (start > 0 && messages[start - 1].role === 'assistant') start -= 1;
+  for (let index = targetIndex - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === 'user') return messages.slice(0, index + 1);
+    if (message.role !== 'assistant') break;
+    if (runIdOf(message) !== null) break;
+    start = index;
+  }
   return messages.slice(0, start);
 }
 

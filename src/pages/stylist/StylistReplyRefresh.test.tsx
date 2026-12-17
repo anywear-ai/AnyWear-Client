@@ -397,6 +397,186 @@ describe('Reply refresh probe', () => {
     expect(posts).toHaveLength(2);
   });
 
+  it('route leave/unmount does not cancel-rollback a pending Refresh: the replacement pointer survives for re-entry recovery', async () => {
+    const REPLACING = 'acacacac-acac-4cac-8cac-acacacacacac';
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const posts: Record<string, any>[] = [];
+    let phase: 'initial' | 'left' | 'done' = 'initial';
+    let completed = false;
+    let releaseWarm: (() => void) | null = null;
+    const warmGate = new Promise<void>((resolve) => { releaseWarm = resolve; });
+    const partialEvents = [
+      event(30, { type: 'RUN_STARTED', threadId: THREAD, runId: `${REPLACING}#1` }),
+      event(31, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
+      event(32, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Pending preamble.' }),
+    ];
+    const restEvents = [
+      event(33, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }),
+      event(34, { type: 'TEXT_MESSAGE_START', messageId: 'm3', role: 'assistant' }),
+      event(35, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm3', delta: 'Recovered reply.' }),
+      event(36, { type: 'TEXT_MESSAGE_END', messageId: 'm3' }),
+      event(37, {
+        type: 'RUN_FINISHED', threadId: THREAD, runId: `${REPLACING}#1`, outcome: { type: 'success' },
+      }),
+    ];
+    const oldEntries = [
+      { run_id: RUN, message: { id: 'u1', role: 'user', content: 'What should I wear?' } },
+      { run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Old reply.' } },
+    ];
+    const activatedEntries = [
+      { run_id: RUN, message: { id: 'u1', role: 'user', content: 'What should I wear?' } },
+      { run_id: REPLACING, message: { id: `history:${REPLACING}:1`, role: 'assistant', content: 'Pending preamble.' } },
+      { run_id: REPLACING, message: { id: `history:${REPLACING}:2`, role: 'assistant', content: 'Recovered reply.' } },
+    ];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) {
+          return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Old reply.' });
+        }
+        return new Response(new ReadableStream({
+          start(controller) {
+            for (const payload of partialEvents) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+            }
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: phase === 'initial' ? [] : phase === 'left' ? oldEntries : activatedEntries,
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq'));
+        if (accept.includes('text/event-stream')) {
+          if (after === 0) return sse(completed ? [...partialEvents, ...restEvents] : partialEvents);
+          if (after === 32) {
+            await warmGate;
+            completed = true;
+            phase = 'done';
+            return sse(restEvents);
+          }
+          throw new Error(`unexpected journal replay after_seq=${after}`);
+        }
+        return json({
+          run_id: REPLACING,
+          status: completed ? 'succeeded' : 'running',
+          terminal: completed,
+          last_seq: completed ? 37 : 32,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(posts.length).toBe(2));
+    await waitFor(() => expect(useChatStore.getState().durableRunId).toBe(REPLACING));
+    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(screen.getByText('Refreshing the reply...')).toBeInTheDocument();
+
+    // Route leave/teardown: the pinned runtime's detach aborts the active run
+    // and calls onCancel. That must not be treated as a user Stop.
+    cleanup();
+    expect(useChatStore.getState().durableRunId).toBe(REPLACING);
+    phase = 'left';
+
+    // Re-enter while the replacement is still running: the persisted durable
+    // run drives recovery; the old canonical branch stays published until the
+    // terminal success is reconciled through canonical GET.
+    render(<StylistPage />);
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+    expect(screen.getByText('Updating the conversation...')).toBeInTheDocument();
+    expect(screen.queryByText('Pending preamble.')).toBeNull();
+    expect(screen.queryByText('Refreshing the reply...')).toBeNull();
+
+    releaseWarm!();
+    expect(await screen.findByText('Recovered reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
+    expect(screen.getAllByText('Pending preamble.')).toHaveLength(1);
+    expect(screen.queryByText('Updating the conversation...')).toBeNull();
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    phase = 'done';
+  });
+
+  it('ordinary active-run re-entry uses the general pending label and still settles through canonical history', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: RUN, turnId: 'turn-1' });
+    let completed = false;
+    let releaseWarm: (() => void) | null = null;
+    const warmGate = new Promise<void>((resolve) => { releaseWarm = resolve; });
+    const partialEvents = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Ordinary active reply.' }),
+    ];
+    const restEvents = [
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }),
+      event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }),
+    ];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') throw new Error('a cold reopen must not POST');
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: completed
+            ? [{ run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Ordinary active reply.' } }]
+            : [{ run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Committed step.' } }],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq'));
+        if (accept.includes('text/event-stream')) {
+          if (after === 0) return sse(completed ? [...partialEvents, ...restEvents] : partialEvents);
+          if (after === 3) {
+            await warmGate;
+            completed = true;
+            return sse(restEvents);
+          }
+          throw new Error(`unexpected journal replay after_seq=${after}`);
+        }
+        return json({
+          run_id: RUN,
+          status: completed ? 'succeeded' : 'running',
+          terminal: completed,
+          last_seq: completed ? 5 : 3,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    expect(await screen.findByText('Updating the conversation...')).toBeInTheDocument();
+    expect(screen.queryByText('Refreshing the reply...')).toBeNull();
+    // The active ordinary run's own output is pending until the terminal
+    // canonical re-read; it is not spliced in as committed history.
+    expect(screen.queryByText('Ordinary active reply.')).toBeNull();
+    expect(screen.queryByText('Committed step.')).toBeNull();
+
+    releaseWarm!();
+    expect(await screen.findByText('Ordinary active reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Updating the conversation...')).toBeNull());
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+  });
+
   it('replaces a non-leaf reply and retires the old branch tail only after success', async () => {
     useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
     const RUN2 = '88888888-8888-4888-8888-888888888888';
@@ -549,6 +729,7 @@ describe('Reply refresh probe', () => {
     expect(screen.queryByText('Pending preamble.')).toBeNull();
     expect(screen.queryByText('New reply.')).toBeNull();
     expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
+    expect(screen.getByText('Updating the conversation...')).toBeInTheDocument();
 
     // Persistence stays pointer-only: no snapshot, target or pending mapping.
     const persisted = JSON.parse(localStorage.getItem('anywear-chat') ?? '{}') as {
@@ -566,7 +747,7 @@ describe('Reply refresh probe', () => {
     expect(screen.queryByText('Old tail.')).toBeNull();
     expect(screen.getByText('What should I wear?')).toBeInTheDocument();
     expect(screen.getAllByText('Pending preamble.')).toHaveLength(1);
-    await waitFor(() => expect(screen.queryByText('Refreshing the reply...')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('Updating the conversation...')).toBeNull());
   });
 
   it('reopens mid-pending and discards the isolated replay when the replacement run fails', async () => {
@@ -632,14 +813,121 @@ describe('Reply refresh probe', () => {
     expect(await screen.findByText('Old reply.')).toBeInTheDocument();
     expect(screen.queryByText('Pending preamble.')).toBeNull();
     expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
+    expect(screen.getByText('Updating the conversation...')).toBeInTheDocument();
 
     releaseWarm!();
     expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Pending preamble.')).toBeNull());
-    expect(screen.queryByText('Refreshing the reply...')).toBeNull();
+    expect(screen.queryByText('Updating the conversation...')).toBeNull();
     expect(screen.getByText('Old reply.')).toBeInTheDocument();
     expect(screen.getByText('Old tail.')).toBeInTheDocument();
+  });
+
+  function parkedReplacementFetch(
+    status: 'waiting_approval' | 'awaiting_grant',
+    preambleText: string,
+    replacingRunId: string,
+  ) {
+    const oldEntries = [
+      { run_id: RUN, message: { id: 'u1', role: 'user', content: 'What should I wear?' } },
+      { run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Old reply.' } },
+      { run_id: RUN, message: { id: `history:${RUN}:2`, role: 'assistant', content: 'Old tail.' } },
+    ];
+    const interrupt = status === 'waiting_approval'
+      ? {
+        id: 'approval-park', reason: 'tool_call', message: 'approval required for start_vto',
+        toolCallId: 'call-park', expiresAt: '2030-01-01T00:00:00.000Z',
+        responseSchema: {
+          type: 'object',
+          properties: { approved: { type: 'boolean' }, reason: { type: 'string' } },
+          required: ['approved'],
+        },
+      }
+      : {
+        id: 'grant-park', reason: 'anywear:authorization_required', message: 'sign in again',
+        expiresAt: '2030-01-01T00:00:00.000Z',
+      };
+    const parkedEvents = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${replacingRunId}#1` }),
+      event(2, {
+        type: 'MESSAGES_SNAPSHOT',
+        messages: status === 'waiting_approval'
+          ? [
+            {
+              id: 'a-park', role: 'assistant', content: preambleText,
+              toolCalls: [{ id: 'call-park', type: 'function', function: { name: 'start_vto', arguments: '{}' } }],
+            },
+          ]
+          : [{ id: 'a-grant', role: 'assistant', content: preambleText }],
+      }),
+      event(3, {
+        type: 'RUN_FINISHED',
+        threadId: THREAD,
+        runId: `${replacingRunId}#1`,
+        outcome: { type: 'interrupt', interrupts: [interrupt] },
+      }),
+    ];
+    let warmReads = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') throw new Error('a parked reopen must not POST');
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: oldEntries, next_cursor: null });
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq'));
+        if (accept.includes('text/event-stream')) {
+          if (after > 0) {
+            warmReads += 1;
+            return sse([]);
+          }
+          return sse(parkedEvents);
+        }
+        return json({ run_id: replacingRunId, status, terminal: false, last_seq: 3, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    return { fetchMock, warmReads: () => warmReads };
+  }
+
+  it.each([
+    ['waiting_approval', 'Parked approval preamble.'],
+    ['awaiting_grant', 'Parked grant preamble.'],
+  ] as const)('reopened parked replacement (%s) stays isolated beside the old canonical branch', async (status, preambleText) => {
+    const REPLACING = status === 'waiting_approval'
+      ? 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+      : 'abababab-abab-4bab-8bab-abababababab';
+    useChatStore.setState({
+      thinkingVisible: true,
+      threadId: THREAD,
+      durableRunId: REPLACING,
+      turnId: 'turn-2',
+    });
+    const { fetchMock, warmReads } = parkedReplacementFetch(status, preambleText, REPLACING);
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+    expect(screen.getByText('Old tail.')).toBeInTheDocument();
+    expect(screen.getByText('What should I wear?')).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    // The unactivated parked replacement (its gate, snapshot text and grant
+    // notice) is not spliced into the committed thread.
+    expect(screen.queryByText(preambleText)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Continue this conversation' })).toBeNull();
+    expect(screen.queryByText('This conversation is waiting for you to sign in again.')).toBeNull();
+    expect(screen.queryByText('A tool call in this reply needs your approval; choose Allow or Deny on the tool call to continue.')).toBeNull();
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    expect(screen.queryByText('Refreshing the reply...')).toBeNull();
+    expect(screen.queryByText('Updating the conversation...')).toBeNull();
+    // A parked run is terminal for this recovery: no warm tail read.
+    expect(warmReads()).toBe(0);
+    expect(useChatStore.getState().durableRunId).toBe(REPLACING);
   });
 });
 

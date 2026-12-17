@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -271,6 +272,10 @@ export default function StylistPage() {
   const reading = useRef(false);
   const resyncRef = useRef<() => void>(() => {});
   const historyFailed = useRef(false);
+  // True from a teardown/route-detach cleanup until the next mount. The pinned
+  // runtime's detach aborts the active run and calls `onCancel`; that is not a
+  // user Stop and must not roll a pending Refresh back.
+  const teardownRef = useRef(false);
 
   const resolveImages = useCallback(
     (ids: readonly string[]) => imageService.resolveUrls(ids),
@@ -345,6 +350,8 @@ export default function StylistPage() {
         && historyEntries.some(
           (entry) => entry.runId === durableRunId && entry.message.role === 'assistant',
         );
+      const currentRunHasCanonicalEntry = durableRunId !== null
+        && historyEntries.some((entry) => entry.runId === durableRunId);
       const terminalWithoutVisibleReply = reachable !== null
         && reachable.terminal
         && !terminalFailure
@@ -358,11 +365,24 @@ export default function StylistPage() {
         && !terminalFailure
         && durableRunId !== null
         && (reachable.status === 'running' || reachable.status === 'waiting_children');
+      // A parked run whose own committed rows are absent from canonical GET
+      // is an unactivated (replacement) park: it stays isolated beside the
+      // old canonical branch instead of being spliced into the transcript.
+      // An ordinary parked run still has its committed root rows in GET.
+      const parkedUnactivated = reachable !== null
+        && !reachable.terminal
+        && !terminalFailure
+        && !failed
+        && !currentRunHasCanonicalEntry
+        && (reachable.status === 'waiting_approval' || reachable.status === 'awaiting_grant');
       try {
         const messages = await buildConversationHistory({
           historyEntries,
           currentRunId: durableRunId,
-          currentMessages: terminalFailure || activeRecovery || terminalWithoutVisibleReply
+          currentMessages: terminalFailure
+            || activeRecovery
+            || terminalWithoutVisibleReply
+            || parkedUnactivated
             ? []
             : reachable?.messages ?? [],
           prepareCurrent: (input) => withAuthoritativeInterrupts(input, {
@@ -413,6 +433,7 @@ export default function StylistPage() {
       }
     },
     onCancel: () => {
+      if (teardownRef.current) return;
       refreshOrchestrator?.handleCancel();
     },
   });
@@ -483,6 +504,17 @@ export default function StylistPage() {
       orchestrator.dispose();
     };
   }, [runtime, agent]);
+
+  useLayoutEffect(() => {
+    teardownRef.current = false;
+    return () => {
+      teardownRef.current = true;
+      // Unsubscribe before the runtime's passive-effect teardown aborts the
+      // active run: the pending replacement must not settle/roll back there,
+      // and its persisted durableRunId must survive for re-entry recovery.
+      refreshOrchestrator?.disconnect();
+    };
+  }, [refreshOrchestrator]);
 
   useEffect(() => refreshOrchestrator?.connect(), [refreshOrchestrator]);
   useEffect(() => useChatStore.subscribe((state, previous) => {
@@ -893,9 +925,10 @@ export default function StylistPage() {
                 <p
                   role="status"
                   data-slot="aui_reply-refresh-pending"
+                  data-pending-kind={refreshPending ? 'refresh' : 'recovery'}
                   className="text-muted-foreground px-2 text-sm"
                 >
-                  Refreshing the reply...
+                  {refreshPending ? 'Refreshing the reply...' : 'Updating the conversation...'}
                 </p>
               ) : null}
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">

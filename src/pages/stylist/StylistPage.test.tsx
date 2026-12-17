@@ -50,7 +50,20 @@ const CAPABILITIES = {
 function auxiliaryRead(url: string, init?: RequestInit): Response | null {
   if ((init?.method ?? 'GET') !== 'GET') return null;
   if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
-  if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+  if (url.includes('/chat/threads/')) {
+    // Canonical GET projects an ordinary run's committed root steps. The
+    // current run's row is excluded from the prior list (the journal supplies
+    // it), but its presence marks an ordinary (non-replacement) run (#508).
+    const durableRunId = useChatStore.getState().durableRunId;
+    return json({
+      thread_id: THREAD,
+      messages: durableRunId === null ? [] : [{
+        run_id: durableRunId,
+        message: { id: `history:${durableRunId}:0`, role: 'assistant', content: 'Committed step.' },
+      }],
+      next_cursor: null,
+    });
+  }
   return null;
 }
 
@@ -202,7 +215,14 @@ function coldFetch(routes: ColdRoutes = {}) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes('/chat/threads/')) {
-      return json({ thread_id: THREAD, messages: routes.messages ?? [], next_cursor: null });
+      return json({
+        thread_id: THREAD,
+        messages: routes.messages ?? [{
+          run_id: RUN,
+          message: { id: `history:${RUN}:0`, role: 'assistant', content: 'Committed step.' },
+        }],
+        next_cursor: null,
+      });
     }
     const auxiliary = auxiliaryRead(url, init);
     if (auxiliary !== null) return auxiliary;

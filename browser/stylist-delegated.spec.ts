@@ -994,3 +994,112 @@ test('a held resync still shows Reconnecting… (Working) from the first post-dr
   await taskHeader(page).click();
   await expect(page.locator('[data-slot="task-card-transcript"]')).toContainText('Still looking for the coat.');
 });
+/** A warm suffix where the child fails after the drop, then the task result and root final arrive. */
+function activeDelegatedFailureSuffix(): Record<string, unknown>[] {
+  return [
+    seq(11, { type: 'TEXT_MESSAGE_END', messageId: 'cm1', subagentRunId: 'child-1' }),
+    seq(12, { type: 'SUBAGENT_ERROR', subagentRunId: 'child-1', message: 'Scout failed.', code: 'child_failed' }),
+    seq(13, { type: 'TOOL_CALL_RESULT', toolCallId: 'tc-task', content: 'null', role: 'tool', messageId: 'tc-task:result' }),
+    seq(14, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
+    seq(15, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'I could not finish the wardrobe lookup.' }),
+    seq(16, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }),
+    seq(17, { type: 'RUN_FINISHED', threadId: THREAD_ID, runId: `${RUN_ID}#1`, outcome: { type: 'success' } }),
+  ];
+}
+
+test('a SUBAGENT_ERROR arriving only in the warm Reconnect suffix settles the delegated card to Couldn’t finish with the inline error', async ({
+  authenticatedPage: page,
+}) => {
+  interface Harness {
+    controller: ReadableStreamDefaultController<Uint8Array> | null;
+  }
+  await page.addInitScript(() => {
+    const w = window as unknown as { fetch: typeof window.fetch; __activeHarness: Harness };
+    const harness: Harness = { controller: null };
+    w.__activeHarness = harness;
+    const original = w.fetch.bind(window);
+    w.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method === 'POST' && url.endsWith('/chat')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) { harness.controller = controller; },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      return original(input, init);
+    };
+  });
+
+  const prefix = activeDelegatedPrefix();
+  const suffix = activeDelegatedFailureSuffix();
+  let suffixAvailable = false;
+  await page.route(/http:\/\/localhost:3000\/chat\/runs\/[^/]+\/events/, (route) => {
+    const accept = route.request().headers().accept ?? '';
+    const after = Number(new URL(route.request().url()).searchParams.get('after_seq') ?? '0');
+    if (accept.includes('text/event-stream')) {
+      if (after === 0) {
+        return route.fulfill({
+          contentType: 'text/event-stream', body: sse(suffixAvailable ? [...prefix, ...suffix] : prefix),
+        });
+      }
+      if (after === 10) return route.fulfill({ contentType: 'text/event-stream', body: sse(suffix) });
+      return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"unexpected_after"}' });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        run_id: RUN_ID,
+        status: suffixAvailable ? 'succeeded' : 'running',
+        terminal: suffixAvailable,
+        last_seq: suffixAvailable ? 17 : 10,
+        events: [],
+      }),
+    });
+  });
+  await page.route('http://localhost:3000/chat/approvals', (route) => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify({ approvals: [] }),
+  }));
+  await page.route(/http:\/\/localhost:3000\/chat\/threads\/[^/]+\/messages/, (route) => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ thread_id: THREAD_ID, messages: [], next_cursor: null }),
+  }));
+
+  await page.goto('/stylist');
+  await send(page, 'show me my clothes');
+  const emit = async (event: Record<string, unknown>) => {
+    await page.evaluate((payload: Record<string, unknown>) => {
+      const harness = (window as unknown as { __activeHarness: Harness }).__activeHarness;
+      harness.controller?.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`));
+    }, event);
+  };
+  for (const item of prefix) await emit(item);
+  await expect(taskCard(page)).toHaveAttribute('data-state', 'working');
+  await expect(taskHeader(page)).toContainText('Working');
+
+  // Drop while the child is still active: the resync prefix carries NO error.
+  await page.evaluate(() => {
+    const harness = (window as unknown as { __activeHarness: Harness }).__activeHarness;
+    harness.controller?.error(new TypeError('network connection dropped'));
+  });
+  await expect(page.getByText('Connection lost.', { exact: true })).toBeVisible();
+  await expect(taskHeader(page)).toContainText('Reconnecting…');
+  await expect(page.getByText('Scout failed.', { exact: true })).toHaveCount(0);
+
+  // While disconnected the child failed; the task result and root final also
+  // arrived. The warm suffix carries the SUBAGENT_ERROR.
+  suffixAvailable = true;
+  await page.getByRole('button', { name: 'Reconnect', exact: true }).click();
+  await expect(page.getByText('I could not finish the wardrobe lookup.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Connection lost.', { exact: true })).toHaveCount(0);
+  await expect(taskCard(page)).toHaveAttribute('data-state', 'failed');
+  await expect(taskHeader(page)).toContainText('Couldn’t finish');
+  const headerText = await taskHeader(page).textContent();
+  expect(headerText).not.toContain('Done');
+  await expect(page.locator('[data-slot="task-card-result"]')).toContainText('Scout failed.');
+  await expect(page.getByText('Done', { exact: true })).toHaveCount(0);
+  await expect(assistantRoots(page)).toHaveCount(1);
+  await expect(page.locator('.aui-assistant-action-bar-root')).toHaveCount(1);
+  await taskHeader(page).click();
+  await expect(taskTrace(page)).toContainText('Still looking for the coat.');
+});

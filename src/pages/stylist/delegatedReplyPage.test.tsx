@@ -471,6 +471,19 @@ function activeChildSuffix(): Record<string, unknown>[] {
   ];
 }
 
+/** A warm suffix where the child fails after the drop, then the task result and root final arrive. */
+function activeChildFailureSuffix(): Record<string, unknown>[] {
+  return [
+    seq(11, { type: 'TEXT_MESSAGE_END', messageId: 'cm1', subagentRunId: 'child-1' }),
+    seq(12, { type: 'SUBAGENT_ERROR', subagentRunId: 'child-1', message: 'Scout failed.', code: 'child_failed' }),
+    seq(13, { type: 'TOOL_CALL_RESULT', toolCallId: 'tc-task', content: 'null', role: 'tool', messageId: 'tc-task:result' }),
+    seq(14, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
+    seq(15, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'I could not finish the wardrobe lookup.' }),
+    seq(16, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }),
+    seq(17, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }),
+  ];
+}
+
 describe('/stylist active delegated disconnect (#509)', () => {
   it('a stream drop while the child is still active keeps the card Reconnecting… (not Done/failed), then Reconnect resolves it to Done', async () => {
     useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
@@ -1012,5 +1025,163 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     expect(within(headerButton()).queryByText('Done', { exact: true })).toBeNull();
     expect(within(headerButton()).queryByText('Reconnecting…', { exact: true })).toBeNull();
     expect(screen.queryByText('Done', { exact: true })).toBeNull();
+  });
+
+  it('a SUBAGENT_ERROR that arrives only in the warm reconnect suffix settles the card to Couldn’t finish with the inline error', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
+    const prefix = activeChildPrefix();
+    const suffix = activeChildFailureSuffix();
+    const encoder = new TextEncoder();
+    const afterSeqs: number[] = [];
+    let suffixAvailable = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/chat')) {
+        let errored = false;
+        const stream = new ReadableStream({
+          start(controller) {
+            for (const payload of prefix) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          },
+          pull(controller) {
+            if (errored) return;
+            errored = true;
+            controller.error(new TypeError('network connection dropped'));
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) {
+        return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      }
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
+        if (accept.includes('text/event-stream')) {
+          afterSeqs.push(after);
+          if (after === 0) return sse(suffixAvailable ? [...prefix, ...suffix] : prefix);
+          if (after === 10) return sse(suffix);
+          throw new Error(`unexpected after_seq ${after}`);
+        }
+        return json({
+          run_id: RUN,
+          status: suffixAvailable ? 'succeeded' : 'running',
+          terminal: suffixAvailable,
+          last_seq: suffixAvailable ? 17 : 10,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendWarmTurn('show me my clothes');
+
+    // The resync prefix has NO child error: the run is still running and the
+    // truth is reconnecting.
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    await waitFor(() => expect(within(headerButton()).getByText('Reconnecting…', { exact: true })).toBeInTheDocument());
+    expect(screen.queryByText('Scout failed.')).toBeNull();
+
+    // While disconnected the child failed, then the task result and root final
+    // arrived. Reconnect's warm suffix carries all of it — including the
+    // SUBAGENT_ERROR, which the journal fold/paintSuffix path has no case for.
+    suffixAvailable = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(await screen.findByText('I could not finish the wardrobe lookup.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(card()).toHaveAttribute('data-state', 'failed');
+    expect(within(headerButton()).getByText('Couldn’t finish', { exact: true })).toBeInTheDocument();
+    expect(within(headerButton()).queryByText('Done', { exact: true })).toBeNull();
+    expect(within(headerButton()).queryByText('Reconnecting…', { exact: true })).toBeNull();
+    expect(card().querySelector('[data-slot="task-card-result"]')).toHaveTextContent('Scout failed.');
+    expect(screen.queryByText('Done', { exact: true })).toBeNull();
+    // ONE root reply; the child text stays nested in its read-only trace.
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(1);
+    expect(document.querySelectorAll('.aui-assistant-action-bar-root')).toHaveLength(1);
+    fireEvent.click(headerButton());
+    expect(document.querySelector('[data-slot="task-card-transcript"]')).toHaveTextContent('Still looking for the coat.');
+    expect(afterSeqs).toContain(0);
+    expect(afterSeqs).toContain(10);
+  });
+
+  it('keeps Couldn’t finish with the inline error when the initial journal already had the child error and a warm suffix completes the turn', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
+    const prefix = [
+      ...activeChildPrefix(),
+      seq(11, { type: 'SUBAGENT_ERROR', subagentRunId: 'child-1', message: 'Scout failed.', code: 'child_failed' }),
+    ];
+    const suffix = [
+      seq(12, { type: 'TOOL_CALL_RESULT', toolCallId: 'tc-task', content: 'null', role: 'tool', messageId: 'tc-task:result' }),
+      seq(13, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
+      seq(14, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'I could not finish the wardrobe lookup.' }),
+      seq(15, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }),
+      seq(16, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }),
+    ];
+    const encoder = new TextEncoder();
+    let suffixAvailable = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/chat')) {
+        let errored = false;
+        const stream = new ReadableStream({
+          start(controller) {
+            for (const payload of activeChildPrefix()) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          },
+          pull(controller) {
+            if (errored) return;
+            errored = true;
+            controller.error(new TypeError('network connection dropped'));
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) {
+        return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      }
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
+        if (accept.includes('text/event-stream')) {
+          if (after === 0) return sse(prefix);
+          if (after === 11 && suffixAvailable) return sse(suffix);
+          throw new Error(`unexpected after_seq ${after}`);
+        }
+        return json({
+          run_id: RUN,
+          status: suffixAvailable ? 'succeeded' : 'running',
+          terminal: suffixAvailable,
+          last_seq: suffixAvailable ? 16 : 11,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendWarmTurn('show me my clothes');
+
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    await waitFor(() => expect(card().querySelector('[data-slot="task-card-result"]')).toHaveTextContent('Scout failed.'));
+    expect(card()).toHaveAttribute('data-state', 'failed');
+    expect(within(headerButton()).getByText('Couldn’t finish', { exact: true })).toBeInTheDocument();
+
+    // The warm suffix has no SUBAGENT_ERROR row of its own: the failed child
+    // status must survive carryNestedTrace and the merge through the resumed
+    // task call, ending Done only if the failure were lost.
+    suffixAvailable = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(await screen.findByText('I could not finish the wardrobe lookup.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(card()).toHaveAttribute('data-state', 'failed');
+    expect(within(headerButton()).getByText('Couldn’t finish', { exact: true })).toBeInTheDocument();
+    expect(within(headerButton()).queryByText('Done', { exact: true })).toBeNull();
+    expect(card().querySelector('[data-slot="task-card-result"]')).toHaveTextContent('Scout failed.');
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(1);
   });
 });

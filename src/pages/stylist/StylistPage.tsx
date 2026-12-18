@@ -1495,7 +1495,16 @@ export default function StylistPage() {
       // suffix alone lacks the run's earlier child attribution too, so re-read
       // the run's journal and adopt its one rebuilt reply under the existing
       // message identity (child rows nest via SUBAGENT_STARTED parent links).
-      if (continuation(messages, events, agent.liveTextMessageId) === undefined && opensRootStep(events)) {
+      //
+      // A suffix that carries an authoritative SUBAGENT_ERROR needs the same
+      // whole-journal rebuild: the journal fold has no SUBAGENT_ERROR case and
+      // `carryNestedTrace` would keep the previous complete child status, so
+      // the warm path would end Done instead of Couldn’t finish.
+      const suffixChildErrors = subagentErrors(events);
+      if (
+        (continuation(messages, events, agent.liveTextMessageId) === undefined && opensRootStep(events))
+        || suffixChildErrors.size > 0
+      ) {
         if (currentRootReply(messages) !== undefined) {
           const read = await agent.coldRebuild(durableRunId);
           if (!read.reachable) {

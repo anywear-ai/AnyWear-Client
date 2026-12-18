@@ -9,6 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
+import { flushSync } from 'react-dom';
 import {
   AssistantRuntimeProvider,
   ExportedMessageRepository,
@@ -107,6 +108,166 @@ import {
 // builds an approval `resume[]`.
 
 const NO_INTERRUPTS = '';
+
+function repositoryDescendantIds(
+  repository: ExportedMessageRepository,
+  roots: readonly string[],
+): Set<string> {
+  const children = new Map<string, string[]>();
+  for (const { message, parentId } of repository.messages) {
+    if (parentId === null) continue;
+    const siblings = children.get(parentId);
+    if (siblings === undefined) children.set(parentId, [message.id]);
+    else siblings.push(message.id);
+  }
+  const descendants = new Set<string>();
+  const pending = [...roots];
+  while (pending.length > 0) {
+    const id = pending.pop()!;
+    if (descendants.has(id)) continue;
+    descendants.add(id);
+    for (const child of children.get(id) ?? []) pending.push(child);
+  }
+  return descendants;
+}
+
+function repositoryIdsDeepestFirst(
+  repository: ExportedMessageRepository,
+  ids: ReadonlySet<string>,
+): string[] {
+  const parentById = new Map(repository.messages.map(({ message, parentId }) => [message.id, parentId]));
+  const depth = new Map<string, number>();
+  const depthOf = (id: string): number => {
+    const cached = depth.get(id);
+    if (cached !== undefined) return cached;
+    let value = 0;
+    let parent = parentById.get(id) ?? null;
+    while (parent !== null) {
+      value += 1;
+      parent = parentById.get(parent) ?? null;
+    }
+    depth.set(id, value);
+    return value;
+  };
+  return [...ids].sort((left, right) => depthOf(right) - depthOf(left));
+}
+
+/**
+ * The repository membership for a canonical whole-reply replacement: the
+ * snapshot stays intact except for the selected reply subtree, and the new
+ * canonical reply is added under the same retained prefix.
+ */
+function replyReplacementMembership(
+  snapshot: BranchSnapshot,
+  prefixLength: number,
+  reply: readonly ThreadMessageLike[],
+): Set<string> {
+  const replyStart = snapshot.messages[prefixLength]?.id;
+  const retired = repositoryDescendantIds(snapshot.repository, replyStart === undefined ? [] : [replyStart]);
+  const kept = new Set<string>();
+  for (const { message } of snapshot.repository.messages) {
+    if (!retired.has(message.id)) kept.add(message.id);
+  }
+  for (const message of snapshot.messages.slice(0, prefixLength)) kept.add(message.id);
+  for (const message of reply) if (message.id !== undefined) kept.add(message.id);
+  return kept;
+}
+
+/** Repository membership after retiring the visible tail after a retained prefix. */
+function tailRetirementMembership(
+  repository: ExportedMessageRepository,
+  tailRoots: readonly string[],
+  reply: readonly ThreadMessageLike[] = [],
+): Set<string> {
+  const retired = repositoryDescendantIds(repository, tailRoots);
+  const kept = new Set<string>();
+  for (const { message } of repository.messages) {
+    if (!retired.has(message.id)) kept.add(message.id);
+  }
+  for (const message of reply) if (message.id !== undefined) kept.add(message.id);
+  return kept;
+}
+
+/** Message ids that exist in the current runtime repository outside the desired membership. */
+function threadMessagesOutside(
+  repository: ExportedMessageRepository,
+  membership: ReadonlySet<string>,
+): ReadonlySet<string> {
+  return new Set(
+    repository.messages.map(({ message }) => message.id).filter((id) => !membership.has(id)),
+  );
+}
+
+/**
+ * Imports a canonical history view as the whole visible branch tree.
+ *
+ * The pinned AG-UI controller soft-merges `thread.reset(messages)` into its
+ * existing session: a canonical reply whose parent is still present becomes
+ * another sibling beside the old reply and any optimistic replacement
+ * placeholder, so the branch picker reports phantom branches. A branchless
+ * target replaces the repository with an empty reset followed by the canonical
+ * chain. When real alternatives exist, only the retired/optimistic messages
+ * outside the desired membership are deleted and the genuine branches stay
+ * switchable. Branch-restoring imports and incremental suffix/history merges
+ * keep their existing repository and never use this helper.
+ */
+function replaceCanonicalThread(
+  runtime: AgUiAssistantRuntime,
+  messages: readonly ThreadMessageLike[],
+  membership?: ReadonlySet<string>,
+): void {
+  if (membership === undefined) {
+    runtime.thread.reset([]);
+    if (messages.length > 0) runtime.thread.reset(messages);
+    return;
+  }
+  const current = runtime.thread.export();
+  const canonical = new Set(messages.flatMap((message) => (message.id === undefined ? [] : [message.id])));
+  if (!current.messages.some(({ message }) => membership.has(message.id) && !canonical.has(message.id))) {
+    runtime.thread.reset([]);
+    if (messages.length > 0) runtime.thread.reset(messages);
+    return;
+  }
+  const remove = repositoryIdsDeepestFirst(current, threadMessagesOutside(current, membership));
+  // The pinned runtime publishes each repository change through its external
+  // store. Batch the stale-sibling deletion and the canonical reset into one
+  // React commit: no intermediate transcript or branch count is painted.
+  flushSync(() => {
+    for (const id of remove) {
+      try {
+        void Promise.resolve(runtime.thread.deleteMessage(id)).catch(() => undefined);
+      } catch {
+        // The runtime may already have removed an abandoned replay message.
+      }
+    }
+    if (messages.length === 0) runtime.thread.reset([]);
+    else runtime.thread.reset(messages);
+  });
+}
+
+/**
+ * Restores a snapshot repository after a final rollback and removes branches
+ * the snapshot does not contain (the optimistic replacement placeholder).
+ * Mid-pending snapshot views intentionally keep their repository untouched.
+ */
+function importThreadSnapshot(
+  runtime: AgUiAssistantRuntime,
+  repository: ExportedMessageRepository,
+): void {
+  const before = runtime.thread.export();
+  const allowed = new Set(repository.messages.map(({ message }) => message.id));
+  const extras = new Set(
+    before.messages.map(({ message }) => message.id).filter((id) => !allowed.has(id)),
+  );
+  runtime.thread.import(repository);
+  for (const id of repositoryIdsDeepestFirst(before, extras)) {
+    try {
+      void Promise.resolve(runtime.thread.deleteMessage(id)).catch(() => undefined);
+    } catch {
+      // The import may already have removed an abandoned optimistic message.
+    }
+  }
+}
 
 /** The official welcome suggestions (D8). */
 const STYLIST_SUGGESTIONS = [
@@ -649,7 +810,11 @@ export default function StylistPage() {
     if (prefix === null) {
       return { kind: 'not-activated', failure: { kind: 'failed' } };
     }
-    runtime.thread.reset([...prefix, ...reply]);
+    replaceCanonicalThread(
+      runtime,
+      [...prefix, ...reply],
+      replyReplacementMembership(pending.snapshot, prefix.length, reply),
+    );
     setRunTruth('live');
     setEpoch((value) => value + 1);
     return { kind: 'activated' };
@@ -665,7 +830,10 @@ export default function StylistPage() {
       getMessages: () => runtime.thread.getState().messages,
       isRunning: () => runtime.thread.getState().isRunning,
       exportRepository: () => runtime.thread.export(),
-      importRepository: (repository) => runtime.thread.import(repository),
+      importRepository: (repository, options) => {
+        if (options?.pruneExtraBranches) importThreadSnapshot(runtime, repository);
+        else runtime.thread.import(repository);
+      },
       getCursor: () => agent.appliedSeq,
       restoreCursor: (cursor) => agent.restoreCursor(cursor),
       getDurableRunId: () => useChatStore.getState().durableRunId,
@@ -731,7 +899,7 @@ export default function StylistPage() {
       const entries = await agent.readThreadHistory(threadId);
       if (useChatStore.getState().durableRunId !== null) return;
       const canonical = await buildPriorHistory(entries, null, thinkingVisible, resolveImages);
-      runtime.thread.reset(canonical);
+      replaceCanonicalThread(runtime, canonical);
       setRunTruth('live');
       setEpoch((value) => value + 1);
     } catch {
@@ -759,6 +927,7 @@ export default function StylistPage() {
     clearStopRequest();
 
     const before = runtime.thread.getState().messages;
+    const beforeRepository = runtime.thread.export();
     const composerBefore = runtime.thread.composer.getState();
     // Official local cancel unwind: abort the local stream/run and let the
     // runtime settle its own state. The durable terminal is already cancelled.
@@ -776,7 +945,7 @@ export default function StylistPage() {
       }
       if (!sameVisibleMessages(runtime.thread.getState().messages, replacementSnapshot.messages)) {
         try {
-          runtime.thread.import(replacementSnapshot.repository);
+          importThreadSnapshot(runtime, replacementSnapshot.repository);
         } catch {
           // The snapshot was already restored by the local cancel callback.
         }
@@ -797,7 +966,11 @@ export default function StylistPage() {
           break;
         }
       }
-      runtime.thread.reset(before.slice(0, end));
+      replaceCanonicalThread(
+        runtime,
+        before.slice(0, end),
+        tailRetirementMembership(beforeRepository, before.slice(end).map((message) => message.id)),
+      );
       // The official cancel can hand a trailing unanswered text-only user
       // message back to the composer. Keep the user message in the thread and
       // restore the composer to what the person had before pressing Stop.
@@ -862,7 +1035,11 @@ export default function StylistPage() {
         // now. Only here clear the pending snapshot; before this point the old
         // branch must keep showing rather than being silently lost.
         refreshOrchestrator?.handleCancel();
-        runtime.thread.reset([...prefix, ...reply]);
+        replaceCanonicalThread(
+          runtime,
+          [...prefix, ...reply],
+          replyReplacementMembership(pending.snapshot, prefix.length, reply),
+        );
         setRunTruth('live');
         setEpoch((value) => value + 1);
         setFailure({ kind: 'none' });
@@ -886,6 +1063,7 @@ export default function StylistPage() {
         return;
       }
       const current = runtime.thread.getState().messages;
+      const currentRepository = runtime.thread.export();
       let end = current.length;
       for (let index = current.length - 1; index >= 0; index -= 1) {
         if (current[index].role === 'user') {
@@ -893,7 +1071,20 @@ export default function StylistPage() {
           break;
         }
       }
-      runtime.thread.reset([...current.slice(0, end), ...reply]);
+      try {
+        runtime.thread.composer.cancel();
+      } catch {
+        // The runtime may already have unwound the losing cancel stream.
+      }
+      replaceCanonicalThread(
+        runtime,
+        [...current.slice(0, end), ...reply],
+        tailRetirementMembership(
+          currentRepository,
+          current.slice(end).map((message) => message.id),
+          reply,
+        ),
+      );
       setRunTruth('live');
       setEpoch((value) => value + 1);
       setFailure({ kind: 'none' });
@@ -1255,7 +1446,7 @@ export default function StylistPage() {
     const threadId = useChatStore.getState().threadId;
     const entries = threadId === null ? [] : await agent.readThreadHistory(threadId);
     const prior = await buildPriorHistory(entries, durableRunId, thinkingVisible, resolveImages);
-    runtime.thread.reset(prior);
+    replaceCanonicalThread(runtime, prior);
     setRunTruth('live');
     setEpoch((value) => value + 1);
   }, [agent, runtime, thinkingVisible, resolveImages]);
@@ -1287,7 +1478,7 @@ export default function StylistPage() {
     if (read.terminal && (read.status === 'failed' || !activeReply)) {
       const prior = await buildPriorHistory(entries, durableRunId, thinkingVisible, resolveImages);
       agent.adoptCursor(read.lastSeq);
-      runtime.thread.reset(prior);
+      replaceCanonicalThread(runtime, prior);
       setEpoch((value) => value + 1);
       setFailure({ kind: 'failed' });
       return;
@@ -1307,7 +1498,7 @@ export default function StylistPage() {
       resolveImages,
     });
     agent.adoptCursor(read.lastSeq);
-    runtime.thread.reset(messages);
+    replaceCanonicalThread(runtime, messages);
     setEpoch((value) => value + 1);
     if (read.terminal) setFailure({ kind: 'none' });
   }, [agent, runtime, thinkingVisible, resolveImages, finishConfirmedCancellation, clearStopRequest]);

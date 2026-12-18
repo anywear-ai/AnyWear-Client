@@ -237,6 +237,7 @@ describe('durable Stop — confirmed cancellation', () => {
     expect(screen.queryByText('Partial answer.')).toBeNull();
     expect(screen.getAllByText('Hello stylist')).toHaveLength(1);
     expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(0);
+    expect(document.querySelector('.aui-branch-picker-root')).toBeNull();
     expect(screen.queryByText('The reply failed.')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Try stopping again' })).toBeNull();
     expect(useChatStore.getState().durableRunId).toBeNull();
@@ -395,6 +396,7 @@ describe('durable Stop — cold-reopened lost-race success retains earlier repli
 
     expect(await screen.findByText('Fresh reply.')).toBeInTheDocument();
     await waitFor(() => expect(document.body.textContent).not.toContain('Target reply.'));
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
     expect(screen.getByText('Earlier reply.')).toBeInTheDocument();
     expect(screen.getByText('Show my outfit')).toBeInTheDocument();
     expect(screen.queryByText('The reply failed.')).toBeNull();
@@ -578,7 +580,8 @@ describe('durable Stop — terminal races', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
     expect(await screen.findByText('Final canonical reply.')).toBeInTheDocument();
-    expect(screen.queryByText('Partial answer.')).toBeNull();
+    await waitFor(() => expect(screen.queryByText('Partial answer.')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
     expect(screen.getAllByText('Hello stylist')).toHaveLength(1);
     expect(screen.queryByText('The reply failed.')).toBeNull();
     expect(screen.queryByText('Stopping…')).toBeNull();
@@ -598,6 +601,7 @@ describe('durable Stop — terminal races', () => {
     await new Promise((resolve) => setTimeout(resolve, 25));
     expect(screen.getByText('Final canonical reply.')).toBeInTheDocument();
     expect(screen.queryByText('Partial answer.')).toBeNull();
+    expect(document.querySelector('.aui-branch-picker-root')).toBeNull();
   });
 
   it('replacement Refresh already_terminal success clears pending and imports the whole new reply from canonical GET', async () => {
@@ -654,6 +658,7 @@ describe('durable Stop — terminal races', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
     expect(await screen.findByText('New reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
     expect(screen.queryByText('Pending replacement.')).toBeNull();
     expect(screen.queryByText('Stopping…')).toBeNull();
     expect(screen.queryByText('The reply failed.')).toBeNull();
@@ -670,6 +675,7 @@ describe('durable Stop — terminal races', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(screen.getByText('New reply.')).toBeInTheDocument();
     expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(document.querySelector('.aui-branch-picker-root')).toBeNull();
   });
 
   it('replacement already_terminal failed takes the normal failed path: pending discarded, old branch restored, ordinary failed banner', async () => {
@@ -1530,6 +1536,7 @@ describe('durable Stop — already_terminal success reconciliation retry', () =>
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
     expect(await screen.findByText('New reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
     expect(screen.queryByText('Connection lost.')).toBeNull();
     expect(screen.queryByText('Pending replacement.')).toBeNull();
     expect(screen.queryByText('Refreshing the reply...')).toBeNull();
@@ -1567,6 +1574,7 @@ describe('durable Stop — already_terminal success reconciliation retry', () =>
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
     expect(await screen.findByText('Final canonical reply.')).toBeInTheDocument();
     expect(screen.queryByText('Partial answer.')).toBeNull();
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
     expect(screen.queryByText('Connection lost.')).toBeNull();
     expect(screen.queryByText('The reply failed.')).toBeNull();
     expect(useChatStore.getState().durableRunId).toBe(RUN);

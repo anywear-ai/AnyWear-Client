@@ -999,6 +999,15 @@ export default function StylistPage() {
   }, [applyStopState]);
 
   /**
+   * A pending terminal reply is usable again only after canonical import
+   * actually resolved it. Retain an authoritative failed outcome; otherwise
+   * clear the transport/recovery banner that led to this successful retry.
+   */
+  const clearResolvedPendingFailure = useCallback((): void => {
+    setFailure((current) => (current.kind === 'failed' ? current : { kind: 'none' }));
+  }, [setFailure]);
+
+  /**
    * A reopened active run has no same-session BranchSnapshot. After its
    * authoritative terminal cancelled, the canonical conversation GET is the
    * only old-branch (replacement) or user-only (ordinary) authority; rebuild
@@ -1276,9 +1285,19 @@ export default function StylistPage() {
       finishConfirmedCancellation(runId);
       return true;
     }
-    if (!read.terminal) return false;
+    if (!read.terminal) {
+      // The caller observed a terminal state, but this authoritative rebuild
+      // did not confirm it. Keep the pending slot and its retry affordance.
+      setRunTruth('reconnecting');
+      setFailure({ kind: 'disconnected' });
+      return false;
+    }
     const threadId = useChatStore.getState().threadId;
-    if (threadId === null) return false;
+    if (threadId === null) {
+      setRunTruth('reconnecting');
+      setFailure({ kind: 'disconnected' });
+      return false;
+    }
     let entries: readonly ThreadHistoryEntry[];
     try {
       entries = await agent.readThreadHistory(threadId);
@@ -1287,94 +1306,103 @@ export default function StylistPage() {
       setFailure({ kind: 'disconnected' });
       return false;
     }
-    canonicalHistoryRef.current = entries;
-    const activeReply = entries.some(
-      (entry) => entry.runId === runId && entry.message.role === 'assistant',
-    );
-    const success = read.status === 'succeeded' || read.status === 'succeeded_with_tool_errors';
-    if (success && activeReply) {
-      setAuthoritativeChildErrors(subagentErrors(read.events));
-      const messages = await buildConversationHistory({
-        historyEntries: entries,
-        currentRunId: runId,
-        currentMessages: read.messages,
-        prepareCurrent: (input) => withAuthoritativeInterrupts(input, {
-          status: read.status,
-          interrupts: read.interrupts,
-          approvals: read.approvals,
-        }),
-        currentParentToolCallIds: subagentParentLinks(read.events),
-        currentSubagentErrors: subagentErrors(read.events),
-        showThinking: thinkingVisible,
-        resolveImages,
-      });
-      agent.adoptCursor(read.lastSeq);
+    try {
+      canonicalHistoryRef.current = entries;
+      const activeReply = entries.some(
+        (entry) => entry.runId === runId && entry.message.role === 'assistant',
+      );
+      const success = read.status === 'succeeded' || read.status === 'succeeded_with_tool_errors';
+      if (success && activeReply) {
+        setAuthoritativeChildErrors(subagentErrors(read.events));
+        const messages = await buildConversationHistory({
+          historyEntries: entries,
+          currentRunId: runId,
+          currentMessages: read.messages,
+          prepareCurrent: (input) => withAuthoritativeInterrupts(input, {
+            status: read.status,
+            interrupts: read.interrupts,
+            approvals: read.approvals,
+          }),
+          currentParentToolCallIds: subagentParentLinks(read.events),
+          currentSubagentErrors: subagentErrors(read.events),
+          showThinking: thinkingVisible,
+          resolveImages,
+        });
+        agent.adoptCursor(read.lastSeq);
+        if (display.identity === 'ordinary') {
+          const current = runtime.thread.getState().messages;
+          const currentRunIds = new Set((read.messages as readonly { readonly id?: string }[]).flatMap((message) => (
+            message.id === undefined ? [] : [message.id]
+          )));
+          const currentRunMessages = messages.filter((message) => (
+            message.role !== 'user'
+            && typeof message.id === 'string'
+            && currentRunIds.has(message.id)
+          ));
+          let lastUserIndex = -1;
+          for (let index = current.length - 1; index >= 0; index -= 1) {
+            if (current[index].role === 'user') {
+              lastUserIndex = index;
+              break;
+            }
+          }
+          let terminalMessages: readonly ThreadMessageLike[];
+          if (lastUserIndex >= 0 && currentRunMessages.length > 0) {
+            // Keep the already-rendered active branch (including its real user
+            // edit alternatives and text-only admitted user once) and splice in
+            // only the canonical committed current-run answer.
+            terminalMessages = [...current.slice(0, lastUserIndex + 1), ...currentRunMessages];
+          } else {
+            terminalMessages = [...messages];
+            const admitted = [...current].reverse().find((message) => message.role === 'user');
+            if (admitted !== undefined && !terminalMessages.some((message) => message.id === admitted.id)) {
+              let insertAt = terminalMessages.length;
+              while (insertAt > 0 && terminalMessages[insertAt - 1]?.role === 'assistant') insertAt -= 1;
+              terminalMessages = [...terminalMessages.slice(0, insertAt), admitted, ...terminalMessages.slice(insertAt)];
+            }
+          }
+          replaceOrdinaryCanonicalThread(runtime, terminalMessages);
+        } else {
+          replaceCanonicalThread(runtime, messages);
+        }
+        applyPendingReplyDisplay(null);
+        setRecoveryRunId(null);
+        setRunTruth('live');
+        setEpoch((value) => value + 1);
+        return true;
+      }
+
+      // Nonactivation/failure. A replacement's canonical branch is the old
+      // reply/tail from GET. For an ordinary run the admitted user occurrence
+      // stays once (public GET may omit a text-only row) and no pending assistant
+      // may become a ghost committed reply.
       if (display.identity === 'ordinary') {
         const current = runtime.thread.getState().messages;
-        const currentRunIds = new Set((read.messages as readonly { readonly id?: string }[]).flatMap((message) => (
-          message.id === undefined ? [] : [message.id]
-        )));
-        const currentRunMessages = messages.filter((message) => (
-          message.role !== 'user'
-          && typeof message.id === 'string'
-          && currentRunIds.has(message.id)
-        ));
-        let lastUserIndex = -1;
-        for (let index = current.length - 1; index >= 0; index -= 1) {
-          if (current[index].role === 'user') {
-            lastUserIndex = index;
-            break;
-          }
-        }
-        let terminalMessages: readonly ThreadMessageLike[];
-        if (lastUserIndex >= 0 && currentRunMessages.length > 0) {
-          // Keep the already-rendered active branch (including its real user
-          // edit alternatives and text-only admitted user once) and splice in
-          // only the canonical committed current-run answer.
-          terminalMessages = [...current.slice(0, lastUserIndex + 1), ...currentRunMessages];
-        } else {
-          terminalMessages = [...messages];
-          const admitted = [...current].reverse().find((message) => message.role === 'user');
-          if (admitted !== undefined && !terminalMessages.some((message) => message.id === admitted.id)) {
-            let insertAt = terminalMessages.length;
-            while (insertAt > 0 && terminalMessages[insertAt - 1]?.role === 'assistant') insertAt -= 1;
-            terminalMessages = [...terminalMessages.slice(0, insertAt), admitted, ...terminalMessages.slice(insertAt)];
-          }
-        }
-        replaceOrdinaryCanonicalThread(runtime, terminalMessages);
+        replaceOrdinaryCanonicalThread(
+          runtime,
+          current.filter((message) => (
+            message.role !== 'assistant' || display.committedAssistantIds.has(message.id)
+          )),
+        );
       } else {
-        replaceCanonicalThread(runtime, messages);
+        const oldBranch = await buildPriorHistory(entries, null, thinkingVisible, resolveImages);
+        replaceCanonicalThread(runtime, oldBranch);
       }
+      agent.adoptCursor(read.lastSeq);
       applyPendingReplyDisplay(null);
       setRecoveryRunId(null);
-      setRunTruth('live');
+      setRunTruth(runTruthOf(read.status));
+      setFailure(read.status === 'failed' || (success && !activeReply) ? { kind: 'failed' } : { kind: 'none' });
       setEpoch((value) => value + 1);
       return true;
+    } catch {
+      // A canonical/hydration/import failure while the terminal pending view
+      // is still active is retryable uncertainty. The slot stays pending with
+      // the disconnected banner, never rolled back or promoted partially.
+      setRunTruth('reconnecting');
+      setFailure({ kind: 'disconnected' });
+      return false;
     }
-
-    // Nonactivation/failure. A replacement's canonical branch is the old
-    // reply/tail from GET. For an ordinary run the admitted user occurrence
-    // stays once (public GET may omit a text-only row) and no pending assistant
-    // may become a ghost committed reply.
-    if (display.identity === 'ordinary') {
-      const current = runtime.thread.getState().messages;
-      replaceOrdinaryCanonicalThread(
-        runtime,
-        current.filter((message) => (
-          message.role !== 'assistant' || display.committedAssistantIds.has(message.id)
-        )),
-      );
-    } else {
-      const oldBranch = await buildPriorHistory(entries, null, thinkingVisible, resolveImages);
-      replaceCanonicalThread(runtime, oldBranch);
-    }
-    agent.adoptCursor(read.lastSeq);
-    applyPendingReplyDisplay(null);
-    setRecoveryRunId(null);
-    setRunTruth(runTruthOf(read.status));
-    setFailure(read.status === 'failed' || (success && !activeReply) ? { kind: 'failed' } : { kind: 'none' });
-    setEpoch((value) => value + 1);
-    return true;
   }, [
     agent,
     runtime,
@@ -1394,7 +1422,11 @@ export default function StylistPage() {
     const display = pendingReplyDisplayRef.current;
     if (display === null) return;
     const threadId = useChatStore.getState().threadId;
-    if (threadId === null) return;
+    if (threadId === null) {
+      setRunTruth('reconnecting');
+      setFailure({ kind: 'disconnected' });
+      return;
+    }
     let entries: readonly ThreadHistoryEntry[];
     try {
       entries = await agent.readThreadHistory(threadId);
@@ -1403,35 +1435,42 @@ export default function StylistPage() {
       setFailure({ kind: 'disconnected' });
       return;
     }
-    canonicalHistoryRef.current = entries;
-    const activeReply = entries.some(
-      (entry) => entry.runId === runId && entry.message.role === 'assistant',
-    );
-    if (activeReply) {
+    try {
+      canonicalHistoryRef.current = entries;
+      const activeReply = entries.some(
+        (entry) => entry.runId === runId && entry.message.role === 'assistant',
+      );
+      if (activeReply) {
+        applyPendingReplyDisplay(null);
+        setRecoveryRunId(null);
+        setRunTruth('live');
+        setFailure({ kind: 'none' });
+        setEpoch((value) => value + 1);
+        return;
+      }
+      if (display.identity === 'ordinary') {
+        const current = runtime.thread.getState().messages;
+        replaceOrdinaryCanonicalThread(
+          runtime,
+          current.filter((message) => (
+            message.role !== 'assistant' || display.committedAssistantIds.has(message.id)
+          )),
+        );
+      } else {
+        const oldBranch = await buildPriorHistory(entries, null, thinkingVisible, resolveImages);
+        replaceCanonicalThread(runtime, oldBranch);
+      }
       applyPendingReplyDisplay(null);
       setRecoveryRunId(null);
       setRunTruth('live');
-      setFailure({ kind: 'none' });
+      setFailure({ kind: 'failed' });
       setEpoch((value) => value + 1);
-      return;
+    } catch {
+      // Canonical/hydration work failed after the live success. Stay pending
+      // with the disconnected banner so Reconnect can retry the import.
+      setRunTruth('reconnecting');
+      setFailure({ kind: 'disconnected' });
     }
-    if (display.identity === 'ordinary') {
-      const current = runtime.thread.getState().messages;
-      replaceOrdinaryCanonicalThread(
-        runtime,
-        current.filter((message) => (
-          message.role !== 'assistant' || display.committedAssistantIds.has(message.id)
-        )),
-      );
-    } else {
-      const oldBranch = await buildPriorHistory(entries, null, thinkingVisible, resolveImages);
-      replaceCanonicalThread(runtime, oldBranch);
-    }
-    applyPendingReplyDisplay(null);
-    setRecoveryRunId(null);
-    setRunTruth('live');
-    setFailure({ kind: 'failed' });
-    setEpoch((value) => value + 1);
   }, [
     agent,
     runtime,
@@ -1717,7 +1756,11 @@ export default function StylistPage() {
       return;
     }
     if (read.terminal && pendingReplyDisplayRef.current !== null) {
-      if (await reconcileTerminalPending(read.runId, read)) return;
+      // Terminal ownership belongs to the pending-slot reconciler. Whether it
+      // promoted, rolled back, or retained pending on a failed canonical read,
+      // this generic terminal import must not overwrite that outcome.
+      await reconcileTerminalPending(read.runId, read);
+      return;
     }
     // A terminal read for a previous run does not supersede a pre-ID
     // pendingStop captured for a new admission that is not yet verified.
@@ -1934,6 +1977,7 @@ export default function StylistPage() {
           finishConfirmedCancellation(durableRunId);
           return;
         }
+        const terminalPending = read.terminal && pendingReplyDisplayRef.current !== null;
         try {
           await retryPriorHistory(durableRunId);
           await applyRead(read);
@@ -1942,14 +1986,18 @@ export default function StylistPage() {
           setFailure({ kind: 'disconnected' });
           return;
         }
-        setFailure({ kind: 'none' });
+        if (terminalPending) {
+          if (pendingReplyDisplayRef.current === null) clearResolvedPendingFailure();
+        } else {
+          setFailure({ kind: 'none' });
+        }
       },
       () => {
         setRunTruth('reconnecting');
         setFailure({ kind: 'disconnected' });
       },
     );
-  }, [agent, applyRead, retryPriorHistory, finishConfirmedCancellation]);
+  }, [agent, applyRead, retryPriorHistory, finishConfirmedCancellation, clearResolvedPendingFailure]);
 
   const reattach = useCallback((): void => {
     if (failure.kind !== 'conflict') {
@@ -1979,7 +2027,8 @@ export default function StylistPage() {
       return;
     }
     if (read.terminal && pendingReplyDisplayRef.current !== null) {
-      if (await reconcileTerminalPending(durableRunId, read)) return;
+      await reconcileTerminalPending(durableRunId, read);
+      return;
     }
     setRunTruth(runTruthOf(read.status));
     setAuthoritativeChildErrors(subagentErrors(read.events));
@@ -2049,8 +2098,14 @@ export default function StylistPage() {
         if (cancelled) return;
         const last = events[events.length - 1];
         if (terminated && last?.kind === EventType.RUN_ERROR) {
-          await reconcileTerminalPending(recoveryRunId);
+          const handled = await reconcileTerminalPending(recoveryRunId);
           if (cancelled) return;
+          if (!handled) {
+            // Canonical reconciliation failed and already kept the pending
+            // slot with disconnected/Reconnect. Keep recovery ownership so
+            // the next authoritative retry can finish the failed cleanup.
+            return;
+          }
           setFailure(failureFromRunErrorEvent(last.payload));
           setRecoveryRunId(null);
           return;
@@ -2092,14 +2147,20 @@ export default function StylistPage() {
         const handled = await reconcileTerminalPending(recoveryRunId);
         if (cancelled) return;
         if (!handled) {
+          if (pendingReplyDisplayRef.current !== null) {
+            // Canonical read/hydration failed; keep the pending retry owner
+            // intact instead of clearing it with the unhandled fallback.
+            return;
+          }
           await reconcileRecoveredRun(recoveryRunId);
         }
         if (cancelled) return;
         setRecoveryRunId(null);
       } catch {
         if (cancelled) return;
+        setRunTruth('reconnecting');
         setFailure({ kind: 'disconnected' });
-        setRecoveryRunId(null);
+        if (pendingReplyDisplayRef.current === null) setRecoveryRunId(null);
       }
     };
     void recover();
@@ -2244,6 +2305,7 @@ export default function StylistPage() {
       }
       let terminalFailure = false;
       let statusWaiting = false;
+      let terminalStatusSucceeded = false;
       if (!terminated) {
         // The replay ended without a wire terminator. The run's events page
         // (JSON) may still authoritatively report terminal cancelled (for
@@ -2252,6 +2314,11 @@ export default function StylistPage() {
           const state = await agent.readTerminalState(durableRunId, agent.appliedSeq);
           if (useChatStore.getState().durableRunId !== durableRunId) return;
           setRunTruth(runTruthOf(state.status));
+          if (!state.terminal && state.status === 'unknown'
+            && pendingReplyDisplayRef.current !== null) {
+            setFailure({ kind: 'disconnected' });
+            return;
+          }
           terminalFailure = state.terminal && state.status === 'failed';
           statusWaiting = !state.terminal
             && (state.status === 'waiting_approval' || state.status === 'awaiting_grant');
@@ -2259,9 +2326,18 @@ export default function StylistPage() {
             finishConfirmedCancellation(durableRunId);
             return;
           }
-          if (state.terminal) clearStopRequest();
+          if (state.terminal) {
+            clearStopRequest();
+            terminalStatusSucceeded = state.status === 'succeeded'
+              || state.status === 'succeeded_with_tool_errors';
+          }
         } catch {
           // An unavailable status read leaves the replay result authoritative.
+          if (pendingReplyDisplayRef.current !== null) {
+            setRunTruth('reconnecting');
+            setFailure({ kind: 'disconnected' });
+            return;
+          }
         }
       }
       if (statusWaiting) {
@@ -2275,17 +2351,32 @@ export default function StylistPage() {
           finishConfirmedCancellation(durableRunId);
           return;
         }
+        const terminalPending = read.terminal && pendingReplyDisplayRef.current !== null;
         await applyRead(read);
-        setFailure(read.terminal && read.status === 'failed' ? { kind: 'failed' } : { kind: 'none' });
+        if (terminalPending) {
+          if (pendingReplyDisplayRef.current === null) clearResolvedPendingFailure();
+        } else {
+          setFailure(read.terminal && read.status === 'failed' ? { kind: 'failed' } : { kind: 'none' });
+        }
         return;
       }
       if (terminated && last !== undefined && isCancelledRunFinishedEvent(last.payload)) {
         finishConfirmedCancellation(durableRunId);
         return;
       }
-      if (terminated && pendingReplyDisplayRef.current !== null && !isParkedPage(events)) {
-        await reconcileTerminalPending(durableRunId);
-        if (last?.kind === EventType.RUN_FINISHED) setFailure({ kind: 'none' });
+      if ((terminated || terminalStatusSucceeded || (terminalFailure && recoveryRunId !== null))
+        && pendingReplyDisplayRef.current !== null && !isParkedPage(events)) {
+        // A live/persisted terminal success can arrive with no unread wire
+        // events left (the live success already advanced the cursor). The
+        // terminal status read above is authoritative too: canonical import
+        // must still run and decide whether the pending slot can be cleared.
+        // A cold-recovery RUN_ERROR owns the same pending slot; Reconnect
+        // retries its failed canonical cleanup when terminal status is failed.
+        const resolved = await reconcileTerminalPending(durableRunId);
+        if (resolved) {
+          setRecoveryRunId(null);
+          if (pendingReplyDisplayRef.current === null) clearResolvedPendingFailure();
+        }
         return;
       }
       if (isParkedPage(events) || interruptsInJournal(events).length > 0 || hasImageJournalRows(events)) {
@@ -2299,8 +2390,13 @@ export default function StylistPage() {
           finishConfirmedCancellation(durableRunId);
           return;
         }
+        const terminalPending = read.terminal && pendingReplyDisplayRef.current !== null;
         await applyRead(read);
-        setFailure(read.terminal && read.status === 'failed' ? { kind: 'failed' } : { kind: 'none' });
+        if (terminalPending) {
+          if (pendingReplyDisplayRef.current === null) clearResolvedPendingFailure();
+        } else {
+          setFailure(read.terminal && read.status === 'failed' ? { kind: 'failed' } : { kind: 'none' });
+        }
         return;
       }
       rememberSubagentLinks(subagentLinksRef.current, events);
@@ -2360,6 +2456,9 @@ export default function StylistPage() {
     } catch {
       // Keep the disconnected banner and cursor for another press.
       setRunTruth('reconnecting');
+      if (pendingReplyDisplayRef.current !== null) {
+        setFailure({ kind: 'disconnected' });
+      }
     } finally {
       reading.current = false;
       setReconnecting(false);
@@ -2376,6 +2475,8 @@ export default function StylistPage() {
     finishLostRaceSuccess,
     hydrateRead,
     reconcileTerminalPending,
+    clearResolvedPendingFailure,
+    recoveryRunId,
   ]);
 
   /** The credential park's Continue action: an empty-object authorization resume. */

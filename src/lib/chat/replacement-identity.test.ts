@@ -120,6 +120,59 @@ describe('replacement boundary validation (I+B)', () => {
     expect(replacementWithheldRange(entries, target)).toEqual({ start: 1, end: 2 });
   });
 
+  it('withholds a trailing retired user-only old tail after the declared reply boundary', () => {
+    const target: ReplacementTarget = {
+      ...TARGET,
+      anchor: 'history:reply-run:1',
+      reply_run_id: 'reply-run',
+      withhold_through_reply_run_id: 'reply-run',
+    };
+    const entries = [
+      entry('prefix-run', 'u0', 'user'),
+      entry('reply-run', 'u1', 'user'),
+      entry('reply-run', 'history:reply-run:1'),
+      entry('failed-later-run', 'u2-image', 'user'),
+    ];
+    expect(replacementWithheldRange(entries, target)).toEqual({ start: 2, end: 3 });
+    expect(replacementWithheldEntries(entries, { start: 2, end: 3 }).map((item) => item.message.id))
+      .toEqual(['history:reply-run:1', 'u2-image']);
+    expect(resolveActiveReplacementDescriptor({ ...REPLACEMENT, target }, entries))
+      .toEqual({ ...REPLACEMENT, target });
+
+    const multipleTrailingUsers = [
+      ...entries,
+      entry('another-unanswered-run', 'u3-text', 'user'),
+      entry('third-unanswered-run', 'u4-attachment', 'user'),
+    ];
+    expect(replacementWithheldRange(multipleTrailingUsers, target)).toEqual({ start: 2, end: 5 });
+    expect(replacementWithheldEntries(multipleTrailingUsers, { start: 2, end: 5 })
+      .map((item) => item.message.id))
+      .toEqual(['history:reply-run:1', 'u2-image', 'u3-text', 'u4-attachment']);
+  });
+
+  it('keeps a user and newer visible reply after the boundary, rather than treating them as a trailing old tail', () => {
+    const target: ReplacementTarget = {
+      ...TARGET,
+      anchor: 'history:reply-run:1',
+      reply_run_id: 'reply-run',
+      withhold_through_reply_run_id: 'reply-run',
+    };
+    const entries = [
+      entry('root-run', 'u0', 'user'),
+      entry('root-run', 'history:root-run:0'),
+      entry('reply-run', 'u1', 'user'),
+      entry('reply-run', 'history:reply-run:1'),
+      entry('newer-run', 'newer-user', 'user'),
+      entry('newer-run', 'history:newer-run:0'),
+    ];
+    expect(replacementWithheldRange(entries, target)).toEqual({ start: 3, end: 3 });
+    expect(entries.slice(3).map((item) => item.message.id)).toEqual([
+      'history:reply-run:1',
+      'newer-user',
+      'history:newer-run:0',
+    ]);
+  });
+
   it.each([
     ['the target run is absent', [
       entry('other-run', 'history:other-run:0'),

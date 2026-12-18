@@ -1184,4 +1184,155 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     expect(card().querySelector('[data-slot="task-card-result"]')).toHaveTextContent('Scout failed.');
     expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(1);
   });
+
+  it('shows Reconnecting… (never Done) while the warm-suffix child-error rebuild is in flight, then Couldn’t finish with the inline error', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
+    const prefix = activeChildPrefix();
+    const suffix = activeChildFailureSuffix();
+    const encoder = new TextEncoder();
+    let suffixAvailable = false;
+    let rebuildHeld = false;
+    let held = false;
+    let releaseRebuild: () => void = () => {};
+    const rebuildGate = new Promise<void>((resolve) => { releaseRebuild = resolve; });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/chat')) {
+        let errored = false;
+        const stream = new ReadableStream({
+          start(controller) {
+            for (const payload of prefix) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          },
+          pull(controller) {
+            if (errored) return;
+            errored = true;
+            controller.error(new TypeError('network connection dropped'));
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) {
+        return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      }
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
+        if (accept.includes('text/event-stream')) {
+          if (after === 0) {
+            // The reconnect's coldRebuild read is HELD open.
+            if (rebuildHeld) { held = true; await rebuildGate; }
+            return sse(suffixAvailable ? [...prefix, ...suffix] : prefix);
+          }
+          if (after === 10) return sse(suffix);
+          throw new Error(`unexpected after_seq ${after}`);
+        }
+        return json({
+          run_id: RUN,
+          status: suffixAvailable ? 'succeeded' : 'running',
+          terminal: suffixAvailable,
+          last_seq: suffixAvailable ? 17 : 10,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendWarmTurn('show me my clothes');
+
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    await waitFor(() => expect(within(headerButton()).getByText('Reconnecting…', { exact: true })).toBeInTheDocument());
+
+    // The warm suffix's authoritative rebuild is now in flight: the visible
+    // pre-rebuild view has a settled child and an unresolved task call, so a
+    // premature `live` truth would read Done. It must stay Reconnecting….
+    suffixAvailable = true;
+    rebuildHeld = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(held).toBe(true));
+    expect(card()).toHaveAttribute('data-state', 'working');
+    expect(within(headerButton()).getByText('Reconnecting…', { exact: true })).toBeInTheDocument();
+    expect(within(headerButton()).queryByText('Done', { exact: true })).toBeNull();
+    expect(within(headerButton()).queryByText('Couldn’t finish', { exact: true })).toBeNull();
+    expect(screen.queryByText('Done', { exact: true })).toBeNull();
+
+    releaseRebuild();
+    expect(await screen.findByText('I could not finish the wardrobe lookup.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(card()).toHaveAttribute('data-state', 'failed');
+    expect(within(headerButton()).getByText('Couldn’t finish', { exact: true })).toBeInTheDocument();
+    expect(within(headerButton()).queryByText('Done', { exact: true })).toBeNull();
+    expect(card().querySelector('[data-slot="task-card-result"]')).toHaveTextContent('Scout failed.');
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(1);
+  });
+
+  it('an unreachable resync followed by a terminal RUN_ERROR reconnect is failed without the synthetic transport error as an inline child error', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
+    const prefix = activeChildPrefix();
+    const encoder = new TextEncoder();
+    let suffixAvailable = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/chat')) {
+        let errored = false;
+        const stream = new ReadableStream({
+          start(controller) {
+            for (const payload of prefix) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          },
+          pull(controller) {
+            if (errored) return;
+            errored = true;
+            controller.error(new TypeError('network connection dropped'));
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) {
+        return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      }
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
+        if (accept.includes('text/event-stream')) {
+          if (after === 0) {
+            // The drop's resync read is unreachable; the runtime keeps its
+            // synthetic transport error on the nested child message.
+            throw new TypeError('Failed to fetch');
+          }
+          if (after === 10 && suffixAvailable) {
+            return sse([seq(11, { type: 'RUN_ERROR', message: 'The wardrobe scout failed.', code: 'child_failed' })]);
+          }
+          throw new Error(`unexpected after_seq ${after}`);
+        }
+        return json({ run_id: RUN, status: suffixAvailable ? 'failed' : 'running', terminal: suffixAvailable, last_seq: 10, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendWarmTurn('show me my clothes');
+
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    await waitFor(() => expect(within(headerButton()).getByText('Reconnecting…', { exact: true })).toBeInTheDocument());
+    expect(document.body.textContent).not.toContain('network connection dropped');
+
+    // Reconnect ends in an authoritative terminal RUN_ERROR. The synthetic
+    // transport error is still on the runtime message, but it is not a child
+    // SUBAGENT_ERROR and must not render as the card's inline child error.
+    suffixAvailable = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(screen.getByText('The reply failed.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(card()).toHaveAttribute('data-state', 'failed');
+    expect(within(headerButton()).getByText('Couldn’t finish', { exact: true })).toBeInTheDocument();
+    expect(within(headerButton()).queryByText('Done', { exact: true })).toBeNull();
+    expect(card().querySelector('[data-slot="task-card-result"]')).toBeNull();
+    expect(card().textContent).not.toContain('network connection dropped');
+  });
 });

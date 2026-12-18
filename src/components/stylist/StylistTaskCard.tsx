@@ -24,7 +24,7 @@ import {
 } from '@/components/assistant-ui/elements/reasoning.aui';
 import { ToolFallback } from '@/components/assistant-ui/elements/tool-fallback.aui';
 import { useChildGateApproval } from './delegated-approval-context';
-import { useStylistRunTruth } from './stylist-run-activity-context';
+import { useStylistAuthoritativeChildErrors, useStylistRunTruth } from './stylist-run-activity-context';
 
 // The app-owned `Thread.components.TaskGroup` composition (#509).
 //
@@ -71,16 +71,18 @@ function pendingGateOf(messages: readonly ThreadMessage[] | undefined): ToolCall
   return undefined;
 }
 
-function childErrorOf(messages: readonly ThreadMessage[] | undefined): string | undefined {
+type ChildFailure = { readonly id: string; readonly error: string };
+
+function childFailureOf(messages: readonly ThreadMessage[] | undefined): ChildFailure | undefined {
   for (const message of messages ?? []) {
     if (message.role !== 'assistant') continue;
     if (message.status.type === 'incomplete') {
       const error = (message.status as { error?: unknown }).error;
-      if (typeof error === 'string' && error.trim() !== '') return error;
+      if (typeof error === 'string' && error.trim() !== '') return { id: message.id, error };
     }
     for (const part of message.content) {
       if (part.type !== 'tool-call') continue;
-      const inner = childErrorOf(part.messages);
+      const inner = childFailureOf(part.messages);
       if (inner !== undefined) return inner;
     }
   }
@@ -206,11 +208,21 @@ const TaskLane: FC<{
 }> = ({ index, isOpen, onOpenChange }) => {
   const part = useAuiState((state) => state.message.parts[index]) as unknown as TaskPart | undefined;
   const truth = useStylistRunTruth();
+  const authoritativeChildErrors = useStylistAuthoritativeChildErrors();
   const elapsed = useElapsed(part?.timing);
   if (part?.type !== 'tool-call') return null;
   const messages = part.messages ?? [];
   const gate = pendingGateOf(messages);
-  const childError = childErrorOf(messages);
+  const childFailure = childFailureOf(messages);
+  // Only a real, authoritative child `SUBAGENT_ERROR` may render inline. After
+  // a dropped stream the pinned runtime marks the child incomplete/error with
+  // its synthetic transport text; that is not a child failure. A provider-less
+  // component harness (null) keeps trusting the message statuses.
+  const childError = childFailure !== undefined
+    && (authoritativeChildErrors === null
+      || authoritativeChildErrors.get(childFailure.id) === childFailure.error)
+    ? childFailure.error
+    : undefined;
   const derived = stateOf(part);
   const completed = part.result !== undefined;
   // Transport/run truth overrides only a task that has NOT settled: a task

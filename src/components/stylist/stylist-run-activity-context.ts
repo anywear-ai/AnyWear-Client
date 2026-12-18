@@ -25,3 +25,21 @@ export const StylistRunTruthContext = createContext<StylistRunTruth>('live');
 export function useStylistRunTruth(): StylistRunTruth {
   return useContext(StylistRunTruthContext);
 }
+
+/**
+ * The child-run failures the run’s journal’s `SUBAGENT_ERROR` events (or a
+ * live `SUBAGENT_ERROR` wire event) authoritatively published, keyed by child
+ * run id. A nested `incomplete/error` message whose id+message pair is not in
+ * this map is not a child failure: after a dropped stream the pinned runtime
+ * marks the child incomplete/error with its *synthetic transport* error text
+ * (for example `network connection dropped`), and that must never render as
+ * the card’s inline child error.
+ *
+ * `null` means no provider is mounted (component harness): trust the message
+ * statuses as before.
+ */
+export const StylistChildErrorContext = createContext<ReadonlyMap<string, string | undefined> | null>(null);
+
+export function useStylistAuthoritativeChildErrors(): ReadonlyMap<string, string | undefined> | null {
+  return useContext(StylistChildErrorContext);
+}

@@ -558,7 +558,9 @@ test('Refresh on a delegated reply reloads the whole reply with the validated ro
   await expect(page.locator('.aui-assistant-action-bar-root')).toHaveCount(1);
 
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect(page.locator('[data-slot="aui_reply-refresh-pending"]')).toBeVisible();
+  await expect(pendingRoots(page)).toHaveCount(1);
+  await expect(page.locator('[data-slot="aui_reply-refresh-pending"]')).toHaveCount(0);
+  await expect(page.getByText('Refreshing the reply...', { exact: true })).toHaveCount(0);
   await expect.poll(() => posts.length).toBe(2);
   const reload = posts[1];
   expect(reload.threadId).toBe(posts[0].threadId);
@@ -582,6 +584,7 @@ test('Refresh on a delegated reply reloads the whole reply with the validated ro
   await expect(page.getByText('New delegated reply.', { exact: true })).toBeVisible();
   await expect(page.getByText('Old delegated reply.', { exact: true })).toHaveCount(0);
   await expect(page.locator('[data-slot="aui_reply-refresh-pending"]')).toHaveCount(0);
+  await expect(page.getByText('Refreshing the reply...', { exact: true })).toHaveCount(0);
   await expect(assistantRoots(page)).toHaveCount(1);
   await expect(page.locator('.aui-assistant-action-bar-root')).toHaveCount(1);
 });

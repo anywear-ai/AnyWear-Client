@@ -79,7 +79,9 @@ test('Refresh withholds the old whole reply until canonical success replaces it'
   await expect(page.getByText('Old reply.', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect(page.locator('[data-slot="aui_reply-refresh-pending"]')).toBeVisible();
+  await expect(page.locator('[data-slot="aui_assistant-message-pending"]')).toBeVisible();
+  await expect(page.locator('[data-slot="aui_reply-refresh-pending"]')).toHaveCount(0);
+  await expect(page.getByText('Refreshing the reply...', { exact: true })).toHaveCount(0);
   await expect.poll(() => posts.length).toBe(2);
 
   const reload = posts[1];
@@ -105,5 +107,6 @@ test('Refresh withholds the old whole reply until canonical success replaces it'
   await expect(page.getByText('Old reply.', { exact: true })).toHaveCount(0);
   await expect(page.locator('[data-slot="aui_assistant-message-pending"]')).toHaveCount(0);
   await expect(page.locator('[data-slot="aui_reply-refresh-pending"]')).toHaveCount(0);
+  await expect(page.getByText('Refreshing the reply...', { exact: true })).toHaveCount(0);
   await expect(page.getByText('What should I wear?', { exact: true })).toBeVisible();
 });

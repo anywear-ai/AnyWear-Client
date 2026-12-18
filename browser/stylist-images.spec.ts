@@ -449,8 +449,9 @@ test.describe('phone coarse-pointer official ImageZoom', () => {
     await expect(deny).toBeVisible();
     for (const control of [allow, deny]) {
       const box = await control.boundingBox();
-      expect(box!.width).toBeGreaterThanOrEqual(44);
-      expect(box!.height).toBeGreaterThanOrEqual(44);
+      // Chromium can report the 44 CSS px control a few millionths short.
+      expect(Math.round(box!.width)).toBeGreaterThanOrEqual(44);
+      expect(Math.round(box!.height)).toBeGreaterThanOrEqual(44);
     }
     await expect(allow).toBeInViewport();
     await expect(deny).toBeInViewport();

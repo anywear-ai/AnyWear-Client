@@ -836,7 +836,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     expect(screen.getByText('Connection lost.')).toBeInTheDocument();
   });
 
-  it('keeps Reconnecting… (not Done) when the journal read succeeds but the status read fails (status unknown)', async () => {
+  it('shows identity recovery and Reconnect when the journal read succeeds but the status read fails (status unknown)', async () => {
     useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
     const prefix = activeChildPrefix();
     const encoder = new TextEncoder();
@@ -880,16 +880,19 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     await waitFor(() => expect(statusAttempts).toBeGreaterThanOrEqual(1));
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
-    // status: 'unknown', terminal: false — the rebuilt view has settled the
-    // unattached action state to complete/unknown; it must NOT read Done.
-    expect(card()).toHaveAttribute('data-state', 'working');
-    expect(within(headerButton()).getByText('Reconnecting…', { exact: true })).toBeInTheDocument();
-    expect(within(headerButton()).queryByText('Done', { exact: true })).toBeNull();
-    expect(within(headerButton()).queryByText('Couldn’t finish', { exact: true })).toBeNull();
+    // status: 'unknown' with no validated descriptor is explicit identity
+    // recovery, never a guessed ordinary run or a fabricated delegated card.
+    expect(document.querySelector('[data-slot="task-card"]')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull();
+    expect(screen.getByText(
+      'We couldn’t confirm whether this reply is a new reply or an update. The saved conversation is shown unchanged.',
+    )).toBeInTheDocument();
     expect(screen.queryByText('Done', { exact: true })).toBeNull();
     expect(screen.queryByText('Couldn’t finish', { exact: true })).toBeNull();
     expect(screen.getByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
   });
 
   it('a terminal RUN_ERROR reconnect shows Couldn’t finish (not Done) with the run-level failure banner', async () => {

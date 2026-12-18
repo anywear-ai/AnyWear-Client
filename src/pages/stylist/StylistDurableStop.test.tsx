@@ -1534,8 +1534,8 @@ describe('durable Stop — already_terminal success reconciliation retry', () =>
     expect(screen.queryByText('Old reply.')).toBeNull();
     expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
     expect(screen.queryByText('New reply.')).toBeNull();
-    expect(screen.getByText('Refreshing the reply...')).toBeInTheDocument();
-    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
+    expect(screen.queryByText('Refreshing the reply...')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).toBeNull();
     expect(screen.getByText('Pending replacement.')).toBeInTheDocument();
     expect(useChatStore.getState().durableRunId).toBe(REPLACING);
     expect(threadReads).toBe(2);

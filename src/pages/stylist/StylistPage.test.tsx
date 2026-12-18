@@ -656,6 +656,148 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
     expect(useChatStore.getState().durableRunId).toBeNull();
   });
 
+  it('keeps a validated cold replacement identity when resync status read fails, and Reconnect restores its gate', async () => {
+    const REPLACING = '7a7a7a7a-7a7a-4a7a-8a7a-7a7a7a7a7a7a';
+    const replacementGate = {
+      ...gate(4),
+      id: 'approval-resync',
+      toolCallId: 'call-resync',
+      message: 'approval required for start_vto',
+    };
+    useChatStore.setState({
+      thinkingVisible: true,
+      threadId: THREAD,
+      durableRunId: REPLACING,
+      turnId: 'turn-2',
+    });
+    const oldEntries = [
+      { run_id: RUN, message: { id: 'u-resync', role: 'user', content: 'Original question' } },
+      { run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Old target.' } },
+      { run_id: RUN, message: { id: `history:${RUN}:2`, role: 'assistant', content: 'Old tail.' } },
+    ];
+    let statusFails = false;
+    const cold = coldFetch({
+      runId: REPLACING,
+      messages: oldEntries,
+      replacement: {
+        version: 1,
+        kind: 'replacement',
+        target: {
+          anchor: `history:${RUN}:1`,
+          reply_run_id: RUN,
+          withhold_through_reply_run_id: RUN,
+        },
+      },
+      approvals: [{ ...approval('approval-resync'), run_id: REPLACING }],
+      journal: () => sse([
+        event(10, { type: 'RUN_STARTED', threadId: THREAD, runId: `${REPLACING}#1` }),
+        event(11, {
+          type: 'MESSAGES_SNAPSHOT',
+          messages: [
+            { id: 'u-resync', role: 'user', content: 'Original question' },
+            {
+              id: 'replacement-draft', role: 'assistant', content: 'Resync replacement draft.',
+              toolCalls: [{
+                id: 'call-resync', type: 'function',
+                function: { name: 'start_vto', arguments: '{}' },
+              }],
+            },
+          ],
+        }),
+        event(12, {
+          type: 'RUN_FINISHED', threadId: THREAD, runId: `${REPLACING}#1`,
+          outcome: { type: 'interrupt', interrupts: [wireGate(replacementGate)] },
+        }),
+      ]),
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/chat')) {
+        return json({ error: 'temporary_failure' }, 500);
+      }
+      if (
+        statusFails
+        && url.includes('/chat/runs/')
+        && !new Headers(init?.headers).get('accept')?.includes('text/event-stream')
+      ) {
+        return json({ error: 'status_unavailable' }, 503);
+      }
+      return cold(input, init);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    expect(await screen.findByText('Resync replacement draft.')).toBeInTheDocument();
+    expect(screen.getByText('Updating this reply — not applied yet.')).toBeInTheDocument();
+    expect(screen.queryByText('Old target.')).toBeNull();
+    const allow = await screen.findByRole('button', { name: 'Allow' });
+    statusFails = true;
+    fireEvent.click(allow);
+
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+    expect(screen.getByText('Updating this reply — not applied yet.')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-pending"]')).toHaveLength(1);
+    expect(screen.getByText('Resync replacement draft.')).toBeInTheDocument();
+    expect(screen.queryByText('Old target.')).toBeNull();
+    expect(screen.queryByText('Old tail.')).toBeNull();
+    expect(screen.queryByText('Waiting for approval — this reply is not finished yet.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+
+    statusFails = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(screen.getByText('Updating this reply — not applied yet.')).toBeInTheDocument();
+    expect(screen.queryByText('Old target.')).toBeNull();
+    expect(screen.queryByText('Old tail.')).toBeNull();
+  });
+
+  it('shows explicit identity recovery and Reconnect on first-load status failure, then retries to the pending view', async () => {
+    seedRun();
+    let statusFails = true;
+    const cold = coldFetch({
+      messages: [
+        { run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Canonical first reply.' } },
+        { run_id: RUN, message: { id: `history:${RUN}:2`, role: 'assistant', content: 'Canonical first tail.' } },
+      ],
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (
+        statusFails
+        && url.includes('/chat/runs/')
+        && !new Headers(init?.headers).get('accept')?.includes('text/event-stream')
+      ) {
+        return json({ error: 'status_unavailable' }, 503);
+      }
+      return cold(input, init);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    expect(await screen.findByText('Canonical first reply.')).toBeInTheDocument();
+    expect(screen.getByText('Canonical first tail.')).toBeInTheDocument();
+    expect(await screen.findByText(
+      'We couldn’t confirm whether this reply is a new reply or an update. The saved conversation is shown unchanged.',
+    )).toBeInTheDocument();
+    expect(screen.getByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+    expect(screen.queryByText('Let me check.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+
+    statusFails = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(screen.getByText('Waiting for approval — this reply is not finished yet.')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-pending"]')).toHaveLength(1);
+    expect(screen.getByText('Let me check.')).toBeInTheDocument();
+  });
+
   it('shows identity recovery with canonical history unchanged when an active descriptor target mismatches', async () => {
     seedRun();
     const fetchMock = coldFetch({

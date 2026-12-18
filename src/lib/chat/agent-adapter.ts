@@ -14,6 +14,11 @@ import { isClientVersionRefused, useClientVersionRefusalStore } from '../../stor
 import { foldJournalMessages, isParkedPage, isTerminator } from './journal-page';
 import { cancelRunPath, parseCancelRunResult, type CancelRunResult } from './durable-stop';
 import {
+  UNKNOWN_REPLACEMENT_DESCRIPTOR,
+  parseReplacementDescriptor,
+  type ReplacementDescriptor,
+} from './replacement-identity';
+import {
   HistoryReadError,
   dedupeThreadHistoryEntries,
   historyPath,
@@ -102,6 +107,8 @@ export interface JournalRead {
   readonly terminal: boolean;
   readonly lastSeq: number;
   readonly events: readonly JournalEvent[];
+  /** Server-authoritative admission identity; missing or malformed is `unknown`. */
+  readonly replacement: ReplacementDescriptor;
 }
 
 /** What one SSE replay/tail of the journal produced. */
@@ -361,6 +368,7 @@ export function parseJournalPage(durableRunId: string, body: unknown): JournalRe
     terminal: body.terminal === true,
     lastSeq: typeof body.last_seq === 'number' ? body.last_seq : 0,
     events: dedupeBySeq(events),
+    replacement: parseReplacementDescriptor(body.replacement),
   };
 }
 
@@ -877,6 +885,7 @@ export class AnyWearChatAgent extends HttpAgent {
         approvals: [],
         messages: [],
         interrupts: [],
+        replacement: UNKNOWN_REPLACEMENT_DESCRIPTOR,
         reachable: false,
       };
     }
@@ -897,6 +906,7 @@ export class AnyWearChatAgent extends HttpAgent {
         approvals: [],
         messages: [],
         interrupts: [],
+        replacement: UNKNOWN_REPLACEMENT_DESCRIPTOR,
         reachable: false,
       };
     }
@@ -909,10 +919,12 @@ export class AnyWearChatAgent extends HttpAgent {
     // presence of a terminator or from the local resume attempt.
     let status: string;
     let terminal: boolean;
+    let replacement: ReplacementDescriptor = UNKNOWN_REPLACEMENT_DESCRIPTOR;
     try {
       const state = await this.readTerminalState(runId, replayed ?? 0);
       status = state.status;
       terminal = state.terminal;
+      replacement = state.replacement;
     } catch {
       status = 'unknown';
       terminal = false;
@@ -928,6 +940,7 @@ export class AnyWearChatAgent extends HttpAgent {
       // Only a current park owns a snapshot. After a resume it would omit the new text.
       messages: isParkedPage(events) ? messagesInJournal(events) : foldJournalMessages(events),
       interrupts: interruptsInJournal(events),
+      replacement,
       reachable: true,
     };
   }

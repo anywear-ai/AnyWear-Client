@@ -148,7 +148,7 @@ function installParkedFetch(
     }
     if (url.includes('/chat/runs/')) {
       if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return parkedJournal();
-      return json({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 10, events: [] });
+      return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 10, events: [] });
     }
     if (url.endsWith('/chat/approvals')) {
       return json({
@@ -190,7 +190,7 @@ describe('/stylist parked delegated reload (#509)', () => {
     // The reloaded parked reply: one assistant message, TaskGroup slot wired
     // through the real page, card Waiting with the official Allow/Deny.
     await waitFor(() => expect(card()).not.toBeNull());
-    const roots = () => Array.from(document.querySelectorAll<HTMLElement>('[data-slot="aui_assistant-message-root"]'));
+    const roots = () => Array.from(document.querySelectorAll<HTMLElement>('[data-slot="aui_assistant-message-root"], [data-slot="aui_assistant-message-pending"]'));
     expect(roots()).toHaveLength(1);
     const root = roots()[0]!;
     expect(root.querySelector('[data-slot="stylist-task-group"]')).not.toBeNull();
@@ -256,7 +256,7 @@ describe('/stylist parked delegated reload (#509)', () => {
     await waitFor(() => expect(posts).toHaveLength(1));
     await waitFor(() => expect(card()).toHaveAttribute('data-state', 'done'));
 
-    const roots = () => document.querySelectorAll<HTMLElement>('[data-slot="aui_assistant-message-root"]');
+    const roots = () => document.querySelectorAll<HTMLElement>('[data-slot="aui_assistant-message-root"], [data-slot="aui_assistant-message-pending"]');
     expect(roots()).toHaveLength(1);
     const root = roots()[0]!;
     expect(root).toHaveTextContent('Let me check your wardrobe.');
@@ -371,7 +371,7 @@ describe('/stylist warm Reconnect of a delegated reply (#509)', () => {
       if (url.endsWith('/chat/capabilities')) {
         return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
       }
-      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: typeof suffixAvailable !== 'undefined' && suffixAvailable ? [{ run_id: RUN, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null });
       if (url.includes('/chat/runs/')) {
         const accept = new Headers(init?.headers).get('accept') ?? '';
         const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
@@ -382,6 +382,7 @@ describe('/stylist warm Reconnect of a delegated reply (#509)', () => {
           throw new Error(`unexpected after_seq ${after}`);
         }
         return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
           run_id: RUN,
           status: suffixAvailable ? 'succeeded' : 'running',
           terminal: suffixAvailable,
@@ -399,7 +400,7 @@ describe('/stylist warm Reconnect of a delegated reply (#509)', () => {
 
     // Live prefix: the connection drops right after the consumed task result.
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
-    const roots = () => Array.from(document.querySelectorAll<HTMLElement>('[data-slot="aui_assistant-message-root"]'));
+    const roots = () => Array.from(document.querySelectorAll<HTMLElement>('[data-slot="aui_assistant-message-root"], [data-slot="aui_assistant-message-pending"]'));
     expect(roots()).toHaveLength(1);
     expect(card()).toHaveAttribute('data-state', 'done');
     expect(within(headerButton()).getByText('Done', { exact: true })).toBeInTheDocument();
@@ -564,7 +565,7 @@ describe('/stylist active delegated disconnect (#509)', () => {
       if (url.endsWith('/chat/capabilities')) {
         return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
       }
-      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: typeof suffixAvailable !== 'undefined' && suffixAvailable ? [{ run_id: RUN, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null });
       if (url.includes('/chat/runs/')) {
         const accept = new Headers(init?.headers).get('accept') ?? '';
         const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
@@ -575,6 +576,7 @@ describe('/stylist active delegated disconnect (#509)', () => {
           throw new Error(`unexpected after_seq ${after}`);
         }
         return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
           run_id: RUN,
           status: suffixAvailable ? 'succeeded' : 'running',
           terminal: suffixAvailable,
@@ -606,9 +608,10 @@ describe('/stylist active delegated disconnect (#509)', () => {
     expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
     expect(screen.queryByText('The reply failed.')).toBeNull();
     // Still ONE root reply/action bar (cold rebuild adopts the live identity).
-    const roots = () => Array.from(document.querySelectorAll<HTMLElement>('[data-slot="aui_assistant-message-root"]'));
+    const roots = () => Array.from(document.querySelectorAll<HTMLElement>('[data-slot="aui_assistant-message-root"], [data-slot="aui_assistant-message-pending"]'));
     expect(roots()).toHaveLength(1);
-    expect(document.querySelectorAll('.aui-assistant-action-bar-root')).toHaveLength(1);
+    expect(document.querySelectorAll('.aui-assistant-action-bar-root')).toHaveLength(0);
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
 
     // Authoritative state resolves: the suffix finishes the child and the task.
     suffixAvailable = true;
@@ -653,7 +656,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
       if (url.endsWith('/chat/capabilities')) {
         return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
       }
-      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: typeof suffixAvailable !== 'undefined' && suffixAvailable ? [{ run_id: RUN, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null });
       if (url.includes('/chat/runs/')) {
         const accept = new Headers(init?.headers).get('accept') ?? '';
         const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
@@ -667,6 +670,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
         }
         statusReads += 1;
         return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
           run_id: RUN,
           status: suffixAvailable ? 'succeeded' : 'running',
           terminal: suffixAvailable,
@@ -717,7 +721,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     expect(card()).toHaveAttribute('data-state', 'done');
     expect(within(headerButton()).getByText('Done', { exact: true })).toBeInTheDocument();
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"], [data-slot="aui_assistant-message-pending"]')).toHaveLength(1);
   });
 
   it('keeps Reconnecting… (not Done or Couldn’t finish) when the resync journal read is unreachable', async () => {
@@ -752,7 +756,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
           // The repair read cannot reach the journal: coldRebuild → reachable:false.
           throw new TypeError('Failed to fetch');
         }
-        return json({ run_id: RUN, status: 'running', terminal: false, last_seq: 10, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'running', terminal: false, last_seq: 10, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected request: ${url}`);
@@ -806,7 +810,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
       if (url.includes('/chat/runs/')) {
         const accept = new Headers(init?.headers).get('accept') ?? '';
         if (accept.includes('text/event-stream')) return sse(prefix);
-        return json({ run_id: RUN, status: 'running', terminal: false, last_seq: 10, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'running', terminal: false, last_seq: 10, events: [] });
       }
       if (url.endsWith('/chat/approvals')) {
         approvalsAttempts += 1;
@@ -832,7 +836,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     expect(screen.getByText('Connection lost.')).toBeInTheDocument();
   });
 
-  it('keeps Reconnecting… (not Done) when the journal read succeeds but the status read fails (status unknown)', async () => {
+  it('shows identity recovery and Reconnect when the journal read succeeds but the status read fails (status unknown)', async () => {
     useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
     const prefix = activeChildPrefix();
     const encoder = new TextEncoder();
@@ -876,16 +880,19 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     await waitFor(() => expect(statusAttempts).toBeGreaterThanOrEqual(1));
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
-    // status: 'unknown', terminal: false — the rebuilt view has settled the
-    // unattached action state to complete/unknown; it must NOT read Done.
-    expect(card()).toHaveAttribute('data-state', 'working');
-    expect(within(headerButton()).getByText('Reconnecting…', { exact: true })).toBeInTheDocument();
-    expect(within(headerButton()).queryByText('Done', { exact: true })).toBeNull();
-    expect(within(headerButton()).queryByText('Couldn’t finish', { exact: true })).toBeNull();
+    // status: 'unknown' with no validated descriptor is explicit identity
+    // recovery, never a guessed ordinary run or a fabricated delegated card.
+    expect(document.querySelector('[data-slot="task-card"]')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull();
+    expect(screen.getByText(
+      'We couldn’t confirm whether this reply is a new reply or an update. The saved conversation is shown unchanged.',
+    )).toBeInTheDocument();
     expect(screen.queryByText('Done', { exact: true })).toBeNull();
     expect(screen.queryByText('Couldn’t finish', { exact: true })).toBeNull();
     expect(screen.getByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
   });
 
   it('a terminal RUN_ERROR reconnect shows Couldn’t finish (not Done) with the run-level failure banner', async () => {
@@ -912,7 +919,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
       if (url.endsWith('/chat/capabilities')) {
         return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
       }
-      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: typeof suffixAvailable !== 'undefined' && suffixAvailable ? [{ run_id: RUN, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null });
       if (url.includes('/chat/runs/')) {
         const accept = new Headers(init?.headers).get('accept') ?? '';
         const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
@@ -924,6 +931,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
           throw new Error(`unexpected after_seq ${after}`);
         }
         return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
           run_id: RUN,
           status: suffixAvailable ? 'failed' : 'running',
           terminal: suffixAvailable,
@@ -947,14 +955,15 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
     await waitFor(() => expect(screen.getByText('The reply failed.')).toBeInTheDocument());
     expect(screen.queryByText('Connection lost.')).toBeNull();
-    expect(card()).toHaveAttribute('data-state', 'failed');
-    expect(within(headerButton()).getByText('Couldn’t finish', { exact: true })).toBeInTheDocument();
-    expect(within(headerButton()).queryByText('Done', { exact: true })).toBeNull();
-    expect(within(headerButton()).queryByText('Reconnecting…', { exact: true })).toBeNull();
+    // Terminal failure is ordinary nonactivation: the pending delegated
+    // snapshot is discarded, leaving the admitted user once with no ghost
+    // assistant or task card and no fabricated child terminal.
+    expect(document.querySelector('[data-slot="task-card"]')).toBeNull();
+    expect(document.querySelector(
+      '[data-slot="aui_assistant-message-root"], [data-slot="aui_assistant-message-pending"]',
+    )).toBeNull();
+    expect(screen.getAllByText('show me my clothes')).toHaveLength(1);
     expect(screen.queryByText('Done', { exact: true })).toBeNull();
-    // No fabricated task result or child terminal: the rebuilt child text has
-    // no inline child error claimed, and no local gate appears.
-    expect(card().querySelector('[data-slot="task-card-result"]')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
   });
@@ -991,7 +1000,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
       if (url.includes('/chat/runs/')) {
         const accept = new Headers(init?.headers).get('accept') ?? '';
         if (accept.includes('text/event-stream')) return sse(withChildError);
-        return json({ run_id: RUN, status: 'running', terminal: false, last_seq: 11, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'running', terminal: false, last_seq: 11, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected request: ${url}`);
@@ -1045,6 +1054,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
           throw new Error(`unexpected after_seq ${after}`);
         }
         return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
           run_id: RUN,
           status: failedNow ? 'failed' : 'running',
           terminal: failedNow,
@@ -1102,7 +1112,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
       if (url.endsWith('/chat/capabilities')) {
         return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
       }
-      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: typeof suffixAvailable !== 'undefined' && suffixAvailable ? [{ run_id: RUN, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null });
       if (url.includes('/chat/runs/')) {
         const accept = new Headers(init?.headers).get('accept') ?? '';
         const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
@@ -1113,6 +1123,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
           throw new Error(`unexpected after_seq ${after}`);
         }
         return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
           run_id: RUN,
           status: suffixAvailable ? 'succeeded' : 'running',
           terminal: suffixAvailable,
@@ -1148,7 +1159,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     expect(card().querySelector('[data-slot="task-card-result"]')).toHaveTextContent('Scout failed.');
     expect(screen.queryByText('Done', { exact: true })).toBeNull();
     // ONE root reply; the child text stays nested in its read-only trace.
-    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"], [data-slot="aui_assistant-message-pending"]')).toHaveLength(1);
     expect(document.querySelectorAll('.aui-assistant-action-bar-root')).toHaveLength(1);
     fireEvent.click(headerButton());
     expect(document.querySelector('[data-slot="task-card-transcript"]')).toHaveTextContent('Still looking for the coat.');
@@ -1190,16 +1201,17 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
       if (url.endsWith('/chat/capabilities')) {
         return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
       }
-      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: typeof suffixAvailable !== 'undefined' && suffixAvailable ? [{ run_id: RUN, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null });
       if (url.includes('/chat/runs/')) {
         const accept = new Headers(init?.headers).get('accept') ?? '';
         const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
         if (accept.includes('text/event-stream')) {
-          if (after === 0) return sse(prefix);
+          if (after === 0) return sse(suffixAvailable ? [...prefix, ...suffix] : prefix);
           if (after === 11 && suffixAvailable) return sse(suffix);
           throw new Error(`unexpected after_seq ${after}`);
         }
         return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
           run_id: RUN,
           status: suffixAvailable ? 'succeeded' : 'running',
           terminal: suffixAvailable,
@@ -1231,7 +1243,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     expect(within(headerButton()).getByText('Couldn’t finish', { exact: true })).toBeInTheDocument();
     expect(within(headerButton()).queryByText('Done', { exact: true })).toBeNull();
     expect(card().querySelector('[data-slot="task-card-result"]')).toHaveTextContent('Scout failed.');
-    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"], [data-slot="aui_assistant-message-pending"]')).toHaveLength(1);
   });
 
   it('shows Reconnecting… (never Done) while the warm-suffix child-error rebuild is in flight, then Couldn’t finish with the inline error', async () => {
@@ -1263,7 +1275,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
       if (url.endsWith('/chat/capabilities')) {
         return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
       }
-      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: typeof suffixAvailable !== 'undefined' && suffixAvailable ? [{ run_id: RUN, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null });
       if (url.includes('/chat/runs/')) {
         const accept = new Headers(init?.headers).get('accept') ?? '';
         const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
@@ -1277,6 +1289,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
           throw new Error(`unexpected after_seq ${after}`);
         }
         return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
           run_id: RUN,
           status: suffixAvailable ? 'succeeded' : 'running',
           terminal: suffixAvailable,
@@ -1315,7 +1328,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     expect(within(headerButton()).getByText('Couldn’t finish', { exact: true })).toBeInTheDocument();
     expect(within(headerButton()).queryByText('Done', { exact: true })).toBeNull();
     expect(card().querySelector('[data-slot="task-card-result"]')).toHaveTextContent('Scout failed.');
-    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"], [data-slot="aui_assistant-message-pending"]')).toHaveLength(1);
   });
 
   it('an unreachable resync followed by a terminal RUN_ERROR reconnect is failed without the synthetic transport error as an inline child error', async () => {
@@ -1342,7 +1355,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
       if (url.endsWith('/chat/capabilities')) {
         return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
       }
-      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: typeof suffixAvailable !== 'undefined' && suffixAvailable ? [{ run_id: RUN, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null });
       if (url.includes('/chat/runs/')) {
         const accept = new Headers(init?.headers).get('accept') ?? '';
         const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
@@ -1357,7 +1370,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
           }
           throw new Error(`unexpected after_seq ${after}`);
         }
-        return json({ run_id: RUN, status: suffixAvailable ? 'failed' : 'running', terminal: suffixAvailable, last_seq: 10, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: suffixAvailable ? 'failed' : 'running', terminal: suffixAvailable, last_seq: 10, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected request: ${url}`);

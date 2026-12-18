@@ -331,7 +331,8 @@ test('[c2] the transcript is the official vendored Thread, not an app-drawn fold
   // #500 registers the attachment adapter and the app-owned data renderer.
   // #508 uses the documented `AssistantMessage` composition prop so the
   // Refresh action can carry the validated whole-reply reloadTarget through
-  // the public `message.reload({ runConfig })` seam; its app-owned component
+  // the public `message.reload({ runConfig })` seam and the I+B pending
+  // selector can use the one pending-root slot; its app-owned component
   // composes the same official primitives and vendored elements. Every other
   // transcript, message, tool and approval slot stays the official default,
   // and no vendored official file is edited.
@@ -342,7 +343,7 @@ test('[c2] the transcript is the official vendored Thread, not an app-drawn fold
   );
   assert.match(
     page,
-    /const threadComponents = useMemo\(\(\) => \(\{\s*ComposerExtra: StylistComposerStatus,\s*AssistantMessage: VerifiedAssistantMessage,\s*TaskGroup: StylistTaskGroup,\s*\}\), \[\]\);/,
+    /const threadComponents = useMemo\(\(\) => \(\{\s*ComposerExtra: StylistComposerStatus,\s*AssistantMessage: StylistAssistantMessage,\s*TaskGroup: StylistTaskGroup,\s*\}\), \[\]\);/,
     'only the ComposerExtra and approved AssistantMessage composition slots are supplied',
   );
   assert.doesNotMatch(

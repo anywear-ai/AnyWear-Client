@@ -239,12 +239,12 @@ export function visibleReplyPrefix(
 /**
  * The same-session whole-reply Refresh orchestrator.
  *
- * It snapshots the visible branch before calling the public reload seam, keeps
- * that branch published while the replacement is pending (the pinned runtime
- * switches branches optimistically, so the snapshot is restored on every
- * state change while pending), reconciles only after canonical activation, and
- * otherwise discards the pending output and restores branch, cursor and
- * failure state.
+ * It snapshots the visible branch before calling the public reload seam,
+ * presents the optimistic/replacement run as the one pending slot while it is
+ * active, parked or continuing, reconciles only after canonical activation,
+ * and otherwise discards the pending output and restores branch, cursor and
+ * failure state from the snapshot. The snapshot is rollback data only; it is
+ * not the visible branch while a replacement is pending.
  */
 export class ReplyRefreshOrchestrator {
   readonly #host: ReplyRefreshHost;
@@ -412,27 +412,17 @@ export class ReplyRefreshOrchestrator {
 
     if (this.#host.isRunning()) {
       this.#sawRunning = true;
-      this.#restoreSnapshotView(current);
       return;
     }
+
+    // A replacement parked on an approval/grant stays in the one pending slot.
+    // Its official gate/Continue resumes the same run; only a terminal read
+    // decides activation or rollback.
+    if (this.#host.getPendingInterrupts().length > 0) return;
 
     if (this.#sawRunning && !this.#transportDropped && !this.#settling) {
       void this.#settle(current);
       return;
-    }
-
-    // The optimistic branch switch may publish before `isRunning` turns true.
-    if (!this.#sawRunning) this.#restoreSnapshotView(current);
-  }
-
-  #restoreSnapshotView(pending: PendingReplacement): void {
-    const current = this.#host.getMessages();
-    if (sameVisibleMessages(current, pending.snapshot.messages)) return;
-    this.#restoring = true;
-    try {
-      this.#host.importRepository(pending.snapshot.repository);
-    } finally {
-      this.#restoring = false;
     }
   }
 
@@ -461,12 +451,8 @@ export class ReplyRefreshOrchestrator {
         return;
       }
       const committedSuccess = this.#host.wasRunCommittedSuccess(resolved.replacingRunId);
-      // A parked replacement is not a success: the park is non-success and the
-      // old branch stays canonical. Rollback also drops the parked gate.
-      if (!committedSuccess && this.#host.getPendingInterrupts().length > 0) {
-        this.#rollback(pending, pending.snapshot.failure);
-        return;
-      }
+      // A park is not a terminal outcome: remain in the pending slot.
+      if (!committedSuccess && this.#host.getPendingInterrupts().length > 0) return;
       const result = await this.#host.reconcileActivated(resolved);
       if (this.#pending !== pending) return;
       if (result.kind === 'activated') {
@@ -474,12 +460,11 @@ export class ReplyRefreshOrchestrator {
         this.#sawRunning = false;
         this.#transportDropped = false;
         this.#host.setFailure({ kind: 'none' });
-      } else if (committedSuccess) {
-        // A committed terminal success is preserved for retry: the canonical
-        // read did not import it yet, so the snapshot stays pending (never
-        // rolled back/lost) and the existing disconnected banner offers retry.
-        this.#host.setFailure({ kind: 'disconnected' });
       } else {
+        // The canonical read itself succeeded and confirmed there is no
+        // committed visible current-run answer: this is a real nonactivation,
+        // even when a terminal success was observed. Only a thrown read (the
+        // catch below) stays retryable as committed success.
         this.#rollback(pending, result.failure ?? pending.snapshot.failure);
       }
     } catch {

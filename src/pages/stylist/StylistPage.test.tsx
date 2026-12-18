@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { fetchAuthSession, signOut } from 'aws-amplify/auth';
 
 vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn(), signOut: vi.fn() }));
@@ -10,6 +10,7 @@ import StylistPage from './StylistPage';
 import { useChatStore } from '../../store/chatStore';
 import { useAuthStore } from '../../store/authStore';
 import { clearChatImageUrlCache } from '../../lib/chat/image-url-cache';
+import { PENDING_REPLACEMENT_NOTICE } from '../../components/stylist/VerifiedAssistantMessage';
 
 const THREAD = '11111111-1111-4111-8111-111111111111';
 const RUN = '22222222-2222-4222-8222-222222222222';
@@ -204,10 +205,12 @@ function approval(id = 'approval-1') {
 
 interface ColdRoutes {
   readonly journal?: () => Response;
+  readonly runId?: string;
   readonly status?: string;
   readonly terminal?: boolean;
   readonly approvals?: unknown[];
   readonly messages?: readonly unknown[];
+  readonly replacement?: unknown;
 }
 
 /** Answers the three cold-rebuild reads; anything else is unexpected. */
@@ -230,11 +233,12 @@ function coldFetch(routes: ColdRoutes = {}) {
     if (url.includes('/chat/runs/')) {
       if (accept.includes('text/event-stream')) return routes.journal?.() ?? parkedJournal();
       return json({
-        run_id: RUN,
+        run_id: routes.runId ?? RUN,
         status: routes.status ?? 'waiting_approval',
         terminal: routes.terminal ?? false,
         last_seq: 3,
         events: [],
+        replacement: routes.replacement ?? { version: 1, kind: 'ordinary', target: null },
       });
     }
     if (url.endsWith('/chat/approvals')) return json({ approvals: routes.approvals ?? [approval()] });
@@ -439,7 +443,7 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
     render(<StylistPage />);
 
     expect(await screen.findByText('Wear a warm coat.')).toBeInTheDocument();
-    const root = document.querySelector('[data-slot="aui_assistant-message-root"][data-role="assistant"] [data-slot="reasoning-root"]');
+    const root = document.querySelector('[data-slot="aui_assistant-message-pending"][data-role="assistant"] [data-slot="reasoning-root"]');
     expect(root).not.toBeNull();
     expect(root).toHaveTextContent('Reasoning');
     fireEvent.click(root!.querySelector<HTMLElement>('[data-slot="reasoning-trigger"]')!);
@@ -470,6 +474,7 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
 
     expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    expect(screen.getByText('Waiting for approval — this reply is not finished yet.')).toBeInTheDocument();
     expect(screen.getByText('approval required for start_vto')).toBeInTheDocument();
     // The three authoritative reads: SSE replay, pending approvals, run status.
     const urls = fetchMock.mock.calls.map(([input]) => String(input));
@@ -525,6 +530,308 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
   });
+
+  it('cold-loads a validated replacement as one pending slot at the target, with the old tail withheld only from view', async () => {
+    const REPLACING = '88888888-8888-4888-8888-888888888888';
+    const TAIL = '99999999-9999-4999-8999-999999999999';
+    const replacementGate = {
+      ...gate(3),
+      id: 'approval-replacement',
+      toolCallId: 'call-replacement',
+      message: 'approval required for start_vto',
+    };
+    useChatStore.setState({
+      thinkingVisible: true,
+      threadId: THREAD,
+      durableRunId: REPLACING,
+      turnId: 'turn-2',
+    });
+    const oldEntries = [
+      { run_id: 'run-before', message: { id: 'u-before', role: 'user', content: 'Earlier question' } },
+      { run_id: 'run-before', message: { id: 'history:run-before:0', role: 'assistant', content: 'Earlier reply.' } },
+      { run_id: RUN, message: { id: 'u-parent', role: 'user', content: 'Question for the old reply' } },
+      { run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Old reply.' } },
+      { run_id: TAIL, message: { id: 'u-tail', role: 'user', content: 'Old tail question' } },
+      { run_id: TAIL, message: { id: 'history:tail:0', role: 'assistant', content: 'Old tail reply.' } },
+    ];
+    const canonicalSnapshot = structuredClone(oldEntries);
+    const cold = coldFetch({
+      runId: REPLACING,
+      messages: oldEntries,
+      replacement: {
+        version: 1,
+        kind: 'replacement',
+        target: {
+          anchor: `history:${RUN}:1`,
+          reply_run_id: RUN,
+          withhold_through_reply_run_id: TAIL,
+        },
+      },
+      approvals: [{ ...approval('approval-replacement'), run_id: REPLACING }],
+      journal: () => sse([
+        event(10, { type: 'RUN_STARTED', threadId: THREAD, runId: `${REPLACING}#1` }),
+        event(11, {
+          type: 'MESSAGES_SNAPSHOT',
+          messages: [
+            { id: 'u-parent', role: 'user', content: 'Question for the old reply' },
+            {
+              id: 'replacement-draft', role: 'assistant', content: 'Replacement draft.',
+              toolCalls: [{
+                id: 'call-replacement', type: 'function',
+                function: { name: 'start_vto', arguments: '{}' },
+              }],
+            },
+          ],
+        }),
+        event(12, {
+          type: 'RUN_FINISHED', threadId: THREAD, runId: `${REPLACING}#1`,
+          outcome: { type: 'interrupt', interrupts: [wireGate(replacementGate)] },
+        }),
+      ]),
+    });
+    let cancelPosts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith(`/chat/runs/${REPLACING}/cancel`)) {
+        cancelPosts += 1;
+        return json({
+          run_id: REPLACING,
+          status: 'cancelled',
+          terminal: true,
+          outcome: 'cancelled',
+          stop_reason: 'client_cancel',
+          error_code: null,
+          last_seq: 99,
+        });
+      }
+      return cold(input, init);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+
+    expect(await screen.findByText('Updating this reply — not applied yet.')).toBeInTheDocument();
+    expect(screen.getByText('Replacement draft.')).toBeInTheDocument();
+    expect(screen.getByText('Earlier reply.')).toBeInTheDocument();
+    expect(screen.getByText('Question for the old reply')).toBeInTheDocument();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(screen.queryByText('Old tail question')).toBeNull();
+    expect(screen.queryByText('Old tail reply.')).toBeNull();
+    expect(screen.getByText(PENDING_REPLACEMENT_NOTICE)).toBeInTheDocument();
+    const pendingSlots = document.querySelectorAll('[data-slot="aui_assistant-message-pending"]');
+    expect(pendingSlots).toHaveLength(1);
+    const pendingSlot = pendingSlots[0] as HTMLElement;
+    const committedRoots = document.querySelectorAll('[data-slot="aui_assistant-message-root"]');
+    expect(committedRoots).toHaveLength(1);
+    expect(committedRoots[0]).toHaveTextContent('Earlier reply.');
+    expect(within(pendingSlot).queryByRole('button', { name: 'Refresh' })).toBeNull();
+    expect(within(pendingSlot).queryByRole('button', { name: 'Copy' })).toBeNull();
+    expect(pendingSlot.querySelector('[data-slot="aui_assistant-message-footer"]')).toBeNull();
+    expect(pendingSlot.querySelector('.aui-branch-picker-root')).toBeNull();
+    expect(pendingSlot.querySelector('.aui-assistant-action-bar-root')).toBeNull();
+    expect(within(pendingSlot).getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(within(pendingSlot).getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    // The projection is view-only; the canonical read and server data are
+    // untouched and the transient descriptor is never persisted.
+    expect(oldEntries).toEqual(canonicalSnapshot);
+    expect(JSON.stringify(localStorage)).not.toContain('withhold_through_reply_run_id');
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+
+    // A known replacement Deny is a durable cancel, never an approved:false
+    // official resume. The canonical old branch returns once cancelled.
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(cancelPosts).toBe(1));
+    expect(fetchMock.mock.calls
+      .filter(([, init]) => init?.method === 'POST')
+      .map(([input]) => String(input))).toEqual([
+        `http://localhost:3000/chat/runs/${REPLACING}/cancel`,
+      ]);
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+    expect(screen.getByText('Old tail reply.')).toBeInTheDocument();
+    expect(screen.getByText('Old tail question')).toBeInTheDocument();
+    expect(screen.queryByText('Replacement draft.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    expect(useChatStore.getState().durableRunId).toBeNull();
+  });
+
+  it('keeps a validated cold replacement identity when resync status read fails, and Reconnect restores its gate', async () => {
+    const REPLACING = '7a7a7a7a-7a7a-4a7a-8a7a-7a7a7a7a7a7a';
+    const replacementGate = {
+      ...gate(4),
+      id: 'approval-resync',
+      toolCallId: 'call-resync',
+      message: 'approval required for start_vto',
+    };
+    useChatStore.setState({
+      thinkingVisible: true,
+      threadId: THREAD,
+      durableRunId: REPLACING,
+      turnId: 'turn-2',
+    });
+    const oldEntries = [
+      { run_id: RUN, message: { id: 'u-resync', role: 'user', content: 'Original question' } },
+      { run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Old target.' } },
+      { run_id: RUN, message: { id: `history:${RUN}:2`, role: 'assistant', content: 'Old tail.' } },
+    ];
+    let statusFails = false;
+    const cold = coldFetch({
+      runId: REPLACING,
+      messages: oldEntries,
+      replacement: {
+        version: 1,
+        kind: 'replacement',
+        target: {
+          anchor: `history:${RUN}:1`,
+          reply_run_id: RUN,
+          withhold_through_reply_run_id: RUN,
+        },
+      },
+      approvals: [{ ...approval('approval-resync'), run_id: REPLACING }],
+      journal: () => sse([
+        event(10, { type: 'RUN_STARTED', threadId: THREAD, runId: `${REPLACING}#1` }),
+        event(11, {
+          type: 'MESSAGES_SNAPSHOT',
+          messages: [
+            { id: 'u-resync', role: 'user', content: 'Original question' },
+            {
+              id: 'replacement-draft', role: 'assistant', content: 'Resync replacement draft.',
+              toolCalls: [{
+                id: 'call-resync', type: 'function',
+                function: { name: 'start_vto', arguments: '{}' },
+              }],
+            },
+          ],
+        }),
+        event(12, {
+          type: 'RUN_FINISHED', threadId: THREAD, runId: `${REPLACING}#1`,
+          outcome: { type: 'interrupt', interrupts: [wireGate(replacementGate)] },
+        }),
+      ]),
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/chat')) {
+        return json({ error: 'temporary_failure' }, 500);
+      }
+      if (
+        statusFails
+        && url.includes('/chat/runs/')
+        && !new Headers(init?.headers).get('accept')?.includes('text/event-stream')
+      ) {
+        return json({ error: 'status_unavailable' }, 503);
+      }
+      return cold(input, init);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    expect(await screen.findByText('Resync replacement draft.')).toBeInTheDocument();
+    expect(screen.getByText('Updating this reply — not applied yet.')).toBeInTheDocument();
+    expect(screen.queryByText('Old target.')).toBeNull();
+    const allow = await screen.findByRole('button', { name: 'Allow' });
+    statusFails = true;
+    fireEvent.click(allow);
+
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+    expect(screen.getByText('Updating this reply — not applied yet.')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-pending"]')).toHaveLength(1);
+    expect(screen.getByText('Resync replacement draft.')).toBeInTheDocument();
+    expect(screen.queryByText('Old target.')).toBeNull();
+    expect(screen.queryByText('Old tail.')).toBeNull();
+    expect(screen.queryByText('Waiting for approval — this reply is not finished yet.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+
+    statusFails = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(screen.getByText('Updating this reply — not applied yet.')).toBeInTheDocument();
+    expect(screen.queryByText('Old target.')).toBeNull();
+    expect(screen.queryByText('Old tail.')).toBeNull();
+  });
+
+  it('shows explicit identity recovery and Reconnect on first-load status failure, then retries to the pending view', async () => {
+    seedRun();
+    let statusFails = true;
+    const cold = coldFetch({
+      messages: [
+        { run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Canonical first reply.' } },
+        { run_id: RUN, message: { id: `history:${RUN}:2`, role: 'assistant', content: 'Canonical first tail.' } },
+      ],
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (
+        statusFails
+        && url.includes('/chat/runs/')
+        && !new Headers(init?.headers).get('accept')?.includes('text/event-stream')
+      ) {
+        return json({ error: 'status_unavailable' }, 503);
+      }
+      return cold(input, init);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    expect(await screen.findByText('Canonical first reply.')).toBeInTheDocument();
+    expect(screen.getByText('Canonical first tail.')).toBeInTheDocument();
+    expect(await screen.findByText(
+      'We couldn’t confirm whether this reply is a new reply or an update. The saved conversation is shown unchanged.',
+    )).toBeInTheDocument();
+    expect(screen.getByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+    expect(screen.queryByText('Let me check.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+
+    statusFails = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(screen.getByText('Waiting for approval — this reply is not finished yet.')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-pending"]')).toHaveLength(1);
+    expect(screen.getByText('Let me check.')).toBeInTheDocument();
+  });
+
+  it('shows identity recovery with canonical history unchanged when an active descriptor target mismatches', async () => {
+    seedRun();
+    const fetchMock = coldFetch({
+      messages: [{
+        run_id: RUN,
+        message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Canonical committed reply.' },
+      }],
+      replacement: {
+        version: 1,
+        kind: 'replacement',
+        target: {
+          anchor: `history:${RUN}:99`,
+          reply_run_id: RUN,
+          withhold_through_reply_run_id: RUN,
+        },
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+
+    expect(await screen.findByText('Canonical committed reply.')).toBeInTheDocument();
+    expect(await screen.findByText(
+      'We couldn’t confirm whether this reply is a new reply or an update. The saved conversation is shown unchanged.',
+    )).toBeInTheDocument();
+    expect(screen.queryByText('Let me check.')).toBeNull();
+    expect(screen.queryByText('Waiting for approval — this reply is not finished yet.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    expect(screen.getByText('Canonical committed reply.')).toBeInTheDocument();
+  });
 });
 
 describe('StylistPage — credential park (Path A keeps the app banner)', () => {
@@ -543,7 +850,7 @@ describe('StylistPage — credential park (Path A keeps the app banner)', () => 
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
           return parkedJournal([], [GRANT]);
         }
-        return json({ run_id: RUN, status: 'awaiting_grant', terminal: false, last_seq: 3, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'awaiting_grant', terminal: false, last_seq: 3, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected ${url}`);
@@ -553,6 +860,7 @@ describe('StylistPage — credential park (Path A keeps the app banner)', () => 
     render(<StylistPage />);
     const button = await screen.findByRole('button', { name: 'Continue this conversation' });
     expect(screen.getByText('This conversation is waiting for you to sign in again.')).toBeInTheDocument();
+    expect(screen.getByText('Sign in again to continue — this reply is not finished yet.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
     expect(screen.queryByText(/on the card/)).toBeNull();
@@ -576,7 +884,7 @@ describe('StylistPage — credential park (Path A keeps the app banner)', () => 
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
           return parkedJournal([], [expiredGrant]);
         }
-        return json({ run_id: RUN, status: 'awaiting_grant', terminal: false, last_seq: 3, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'awaiting_grant', terminal: false, last_seq: 3, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected ${url}`);
@@ -606,7 +914,7 @@ describe('StylistPage — authoritative reset after failures', () => {
       if (auxiliary !== null) return auxiliary;
       if (url.includes('/chat/runs/')) {
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return parkedJournal([gate()], undefined, 20);
-        return json({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 22, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 22, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [approval()] });
       throw new Error(`unexpected ${url}`);
@@ -650,8 +958,8 @@ describe('StylistPage — authoritative reset after failures', () => {
         }
         statusReads += 1;
         return posts >= 2
-          ? json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: 24, events: [] })
-          : json({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 3, events: [] });
+          ? json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'succeeded', terminal: true, last_seq: 24, events: [] })
+          : json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 3, events: [] });
       }
       if (url.endsWith('/chat/approvals')) {
         approvalsReads += 1;
@@ -703,7 +1011,7 @@ describe('StylistPage — authoritative reset after failures', () => {
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
           return parkedJournal([gate()]);
         }
-        return json({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 3, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 3, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [approval()] });
       throw new Error(`unexpected ${url}`);
@@ -743,7 +1051,7 @@ describe('StylistPage — authoritative reset after failures', () => {
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
           return parkedJournal([gate()], undefined, 20);
         }
-        return json({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 22, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 22, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [approval()] });
       throw new Error(`unexpected ${url}`);
@@ -809,9 +1117,9 @@ describe('StylistPage — authoritative reset after failures', () => {
           return parkedJournal([gate()], undefined, 30);
         }
         if (phase === 'running') {
-          return json({ run_id: RUN, status: 'running', terminal: false, last_seq: 32, events: [] });
+          return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'running', terminal: false, last_seq: 32, events: [] });
         }
-        return json({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 32, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 32, events: [] });
       }
       if (url.endsWith('/chat/approvals')) {
         return json({ approvals: phase === 'running' ? [] : [approval()] });
@@ -863,7 +1171,7 @@ describe('StylistPage — authoritative reset after failures', () => {
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
           return parkedJournal([gate()]);
         }
-        return json({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 3, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 3, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [approval()] });
       throw new Error(`unexpected ${url}`);
@@ -929,7 +1237,11 @@ describe('StylistPage — chat images (#500)', () => {
     });
   }
 
-  function chatImageFetch(options: { readonly capabilityAvailable?: boolean; readonly chatReply?: (body: unknown) => Response } = {}) {
+  function chatImageFetch(options: {
+    readonly capabilityAvailable?: boolean;
+    readonly chatReply?: (body: unknown) => Response;
+    readonly canonicalMessages?: () => readonly unknown[];
+  } = {}) {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     const capability = options.capabilityAvailable === false
       ? { ...CAPABILITIES, image_input: { ...CAPABILITIES.image_input, available: false, vision_model_configured: false } }
@@ -963,7 +1275,9 @@ describe('StylistPage — chat images (#500)', () => {
         throw new Error(`unexpected POST ${url}`);
       }
       if (url.endsWith('/chat/capabilities')) return json(capability);
-      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/threads/')) {
+        return json({ thread_id: THREAD, messages: options.canonicalMessages?.() ?? [], next_cursor: null });
+      }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected GET ${url}`);
     });
@@ -1116,6 +1430,9 @@ describe('StylistPage — chat images (#500)', () => {
     let posts = 0;
     const { calls } = chatImageFetch({
       chatReply: () => { posts += 1; return posts === 1 ? addGateParkStream() : addedStream(); },
+      canonicalMessages: () => (posts >= 2
+        ? [{ run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Added to your wardrobe.' } }]
+        : []),
     });
     render(<StylistPage />);
 
@@ -1129,6 +1446,7 @@ describe('StylistPage — chat images (#500)', () => {
     expect(screen.getByRole('button', { name: /Preview coat\.jpg/ })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('Added to your wardrobe.')).toBeInTheDocument();
     expect(await screen.findByText('New Wool Coat')).toBeInTheDocument();
     const images = [...document.querySelectorAll('[data-slot="aui_assistant-message-root"] img')];
@@ -1158,6 +1476,9 @@ describe('StylistPage — chat images (#500)', () => {
         posts += 1;
         return posts === 1 ? addGateParkStream() : successStream(20, 'Understood, I will not add it.');
       },
+      canonicalMessages: () => (posts >= 2
+        ? [{ run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Understood, I will not add it.' } }]
+        : []),
     });
     render(<StylistPage />);
 
@@ -1166,6 +1487,7 @@ describe('StylistPage — chat images (#500)', () => {
     await sendTurn('Add this coat to my wardrobe.');
 
     fireEvent.click(await screen.findByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('Understood, I will not add it.')).toBeInTheDocument();
 
     const postBodies = calls
@@ -1332,7 +1654,7 @@ describe('StylistPage — conversation-wide image history reload (#500)', () => 
       if (url.includes('/chat/threads/')) return options.pages(url, init);
       if (url.includes('/chat/runs/')) {
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return options.journal();
-        return json({ run_id: RUN, status: options.status, terminal: false, last_seq: 9, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: options.status, terminal: false, last_seq: 9, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: options.approvals ?? [] });
       throw new Error(`unexpected ${url}`);
@@ -1562,7 +1884,7 @@ describe('StylistPage — user-image unavailable state and image warm reattach (
             event(3, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }),
           ]);
         }
-        return json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: 3, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'succeeded', terminal: true, last_seq: 3, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected ${url}`);
@@ -1667,7 +1989,13 @@ describe('StylistPage — user-image unavailable state and image warm reattach (
       if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
       if (url.includes('/chat/threads/')) {
         historyCalls += 1;
-        return json({ thread_id: THREAD, messages: [], next_cursor: null });
+        return json({
+          thread_id: THREAD,
+          messages: phase === 'full'
+            ? [{ run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Here is your coat.' } }]
+            : [],
+          next_cursor: null,
+        });
       }
       if (url.includes('/chat/runs/')) {
         const accept = new Headers(init?.headers).get('accept') ?? '';
@@ -1682,6 +2010,7 @@ describe('StylistPage — user-image unavailable state and image warm reattach (
           throw new Error(`unexpected after_seq ${after}`);
         }
         return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
           run_id: RUN,
           status: phase === 'full' ? 'succeeded' : 'running',
           terminal: phase === 'full',
@@ -1702,7 +2031,6 @@ describe('StylistPage — user-image unavailable state and image warm reattach (
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: /Preview image/ })).toBeInTheDocument();
     expect(screen.getByText('Here is your coat.')).toBeInTheDocument();
-    const historyCallsBeforeReconnect = historyCalls;
     expect(afterSeqCalls).toEqual([0]);
 
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
@@ -1725,10 +2053,10 @@ describe('StylistPage — user-image unavailable state and image warm reattach (
     // The warm read started after the resync cursor (3); the image suffix forced a full cold rebuild (0 again).
     expect(afterSeqCalls).toContain(3);
     expect(afterSeqCalls.filter((after) => after === 0)).toHaveLength(2);
-    // Warm reattach does not refetch the conversation-wide thread history.
-    expect(historyCalls).toBe(historyCallsBeforeReconnect);
-    expect(historyCalls).toBe(1);
-    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/chat/threads/'))).toHaveLength(1);
+    // Warm reconnect keeps its prior projection, then terminal success performs
+    // the canonical history re-read and promotes the one pending slot.
+    expect(historyCalls).toBe(2);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/chat/threads/'))).toHaveLength(2);
   });
 });
 

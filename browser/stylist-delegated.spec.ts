@@ -116,6 +116,8 @@ async function send(page: Page, text: string): Promise<void> {
 
 const assistantRoots = (page: Page) =>
   page.locator('[data-slot="aui_assistant-message-root"][data-role="assistant"]');
+const pendingRoots = (page: Page) =>
+  page.locator('[data-slot="aui_assistant-message-pending"][data-role="assistant"]');
 const taskCard = (page: Page) => page.locator('[data-slot="task-card"]');
 // The TaskCard header button is a direct child of the card; a pending gate's
 // official ToolFallback trigger inside the action area also has aria-expanded.
@@ -133,7 +135,7 @@ async function mockReloadReads(page: Page, events: readonly Record<string, unkno
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
-        run_id: RUN_ID, status: 'succeeded', terminal: true, last_seq: last.metadata.anywear.seq, events: [],
+        replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN_ID, status: 'succeeded', terminal: true, last_seq: last.metadata.anywear.seq, events: [],
       }),
     });
   });
@@ -326,7 +328,7 @@ test('a parked delegated reload shows Waiting for your approval and Allow resume
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ run_id: RUN_ID, status: 'waiting_approval', terminal: false, last_seq: 10, events: [] }),
+      body: JSON.stringify({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN_ID, status: 'waiting_approval', terminal: false, last_seq: 10, events: [] }),
     });
   });
   await page.route('http://localhost:3000/chat/approvals', (route) => route.fulfill({
@@ -346,7 +348,9 @@ test('a parked delegated reload shows Waiting for your approval and Allow resume
 
   await page.goto('/stylist');
   await expect(taskCard(page)).toHaveAttribute('data-state', 'waiting');
-  await expect(assistantRoots(page)).toHaveCount(1);
+  await expect(assistantRoots(page)).toHaveCount(0);
+  await expect(pendingRoots(page)).toHaveCount(1);
+  await expect(page.getByText('Waiting for approval — this reply is not finished yet.', { exact: true })).toBeVisible();
   await expect(page.locator('[data-slot="stylist-task-group"]')).toHaveCount(1);
   await expect(taskHeader(page)).toContainText('Waiting for your approval');
   await expect(taskHeader(page)).toHaveAttribute('aria-expanded', 'false');
@@ -373,6 +377,7 @@ test('a parked delegated reload shows Waiting for your approval and Allow resume
 
   await expect(taskCard(page)).toHaveAttribute('data-state', 'done');
   await expect(assistantRoots(page)).toHaveCount(1);
+  await expect(pendingRoots(page)).toHaveCount(0);
   await expect(assistantRoots(page).first()).toContainText('Wear the coat with the boots.');
   await expect(page.locator('.aui-assistant-action-bar-root')).toHaveCount(1);
   await expect(page.getByRole('button', { name: 'Allow' })).toHaveCount(0);
@@ -553,7 +558,9 @@ test('Refresh on a delegated reply reloads the whole reply with the validated ro
   await expect(page.locator('.aui-assistant-action-bar-root')).toHaveCount(1);
 
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect(page.locator('[data-slot="aui_reply-refresh-pending"]')).toBeVisible();
+  await expect(pendingRoots(page)).toHaveCount(1);
+  await expect(page.locator('[data-slot="aui_reply-refresh-pending"]')).toHaveCount(0);
+  await expect(page.getByText('Refreshing the reply...', { exact: true })).toHaveCount(0);
   await expect.poll(() => posts.length).toBe(2);
   const reload = posts[1];
   expect(reload.threadId).toBe(posts[0].threadId);
@@ -564,16 +571,20 @@ test('Refresh on a delegated reply reloads the whole reply with the validated ro
   });
   expect(String(reload.forwardedProps.runConfig.anywear.reloadTarget.targetAssistantId)).not.toBe('');
 
-  // Pending replacement: the old delegated reply and its single action bar
-  // stay published; the new reply is not shown yet.
-  await expect(page.getByText('Old delegated reply.', { exact: true })).toBeVisible();
+  // Pending replacement: the old delegated reply and tail are withheld from
+  // view and the one pending slot sits at the target; the new reply is not
+  // committed yet.
+  await expect(page.getByText('Old delegated reply.', { exact: true })).toHaveCount(0);
   await expect(page.getByText('New delegated reply.', { exact: true })).toHaveCount(0);
-  await expect(assistantRoots(page)).toHaveCount(1);
+  await expect(assistantRoots(page)).toHaveCount(0);
+  await expect(pendingRoots(page)).toHaveCount(1);
+  await expect(page.getByText('Updating this reply — not applied yet.', { exact: true })).toBeVisible();
 
   releaseReplacement!();
   await expect(page.getByText('New delegated reply.', { exact: true })).toBeVisible();
   await expect(page.getByText('Old delegated reply.', { exact: true })).toHaveCount(0);
   await expect(page.locator('[data-slot="aui_reply-refresh-pending"]')).toHaveCount(0);
+  await expect(page.getByText('Refreshing the reply...', { exact: true })).toHaveCount(0);
   await expect(assistantRoots(page)).toHaveCount(1);
   await expect(page.locator('.aui-assistant-action-bar-root')).toHaveCount(1);
 });
@@ -672,6 +683,7 @@ test('a dropped delegated stream reconciles a new-root-step warm suffix into the
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
+        replacement: { version: 1, kind: 'ordinary', target: null },
         run_id: RUN_ID,
         status: suffixAvailable ? 'succeeded' : 'running',
         terminal: suffixAvailable,
@@ -685,7 +697,7 @@ test('a dropped delegated stream reconciles a new-root-step warm suffix into the
   }));
   await page.route(/http:\/\/localhost:3000\/chat\/threads\/[^/]+\/messages/, (route) => route.fulfill({
     status: 200, contentType: 'application/json',
-    body: JSON.stringify({ thread_id: THREAD_ID, messages: [], next_cursor: null }),
+    body: JSON.stringify({ thread_id: THREAD_ID, messages: suffixAvailable ? [{ run_id: RUN_ID, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null }),
   }));
 
   await page.goto('/stylist');
@@ -811,6 +823,7 @@ test('a stream drop while the delegated child is still active keeps the card Rec
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
+        replacement: { version: 1, kind: 'ordinary', target: null },
         run_id: RUN_ID,
         status: suffixAvailable ? 'succeeded' : 'running',
         terminal: suffixAvailable,
@@ -824,7 +837,7 @@ test('a stream drop while the delegated child is still active keeps the card Rec
   }));
   await page.route(/http:\/\/localhost:3000\/chat\/threads\/[^/]+\/messages/, (route) => route.fulfill({
     status: 200, contentType: 'application/json',
-    body: JSON.stringify({ thread_id: THREAD_ID, messages: [], next_cursor: null }),
+    body: JSON.stringify({ thread_id: THREAD_ID, messages: suffixAvailable ? [{ run_id: RUN_ID, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null }),
   }));
 
   await page.goto('/stylist');
@@ -858,9 +871,11 @@ test('a stream drop while the delegated child is still active keeps the card Rec
   await expect(page.getByText('Couldn’t finish', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Allow' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Deny' })).toHaveCount(0);
-  // Still ONE root reply and ONE action bar after the resync rebuild.
-  await expect(assistantRoots(page)).toHaveCount(1);
-  await expect(page.locator('.aui-assistant-action-bar-root')).toHaveCount(1);
+  // Still ONE reply position after the resync rebuild, now the distinct
+  // pending slot with no committed action bar.
+  await expect(assistantRoots(page)).toHaveCount(0);
+  await expect(pendingRoots(page)).toHaveCount(1);
+  await expect(page.locator('.aui-assistant-action-bar-root')).toHaveCount(0);
 
   // Authoritative state resolves: Reconnect reads the remainder of the turn.
   suffixAvailable = true;
@@ -925,6 +940,7 @@ test('a held resync still shows Reconnecting… (Working) from the first post-dr
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
+        replacement: { version: 1, kind: 'ordinary', target: null },
         run_id: RUN_ID,
         status: suffixAvailable ? 'succeeded' : 'running',
         terminal: suffixAvailable,
@@ -938,7 +954,7 @@ test('a held resync still shows Reconnecting… (Working) from the first post-dr
   }));
   await page.route(/http:\/\/localhost:3000\/chat\/threads\/[^/]+\/messages/, (route) => route.fulfill({
     status: 200, contentType: 'application/json',
-    body: JSON.stringify({ thread_id: THREAD_ID, messages: [], next_cursor: null }),
+    body: JSON.stringify({ thread_id: THREAD_ID, messages: suffixAvailable ? [{ run_id: RUN_ID, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null }),
   }));
 
   await page.goto('/stylist');
@@ -1049,6 +1065,7 @@ test('a SUBAGENT_ERROR arriving only in the warm Reconnect suffix settles the de
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
+        replacement: { version: 1, kind: 'ordinary', target: null },
         run_id: RUN_ID,
         status: suffixAvailable ? 'succeeded' : 'running',
         terminal: suffixAvailable,
@@ -1062,7 +1079,7 @@ test('a SUBAGENT_ERROR arriving only in the warm Reconnect suffix settles the de
   }));
   await page.route(/http:\/\/localhost:3000\/chat\/threads\/[^/]+\/messages/, (route) => route.fulfill({
     status: 200, contentType: 'application/json',
-    body: JSON.stringify({ thread_id: THREAD_ID, messages: [], next_cursor: null }),
+    body: JSON.stringify({ thread_id: THREAD_ID, messages: suffixAvailable ? [{ run_id: RUN_ID, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null }),
   }));
 
   await page.goto('/stylist');
@@ -1151,6 +1168,7 @@ test('a held warm-suffix SUBAGENT_ERROR rebuild stays Reconnecting… (never Don
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
+        replacement: { version: 1, kind: 'ordinary', target: null },
         run_id: RUN_ID,
         status: suffixAvailable ? 'succeeded' : 'running',
         terminal: suffixAvailable,
@@ -1164,7 +1182,7 @@ test('a held warm-suffix SUBAGENT_ERROR rebuild stays Reconnecting… (never Don
   }));
   await page.route(/http:\/\/localhost:3000\/chat\/threads\/[^/]+\/messages/, (route) => route.fulfill({
     status: 200, contentType: 'application/json',
-    body: JSON.stringify({ thread_id: THREAD_ID, messages: [], next_cursor: null }),
+    body: JSON.stringify({ thread_id: THREAD_ID, messages: suffixAvailable ? [{ run_id: RUN_ID, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null }),
   }));
 
   await page.goto('/stylist');
@@ -1256,6 +1274,7 @@ test('an unreachable resync then a terminal RUN_ERROR reconnect is failed withou
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
+        replacement: { version: 1, kind: 'ordinary', target: null },
         run_id: RUN_ID,
         status: suffixAvailable ? 'failed' : 'running',
         terminal: suffixAvailable,
@@ -1269,7 +1288,7 @@ test('an unreachable resync then a terminal RUN_ERROR reconnect is failed withou
   }));
   await page.route(/http:\/\/localhost:3000\/chat\/threads\/[^/]+\/messages/, (route) => route.fulfill({
     status: 200, contentType: 'application/json',
-    body: JSON.stringify({ thread_id: THREAD_ID, messages: [], next_cursor: null }),
+    body: JSON.stringify({ thread_id: THREAD_ID, messages: suffixAvailable ? [{ run_id: RUN_ID, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null }),
   }));
 
   await page.goto('/stylist');

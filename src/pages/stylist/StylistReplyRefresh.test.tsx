@@ -147,9 +147,11 @@ describe('Reply refresh probe', () => {
     });
 
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByText('Updating this reply — not applied yet.')).toBeInTheDocument();
     expect(screen.queryByText('New reply.')).toBeNull();
-    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).toBeNull();
     // Pending state is same-session only: localStorage keeps just the pointers.
     const persisted = JSON.parse(localStorage.getItem('anywear-chat') ?? '{}') as {
       state?: Record<string, unknown>;
@@ -161,11 +163,136 @@ describe('Reply refresh probe', () => {
     expect(JSON.stringify(persisted)).not.toContain('snapshot');
 
     resolveSecond!();
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('New reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
     expect(screen.queryByText('Refreshing the reply...')).toBeNull();
     expect(screen.getByText('What should I wear?')).toBeInTheDocument();
     expect(useChatStore.getState().durableRunId).toBe('33333333-3333-4333-8333-333333333333');
+  });
+
+  it('keeps a normal RUN_FINISHED success pending when canonical GET fails, then Reconnect imports canonical truth', async () => {
+    const REPLACING = 'edededed-eded-4ded-8ded-edededededed';
+    const posts: Record<string, any>[] = [];
+    let activated = false;
+    let failCanonical = false;
+    let canonicalReads = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Old reply.' });
+        activated = true;
+        failCanonical = true;
+        return replyStream({ startSeq: 30, runId: REPLACING, messageId: 'm2', text: 'New reply.' });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        canonicalReads += 1;
+        if (activated && failCanonical) return json({ error: 'unavailable' }, 503);
+        return json({
+          thread_id: THREAD,
+          messages: activated
+            ? [{
+                run_id: REPLACING,
+                message: { id: `history:${REPLACING}:1`, role: 'assistant', content: 'Canonical new reply.' },
+              }]
+            : [],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
+          run_id: REPLACING,
+          status: activated ? 'succeeded' : 'running',
+          terminal: activated,
+          last_seq: 5,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+
+    // Normal RUN_FINISHED success, but the canonical reconcile read throws.
+    // This is still committed success: the pending replacement and durable
+    // pointer stay, the old snapshot must not be restored as current truth.
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByText('Updating this reply — not applied yet.')).toBeInTheDocument();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(screen.getByText('New reply.')).toBeInTheDocument();
+    expect(useChatStore.getState().durableRunId).toBe(REPLACING);
+    await waitFor(() => expect(canonicalReads).toBeGreaterThanOrEqual(1));
+
+    failCanonical = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
+    expect(await screen.findByText('Canonical new reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(screen.queryByText('New reply.')).toBeNull();
+    expect(useChatStore.getState().durableRunId).toBe(REPLACING);
+  });
+
+  it('rolls a live RUN_FINISHED success back as failed when canonical GET confirms there is no visible answer', async () => {
+    const REPLACING = 'acacacac-acac-4cac-8cac-acacacacacac';
+    const posts: Record<string, any>[] = [];
+    let canonicalReads = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Old reply.' });
+        return replyStream({ startSeq: 30, runId: REPLACING, messageId: 'm2', text: 'Uncommitted optimistic reply.' });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        canonicalReads += 1;
+        // Successful canonical read: no visible committed row for REPLACING.
+        return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
+          run_id: REPLACING,
+          status: 'succeeded',
+          terminal: true,
+          last_seq: 5,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+
+    // Successful negative canonical read is nonactivation, not a thrown read
+    // error: roll back to the old snapshot and its durable pointer with the
+    // failed outcome, and never keep pending/Reconnect forever.
+    expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
+    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Uncommitted optimistic reply.')).toBeNull();
+    expect(screen.queryByText('Connection lost.')).toBeNull();
+    expect(useChatStore.getState().durableRunId).toBe(RUN);
+    expect(canonicalReads).toBeGreaterThanOrEqual(1);
   });
 
   it('keeps one assistant branch and hides the picker through two successive successful Refreshes', async () => {
@@ -213,6 +340,7 @@ describe('Reply refresh probe', () => {
     expect(document.querySelector('.aui-branch-picker-root')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('First refreshed reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
     await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
@@ -220,6 +348,7 @@ describe('Reply refresh probe', () => {
     expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('Second refreshed reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('First refreshed reply.')).toBeNull());
     await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
@@ -308,6 +437,232 @@ describe('Reply refresh probe', () => {
     expect(await screen.findByText('Refreshed reply.')).toBeInTheDocument();
     expect(screen.queryByText('Original question')).toBeNull();
     expect(screen.queryByText('Original reply.')).toBeNull();
+  });
+
+  it('preserves a genuine user-edit branch through ordinary dropped-stream reconciliation and terminal reconnect', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const EDITED = 'edededed-eded-4ded-8ded-edededededed';
+    const NEXT = 'fafafafa-fafa-4afa-8afa-fafafafafafa';
+    const posts: Record<string, any>[] = [];
+    let thirdStarted = false;
+    let fourth: 'running' | 'succeeded' = 'running';
+    const activeEntries = [
+      { run_id: EDITED, message: { id: 'edited-user-history', role: 'user', content: 'Edited question' } },
+      { run_id: EDITED, message: { id: `history:${EDITED}:1`, role: 'assistant', content: 'Edited reply.' } },
+    ];
+    const finalEntries = [
+      ...activeEntries,
+      { run_id: NEXT, message: { id: `history:${NEXT}:1`, role: 'assistant', content: 'Recovered third reply.' } },
+    ];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Original reply.' });
+        if (posts.length === 2) return replyStream({ startSeq: 30, runId: EDITED, messageId: 'm2', text: 'Edited reply.' });
+        thirdStarted = true;
+        return new Response(new ReadableStream({
+          start(controller) {
+            for (const payload of [
+              event(100, { type: 'RUN_STARTED', threadId: THREAD, runId: `${NEXT}#1` }),
+              event(101, { type: 'TEXT_MESSAGE_START', messageId: 'm3', role: 'assistant' }),
+              event(102, {
+                type: 'TEXT_MESSAGE_CONTENT', messageId: 'm3',
+                delta: fourth === 'succeeded' ? 'Recovered third reply.' : 'Pending third reply.',
+              }),
+            ]) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+            }
+            setTimeout(() => controller.error(new TypeError('network connection dropped')), 8);
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: thirdStarted ? (fourth === 'succeeded' ? finalEntries : activeEntries) : [],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
+        if (accept.includes('text/event-stream')) {
+          if (after === 0) {
+            return sse([
+              event(100, { type: 'RUN_STARTED', threadId: THREAD, runId: `${NEXT}#1` }),
+              event(101, { type: 'TEXT_MESSAGE_START', messageId: 'm3', role: 'assistant' }),
+              event(102, {
+                type: 'TEXT_MESSAGE_CONTENT', messageId: 'm3',
+                delta: fourth === 'succeeded' ? 'Recovered third reply.' : 'Pending third reply.',
+              }),
+              ...(fourth === 'succeeded' ? [
+                event(103, { type: 'TEXT_MESSAGE_END', messageId: 'm3' }),
+                event(104, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${NEXT}#1`, outcome: { type: 'success' } }),
+              ] : []),
+            ]);
+          }
+          if (after === 102) {
+            fourth = 'succeeded';
+            return sse([
+              event(103, { type: 'TEXT_MESSAGE_END', messageId: 'm3' }),
+              event(104, { type: 'TEXT_MESSAGE_START', messageId: 'm4', role: 'assistant' }),
+              event(105, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm4', delta: 'Recovered third reply.' }),
+              event(106, { type: 'TEXT_MESSAGE_END', messageId: 'm4' }),
+              event(107, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${NEXT}#1`, outcome: { type: 'success' } }),
+            ]);
+          }
+          throw new Error(`unexpected after_seq ${after}`);
+        }
+        return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
+          run_id: NEXT,
+          status: fourth,
+          terminal: fourth === 'succeeded',
+          last_seq: fourth === 'succeeded' ? 104 : 102,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('Original question');
+    expect(await screen.findByText('Original reply.')).toBeInTheDocument();
+    const userRoot = document.querySelector('[data-slot="aui_user-message-root"]')!;
+    fireEvent.mouseEnter(userRoot);
+    fireEvent.click(document.querySelector('.aui-user-action-edit')!);
+    const editInput = document.querySelector('.aui-edit-composer-input') as HTMLTextAreaElement;
+    fireEvent.change(editInput, { target: { value: 'Edited question' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(await screen.findByText('Edited reply.')).toBeInTheDocument();
+    expect(document.querySelector('.aui-branch-picker-state')?.textContent).toBe('2 / 2');
+
+    await sendTurn('Third question');
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    // Dropped-stream resync projects the current ordinary run as one pending
+    // slot without wiping the genuine earlier user-edit branch.
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByText('Pending third reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Edited reply.')).not.toBeNull();
+    expect(document.querySelector('.aui-branch-picker-state')?.textContent).toMatch(/\/ 2$/);
+    const switchToOtherBranch = (): void => {
+      const picker = document.querySelector('.aui-branch-picker-root') as HTMLElement;
+      const first = document.querySelector('.aui-branch-picker-state')?.textContent?.trim().startsWith('1 /') === true;
+      fireEvent.click(picker.querySelectorAll('button')[first ? 1 : 0]!);
+    };
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
+    expect(await screen.findByText('Recovered third reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-state')?.textContent).toMatch(/\/ 2$/));
+    switchToOtherBranch();
+    expect(await screen.findByText('Original question')).toBeInTheDocument();
+    expect(await screen.findByText('Original reply.')).toBeInTheDocument();
+  });
+
+  it('preserves a genuine user-edit branch when an ordinary pending turn ends in nonactivation after reconnect', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const EDITED = 'edededed-eded-4ded-8ded-edededededed';
+    const NEXT = 'fafafafa-fafa-4afa-8afa-fafafafafafa';
+    const posts: Record<string, any>[] = [];
+    let thirdStarted = false;
+    let failed = false;
+    const activeEntries = [
+      { run_id: EDITED, message: { id: 'edited-user-history', role: 'user', content: 'Edited question' } },
+      { run_id: EDITED, message: { id: `history:${EDITED}:1`, role: 'assistant', content: 'Edited reply.' } },
+    ];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Original reply.' });
+        if (posts.length === 2) return replyStream({ startSeq: 30, runId: EDITED, messageId: 'm2', text: 'Edited reply.' });
+        thirdStarted = true;
+        return new Response(new ReadableStream({
+          start(controller) {
+            for (const payload of [
+              event(100, { type: 'RUN_STARTED', threadId: THREAD, runId: `${NEXT}#1` }),
+              event(101, { type: 'TEXT_MESSAGE_START', messageId: 'm3', role: 'assistant' }),
+              event(102, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm3', delta: 'Pending third reply.' }),
+            ]) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+            }
+            setTimeout(() => controller.error(new TypeError('network connection dropped')), 8);
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        return json({ thread_id: THREAD, messages: thirdStarted ? activeEntries : [], next_cursor: null });
+      }
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
+        if (accept.includes('text/event-stream')) {
+          if (after === 0) {
+            return sse([
+              event(100, { type: 'RUN_STARTED', threadId: THREAD, runId: `${NEXT}#1` }),
+              event(101, { type: 'TEXT_MESSAGE_START', messageId: 'm3', role: 'assistant' }),
+              event(102, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm3', delta: 'Pending third reply.' }),
+              ...(failed ? [event(103, { type: 'RUN_ERROR', message: 'provider rejected' })] : []),
+            ]);
+          }
+          if (after === 102) {
+            failed = true;
+            return sse([event(103, { type: 'RUN_ERROR', message: 'provider rejected' })]);
+          }
+          throw new Error(`unexpected after_seq ${after}`);
+        }
+        return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
+          run_id: NEXT,
+          status: failed ? 'failed' : 'running',
+          terminal: failed,
+          last_seq: failed ? 103 : 102,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('Original question');
+    expect(await screen.findByText('Original reply.')).toBeInTheDocument();
+    const userRoot = document.querySelector('[data-slot="aui_user-message-root"]')!;
+    fireEvent.mouseEnter(userRoot);
+    fireEvent.click(document.querySelector('.aui-user-action-edit')!);
+    const editInput = document.querySelector('.aui-edit-composer-input') as HTMLTextAreaElement;
+    fireEvent.change(editInput, { target: { value: 'Edited question' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(await screen.findByText('Edited reply.')).toBeInTheDocument();
+    expect(document.querySelector('.aui-branch-picker-state')?.textContent).toBe('2 / 2');
+
+    await sendTurn('Third question');
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(document.querySelector('.aui-branch-picker-state')?.textContent).toMatch(/\/ 2$/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
+    expect(screen.queryByText('Pending third reply.')).toBeNull();
+    expect(screen.getByText('Edited reply.')).toBeInTheDocument();
+    expect(screen.getByText('Third question')).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-state')?.textContent).toMatch(/\/ 2$/));
+    const picker = document.querySelector('.aui-branch-picker-root') as HTMLElement;
+    const first = document.querySelector('.aui-branch-picker-state')?.textContent?.trim().startsWith('1 /') === true;
+    fireEvent.click(picker.querySelectorAll('button')[first ? 1 : 0]!);
+    expect(await screen.findByText('Original question')).toBeInTheDocument();
+    expect(await screen.findByText('Original reply.')).toBeInTheDocument();
   });
 
   it('cold-reopened Refresh keeps every earlier retained reply and the visible parent user when text-only users are omitted from GET', async () => {
@@ -509,6 +864,7 @@ describe('Reply refresh probe', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(screen.queryByText('The stylist is not available right now.')).toBeNull());
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('Replacement.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
     await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
@@ -570,8 +926,9 @@ describe('Reply refresh probe', () => {
     await waitFor(() => expect(posts.length).toBe(2));
     const stop = await screen.findByRole('button', { name: 'Stop generating' });
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(screen.getByText('Old reply.')).toBeInTheDocument();
-    expect(screen.queryByText('Pending replacement.')).toBeNull();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByText('Pending replacement.')).toBeInTheDocument();
 
     fireEvent.click(stop);
     expect(await screen.findByText('Stopping…')).toBeInTheDocument();
@@ -584,11 +941,12 @@ describe('Reply refresh probe', () => {
     expect(cancelHeaders.get('X-AnyWear-Client-Version')).toBeTruthy();
     // While the cancel response is in flight the stream, pending view and old
     // visible branch are still kept.
-    expect(screen.getByText('Old reply.')).toBeInTheDocument();
-    expect(screen.queryByText('Pending replacement.')).toBeNull();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(screen.getByText('Pending replacement.')).toBeInTheDocument();
 
     releaseCancel!();
     await waitFor(() => expect(screen.queryByText('Stopping…')).toBeNull());
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(screen.getByText('Old reply.')).toBeInTheDocument();
     await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
     expect(screen.queryByText('Pending replacement.')).toBeNull();
@@ -655,16 +1013,112 @@ describe('Reply refresh probe', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
-    expect(screen.getByText('Old reply.')).toBeInTheDocument();
-    expect(screen.queryByText('Partial replacement.')).toBeNull();
-    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByText('Partial replacement.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('New reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
     expect(screen.queryByText('Partial replacement.')).toBeNull();
     expect(screen.queryByText('Connection lost.')).toBeNull();
     expect(screen.queryByText('Refreshing the reply...')).toBeNull();
+    expect(posts).toHaveLength(2);
+  });
+
+  it('keeps a warm-replayed terminal success pending when canonical GET fails, then retries to canonical truth', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const REPLACING = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const posts: Record<string, any>[] = [];
+    let replayed = false;
+    let failCanonical = false;
+    let canonicalReads = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) {
+          return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Old reply.' });
+        }
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(30, { type: 'RUN_STARTED', threadId: THREAD, runId: `${REPLACING}#1` }))}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(31, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }))}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(32, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Partial replacement.' }))}\n\n`));
+            setTimeout(() => controller.error(new TypeError('network connection dropped')), 8);
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        canonicalReads += 1;
+        if (replayed && failCanonical) return json({ error: 'unavailable' }, 503);
+        return json({
+          thread_id: THREAD,
+          messages: replayed
+            ? [{ run_id: REPLACING, message: { id: `history:${REPLACING}:1`, role: 'assistant', content: 'Canonical new reply.' } }]
+            : [],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        if (accept.includes('text/event-stream')) {
+          if (!replayed) {
+            replayed = true;
+            failCanonical = true;
+          }
+          return sse([
+            event(33, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }),
+            event(34, {
+              type: 'RUN_FINISHED', threadId: THREAD, runId: `${REPLACING}#1`, outcome: { type: 'success' },
+            }),
+          ]);
+        }
+        return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
+          run_id: REPLACING,
+          status: 'succeeded',
+          terminal: true,
+          last_seq: 34,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByText('Partial replacement.')).toBeInTheDocument();
+
+    // WarmReattach/readTerminalState proves terminal success without the live
+    // handleAgentEvent path. The first canonical read throws; success must stay
+    // pending (not roll back to Old reply/the old durable pointer).
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(canonicalReads).toBeGreaterThanOrEqual(1));
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByText('Updating this reply — not applied yet.')).toBeInTheDocument();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(screen.getByText('Partial replacement.')).toBeInTheDocument();
+    expect(useChatStore.getState().durableRunId).toBe(REPLACING);
+
+    failCanonical = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
+    expect(await screen.findByText('Canonical new reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(useChatStore.getState().durableRunId).toBe(REPLACING);
     expect(posts).toHaveLength(2);
   });
 
@@ -719,15 +1173,16 @@ describe('Reply refresh probe', () => {
     fireEvent.click(refreshes[0]);
     await waitFor(() => expect(posts).toBe(3));
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
-    expect(screen.getByText('First reply.')).toBeInTheDocument();
-    expect(screen.getByText('Second reply.')).toBeInTheDocument();
-    expect(screen.getByText('Second question')).toBeInTheDocument();
-    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
+    expect(screen.queryByText('First reply.')).toBeNull();
+    expect(screen.queryByText('Second reply.')).toBeNull();
+    expect(screen.queryByText('Second question')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).toBeNull();
 
     oldCanonicalVisible = true;
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
 
-    await waitFor(() => expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).toBeNull());
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(oldRunReads).toBe(0);
     expect(screen.getByText('First reply.')).toBeInTheDocument();
     expect(screen.getByText('Second reply.')).toBeInTheDocument();
@@ -806,6 +1261,15 @@ describe('Reply refresh probe', () => {
           throw new Error(`unexpected journal replay after_seq=${after}`);
         }
         return json({
+          replacement: {
+            version: 1,
+            kind: 'replacement',
+            target: {
+              anchor: `history:${RUN}:1`,
+              reply_run_id: RUN,
+              withhold_through_reply_run_id: RUN,
+            },
+          },
           run_id: REPLACING,
           status: completed ? 'succeeded' : 'running',
           terminal: completed,
@@ -825,8 +1289,9 @@ describe('Reply refresh probe', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(posts.length).toBe(2));
     await waitFor(() => expect(useChatStore.getState().durableRunId).toBe(REPLACING));
-    expect(screen.getByText('Old reply.')).toBeInTheDocument();
-    expect(screen.getByText('Refreshing the reply...')).toBeInTheDocument();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.queryByText('Refreshing the reply...')).toBeNull();
 
     // Route leave/teardown: the pinned runtime's detach aborts the active run
     // and calls onCancel. That must not be treated as a user Stop.
@@ -838,12 +1303,15 @@ describe('Reply refresh probe', () => {
     // run drives recovery; the old canonical branch stays published until the
     // terminal success is reconciled through canonical GET.
     render(<StylistPage />);
-    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
-    expect(screen.getByText('Updating the conversation...')).toBeInTheDocument();
-    expect(screen.queryByText('Pending preamble.')).toBeNull();
+    expect(await screen.findByText('Updating this reply — not applied yet.')).toBeInTheDocument();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.queryByText('Updating the conversation...')).toBeNull();
+    expect(screen.getByText('Pending preamble.')).toBeInTheDocument();
     expect(screen.queryByText('Refreshing the reply...')).toBeNull();
 
     releaseWarm!();
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('Recovered reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
     expect(screen.getAllByText('Pending preamble.')).toHaveLength(1);
@@ -895,6 +1363,7 @@ describe('Reply refresh probe', () => {
           throw new Error(`unexpected journal replay after_seq=${after}`);
         }
         return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
           run_id: RUN,
           status: completed ? 'succeeded' : 'running',
           terminal: completed,
@@ -908,14 +1377,17 @@ describe('Reply refresh probe', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<StylistPage />);
-    expect(await screen.findByText('Updating the conversation...')).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull());
+    expect(screen.queryByText('Updating the conversation...')).toBeNull();
     expect(screen.queryByText('Refreshing the reply...')).toBeNull();
-    // The active ordinary run's own output is pending until the terminal
-    // canonical re-read; it is not spliced in as committed history.
-    expect(screen.queryByText('Ordinary active reply.')).toBeNull();
+    // The active ordinary run's output is the one pending slot until the
+    // terminal canonical re-read; its canonical current-run rows are dropped.
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByText('Ordinary active reply.')).toBeInTheDocument();
     expect(screen.queryByText('Committed step.')).toBeNull();
 
     releaseWarm!();
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('Ordinary active reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Updating the conversation...')).toBeNull());
     expect(screen.queryByText('The reply failed.')).toBeNull();
@@ -981,12 +1453,14 @@ describe('Reply refresh probe', () => {
     });
 
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(screen.getByText('First reply.')).toBeInTheDocument();
-    expect(screen.getByText('Second reply.')).toBeInTheDocument();
-    expect(screen.getByText('Second question')).toBeInTheDocument();
+    expect(screen.queryByText('First reply.')).toBeNull();
+    expect(screen.queryByText('Second reply.')).toBeNull();
+    expect(screen.queryByText('Second question')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
     expect(screen.queryByText('Fresh first reply.')).toBeNull();
 
     resolveReplacement!();
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('Fresh first reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('First reply.')).toBeNull());
     await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
@@ -1054,6 +1528,15 @@ describe('Reply refresh probe', () => {
           throw new Error(`unexpected journal replay after_seq=${after}`);
         }
         return json({
+          replacement: {
+            version: 1,
+            kind: 'replacement',
+            target: {
+              anchor: `history:${RUN}:1`,
+              reply_run_id: RUN,
+              withhold_through_reply_run_id: RUN,
+            },
+          },
           run_id: REPLACING,
           status: completed ? 'succeeded' : 'running',
           terminal: completed,
@@ -1067,14 +1550,14 @@ describe('Reply refresh probe', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<StylistPage />);
-    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
-    expect(screen.getByText('Old tail.')).toBeInTheDocument();
-    // The active run's journal replay stays an isolated pending view: its
-    // partial preamble is not spliced into the committed transcript.
-    expect(screen.queryByText('Pending preamble.')).toBeNull();
+    expect(await screen.findByText('Updating this reply — not applied yet.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(screen.queryByText('Old tail.')).toBeNull();
+    expect(screen.getByText('Pending preamble.')).toBeInTheDocument();
     expect(screen.queryByText('New reply.')).toBeNull();
-    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
-    expect(screen.getByText('Updating the conversation...')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).toBeNull();
+    expect(screen.queryByText('Updating the conversation...')).toBeNull();
 
     // Persistence stays pointer-only: no snapshot, target or pending mapping.
     const persisted = JSON.parse(localStorage.getItem('anywear-chat') ?? '{}') as {
@@ -1087,6 +1570,7 @@ describe('Reply refresh probe', () => {
     expect(JSON.stringify(persisted)).not.toContain('snapshot');
 
     releaseWarm!();
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('New reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
     expect(screen.queryByText('Old tail.')).toBeNull();
@@ -1142,6 +1626,15 @@ describe('Reply refresh probe', () => {
           throw new Error(`unexpected journal replay after_seq=${after}`);
         }
         return json({
+          replacement: {
+            version: 1,
+            kind: 'replacement',
+            target: {
+              anchor: `history:${RUN}:1`,
+              reply_run_id: RUN,
+              withhold_through_reply_run_id: RUN,
+            },
+          },
           run_id: REPLACING,
           status: failedTerminal ? 'failed' : 'running',
           terminal: failedTerminal,
@@ -1155,12 +1648,16 @@ describe('Reply refresh probe', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<StylistPage />);
-    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
-    expect(screen.queryByText('Pending preamble.')).toBeNull();
-    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
-    expect(screen.getByText('Updating the conversation...')).toBeInTheDocument();
+    expect(await screen.findByText('Updating this reply — not applied yet.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(screen.queryByText('Old tail.')).toBeNull();
+    expect(screen.getByText('Pending preamble.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).toBeNull();
+    expect(screen.queryByText('Updating the conversation...')).toBeNull();
 
     releaseWarm!();
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Pending preamble.')).toBeNull());

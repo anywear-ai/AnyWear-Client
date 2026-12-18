@@ -106,7 +106,7 @@ async function coldRebuild(events: readonly Record<string, unknown>[]) {
     fetch: async (url, init) => {
       if (url.includes('/events')) {
         if (new Headers(init.headers).get('accept') === 'application/json') {
-          return json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: lastSeq, events: [] });
+          return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'succeeded', terminal: true, last_seq: lastSeq, events: [] });
         }
         return sse(events);
       }

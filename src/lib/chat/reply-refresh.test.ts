@@ -285,7 +285,7 @@ describe('whole-reply Refresh wire contract (#508)', () => {
 });
 
 describe('ReplyRefreshOrchestrator', () => {
-  it('snapshots the visible branch, restores it while pending, and reconciles only through the host canonical check', async () => {
+  it('snapshots the rollback branch, leaves the pending run visible, and reconciles only through the host canonical check', async () => {
     const old = message('a1');
     const { host, state, reconcileActivated, onPendingChange } = fakeHost({
       messages: [old],
@@ -308,8 +308,8 @@ describe('ReplyRefreshOrchestrator', () => {
     state.messages = [message('optimistic-new')];
     state.running = true;
     state.listener?.();
-    expect(state.messages.map((item) => item.id)).toEqual(['a1']);
-    expect(state.imports).toHaveLength(1);
+    expect(state.messages.map((item) => item.id)).toEqual(['optimistic-new']);
+    expect(state.imports).toHaveLength(0);
 
     // The new run reports its durable id; the terminal report hands the
     // canonical check the replacing run id.
@@ -353,6 +353,37 @@ describe('ReplyRefreshOrchestrator', () => {
     // The snapshot's persisted run pointer is put back too, so a reload never
     // rebuilds with the unactivated replacing run as its current run.
     expect(state.durableRunId).toBe('old-run');
+    orchestrator.dispose();
+  });
+
+  it('keeps a parked replacement in the pending view until its terminal canonical check', () => {
+    const old = message('a1');
+    const { host, state, reconcileActivated, onPendingChange } = fakeHost({
+      messages: [old],
+      cursor: 4,
+      durableRunId: 'old-run',
+    });
+    const orchestrator = new ReplyRefreshOrchestrator(host);
+    orchestrator.connect();
+    orchestrator.beginVerifiedRefresh('a1', vi.fn());
+    state.running = true;
+    state.messages = [old, message('optimistic-new')];
+    state.repository = repositoryFor(state.messages);
+    state.durableRunId = 'new-run';
+    state.listener?.();
+
+    // The durable run parks on its approval/grant: neither the optimistic
+    // replacement nor its snapshot is rolled back while the gate is open.
+    state.running = false;
+    state.pendingInterrupts = [{ id: 'approval-1', reason: 'tool_call' }];
+    state.listener?.();
+
+    expect(orchestrator.isPending).toBe(true);
+    expect(orchestrator.pendingReplacement?.replacingRunId).toBe('new-run');
+    expect(state.messages.map((item) => item.id)).toEqual(['a1', 'optimistic-new']);
+    expect(state.imports).toHaveLength(0);
+    expect(reconcileActivated).not.toHaveBeenCalled();
+    expect(onPendingChange).toHaveBeenLastCalledWith(expect.objectContaining({ replacingRunId: 'new-run' }));
     orchestrator.dispose();
   });
 
@@ -438,6 +469,38 @@ describe('ReplyRefreshOrchestrator', () => {
     expect(state.cursor).toBe(4);
     expect(state.durableRunId).toBe('new-run');
     expect(state.failure).toEqual({ kind: 'disconnected' });
+    orchestrator.dispose();
+  });
+
+  it('rolls a committed terminal success back on a successful negative canonical result', async () => {
+    const old = message('a1');
+    const { host, state, reconcileActivated } = fakeHost({
+      messages: [old],
+      cursor: 4,
+      durableRunId: 'old-run',
+      committedSuccess: true,
+      reconcile: async () => ({ kind: 'not-activated', failure: { kind: 'failed' } }),
+    });
+    const orchestrator = new ReplyRefreshOrchestrator(host);
+    orchestrator.connect();
+    orchestrator.beginVerifiedRefresh('a1', vi.fn());
+    state.running = true;
+    state.listener?.();
+    state.durableRunId = 'new-run';
+    expect(orchestrator.handleRunError({ kind: 'disconnected' })).toBe(true);
+    state.running = false;
+    state.listener?.();
+
+    await orchestrator.finishAfterReconnect();
+
+    expect(reconcileActivated).toHaveBeenCalledTimes(1);
+    // A canonical read that succeeded and confirmed no visible answer is a
+    // real nonactivation, even though the terminal outcome was success.
+    expect(orchestrator.isPending).toBe(false);
+    expect(state.messages.map((item) => item.id)).toEqual(['a1']);
+    expect(state.cursor).toBe(4);
+    expect(state.durableRunId).toBe('old-run');
+    expect(state.failure).toEqual({ kind: 'failed' });
     orchestrator.dispose();
   });
 

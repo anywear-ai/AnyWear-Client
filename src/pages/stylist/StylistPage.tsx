@@ -30,7 +30,11 @@ import StylistComposerStatus from '../../components/stylist/StylistComposerStatu
 import StylistImageDataRenderer from '../../components/stylist/StylistImageDataRenderer';
 import VerifiedAssistantMessage from '../../components/stylist/VerifiedAssistantMessage';
 import StylistTaskGroup from '../../components/stylist/StylistTaskCard';
-import { StylistRunTruthContext, type StylistRunTruth } from '../../components/stylist/stylist-run-activity-context';
+import {
+  StylistChildErrorContext,
+  StylistRunTruthContext,
+  type StylistRunTruth,
+} from '../../components/stylist/stylist-run-activity-context';
 import {
   ChildGateApprovalContext,
   type ChildGateResponder,
@@ -351,6 +355,13 @@ export default function StylistPage() {
   // `unknown` read, `active` for an authoritative rebuilt running/waiting
   // run, `failed` for an authoritative terminal failure, else `live`.
   const [runTruth, setRunTruth] = useState<StylistRunTruth>('live');
+  // The authoritative child-run failures (`SUBAGENT_ERROR`) the current view's
+  // journal / live events published, keyed by child run id. A nested
+  // incomplete/error message whose id+message is not here is the runtime's
+  // synthetic transport error, not an inline child failure.
+  const [authoritativeChildErrors, setAuthoritativeChildErrors] = useState<ReadonlyMap<string, string | undefined>>(
+    () => new Map(),
+  );
   // The persisted durable run of a reopened, still-active run whose journal is
   // replayed into an isolated pending view until canonical history settles it.
   const [recoveryRunId, setRecoveryRunId] = useState<string | null>(null);
@@ -464,6 +475,7 @@ export default function StylistPage() {
       if (reachable !== null) {
         agent.adoptCursor(reachable.lastSeq);
         rememberSubagentLinks(subagentLinksRef.current, reachable.events);
+        setAuthoritativeChildErrors(subagentErrors(reachable.events));
         setRunTruth(runTruthOf(reachable.status));
       }
       // A terminal failed run contributes no assistant reply: its journal's
@@ -966,6 +978,16 @@ export default function StylistPage() {
   /** Live wire events: authoritative cancellation and other terminal observations. */
   const handleAgentEvent = useCallback((event: unknown): void => {
     rememberSubagentLinks(subagentLinksRef.current, [{ payload: event }]);
+    // A live SUBAGENT_ERROR is the one authoritative source that may render as
+    // the card's inline child error (the synthetic transport error never is).
+    const publishedChildErrors = subagentErrors([{ payload: event }]);
+    if (publishedChildErrors.size > 0) {
+      setAuthoritativeChildErrors((current) => {
+        const next = new Map(current);
+        for (const [childRunId, message] of publishedChildErrors) next.set(childRunId, message);
+        return next;
+      });
+    }
     const cancelledRunId = cancelledDurableRunIdOfEvent(event);
     if (cancelledRunId !== null) {
       const pending = refreshOrchestrator?.pendingReplacement ?? null;
@@ -1118,6 +1140,7 @@ export default function StylistPage() {
       clearStopRequest();
     }
     setRunTruth(runTruthOf(read.status));
+    setAuthoritativeChildErrors(subagentErrors(read.events));
     agent.adoptCursor(read.lastSeq);
     rememberSubagentLinks(subagentLinksRef.current, read.events);
     const hydrated = await hydrateRead(read);
@@ -1254,6 +1277,7 @@ export default function StylistPage() {
       return;
     }
     setRunTruth(runTruthOf(read.status));
+    setAuthoritativeChildErrors(subagentErrors(read.events));
     if (read.terminal) clearStopRequest();
     const threadId = useChatStore.getState().threadId;
     const entries = threadId === null ? [] : await agent.readThreadHistory(threadId);
@@ -1446,10 +1470,18 @@ export default function StylistPage() {
       const last = events[events.length - 1];
       const current = runtime.thread.getState();
       if (current.isRunning || current.messages !== messages || useChatStore.getState().durableRunId !== durableRunId) return;
+      const suffixChildErrors = subagentErrors(events);
       // A wire RUN_ERROR terminator is an authoritative terminal failure; any
       // other terminator (success, parked interrupt) resolves the truth back
       // to live (a parked gate still derives Waiting from its pending gate).
-      if (terminated) setRunTruth(last?.kind === EventType.RUN_ERROR ? 'failed' : 'live');
+      // A suffix that carries an authoritative child error still needs the
+      // whole-journal rebuild below: keep the truth non-live while that read is
+      // in flight so the pre-rebuild view never reads Done.
+      if (terminated) {
+        if (last?.kind === EventType.RUN_ERROR) setRunTruth('failed');
+        else if (suffixChildErrors.size > 0) setRunTruth('reconnecting');
+        else setRunTruth('live');
+      }
       let terminalFailure = false;
       if (!terminated) {
         // The replay ended without a wire terminator. The run's events page
@@ -1500,12 +1532,14 @@ export default function StylistPage() {
       // whole-journal rebuild: the journal fold has no SUBAGENT_ERROR case and
       // `carryNestedTrace` would keep the previous complete child status, so
       // the warm path would end Done instead of Couldn’t finish.
-      const suffixChildErrors = subagentErrors(events);
       if (
         (continuation(messages, events, agent.liveTextMessageId) === undefined && opensRootStep(events))
         || suffixChildErrors.size > 0
       ) {
         if (currentRootReply(messages) !== undefined) {
+          // The authoritative read has not answered yet: stay honestly
+          // reconnecting (never Done from the pre-rebuild view).
+          setRunTruth('reconnecting');
           const read = await agent.coldRebuild(durableRunId);
           if (!read.reachable) {
             setRunTruth('reconnecting');
@@ -1517,6 +1551,7 @@ export default function StylistPage() {
             return;
           }
           rememberSubagentLinks(subagentLinksRef.current, read.events);
+          setAuthoritativeChildErrors(subagentErrors(read.events));
           setRunTruth(runTruthOf(read.status));
           const hydrated = await hydrateRead(read);
           const rebuilt = withUnavailableUserImages(
@@ -1646,9 +1681,11 @@ export default function StylistPage() {
               >
                 <StylistImageDataRenderer />
                 <StylistRunTruthContext.Provider value={runTruth}>
-                  <ChildGateApprovalContext.Provider value={respondToChildGate}>
-                    <Thread autoFocus={false} components={threadComponents} />
-                  </ChildGateApprovalContext.Provider>
+                  <StylistChildErrorContext.Provider value={authoritativeChildErrors}>
+                    <ChildGateApprovalContext.Provider value={respondToChildGate}>
+                      <Thread autoFocus={false} components={threadComponents} />
+                    </ChildGateApprovalContext.Provider>
+                  </StylistChildErrorContext.Provider>
                 </StylistRunTruthContext.Provider>
               </div>
             </div>

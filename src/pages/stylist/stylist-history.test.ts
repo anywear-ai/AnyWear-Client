@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Message } from '@ag-ui/client';
+import { fromAgUiMessages } from '@assistant-ui/react-ag-ui';
 
 import { foldJournalMessages } from '../../lib/chat/journal-page';
 import { clearChatImageUrlCache } from '../../lib/chat/image-url-cache';
@@ -9,6 +10,7 @@ import {
   buildConversationHistory,
   buildPendingConversationView,
   buildPriorHistory,
+  coalesceActivityOnlyRunMessages,
   mergeThreadMessages,
   unresolvedUserImageIds,
   withUnavailableUserImages,
@@ -182,6 +184,353 @@ describe('conversation-wide history assembly (#500)', () => {
     const justSent = { id: 'u2', role: 'user', content: 'typed just now' };
     const merged = mergeThreadMessages([justSent] as never[], thread as never[]) as Array<{ id: string; role: string }>;
     expect(merged.map((message) => `${message.role}:${message.id}`)).toEqual(['user:u2', 'assistant:a2']);
+  });
+});
+
+describe('canonical per-step activity images stay on one run root (#509)', () => {
+  type ConvertedHistoryMessage = Parameters<typeof coalesceActivityOnlyRunMessages>[0][number];
+  const dataPart = (name: string) => ({
+    type: 'data',
+    name: 'agui-activity/anywear.image',
+    data: { version: 1, images: [{ imageId: CHAT_1, name }] },
+  });
+  const textPart = (text: string) => ({ type: 'text', text });
+  const convertedAssistant = (
+    id: string,
+    content: readonly unknown[],
+    fields: Record<string, unknown> = {},
+  ): ConvertedHistoryMessage => ({
+    id, role: 'assistant', content, ...fields,
+  }) as unknown as ConvertedHistoryMessage;
+
+  it('folds an empty image-carrier step into its following text root and returns exactly two replies', async () => {
+    const firstRun = 'e075b4a9-ecd8-4334-817a-4da485189b35';
+    const secondRun = 'c9d95c17-9f77-4300-9cf4-73a504208237';
+    const firstText = "Here's what's in your wardrobe so far — just one item:\n\n- **Prada Argyle Short-sleeve Knit Top** (Top) — shown above.\n\nWant me to suggest outfits to pair it with, or add more pieces?";
+    const secondText = "Happy to help — just say the word if you'd like outfit ideas or want to add more pieces.";
+    const thread = await buildConversationHistory({
+      historyEntries: [
+        { runId: firstRun, message: assistant(`history:${firstRun}:4`, '') },
+        { runId: firstRun, message: activity(`history:${firstRun}:4:image`, WARDROBE_1, 'Wool Coat') },
+        { runId: firstRun, message: assistant(`history:${firstRun}:5`, firstText) },
+        { runId: secondRun, message: assistant(`history:${secondRun}:1`, secondText) },
+      ],
+      currentRunId: secondRun,
+      currentMessages: [assistant('d5232dcd-7209-4e9b-a2f6-33812f25afaa:1', secondText)],
+      showThinking: true,
+      resolveImages: resolve,
+    });
+
+    expect(thread.map((message) => `${message.role}:${message.id}`)).toEqual([
+      `assistant:history:${firstRun}:5`,
+      'assistant:d5232dcd-7209-4e9b-a2f6-33812f25afaa:1',
+    ]);
+    const first = thread[0] as unknown as {
+      content: Array<{ type: string; text?: string; name?: string; data?: { images: Array<{ imageId: string; name: string }> } }>;
+    };
+    expect(first.content.map((part) => part.type)).toEqual(['data', 'text']);
+    expect(first.content[0]?.name).toBe('agui-activity/anywear.image');
+    expect(first.content[0]?.data?.images).toEqual([
+      { imageId: WARDROBE_1, name: 'Wool Coat', itemId: `item-${WARDROBE_1}` },
+    ]);
+    expect(first.content[1]?.text).toBe(firstText);
+    expect(thread.some((message) => message.id === `history:${firstRun}:4`)).toBe(false);
+  });
+
+  it('coalesces multiple activity-only steps in order into one text-bearing root', async () => {
+    const thread = await buildConversationHistory({
+      historyEntries: [
+        { runId: RUN_1, message: assistant(`history:${RUN_1}:4`, '') },
+        { runId: RUN_1, message: activity(`history:${RUN_1}:4:image`, WARDROBE_1, 'Wool Coat') },
+        { runId: RUN_1, message: assistant(`history:${RUN_1}:5`, '') },
+        { runId: RUN_1, message: activity(`history:${RUN_1}:5:image`, WARDROBE_2, 'Leather Boots') },
+        { runId: RUN_1, message: assistant(`history:${RUN_1}:6`, 'Both pieces are shown.') },
+      ],
+      currentRunId: RUN_2,
+      currentMessages: [],
+      showThinking: true,
+      resolveImages: resolve,
+    });
+
+    expect(thread.map((message) => `${message.role}:${message.id}`)).toEqual([
+      `assistant:history:${RUN_1}:6`,
+    ]);
+    const parts = (thread[0] as unknown as {
+      content: Array<{ type: string; text?: string; data?: { images: Array<{ imageId: string }> } }>;
+    }).content;
+    expect(parts.map((part) => part.type)).toEqual(['data', 'data', 'text']);
+    expect(parts.slice(0, 2).map((part) => part.data?.images[0]?.imageId))
+      .toEqual([WARDROBE_1, WARDROBE_2]);
+    expect(parts[2]?.text).toBe('Both pieces are shown.');
+  });
+
+  it('keeps a trailing activity-only run visible and never merges across run boundaries', async () => {
+    const thread = await buildConversationHistory({
+      historyEntries: [
+        { runId: RUN_1, message: assistant(`history:${RUN_1}:4`, '') },
+        { runId: RUN_1, message: activity(`history:${RUN_1}:4:image`, WARDROBE_1, 'Wool Coat') },
+        { runId: RUN_2, message: assistant(`history:${RUN_2}:1`, 'Second run text.') },
+      ],
+      currentRunId: CHAT_1,
+      currentMessages: [],
+      showThinking: true,
+      resolveImages: resolve,
+    });
+
+    expect(thread.map((message) => `${message.role}:${message.id}`)).toEqual([
+      `assistant:history:${RUN_1}:4`,
+      `assistant:history:${RUN_2}:1`,
+    ]);
+    const first = thread[0] as unknown as { content: Array<{ type: string; text?: string }> };
+    expect(first.content.map((part) => part.type)).toEqual(['data']);
+    expect(first.content.some((part) => part.text === 'Second run text.')).toBe(false);
+    expect(JSON.stringify(thread[1])).toContain('Second run text.');
+  });
+
+  it.each([
+    {
+      name: 'multiple adjacent activity-only messages before text',
+      messages: [
+        convertedAssistant('activity-1', [dataPart('first')]),
+        convertedAssistant('activity-2', [dataPart('second')]),
+        convertedAssistant('reply', [textPart('Final text.')]),
+      ],
+      ids: ['reply'],
+      types: ['data', 'data', 'text'],
+    },
+    {
+      name: 'an activity-only tail with no following text',
+      messages: [
+        convertedAssistant('reply', [textPart('Final text.')]),
+        convertedAssistant('activity', [dataPart('tail')]),
+      ],
+      ids: ['reply', 'activity'],
+      types: ['text', 'data'],
+    },
+    {
+      name: 'a non-assistant boundary',
+      messages: [
+        convertedAssistant('activity', [dataPart('before boundary')]),
+        { id: 'user', role: 'user', content: 'Question' } as unknown as ConvertedHistoryMessage,
+        convertedAssistant('reply', [textPart('After boundary.')]),
+      ],
+      ids: ['activity', 'user', 'reply'],
+      types: ['data', 'string', 'text'],
+    },
+    {
+      name: 'reasoning mixed into the preceding data message',
+      messages: [
+        convertedAssistant('reasoning-and-data', [dataPart('first'), { type: 'reasoning', text: 'why' }]),
+        convertedAssistant('reply', [textPart('Final text.')]),
+      ],
+      ids: ['reasoning-and-data', 'reply'],
+      types: ['data', 'reasoning', 'text'],
+    },
+    {
+      name: 'a tool-only assistant between the activity and the text',
+      messages: [
+        convertedAssistant('activity', [dataPart('first')]),
+        convertedAssistant('tool', [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'task', args: {} }]),
+        convertedAssistant('reply', [textPart('Final text.')]),
+      ],
+      ids: ['activity', 'tool', 'reply'],
+      types: ['data', 'tool-call', 'text'],
+    },
+  ])('preserves adjacent boundaries: $name', ({ messages, ids, types }) => {
+    const result = coalesceActivityOnlyRunMessages(messages);
+    expect(result.map((message) => message.id)).toEqual(ids);
+    expect(result.flatMap((message) => (
+      typeof message.content === 'string'
+        ? ['string']
+        : message.content.map((part) => String((part as { type?: unknown }).type))
+    ))).toEqual(types);
+  });
+
+  it('preserves activity metadata and status and gives the text-bearing message precedence', () => {
+    const activityStatus = { type: 'complete', reason: 'unknown' };
+    const replyStatus = { type: 'complete', reason: 'stop' };
+    const result = coalesceActivityOnlyRunMessages([
+      convertedAssistant('activity', [dataPart('first')], {
+        metadata: { custom: { activityMarker: 'kept', shared: 'activity' } },
+        status: activityStatus,
+      }),
+      convertedAssistant('reply', [textPart('Final text.')], {
+        metadata: { custom: { replyMarker: 'kept', shared: 'reply' } },
+        status: replyStatus,
+      }),
+    ]);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      id: 'reply',
+      metadata: {
+        custom: { activityMarker: 'kept', replyMarker: 'kept', shared: 'reply' },
+      },
+      status: replyStatus,
+    });
+
+    const inherited = coalesceActivityOnlyRunMessages([
+      convertedAssistant('activity', [dataPart('first')], { status: activityStatus }),
+      convertedAssistant('reply', [textPart('Final text.')]),
+    ]);
+    expect(inherited[0]).toMatchObject({ id: 'reply', status: activityStatus });
+  });
+
+  it('keeps actual converter opaqueReasoning beside target messageMetadata', async () => {
+    const raw = [
+      { id: 'hidden-reasoning', role: 'reasoning', content: '', encryptedValue: 'encrypted-reasoning' },
+      assistant('carrier', ''),
+      activity('activity', WARDROBE_1, 'Wool Coat'),
+      { ...assistant('history:reply', 'Visible final text.'), metadata: {} },
+    ] as unknown as Message[];
+    const converted = fromAgUiMessages(raw, {
+      showThinking: true,
+      joinAdjacentAssistantMessages: true,
+    }) as unknown as ConvertedHistoryMessage[];
+    // Prove this is the real nested metadata shape, not a flat handcrafted mock.
+    expect(converted).toHaveLength(2);
+    expect(converted[0]?.metadata).toEqual({
+      custom: {
+        agui: {
+          opaqueReasoning: [{ id: 'hidden-reasoning', encryptedValue: 'encrypted-reasoning' }],
+        },
+      },
+    });
+    expect(converted[1]?.metadata).toEqual({ custom: { agui: { messageMetadata: {} } } });
+
+    const result = coalesceActivityOnlyRunMessages(converted);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      id: 'history:reply',
+      metadata: {
+        custom: {
+          agui: {
+            opaqueReasoning: [{ id: 'hidden-reasoning', encryptedValue: 'encrypted-reasoning' }],
+            messageMetadata: {},
+          },
+        },
+      },
+    });
+    expect(result[0]?.content).toEqual([
+      expect.objectContaining({ type: 'data', name: 'agui-activity/anywear.image' }),
+      { type: 'text', text: 'Visible final text.' },
+    ]);
+
+    // The canonical builder runs the same actual converter path end to end.
+    const built = await buildConversationHistory({
+      historyEntries: raw.map((message) => ({ runId: RUN_1, message })),
+      currentRunId: RUN_2,
+      currentMessages: [],
+      showThinking: true,
+      resolveImages: resolve,
+    });
+    expect(built).toHaveLength(1);
+    expect(built[0]?.id).toBe('history:reply');
+    expect(built[0]).toMatchObject({
+      metadata: {
+        custom: {
+          agui: {
+            opaqueReasoning: [{ id: 'hidden-reasoning', encryptedValue: 'encrypted-reasoning' }],
+            messageMetadata: {},
+          },
+        },
+      },
+    });
+  });
+
+  it('merges actual nested interrupts, pending ids and reasoning offsets in order', () => {
+    const raw = [
+      { id: 'hidden-before-carrier1', role: 'reasoning', content: '', encryptedValue: 'enc-a' },
+      {
+        id: 'carrier1', role: 'assistant', content: '',
+        metadata: {
+          custom: {
+            agui: {
+              interrupts: [{ id: 'gate-1', reason: 'tool_call', toolCallId: 'call-1' }],
+              pendingToolCallIds: ['call-1'],
+            },
+          },
+        },
+      },
+      activity('activity1', WARDROBE_1, 'Wool Coat'),
+      { id: 'hidden-before-carrier2', role: 'reasoning', content: '', encryptedValue: 'enc-b' },
+      {
+        id: 'carrier2', role: 'assistant', content: '',
+        metadata: {
+          custom: {
+            agui: {
+              interrupts: [{ id: 'gate-2', reason: 'tool_call', toolCallId: 'call-2' }],
+              pendingToolCallIds: ['call-2'],
+            },
+          },
+        },
+      },
+      activity('activity2', WARDROBE_2, 'Leather Boots'),
+      { id: 'hidden-before-target', role: 'reasoning', content: '', encryptedValue: 'enc-c' },
+      {
+        id: 'reply', role: 'assistant', content: 'Final.',
+        metadata: {
+          custom: {
+            agui: {
+              interrupts: [{ id: 'gate-target', reason: 'tool_call', toolCallId: 'call-target' }],
+              pendingToolCallIds: ['call-target'],
+              messageId: 'wire-target-id',
+            },
+          },
+        },
+      },
+      { id: 'hidden-after-target', role: 'reasoning', content: '', encryptedValue: 'enc-d' },
+    ] as unknown as Message[];
+    const converted = fromAgUiMessages(raw, {
+      showThinking: true,
+      joinAdjacentAssistantMessages: true,
+    }) as unknown as ConvertedHistoryMessage[];
+    expect(converted).toHaveLength(3);
+    expect(converted[0]?.metadata).toMatchObject({
+      custom: { agui: { opaqueReasoning: [{ id: 'hidden-before-carrier1', encryptedValue: 'enc-a' }] } },
+    });
+    expect(converted[1]?.metadata).toMatchObject({
+      custom: { agui: { opaqueReasoning: [{ id: 'hidden-before-carrier2', encryptedValue: 'enc-b' }] } },
+    });
+    expect(converted[2]?.metadata).toMatchObject({
+      custom: {
+        agui: {
+          opaqueReasoning: [
+            { id: 'hidden-before-target', encryptedValue: 'enc-c' },
+            { id: 'hidden-after-target', encryptedValue: 'enc-d', after: true },
+          ],
+        },
+      },
+    });
+
+    const result = coalesceActivityOnlyRunMessages(converted);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      id: 'reply',
+      metadata: {
+        custom: {
+          agui: {
+            interrupts: [
+              { id: 'gate-1', reason: 'tool_call', toolCallId: 'call-1' },
+              { id: 'gate-2', reason: 'tool_call', toolCallId: 'call-2' },
+              { id: 'gate-target', reason: 'tool_call', toolCallId: 'call-target' },
+            ],
+            pendingToolCallIds: ['call-1', 'call-2', 'call-target'],
+            messageId: 'wire-target-id',
+            opaqueReasoning: [
+              { id: 'hidden-before-carrier1', encryptedValue: 'enc-a' },
+              { id: 'hidden-before-carrier2', encryptedValue: 'enc-b', index: 1 },
+              { id: 'hidden-before-target', encryptedValue: 'enc-c', index: 2 },
+              { id: 'hidden-after-target', encryptedValue: 'enc-d', after: true },
+            ],
+          },
+        },
+      },
+    });
+    expect(result[0]?.content).toEqual([
+      expect.objectContaining({ type: 'data', name: 'agui-activity/anywear.image' }),
+      expect.objectContaining({ type: 'data', name: 'agui-activity/anywear.image' }),
+      { type: 'text', text: 'Final.' },
+    ]);
   });
 });
 

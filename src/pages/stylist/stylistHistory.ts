@@ -320,13 +320,266 @@ function convertHistoryRuns(
     const runId = entries[start].runId;
     let end = start + 1;
     while (end < entries.length && entries[end].runId === runId) end += 1;
-    converted.push(...fromAgUiMessages(hydrated.slice(start, end), {
-      showThinking,
-      joinAdjacentAssistantMessages: true,
-    }));
+    converted.push(...coalesceActivityOnlyRunMessages(
+      fromAgUiMessages(hydrated.slice(start, end), {
+        showThinking,
+        joinAdjacentAssistantMessages: true,
+      }),
+    ));
     start = end;
   }
   return converted;
+}
+
+function contentParts(message: StylistThreadMessage): readonly unknown[] {
+  return Array.isArray(message.content) ? message.content : [];
+}
+
+/** A converted assistant carrying only activity/data parts, with no visible reply. */
+function isActivityOnlyAssistant(message: StylistThreadMessage): boolean {
+  if (message.role !== 'assistant') return false;
+  const content = contentParts(message);
+  return content.length > 0 && content.every((part) => isRecord(part) && part.type === 'data');
+}
+
+/** An assistant with visible text; data-only and tool-only fragments are not targets. */
+function isTextBearingAssistant(message: StylistThreadMessage): boolean {
+  return message.role === 'assistant' && contentParts(message).some((part) => (
+    isRecord(part)
+    && part.type === 'text'
+    && typeof part.text === 'string'
+    && part.text.trim() !== ''
+  ));
+}
+
+const AGUI_METADATA_NAMESPACE = 'agui';
+
+/**
+ * The pinned converter stores its namespaced state at `metadata.custom.agui`.
+ * These readers mirror `runtime/adapter/conversion-metadata.ts` from the pinned
+ * `@assistant-ui/react-ag-ui` package without adding an app dependency on an
+ * internal module path.
+ */
+function metadataCustom(metadata: unknown): Record<string, unknown> {
+  if (!isRecord(metadata) || !isRecord(metadata.custom)) return {};
+  return metadata.custom;
+}
+
+function metadataNamespace(metadata: unknown): Record<string, unknown> {
+  const namespace = metadataCustom(metadata)[AGUI_METADATA_NAMESPACE];
+  return isRecord(namespace) ? namespace : {};
+}
+
+function readPersistedInterrupts(metadata: unknown): readonly unknown[] | undefined {
+  const value = metadataNamespace(metadata).interrupts;
+  if (!Array.isArray(value)) return undefined;
+  const valid = value.filter((entry) => (
+    isRecord(entry) && typeof entry.id === 'string' && typeof entry.reason === 'string'
+  ));
+  return valid.length > 0 ? valid : undefined;
+}
+
+function readPersistedPendingToolCallIds(metadata: unknown): readonly string[] | undefined {
+  const value = metadataNamespace(metadata).pendingToolCallIds;
+  return Array.isArray(value) && value.length > 0 && value.every((id) => typeof id === 'string')
+    ? value as readonly string[]
+    : undefined;
+}
+
+interface OpaqueReasoningEntry {
+  readonly id: string;
+  readonly encryptedValue: string;
+  readonly metadata?: Record<string, unknown>;
+  readonly after?: true;
+  readonly index?: number;
+  readonly opensStep?: true;
+}
+
+function readOpaqueReasoning(metadata: unknown): OpaqueReasoningEntry[] {
+  const entries = metadataNamespace(metadata).opaqueReasoning;
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((entry) => {
+    if (!isRecord(entry)) return [];
+    const id = entry.id;
+    const encryptedValue = entry.encryptedValue;
+    if (typeof id !== 'string' || id.trim() === ''
+      || typeof encryptedValue !== 'string' || encryptedValue.trim() === '') return [];
+    const wireMetadata = isRecord(entry.metadata) ? { ...entry.metadata } : undefined;
+    return [{
+      id,
+      encryptedValue,
+      ...(wireMetadata !== undefined ? { metadata: wireMetadata } : {}),
+      ...(entry.after === true ? { after: true as const } : {}),
+      ...(
+        entry.after !== true
+        && typeof entry.index === 'number'
+        && Number.isInteger(entry.index)
+        && entry.index >= 0
+          ? { index: entry.index }
+          : {}
+      ),
+      ...(entry.opensStep === true ? { opensStep: true as const } : {}),
+    }];
+  });
+}
+
+/** Pinned `admittedUnresolvedToolCallIds(message, false)` for converted content. */
+function admittedUnresolvedToolCallIds(
+  metadata: unknown,
+  content: readonly unknown[],
+): readonly string[] {
+  const listed = readPersistedPendingToolCallIds(metadata);
+  if (listed !== undefined) return listed;
+  return content.flatMap((part) => (
+    isRecord(part)
+    && part.type === 'tool-call'
+    && part.result === undefined
+    && typeof part.toolCallId === 'string'
+    && part.toolCallId !== ''
+      ? [part.toolCallId]
+      : []
+  ));
+}
+
+/**
+ * Mirrors the metadata namespace composition of the pinned converter's
+ * `foldTurnRecords(previous, target, true)` for our app-owned coalescing.
+ *
+ * The predecessor and target namespaces merge key-by-key (target precedence).
+ * Interrupts concatenate predecessor then target, pending tool ids use the
+ * pinned admitted-unresolved rules, and opaque reasoning is re-anchored to the
+ * combined content: a predecessor entry marked `after` becomes an index at the
+ * predecessor boundary; a target entry without `after` shifts by that boundary.
+ * Only non-empty computed arrays override the spread namespace, exactly as the
+ * pinned fold does. Scalar top-level metadata and non-agui custom keys keep
+ * the same predecessor-then-target precedence.
+ */
+function mergeAssistantMetadata(
+  previousMetadata: unknown,
+  previousContent: readonly unknown[],
+  targetMetadata: unknown,
+  targetContent: readonly unknown[],
+): unknown {
+  const interrupts = [
+    ...(readPersistedInterrupts(previousMetadata) ?? []),
+    ...(readPersistedInterrupts(targetMetadata) ?? []),
+  ];
+  const offset = previousContent.length;
+  const previousReasoning = readOpaqueReasoning(previousMetadata).map((entry) => {
+    const { after, ...rest } = entry;
+    return after === true ? { ...rest, index: offset } : rest;
+  });
+  const targetReasoning = readOpaqueReasoning(targetMetadata).map((entry) => (
+    entry.after === true ? entry : { ...entry, index: offset + (entry.index ?? 0) }
+  ));
+  const opaqueReasoning = [...previousReasoning, ...targetReasoning];
+  const previousPending = readPersistedPendingToolCallIds(previousMetadata);
+  const targetPending = readPersistedPendingToolCallIds(targetMetadata);
+  const pendingToolCallIds = previousPending === undefined && targetPending === undefined
+    ? []
+    : [
+      ...admittedUnresolvedToolCallIds(previousMetadata, previousContent),
+      ...admittedUnresolvedToolCallIds(targetMetadata, targetContent),
+    ];
+  const namespaced: Record<string, unknown> = {
+    ...metadataNamespace(previousMetadata),
+    ...metadataNamespace(targetMetadata),
+    ...(interrupts.length > 0 ? { interrupts } : {}),
+    ...(pendingToolCallIds.length > 0 ? { pendingToolCallIds } : {}),
+    ...(opaqueReasoning.length > 0 ? { opaqueReasoning } : {}),
+  };
+  const custom: Record<string, unknown> = {
+    ...metadataCustom(previousMetadata),
+    ...metadataCustom(targetMetadata),
+    ...(Object.keys(namespaced).length > 0 ? { [AGUI_METADATA_NAMESPACE]: namespaced } : {}),
+  };
+  const metadata: Record<string, unknown> = {
+    ...(isRecord(previousMetadata) ? previousMetadata : {}),
+    ...(isRecord(targetMetadata) ? targetMetadata : {}),
+    ...(Object.keys(custom).length > 0 ? { custom } : {}),
+  };
+  return Object.keys(metadata).length > 0 ? metadata : undefined;
+}
+
+function mergeActivityIntoAssistant(
+  preceding: readonly StylistThreadMessage[],
+  target: StylistThreadMessage,
+): StylistThreadMessage {
+  let status: unknown = (target as { readonly status?: unknown }).status;
+  let metadata: unknown = undefined;
+  const precedingContent: unknown[] = [];
+  for (let index = 0; index < preceding.length; index += 1) {
+    const previous = preceding[index]!;
+    const parts = contentParts(previous);
+    const previousMetadata = (previous as { readonly metadata?: unknown }).metadata;
+    metadata = index === 0
+      ? previousMetadata
+      : mergeAssistantMetadata(metadata, precedingContent, previousMetadata, parts);
+    precedingContent.push(...parts);
+  }
+  metadata = mergeAssistantMetadata(
+    metadata,
+    precedingContent,
+    (target as { readonly metadata?: unknown }).metadata,
+    contentParts(target),
+  );
+  for (const previous of [...preceding].reverse()) {
+    if (status === undefined) {
+      status = (previous as { readonly status?: unknown }).status;
+    }
+  }
+  const inherited = preceding.reduce<Record<string, unknown>>(
+    (fields, message) => ({ ...fields, ...message }),
+    {},
+  );
+  return {
+    ...inherited,
+    ...target,
+    id: target.id,
+    role: target.role,
+    content: [
+      ...preceding.flatMap((message) => [...contentParts(message)]),
+      ...contentParts(target),
+    ],
+    ...(metadata !== undefined ? { metadata } : {}),
+    ...(status !== undefined ? { status } : {}),
+  } as StylistThreadMessage;
+}
+
+/**
+ * The official adjacent-assistant folding only joins when the preceding
+ * assistant already carries text or a tool call. Canonical per-step history
+ * can instead put an image activity on an empty assistant step before the
+ * text-bearing assistant of the same run, leaving a data-only root beside the
+ * reply. Coalesce only those pure activity/data fragments, only within this
+ * run's converted block, and only into the directly following text-bearing
+ * assistant: its id stays the root id while the activity's data parts come
+ * first. Reasoning, tool-only, and trailing activity-only messages are left
+ * untouched; a non-assistant boundary stops the coalescing window.
+ */
+export function coalesceActivityOnlyRunMessages(
+  messages: readonly StylistThreadMessage[],
+): StylistThreadMessage[] {
+  const coalesced: StylistThreadMessage[] = [];
+  let pending: StylistThreadMessage[] = [];
+  for (const message of messages) {
+    if (isActivityOnlyAssistant(message)) {
+      pending.push(message);
+      continue;
+    }
+    if (pending.length > 0 && isTextBearingAssistant(message)) {
+      coalesced.push(mergeActivityIntoAssistant(pending, message));
+      pending = [];
+      continue;
+    }
+    if (pending.length > 0) {
+      coalesced.push(...pending);
+      pending = [];
+    }
+    coalesced.push(message);
+  }
+  if (pending.length > 0) coalesced.push(...pending);
+  return coalesced;
 }
 
 /**

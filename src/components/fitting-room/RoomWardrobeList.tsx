@@ -268,15 +268,21 @@ export default function RoomWardrobeList({ onToggle, stagedIds, isMutating = fal
                       <span className="text-xs text-muted-foreground">No Image</span>
                     )}
                   </ItemMedia>
-                  <ItemContent>
-                    <ItemTitle>{label}</ItemTitle>
+                  <ItemContent className="min-w-0">
+                    <div data-bounded-title className="min-w-0 flex-1">
+                      <ItemTitle className="w-full min-w-0">
+                        <span className="block w-full min-w-0 truncate">{label}</span>
+                      </ItemTitle>
+                    </div>
                     <ItemDescription>{[item.category, itemColor, itemMaterial].filter(Boolean).join(' • ')}</ItemDescription>
                   </ItemContent>
                   {staged && (
-                    <Badge>
-                      <Check aria-hidden="true" />
-                      Selected
-                    </Badge>
+                    <span className="shrink-0">
+                      <Badge>
+                        <Check aria-hidden="true" />
+                        Selected
+                      </Badge>
+                    </span>
                   )}
                 </CollapsibleTrigger>
               </Collapsible>

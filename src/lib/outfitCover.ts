@@ -1,17 +1,23 @@
 import { getOutfitLookImage } from './image-utils';
-import { outfitHasActiveGeneration, type OutfitLookState } from './outfit-look';
+import {
+  classifyOutfitLookAction,
+  inspectOutfitLook,
+  outfitLookLatestStatus,
+  type LocalLookState,
+  type OutfitLookState,
+} from './outfit-look';
 
 /**
- * Issue 313 — the five cover states of a saved outfit, each with its own predicate.
+ * The five cover states of a saved outfit, each with its own predicate.
  *
  * The two states that show no image are distinct facts and are never collapsed:
  *
- * - **never generated**: `latestGeneration == null && look == null`. The outfit has
- *   never been rendered — a set saved from the Fitting Room's `Save outfit` path
- *   lands here. It paints the Client's bundled placeholder graphic and offers
- *   `Generate look`, and it makes no image request and adds no API field.
- * - **image unavailable**: `look.generationId` is set while `look.url == null`. A
- *   generation *did* complete; this read could not sign its URL.
+ * - **never generated**: `latestGeneration == null && look == null` (both fields
+ *   explicitly null). The outfit has never been rendered — a set saved from the
+ *   Fitting Room's `Save outfit` path lands here. It paints the Client's bundled
+ *   placeholder graphic, and it makes no image request and adds no API field.
+ * - **image unavailable**: a completed look record exists but this read could not
+ *   sign any displayable rendition.
  *
  * Painting a freshly saved outfit as "image unavailable" would report a normal
  * save as a failure, and painting an unsigned completed look as "never generated"
@@ -26,31 +32,37 @@ export const COVER_PLACEHOLDER: Record<Exclude<OutfitCoverState, 'look' | 'gener
   'never-generated': 'No look yet',
 };
 
-/** `latestGeneration` and `look` are both null: nothing has ever been rendered. */
+/** `latestGeneration` and `look` are both explicitly null: nothing was ever rendered. */
 export function outfitWasNeverGenerated(outfit: OutfitLookState | null | undefined): boolean {
-  return (outfit?.latestGeneration ?? null) === null && (outfit?.look ?? null) === null;
+  return inspectOutfitLook(outfit).neverGenerated;
 }
 
-/** A completed record whose signed URL is missing: generated, but this read has no image. */
+/** The signed look image resolved through the one signed-source helper, if any. */
+function signedLookImage(outfit: OutfitLookState | null | undefined) {
+  const look = inspectOutfitLook(outfit).look;
+  if (look === null) return null;
+  return getOutfitLookImage({ generationId: look.generationId, url: look.url, urls: look.urls ?? null });
+}
+
+/** A completed look record exists, but neither signed source yields an image. */
 export function outfitLookIsImageUnavailable(outfit: OutfitLookState | null | undefined): boolean {
-  const look = outfit?.look ?? null;
-  if (look === null) return false;
-  return typeof look.generationId === 'string' && look.generationId.length > 0 && look.url === null;
+  return outfitHasLook(outfit) && signedLookImage(outfit) === null;
 }
 
 /**
  * The cover the card paints, in precedence order: a completed look with a signed
- * URL, then a running generation (which outranks the failed and empty states),
- * then a failed last generation, then the two no-image states above.
+ * source, then a running generation (which outranks the failed and empty
+ * states), then a failed last generation, then the two no-image states above.
  */
 export function outfitCoverState(outfit: OutfitLookState): OutfitCoverState {
-  if (getOutfitLookImage(outfit.look)) return 'look';
-  if (outfitHasActiveGeneration(outfit)) return 'generating';
-  if (outfit.latestGeneration?.status === 'Failed') return 'failed';
+  if (signedLookImage(outfit)) return 'look';
+  const latestStatus = outfitLookLatestStatus(outfit);
+  if (latestStatus === 'Pending' || latestStatus === 'Processing') return 'generating';
+  if (latestStatus === 'Failed') return 'failed';
   if (outfitLookIsImageUnavailable(outfit)) return 'image-unavailable';
   if (outfitWasNeverGenerated(outfit)) return 'never-generated';
-  // A completed generation whose look the response omitted: the record exists,
-  // the image does not, which is the unavailable state rather than a first look.
+  // A completed generation whose look the response omitted, or a malformed row:
+  // the record is unusable, which is the unavailable state rather than a first look.
   return 'image-unavailable';
 }
 
@@ -60,21 +72,19 @@ export function coverPlaceholder(state: OutfitCoverState): string | null {
 }
 
 /**
- * The action the card offers; a running generation offers none.
- *
- * A failed latest generation offers `Retry` even while an older completed look is
- * still painted; otherwise any completed look — signed or not — offers `New look`,
- * and a never-generated outfit offers `Generate look`.
+ * The approved label the Look section offers for the live evidence, or null when
+ * the single classifier withholds every normal action.
  */
-export function outfitActionLabel(outfit: OutfitLookState): string {
-  if (outfit.latestGeneration?.status === 'Failed') return 'Retry';
-  if (outfit.look) return 'New look';
-  return 'Generate look';
+export function outfitActionLabel(
+  outfit: OutfitLookState,
+  localState: LocalLookState = 'idle',
+): string | null {
+  return classifyOutfitLookAction(outfit, localState).action;
 }
 
-/** The outfit carries a look record at all, whether or not this read could sign it. */
+/** The outfit carries a structurally valid look record, whether or not it is signed. */
 export function outfitHasLook(outfit: OutfitLookState | null | undefined): boolean {
-  return (outfit?.look ?? null) !== null;
+  return inspectOutfitLook(outfit).look !== null;
 }
 
 /**
@@ -83,9 +93,8 @@ export function outfitHasLook(outfit: OutfitLookState | null | undefined): boole
  * `POST /outfits` is find-or-create: a `201` creates the set, a `200` returns the
  * outfit that already holds it — and that outfit may already carry a look. The
  * notice therefore follows the look the response returned instead of assuming the
- * set is new, and it names the same thing the card names: a rendered look, or
- * `Generate look` on a set that has none. Both statuses are success and the Client
- * does not branch on the status code, only on the returned body.
+ * set is new. A set without a look points at the Edit Outfit dialog, which is now
+ * the only Wardrobe surface that offers the look action.
  */
 export function describeSavedOutfitNotice(
   outfit: OutfitLookState & { name?: string | null },
@@ -94,5 +103,5 @@ export function describeSavedOutfitNotice(
   if (outfitHasLook(outfit)) {
     return `Matched an existing outfit — ${name} already has a look for this combination.`;
   }
-  return `${name} is saved in My Outfits with no look yet. Generate look on its card renders it later.`;
+  return `${name} is saved in My Outfits with no look yet. Open Edit Outfit and choose Generate look to render it later.`;
 }

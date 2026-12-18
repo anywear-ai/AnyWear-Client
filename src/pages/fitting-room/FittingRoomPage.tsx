@@ -523,7 +523,7 @@ export default function FittingRoomPage() {
             )}
             {notice && (
               <Alert role="status">
-                <AlertDescription>{notice}</AlertDescription>
+                <AlertDescription className="break-words [overflow-wrap:anywhere]">{notice}</AlertDescription>
               </Alert>
             )}
             {errorMessage && (

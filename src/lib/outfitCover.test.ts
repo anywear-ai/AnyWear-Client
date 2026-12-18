@@ -15,7 +15,8 @@ const COMPLETED = { id: 'gen-1', status: 'Complete' };
 describe('never generated', () => {
   it('is exactly latestGeneration null and look null', () => {
     expect(outfitWasNeverGenerated(NEVER_GENERATED)).toBe(true);
-    expect(outfitWasNeverGenerated({ latestGeneration: undefined })).toBe(true);
+    // A missing field is malformed evidence, not the explicit-null never state.
+    expect(outfitWasNeverGenerated({ latestGeneration: undefined })).toBe(false);
     expect(outfitWasNeverGenerated({ latestGeneration: COMPLETED, look: null })).toBe(false);
     expect(outfitWasNeverGenerated({ latestGeneration: null, look: { generationId: 'gen-1', url: null } })).toBe(false);
   });
@@ -70,12 +71,13 @@ describe('the save notice follows the returned outfit', () => {
     expect(notice).not.toMatch(/no look yet/i);
   });
 
-  it('reports a saved set without a look and names Generate look', () => {
+  it('reports a saved set without a look and points at Edit Outfit', () => {
     const notice = describeSavedOutfitNotice({ name: null, latestGeneration: null, look: null });
 
     expect(notice).toContain('This outfit');
     expect(notice).toContain('no look yet');
-    expect(notice).toContain('Generate look on its card');
+    expect(notice).toContain('Open Edit Outfit and choose Generate look');
+    expect(notice).not.toContain('on its card');
     expect(notice).not.toContain('Matched an existing outfit');
   });
 

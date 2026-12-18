@@ -20,7 +20,8 @@ import {
   usePostWardrobeItemsItemIdRestore,
 } from '../../api/endpoints/wardrobe/wardrobe';
 import { useGetOutfits } from '../../api/endpoints/outfits/outfits';
-import { usePostVtoGenerations } from '../../api/endpoints/vto/vto';
+import { postVtoGenerations } from '../../api/endpoints/vto/vto';
+import { useGetUsersMe } from '../../api/endpoints/users/users';
 import AddItemModal from './AddItemModal';
 import OutfitModal from './OutfitModal';
 import ItemDetailsModal from './ItemDetailsModal';
@@ -30,9 +31,17 @@ import CachedImage from '../../components/CachedImage';
 import OutfitCoverPlaceholder from '../../components/OutfitCoverPlaceholder';
 import OutfitLookBadge from '../../components/OutfitLookBadge';
 import { getImageRendition, getOutfitLookImage } from '../../lib/image-utils';
-import { outfitCoverState, coverPlaceholder, outfitActionLabel } from '../../lib/outfitCover';
-import { outfitHasActiveGeneration, outfitLookRefetchInterval, type OutfitLookState } from '../../lib/outfit-look';
-import { getErrorMessage } from '../../lib/errors';
+import { outfitCoverState, coverPlaceholder } from '../../lib/outfitCover';
+import {
+  OUTFIT_LOOK_POLL_INTERVAL_MS,
+  RECOGNIZED_LOOK_STATUSES,
+  classifyOutfitLookAction,
+  outfitLookLatestStatus,
+  outfitLookRefetchInterval,
+  type LocalLookState,
+  type OutfitLookState,
+} from '../../lib/outfit-look';
+import { getErrorMessage, getHttpStatus } from '../../lib/errors';
 import {
   fenceUnknownDelete,
   forgetWardrobeItemImages,
@@ -147,6 +156,41 @@ interface DeleteTarget {
  */
 type WardrobeView = 'active' | 'storage';
 
+/**
+ * The page-owned, in-session attempt for one outfit's look request. It keeps the
+ * original `Idempotency-Key` and the exact request body so a manual retry of the
+ * same unresolved confirmation is a replay instead of a fresh UUID.
+ */
+interface LookAttempt {
+  outfitId: string;
+  idempotencyKey: string;
+  body: { outfit_id: string };
+  phase: 'submitting' | 'unresolved';
+  baselineLatestGenerationId: string | null;
+  errorMessage?: string | null;
+}
+
+/** Installed from a `202` before cache invalidation and cleared only by an authoritative read. */
+interface AcceptedLookLatch {
+  generationId: string;
+  baselineLatestGenerationId: string | null;
+}
+
+/** The recognized latest-generation id of a structurally sound row, if any. */
+function recognizedGenerationId(value: unknown): string | null {
+  if (!value || typeof value !== 'object') return null;
+  const generation = value as { id?: unknown; status?: unknown };
+  if (
+    typeof generation.id !== 'string'
+    || generation.id.length === 0
+    || typeof generation.status !== 'string'
+    || !RECOGNIZED_LOOK_STATUSES.includes(generation.status)
+  ) {
+    return null;
+  }
+  return generation.id;
+}
+
 /** Router-aware half of the one-shot Add handoff; kept out of router-less unit mounts. */
 export function AddWardrobePhotoIntentBridge({
   setOpen,
@@ -176,7 +220,9 @@ export default function WardrobePage() {
   const inRouter = useInRouterContext();
   const [isOutfitModalOpen, setIsOutfitModalOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<GetWardrobe200Item | null>(null);
-  const [selectedOutfit, setSelectedOutfit] = useState<GetOutfits200OutfitsItem | null>(null);
+  // The page keeps the selected outfit's ID, never a copied row: the dialog reads
+  // the live `/outfits` row on every render so polling updates its look state.
+  const [selectedOutfitId, setSelectedOutfitId] = useState<string | null>(null);
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [filters, setFilters] = useState<GetWardrobeParams>({});
   // Issue 332 — the Active / Storage Box switch. The Storage Box is the only view
@@ -189,6 +235,16 @@ export default function WardrobePage() {
   // Held from the confirm click until the request and its refreshes settle, so
   // the confirmation cannot start a second charge while the first one starts.
   const [isStartingLook, setIsStartingLook] = useState(false);
+  const [lookAttempts, setLookAttempts] = useState<Record<string, LookAttempt>>({});
+  const [acceptedLooks, setAcceptedLooks] = useState<Record<string, AcceptedLookLatch>>({});
+  const lookInFlightRef = useRef<string | null>(null);
+  // Dismissing an idle confirmation reopens the editor and asks it to put focus
+  // back on the Look action (or its heading when the refreshed state omits it).
+  const [returnFocusToken, setReturnFocusToken] = useState(0);
+  // A `202` closes both dialogs; this asks the page to return focus to the card
+  // that originated the request (or the list region when the card is gone).
+  const pendingCardFocusRef = useRef<string | null>(null);
+  const outfitsRegionRef = useRef<HTMLDivElement>(null);
   // The grid card's whole delete path: the item the panel asks about, the
   // sentence a refused delete leaves beside its control, and where focus lands
   // once the panel has closed.
@@ -233,17 +289,30 @@ export default function WardrobePage() {
   // so the hook sweeps the paged endpoint to the Service's exact `total`; nothing
   // renders until that sweep resolves, and reopening the panel re-reads it.
   const deletePreview = useDependentOutfitPreview(deleteTarget?.id);
+  // A page-owned accepted latch or unresolved attempt keeps polling even while
+  // the cached rows still show no active generation.
+  const hasOutstandingLook = Object.keys(acceptedLooks).length > 0
+    || Object.values(lookAttempts).some((attempt) => attempt.phase === 'unresolved');
   const outfitsQuery = useGetOutfits({
     query: {
-      // Poll only while an outfit has a Pending or Processing generation; the
-      // terminal statuses (and a page with no generations) return false.
-      refetchInterval: (query) => outfitLookRefetchInterval(
-        query.state.data as { outfits?: OutfitLookState[] } | undefined,
-      ),
+      // Poll while an outfit has a Pending or Processing generation, and also
+      // while this page holds an accepted generation latch or an unresolved
+      // request — a stale cached row with no active status must not stop it.
+      refetchInterval: (query) => (hasOutstandingLook
+        ? OUTFIT_LOOK_POLL_INTERVAL_MS
+        : outfitLookRefetchInterval(
+          query.state.data as { outfits?: OutfitLookState[] } | undefined,
+        )),
     },
   });
   const outfitsResponse = outfitsQuery.data;
-  const { mutateAsync: generateLook, isPending: isGeneratingLook } = usePostVtoGenerations();
+  // Credits poll alongside the outfits while an accepted/unresolved latch exists.
+  useGetUsersMe({
+    query: {
+      enabled: hasOutstandingLook,
+      refetchInterval: hasOutstandingLook ? OUTFIT_LOOK_POLL_INTERVAL_MS : false,
+    },
+  });
 
   const categories = categoriesResponse?.categories ?? [];
 
@@ -473,16 +542,89 @@ export default function WardrobePage() {
     refetch();
   };
 
-  const outfits = outfitsResponse?.outfits ?? [];
+  const outfits = useMemo(() => outfitsResponse?.outfits ?? [], [outfitsResponse]);
+
+  const selectedOutfit = selectedOutfitId === null
+    ? null
+    : outfits.find((candidate) => candidate.id === selectedOutfitId) ?? null;
+
+  const localLookState = (outfitId: string): LocalLookState => {
+    if (acceptedLooks[outfitId]) return 'accepted';
+    const attempt = lookAttempts[outfitId];
+    if (attempt?.phase === 'submitting') return 'submitting';
+    if (attempt?.phase === 'unresolved') return 'unresolved';
+    return 'idle';
+  };
+
+  /**
+   * The authoritative `/outfits` read is the only thing that clears an accepted
+   * latch or an unresolved attempt: either it reflects the accepted generation in
+   * a recognized state, or a newer latest generation has superseded it. A stale
+   * or failed read leaves the latch and its polling in place.
+   */
+  useEffect(() => {
+    const rows = outfitsResponse?.outfits;
+    if (!Array.isArray(rows)) return;
+    // Reconcile the page-owned latches in a task rather than synchronously in
+    // the effect body: the authoritative rows are already in hand when it runs.
+    const timer = window.setTimeout(() => {
+      setAcceptedLooks((previous) => {
+        let changed = false;
+        const next: Record<string, AcceptedLookLatch> = {};
+        for (const [outfitId, latch] of Object.entries(previous)) {
+          const row = rows.find((outfit) => outfit.id === outfitId);
+          const latestId = recognizedGenerationId(row?.latestGeneration);
+          const reflects = latestId === latch.generationId;
+          const superseded = latestId !== null
+            && latestId !== latch.generationId
+            && latestId !== latch.baselineLatestGenerationId;
+          if (reflects || superseded) {
+            changed = true;
+            continue;
+          }
+          next[outfitId] = latch;
+        }
+        return changed ? next : previous;
+      });
+      setLookAttempts((previous) => {
+        let changed = false;
+        const next: Record<string, LookAttempt> = { ...previous };
+        for (const [outfitId, attempt] of Object.entries(previous)) {
+          if (attempt.phase !== 'unresolved') continue;
+          const row = rows.find((outfit) => outfit.id === outfitId);
+          const latestId = recognizedGenerationId(row?.latestGeneration);
+          if (latestId !== null && latestId !== attempt.baselineLatestGenerationId) {
+            delete next[outfitId];
+            changed = true;
+          }
+        }
+        return changed ? next : previous;
+      });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [outfitsResponse]);
+
+  // A `202` closes both dialogs; focus returns to the originating card opener,
+  // or to the list region when the refreshed list no longer holds that card.
+  useEffect(() => {
+    const outfitId = pendingCardFocusRef.current;
+    if (outfitId === null) return;
+    if (lookTarget !== null || isOutfitModalOpen) return;
+    const opener = document.querySelector(`[data-outfit-opener="${outfitId}"]`);
+    if (opener instanceof HTMLElement) opener.focus();
+    else (outfitsRegionRef.current ?? listRegionRef.current)?.focus();
+    pendingCardFocusRef.current = null;
+  }, [lookTarget, isOutfitModalOpen, outfits]);
 
   const handleOutfitClick = (outfit: GetOutfits200OutfitsItem) => {
-    setSelectedOutfit(outfit);
+    setSelectedOutfitId(outfit.id);
     setIsOutfitModalOpen(true);
   };
 
   const handleOutfitModalClose = () => {
+    if (lookInFlightRef.current !== null) return;
     setIsOutfitModalOpen(false);
-    setSelectedOutfit(null);
+    setSelectedOutfitId(null);
   };
 
   /**
@@ -497,37 +639,127 @@ export default function WardrobePage() {
     await reconcileAfterServerRead();
   }, [outfitsQuery]);
 
-  const openGenerateLook = (outfit: { id: string; name?: string | null }) => {
+  const requestLookFromEditor = (outfit: GetOutfits200OutfitsItem) => {
     setLookError(null);
     setLookTarget({ id: outfit.id, name: outfit.name ?? null });
+    // Close the editor without clearing the selected ID: the local name draft
+    // stays in the mounted editor and returns intact after an idle cancellation.
+    setIsOutfitModalOpen(false);
+  };
+
+  const recoverLookRequest = (outfitId: string) => {
+    const attempt = lookAttempts[outfitId];
+    if (!attempt || attempt.phase !== 'unresolved') return;
+    setLookError(attempt.errorMessage ?? null);
+    setLookTarget({
+      id: outfitId,
+      name: outfits.find((outfit) => outfit.id === outfitId)?.name ?? null,
+    });
+    setIsOutfitModalOpen(false);
   };
 
   const cancelGenerateLook = () => {
-    // Cancelling starts nothing and spends nothing; the request is only made by
-    // the confirm handler below.
+    // Idle cancellation starts nothing and spends nothing; an unresolved attempt
+    // stays page-owned so reopening can retry it with the same key.
+    if (lookInFlightRef.current !== null) return;
     setLookTarget(null);
     setLookError(null);
+    if (selectedOutfitId !== null && outfits.some((outfit) => outfit.id === selectedOutfitId)) {
+      setIsOutfitModalOpen(true);
+      setReturnFocusToken((token) => token + 1);
+    } else if (selectedOutfitId !== null) {
+      setSelectedOutfitId(null);
+      outfitsRegionRef.current?.focus();
+    }
   };
 
   const confirmGenerateLook = async () => {
-    if (!lookTarget || isStartingLook) return;
+    if (!lookTarget || lookInFlightRef.current !== null) return;
+    const outfitId = lookTarget.id;
+    const existing = lookAttempts[outfitId];
+    const reuseAttempt = existing?.phase === 'unresolved' && existing.outfitId === outfitId
+      ? existing
+      : null;
+    const liveRow = outfits.find((outfit) => outfit.id === outfitId);
+    if (reuseAttempt === null) {
+      // The same single classifier also gates a fresh spend: a live row that no
+      // longer offers a normal look action must not be confirmed on stale evidence.
+      const gate = classifyOutfitLookAction(liveRow, localLookState(outfitId));
+      if (gate.action === null) {
+        setLookError('This outfit changed. Close this dialog to check its current look status.');
+        return;
+      }
+    }
+    const attempt: LookAttempt = reuseAttempt ?? {
+      outfitId,
+      idempotencyKey: crypto.randomUUID(),
+      // Mode A body: outfit_id alone, never base_photo_id.
+      body: { outfit_id: outfitId },
+      phase: 'submitting',
+      baselineLatestGenerationId: recognizedGenerationId(liveRow?.latestGeneration),
+    };
+    const submittingAttempt: LookAttempt = { ...attempt, phase: 'submitting' };
+    lookInFlightRef.current = outfitId;
     setIsStartingLook(true);
     setLookError(null);
+    setLookAttempts((previous) => ({ ...previous, [outfitId]: submittingAttempt }));
     try {
-      // The card omits base_photo_id: the Service resolves the caller's pointer,
-      // then the shared system default.
-      await generateLook({ data: { outfit_id: lookTarget.id } });
-      await Promise.all([
+      const result = await postVtoGenerations(attempt.body, {
+        headers: { 'Idempotency-Key': attempt.idempotencyKey },
+      });
+      const generationId = typeof result?.generation_id === 'string' && result.generation_id.length > 0
+        ? result.generation_id
+        : null;
+      if (generationId === null) {
+        throw new Error('The Service did not confirm the look request. Check the status before trying again.');
+      }
+      // Install the accepted latch BEFORE and independently of invalidation.
+      setAcceptedLooks((previous) => ({
+        ...previous,
+        [outfitId]: {
+          generationId,
+          baselineLatestGenerationId: attempt.baselineLatestGenerationId,
+        },
+      }));
+      setLookAttempts((previous) => {
+        const next = { ...previous };
+        delete next[outfitId];
+        return next;
+      });
+      setLookTarget(null);
+      setLookError(null);
+      setIsStartingLook(false);
+      lookInFlightRef.current = null;
+      pendingCardFocusRef.current = outfitId;
+      void Promise.all([
         queryClient.invalidateQueries({ queryKey: ['/outfits'] as const }),
         queryClient.invalidateQueries({ queryKey: ['/users/me'] as const }),
       ]);
-      setLookTarget(null);
     } catch (error) {
-      // A drained balance arrives as the Service's 429 body, so its message is
-      // shown unchanged; any other failure keeps the dialog open with its cause.
-      setLookError(getErrorMessage(error, 'Failed to start the look generation'));
-    } finally {
+      const status = getHttpStatus(error);
+      const definitive = typeof status === 'number' && status >= 400 && status < 500;
+      lookInFlightRef.current = null;
       setIsStartingLook(false);
+      if (definitive) {
+        // A documented refusal clears the unaccepted attempt: a later deliberate
+        // retry is a new explicit confirmation with a fresh key.
+        setLookAttempts((previous) => {
+          const next = { ...previous };
+          delete next[outfitId];
+          return next;
+        });
+        setLookError(getErrorMessage(error, 'Failed to start the look generation'));
+      } else {
+        const message = getErrorMessage(
+          error,
+          'We could not confirm whether the look started. Check the status before trying again.',
+        );
+        setLookAttempts((previous) => ({
+          ...previous,
+          [outfitId]: { ...attempt, phase: 'unresolved', errorMessage: message },
+        }));
+        setLookError(message);
+      }
     }
   };
 
@@ -678,14 +910,20 @@ export default function WardrobePage() {
                               </div>
                             )}
                           </div>
-                          <ItemContent>
-                            <div className="flex items-start justify-between gap-2">
-                              <ItemTitle>
-                                <h3 className="min-w-0 truncate">
-                                  {item.name || item.category || 'Unknown'}
-                                </h3>
-                              </ItemTitle>
-                              {statusBadge}
+                          <ItemContent className="min-w-0">
+                            <div className="flex w-full min-w-0 items-start justify-between gap-2">
+                              <div
+                                data-bounded-title
+                                data-testid={`wardrobe-item-title-${item.id}`}
+                                className="min-w-0 flex-1"
+                              >
+                                <ItemTitle className="w-full min-w-0">
+                                  <h3 className="block w-full min-w-0 truncate">
+                                    {item.name || item.category || 'Unknown'}
+                                  </h3>
+                                </ItemTitle>
+                              </div>
+                              {statusBadge && <span className="shrink-0">{statusBadge}</span>}
                             </div>
                             {(color || material) && (
                               <ItemDescription>
@@ -750,7 +988,13 @@ export default function WardrobePage() {
       )}
 
       {outfits.length > 0 && (
-        <div className="mt-8">
+        <div
+          ref={outfitsRegionRef}
+          tabIndex={-1}
+          role="region"
+          aria-label="My Outfits"
+          className="mt-8 focus:outline-none"
+        >
           <div className="mb-4 flex justify-between items-center">
             <h2 className="text-xl font-semibold tracking-tight text-foreground">My Outfits</h2>
           </div>
@@ -762,13 +1006,31 @@ export default function WardrobePage() {
               const coverState = outfitCoverState(outfit);
               const placeholder = coverPlaceholder(coverState);
               const lookImage = getOutfitLookImage(outfit.look);
-              const latestStatus = outfit.latestGeneration?.status ?? null;
-              const isGenerating = outfitHasActiveGeneration(outfit);
-              const actionLabel = outfitActionLabel(outfit);
+              const localState = localLookState(outfit.id);
+              const latestStatus = outfitLookLatestStatus(outfit);
+              // Locally marked request states own the passive status copy: a stale
+              // badge from an older cached row must not read as the live result.
+              const badgeStatus = localState === 'idle' ? latestStatus : null;
+              const activeCopy = localState === 'accepted'
+                ? (outfitsQuery.isError ? 'Look started; status unavailable' : 'Generating…')
+                : localState === 'submitting'
+                  ? 'Generating…'
+                  : localState === 'unresolved'
+                    ? 'Checking look status…'
+                    : latestStatus === 'Pending' || latestStatus === 'Processing'
+                      ? 'Generating…'
+                      : null;
+              const showStatusRow = badgeStatus === 'Pending'
+                || badgeStatus === 'Processing'
+                || badgeStatus === 'Failed'
+                || activeCopy !== null;
               return (
                 <article
                   key={outfit.id}
-                  className="relative"
+                  // A grid row stretches every card to the tallest sibling. The
+                  // flex column + `mt-auto` status row keeps a trailing badge at
+                  // the actual card bottom-right, even beside a taller active row.
+                  className="relative flex h-full flex-col"
                 >
                   <Collapsible>
                     <CollapsibleTrigger
@@ -777,6 +1039,7 @@ export default function WardrobePage() {
                         <Item
                           variant="outline"
                           aria-label={`Edit ${outfit.name || 'outfit'}`}
+                          data-outfit-opener={outfit.id}
                           onClick={() => handleOutfitClick(outfit)}
                         />
                       )}
@@ -808,31 +1071,36 @@ export default function WardrobePage() {
                           />
                         )}
                       </div>
-                      <ItemContent>
-                        <ItemTitle>
-                          <h3 className="truncate">{outfit.name || 'Untitled Outfit'}</h3>
-                        </ItemTitle>
+                      <ItemContent className="min-w-0">
+                        <div
+                          data-bounded-title
+                          data-testid={`outfit-title-${outfit.id}`}
+                          className="w-full min-w-0"
+                        >
+                          <ItemTitle className="w-full min-w-0">
+                            <h3 className="block w-full min-w-0 truncate">
+                              {outfit.name || 'Untitled Outfit'}
+                            </h3>
+                          </ItemTitle>
+                        </div>
                         <ItemDescription>{outfit.wearableItems?.length ?? 0} items</ItemDescription>
                       </ItemContent>
                     </CollapsibleTrigger>
                   </Collapsible>
-                  {/* Sibling of the edit button: a button cannot be nested inside another. */}
-                  <ItemFooter>
-                    <OutfitLookBadge status={latestStatus} />
-                    {isGenerating ? (
-                      <span className="text-xs text-muted-foreground">Generating…</span>
-                    ) : (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => openGenerateLook(outfit)}
-                        aria-label={`${actionLabel} for ${outfit.name || 'outfit'}`}
-                      >
-                        {actionLabel}
-                      </Button>
-                    )}
-                  </ItemFooter>
+                  {/* Issue 510 — the card's only interactive element is the opener.
+                      A passive status row sits in normal flow below the title and
+                      item count, outside the opener; no look action exists here. */}
+                  {showStatusRow && (
+                    <ItemFooter
+                      data-testid={`outfit-status-row-${outfit.id}`}
+                      className="mt-auto flex basis-auto flex-wrap items-center justify-end gap-2 pt-1"
+                    >
+                      <OutfitLookBadge status={badgeStatus} />
+                      {activeCopy && (
+                        <span className="text-xs text-muted-foreground">{activeCopy}</span>
+                      )}
+                    </ItemFooter>
+                  )}
                 </article>
               );
             })}
@@ -879,14 +1147,22 @@ export default function WardrobePage() {
         />
       )}
 
-      {isOutfitModalOpen && (
+      {/* Kept mounted while the standalone confirmation is open (`isOpen` false)
+          so the local name draft survives an idle cancellation and returns with
+          the reopened editor. */}
+      {selectedOutfit && (
         <OutfitModal
+          key={selectedOutfit.id}
           isOpen={isOutfitModalOpen}
           onClose={handleOutfitModalClose}
           onSuccess={() => { void refreshOutfits(); }}
-          onSaved={openGenerateLook}
           onNotice={() => { void refreshOutfits(); }}
-          outfit={selectedOutfit ?? undefined}
+          outfit={selectedOutfit}
+          lookState={localLookState(selectedOutfit.id)}
+          lookStatusUnavailable={Boolean(outfitsQuery.isError)}
+          onRequestLook={requestLookFromEditor}
+          onRecoverLook={recoverLookRequest}
+          returnFocusToken={returnFocusToken}
         />
       )}
 
@@ -934,9 +1210,12 @@ export default function WardrobePage() {
 
       <GenerateLookDialog
         isOpen={!!lookTarget}
-        outfitName={lookTarget?.name ?? null}
-        isSubmitting={isGeneratingLook || isStartingLook}
+        outfitName={lookTarget
+          ? (outfits.find((outfit) => outfit.id === lookTarget.id)?.name ?? lookTarget.name ?? null)
+          : null}
+        isSubmitting={isStartingLook}
         errorMessage={lookError}
+        isRecovery={!!lookTarget && lookAttempts[lookTarget.id]?.phase === 'unresolved'}
         onCancel={cancelGenerateLook}
         onConfirm={confirmGenerateLook}
       />

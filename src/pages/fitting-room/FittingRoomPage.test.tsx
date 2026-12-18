@@ -580,7 +580,7 @@ describe('FittingRoomPage compose paths', () => {
     expect(notice).not.toHaveTextContent(/no look yet/i);
   });
 
-  it('reports a set saved without a look, naming Generate look as the way to render it', async () => {
+  it('reports a set saved without a look, pointing at Generate look in Edit Outfit', async () => {
     saveOutfit.mockResolvedValue({
       id: 'outfit-1',
       name: 'T-Shirt, Jeans',
@@ -595,7 +595,8 @@ describe('FittingRoomPage compose paths', () => {
 
     const notice = await screen.findByRole('status');
     expect(notice).toHaveTextContent('no look yet');
-    expect(notice).toHaveTextContent('Generate look on its card');
+    expect(notice).toHaveTextContent('Open Edit Outfit and choose Generate look');
+    expect(notice).not.toHaveTextContent('on its card');
     expect(notice).not.toHaveTextContent(/Matched an existing outfit/);
   });
 

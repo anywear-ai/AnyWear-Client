@@ -81,19 +81,22 @@ export default function DeleteItemDialog({
     && dependentOutfits !== null && outfits.length === total;
   const runningTryOn = outfits.find((outfit) => outfit.hasActiveGeneration) ?? null;
   const canConfirm = previewComplete && !runningTryOn && !isSubmitting;
+  // Variable item names live in bounded wrapping body copy, never in the fixed
+  // dialog chrome where a long legacy name could squeeze the close control.
+  const detail = previewFailed
+    ? `The outfits that use ${label} could not be listed, so this delete cannot continue.`
+    : previewComplete
+      ? total === 0
+        ? `${label} will be removed from the Storage Box. This cannot be undone.`
+        : confirmationCopy(label, total)
+      : `Reading the outfits that use ${label}...`;
 
   return (
     <AppDialog
       open={isOpen}
       onOpenChange={(open) => { if (!open && !isSubmitting) onCancel(); }}
       title="Delete this item permanently?"
-      description={previewFailed
-        ? `The outfits that use ${label} could not be listed, so this delete cannot continue.`
-        : previewComplete
-          ? total === 0
-            ? `${label} will be removed from the Storage Box. This cannot be undone.`
-            : confirmationCopy(label, total)
-          : `Reading the outfits that use ${label}...`}
+      description="This removes the item and the outfits saved with it. Their try-on history stays."
       initialFocus={cancelRef}
       footer={(
         <>
@@ -104,6 +107,12 @@ export default function DeleteItemDialog({
         </>
       )}
     >
+        <p
+          data-testid="delete-item-detail"
+          className="min-w-0 break-words text-sm text-muted-foreground [overflow-wrap:anywhere]"
+        >
+          {detail}
+        </p>
 
         {previewFailed && (
           <Alert variant="destructive">
@@ -127,10 +136,16 @@ export default function DeleteItemDialog({
             {outfits.map((outfit) => (
               <li key={outfit.id} data-testid="dependent-outfit">
                 <Item variant="outline">
-                  <ItemContent>
-                    <ItemTitle>{outfit.name || 'Untitled outfit'}</ItemTitle>
+                  <ItemContent className="min-w-0">
+                    <div data-bounded-title className="min-w-0 flex-1">
+                      <ItemTitle className="w-full min-w-0">
+                        <span className="block w-full min-w-0 truncate">
+                          {outfit.name || 'Untitled outfit'}
+                        </span>
+                      </ItemTitle>
+                    </div>
                   </ItemContent>
-                  <ItemActions>
+                  <ItemActions className="shrink-0">
                     <span data-testid="dependent-outfit-record-count">
                       {outfit.generationCount === 1 ? '1 try-on' : `${outfit.generationCount} try-ons`}
                     </span>
@@ -146,7 +161,7 @@ export default function DeleteItemDialog({
 
         {runningTryOn && (
           <Alert data-testid="running-try-on-notice" role="status">
-            <AlertDescription>
+            <AlertDescription className="break-words [overflow-wrap:anywhere]">
               {runningTryOn.name || 'An outfit in this list'} has a try-on still running. Wait for it to
               finish, then delete this item. There is no way to delete it now.
             </AlertDescription>
@@ -155,7 +170,7 @@ export default function DeleteItemDialog({
 
         {failureMessage && (
           <Alert variant="destructive">
-            <AlertDescription>{failureMessage}</AlertDescription>
+            <AlertDescription className="break-words [overflow-wrap:anywhere]">{failureMessage}</AlertDescription>
           </Alert>
         )}
 

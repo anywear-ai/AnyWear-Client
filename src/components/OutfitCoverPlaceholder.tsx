@@ -1,8 +1,15 @@
 import { Shirt } from 'lucide-react';
+import { cn } from '@/lib/utils';
 
 interface OutfitCoverPlaceholderProps {
   /** The caption the cover states under the graphic, e.g. `No look yet`. */
-  caption: string;
+  caption?: string | null;
+  /**
+   * Caption-free compact tile for the Edit Outfit Look section. The adjacent
+   * status copy carries the meaning; the icon stays decorative.
+   */
+  compact?: boolean;
+  className?: string;
 }
 
 /**
@@ -17,14 +24,23 @@ interface OutfitCoverPlaceholderProps {
  * Decorative by contract: the caption carries the meaning, so the lucide icon is
  * `aria-hidden` and never enters the accessibility tree as an image.
  */
-export default function OutfitCoverPlaceholder({ caption }: OutfitCoverPlaceholderProps) {
+export default function OutfitCoverPlaceholder({
+  caption,
+  compact = false,
+  className,
+}: OutfitCoverPlaceholderProps) {
   return (
     <div
       data-testid="outfit-cover-placeholder"
-      className="flex h-full flex-col items-center justify-center gap-1 px-2 text-center text-sm text-muted-foreground"
+      data-variant={compact ? 'compact' : 'default'}
+      className={cn(
+        'flex h-full w-full min-w-0 items-center justify-center gap-1 text-center text-muted-foreground',
+        compact ? 'p-1' : 'flex-col px-2 text-sm',
+        className,
+      )}
     >
-      <Shirt aria-hidden="true" className="size-10" />
-      <span>{caption}</span>
+      <Shirt aria-hidden="true" className={compact ? 'size-6' : 'size-10'} />
+      {caption ? <span className="min-w-0 break-words">{caption}</span> : null}
     </div>
   );
 }

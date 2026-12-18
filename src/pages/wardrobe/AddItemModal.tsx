@@ -369,8 +369,14 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
                   return (
                     <li key={photo.id} data-status={photo.status}>
                       <Item variant="outline">
-                        <ItemContent>
-                          <ItemTitle>{photo.file.name}</ItemTitle>
+                        <ItemContent className="min-w-0">
+                          <div data-bounded-title className="min-w-0 flex-1">
+                            <ItemTitle className="w-full min-w-0">
+                              <span className="block w-full min-w-0 truncate">
+                                {photo.file.name}
+                              </span>
+                            </ItemTitle>
+                          </div>
                           <ItemDescription>
                             <span className="flex flex-wrap items-center gap-2">
                               <Badge variant={statusBadgeVariant(photo.status)}>{statusLabel(photo.status)}</Badge>
@@ -384,7 +390,7 @@ export default function AddItemModal({ isOpen, onClose, onSuccess, items, onItem
                             )}
                           </ItemDescription>
                         </ItemContent>
-                        <ItemActions>
+                        <ItemActions className="shrink-0">
                           <Button
                             type="button"
                             variant="ghost"

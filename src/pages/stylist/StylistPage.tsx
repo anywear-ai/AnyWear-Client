@@ -2098,8 +2098,14 @@ export default function StylistPage() {
         if (cancelled) return;
         const last = events[events.length - 1];
         if (terminated && last?.kind === EventType.RUN_ERROR) {
-          await reconcileTerminalPending(recoveryRunId);
+          const handled = await reconcileTerminalPending(recoveryRunId);
           if (cancelled) return;
+          if (!handled) {
+            // Canonical reconciliation failed and already kept the pending
+            // slot with disconnected/Reconnect. Keep recovery ownership so
+            // the next authoritative retry can finish the failed cleanup.
+            return;
+          }
           setFailure(failureFromRunErrorEvent(last.payload));
           setRecoveryRunId(null);
           return;
@@ -2140,15 +2146,21 @@ export default function StylistPage() {
         }
         const handled = await reconcileTerminalPending(recoveryRunId);
         if (cancelled) return;
-        if (!handled && pendingReplyDisplayRef.current === null) {
+        if (!handled) {
+          if (pendingReplyDisplayRef.current !== null) {
+            // Canonical read/hydration failed; keep the pending retry owner
+            // intact instead of clearing it with the unhandled fallback.
+            return;
+          }
           await reconcileRecoveredRun(recoveryRunId);
         }
         if (cancelled) return;
         setRecoveryRunId(null);
       } catch {
         if (cancelled) return;
+        setRunTruth('reconnecting');
         setFailure({ kind: 'disconnected' });
-        setRecoveryRunId(null);
+        if (pendingReplyDisplayRef.current === null) setRecoveryRunId(null);
       }
     };
     void recover();
@@ -2352,14 +2364,19 @@ export default function StylistPage() {
         finishConfirmedCancellation(durableRunId);
         return;
       }
-      if ((terminated || terminalStatusSucceeded)
+      if ((terminated || terminalStatusSucceeded || (terminalFailure && recoveryRunId !== null))
         && pendingReplyDisplayRef.current !== null && !isParkedPage(events)) {
         // A live/persisted terminal success can arrive with no unread wire
         // events left (the live success already advanced the cursor). The
         // terminal status read above is authoritative too: canonical import
         // must still run and decide whether the pending slot can be cleared.
+        // A cold-recovery RUN_ERROR owns the same pending slot; Reconnect
+        // retries its failed canonical cleanup when terminal status is failed.
         const resolved = await reconcileTerminalPending(durableRunId);
-        if (resolved && pendingReplyDisplayRef.current === null) clearResolvedPendingFailure();
+        if (resolved) {
+          setRecoveryRunId(null);
+          if (pendingReplyDisplayRef.current === null) clearResolvedPendingFailure();
+        }
         return;
       }
       if (isParkedPage(events) || interruptsInJournal(events).length > 0 || hasImageJournalRows(events)) {
@@ -2459,6 +2476,7 @@ export default function StylistPage() {
     hydrateRead,
     reconcileTerminalPending,
     clearResolvedPendingFailure,
+    recoveryRunId,
   ]);
 
   /** The credential park's Continue action: an empty-object authorization resume. */

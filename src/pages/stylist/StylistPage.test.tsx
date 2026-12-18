@@ -2400,4 +2400,109 @@ describe('StylistPage — ordinary pending terminal-success recovery (I+B accept
       .toHaveLength(1);
     expect(canonicalReads).toBe(4);
   });
+
+  it('keeps a cold-reopened RUN_ERROR recovery retryable until canonical cleanup confirms the failure', async () => {
+    seedRun();
+    const prefix = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+      event(2, {
+        type: 'CUSTOM',
+        name: 'anywear.user_message',
+        value: {
+          message: { id: 'run-error-user', role: 'user', content: 'Retry this question.' },
+        },
+      }),
+      event(3, { type: 'TEXT_MESSAGE_START', messageId: 'run-error-reply', role: 'assistant' }),
+      event(4, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'run-error-reply', delta: 'Partial failed answer.' }),
+    ];
+    const terminal = [
+      event(5, {
+        type: 'RUN_ERROR',
+        code: 'model_error',
+        message: 'provider failed: stream connection fetch reset',
+      }),
+    ];
+    let terminalNow = false;
+    let canonicalReads = 0;
+    let canonicalFailuresRemaining = 0;
+    let releaseWarm: (() => void) | null = null;
+    const warmGate = new Promise<void>((resolve) => { releaseWarm = resolve; });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') throw new Error('a cold reopen must not POST');
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        canonicalReads += 1;
+        if (terminalNow && canonicalFailuresRemaining > 0) {
+          canonicalFailuresRemaining -= 1;
+          return json({ error: 'unavailable' }, 503);
+        }
+        return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      }
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
+        if (accept.includes('text/event-stream')) {
+          if (after === 0) return sse(terminalNow ? [...prefix, ...terminal] : prefix);
+          if (after === 4) {
+            if (!terminalNow) {
+              terminalNow = true;
+              canonicalFailuresRemaining = 1;
+              await warmGate;
+            }
+            return sse(terminal);
+          }
+          return sse([]);
+        }
+        return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
+          run_id: RUN,
+          status: terminalNow ? 'failed' : 'running',
+          terminal: terminalNow,
+          last_seq: terminalNow ? 5 : 4,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await waitFor(() => expect(
+      document.querySelector('[data-slot="aui_assistant-message-pending"]'),
+    ).not.toBeNull());
+    expect(screen.getByText('Partial failed answer.')).toBeInTheDocument();
+    expect(screen.getByText('Retry this question.')).toBeInTheDocument();
+    expect(screen.queryByText('Connection lost.')).toBeNull();
+    expect(canonicalReads).toBe(1);
+
+    releaseWarm!();
+    // RUN_ERROR plus a failed canonical cleanup is read uncertainty, not the
+    // authoritative failed banner: keep the pending slot and Reconnect usable.
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByText('Partial failed answer.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(canonicalReads).toBe(2);
+
+    // Reconnect retries the pending terminal cleanup from the retained
+    // recovery owner. Only a successful canonical read promotes the failed
+    // outcome, removes the pending slot and drops its partial assistant text.
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(canonicalReads).toBe(3));
+    await waitFor(() => expect(
+      document.querySelector('[data-slot="aui_assistant-message-pending"]'),
+    ).toBeNull());
+    expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
+    expect(screen.queryByText('Partial failed answer.')).toBeNull();
+    expect(screen.getAllByText('Retry this question.')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+      .toHaveLength(0);
+  });
 });

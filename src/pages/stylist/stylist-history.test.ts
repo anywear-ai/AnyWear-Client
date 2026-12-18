@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Message } from '@ag-ui/client';
+import { fromAgUiMessages } from '@assistant-ui/react-ag-ui';
 
 import { foldJournalMessages } from '../../lib/chat/journal-page';
 import { clearChatImageUrlCache } from '../../lib/chat/image-url-cache';
@@ -372,6 +373,164 @@ describe('canonical per-step activity images stay on one run root (#509)', () =>
       convertedAssistant('reply', [textPart('Final text.')]),
     ]);
     expect(inherited[0]).toMatchObject({ id: 'reply', status: activityStatus });
+  });
+
+  it('keeps actual converter opaqueReasoning beside target messageMetadata', async () => {
+    const raw = [
+      { id: 'hidden-reasoning', role: 'reasoning', content: '', encryptedValue: 'encrypted-reasoning' },
+      assistant('carrier', ''),
+      activity('activity', WARDROBE_1, 'Wool Coat'),
+      { ...assistant('history:reply', 'Visible final text.'), metadata: {} },
+    ] as unknown as Message[];
+    const converted = fromAgUiMessages(raw, {
+      showThinking: true,
+      joinAdjacentAssistantMessages: true,
+    }) as unknown as ConvertedHistoryMessage[];
+    // Prove this is the real nested metadata shape, not a flat handcrafted mock.
+    expect(converted).toHaveLength(2);
+    expect(converted[0]?.metadata).toEqual({
+      custom: {
+        agui: {
+          opaqueReasoning: [{ id: 'hidden-reasoning', encryptedValue: 'encrypted-reasoning' }],
+        },
+      },
+    });
+    expect(converted[1]?.metadata).toEqual({ custom: { agui: { messageMetadata: {} } } });
+
+    const result = coalesceActivityOnlyRunMessages(converted);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      id: 'history:reply',
+      metadata: {
+        custom: {
+          agui: {
+            opaqueReasoning: [{ id: 'hidden-reasoning', encryptedValue: 'encrypted-reasoning' }],
+            messageMetadata: {},
+          },
+        },
+      },
+    });
+    expect(result[0]?.content).toEqual([
+      expect.objectContaining({ type: 'data', name: 'agui-activity/anywear.image' }),
+      { type: 'text', text: 'Visible final text.' },
+    ]);
+
+    // The canonical builder runs the same actual converter path end to end.
+    const built = await buildConversationHistory({
+      historyEntries: raw.map((message) => ({ runId: RUN_1, message })),
+      currentRunId: RUN_2,
+      currentMessages: [],
+      showThinking: true,
+      resolveImages: resolve,
+    });
+    expect(built).toHaveLength(1);
+    expect(built[0]?.id).toBe('history:reply');
+    expect(built[0]).toMatchObject({
+      metadata: {
+        custom: {
+          agui: {
+            opaqueReasoning: [{ id: 'hidden-reasoning', encryptedValue: 'encrypted-reasoning' }],
+            messageMetadata: {},
+          },
+        },
+      },
+    });
+  });
+
+  it('merges actual nested interrupts, pending ids and reasoning offsets in order', () => {
+    const raw = [
+      { id: 'hidden-before-carrier1', role: 'reasoning', content: '', encryptedValue: 'enc-a' },
+      {
+        id: 'carrier1', role: 'assistant', content: '',
+        metadata: {
+          custom: {
+            agui: {
+              interrupts: [{ id: 'gate-1', reason: 'tool_call', toolCallId: 'call-1' }],
+              pendingToolCallIds: ['call-1'],
+            },
+          },
+        },
+      },
+      activity('activity1', WARDROBE_1, 'Wool Coat'),
+      { id: 'hidden-before-carrier2', role: 'reasoning', content: '', encryptedValue: 'enc-b' },
+      {
+        id: 'carrier2', role: 'assistant', content: '',
+        metadata: {
+          custom: {
+            agui: {
+              interrupts: [{ id: 'gate-2', reason: 'tool_call', toolCallId: 'call-2' }],
+              pendingToolCallIds: ['call-2'],
+            },
+          },
+        },
+      },
+      activity('activity2', WARDROBE_2, 'Leather Boots'),
+      { id: 'hidden-before-target', role: 'reasoning', content: '', encryptedValue: 'enc-c' },
+      {
+        id: 'reply', role: 'assistant', content: 'Final.',
+        metadata: {
+          custom: {
+            agui: {
+              interrupts: [{ id: 'gate-target', reason: 'tool_call', toolCallId: 'call-target' }],
+              pendingToolCallIds: ['call-target'],
+              messageId: 'wire-target-id',
+            },
+          },
+        },
+      },
+      { id: 'hidden-after-target', role: 'reasoning', content: '', encryptedValue: 'enc-d' },
+    ] as unknown as Message[];
+    const converted = fromAgUiMessages(raw, {
+      showThinking: true,
+      joinAdjacentAssistantMessages: true,
+    }) as unknown as ConvertedHistoryMessage[];
+    expect(converted).toHaveLength(3);
+    expect(converted[0]?.metadata).toMatchObject({
+      custom: { agui: { opaqueReasoning: [{ id: 'hidden-before-carrier1', encryptedValue: 'enc-a' }] } },
+    });
+    expect(converted[1]?.metadata).toMatchObject({
+      custom: { agui: { opaqueReasoning: [{ id: 'hidden-before-carrier2', encryptedValue: 'enc-b' }] } },
+    });
+    expect(converted[2]?.metadata).toMatchObject({
+      custom: {
+        agui: {
+          opaqueReasoning: [
+            { id: 'hidden-before-target', encryptedValue: 'enc-c' },
+            { id: 'hidden-after-target', encryptedValue: 'enc-d', after: true },
+          ],
+        },
+      },
+    });
+
+    const result = coalesceActivityOnlyRunMessages(converted);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      id: 'reply',
+      metadata: {
+        custom: {
+          agui: {
+            interrupts: [
+              { id: 'gate-1', reason: 'tool_call', toolCallId: 'call-1' },
+              { id: 'gate-2', reason: 'tool_call', toolCallId: 'call-2' },
+              { id: 'gate-target', reason: 'tool_call', toolCallId: 'call-target' },
+            ],
+            pendingToolCallIds: ['call-1', 'call-2', 'call-target'],
+            messageId: 'wire-target-id',
+            opaqueReasoning: [
+              { id: 'hidden-before-carrier1', encryptedValue: 'enc-a' },
+              { id: 'hidden-before-carrier2', encryptedValue: 'enc-b', index: 1 },
+              { id: 'hidden-before-target', encryptedValue: 'enc-c', index: 2 },
+              { id: 'hidden-after-target', encryptedValue: 'enc-d', after: true },
+            ],
+          },
+        },
+      },
+    });
+    expect(result[0]?.content).toEqual([
+      expect.objectContaining({ type: 'data', name: 'agui-activity/anywear.image' }),
+      expect.objectContaining({ type: 'data', name: 'agui-activity/anywear.image' }),
+      { type: 'text', text: 'Final.' },
+    ]);
   });
 });
 

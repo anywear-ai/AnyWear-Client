@@ -97,6 +97,12 @@ function derivedOutfitName(ids: string[]) {
 
 async function setupOutfitMocks(page: Page, state: MockState) {
   await mockClientBoundaries(page);
+  // Local isolation may run this suite on an explicit Playwright baseURL; let
+  // that same-origin app server through the shared external-call blocker.
+  const baseURL = test.info().project.use.baseURL;
+  if (baseURL && baseURL !== 'http://localhost:1420') {
+    await page.route(`${baseURL}/**`, (route) => route.continue());
+  }
   await page.route('http://localhost:3000/**', async (route, request) => {
     const path = new URL(request.url()).pathname;
     const method = request.method();
@@ -232,7 +238,6 @@ function wardrobeDialogs(page: Page, outfitName: string) {
     { name: 'Add Wardrobe Item', opener: page.getByRole('button', { name: 'Add Item', exact: true }) },
     { name: 'Item Details', opener: page.getByRole('button', { name: 'View T-Shirt details', exact: true }) },
     { name: 'Edit Outfit', opener: page.getByRole('button', { name: `Edit ${outfitName}`, exact: true }) },
-    { name: `Generate a look for ${outfitName}?`, opener: page.getByRole('button', { name: `New look for ${outfitName}`, exact: true }) },
   ];
 }
 
@@ -439,18 +444,28 @@ test.describe('Outfit Management (mocked Client integration)', () => {
 
     const name = derivedOutfitName([ITEM_ID_1]);
     await page.goto('/wardrobe');
-    // Scoped by the card's own action, because a wardrobe item can share the
+    // Scoped by the card's own Edit opener, because a wardrobe item can share the
     // outfit's derived name (`T-Shirt`) and is a different article.
     const card = page.getByRole('article').filter({
-      has: page.getByRole('button', { name: `Generate look for ${name}`, exact: true }),
+      has: page.getByRole('button', { name: `Edit ${name}`, exact: true }),
     });
     await expect(card.getByText('1 items', { exact: true })).toBeVisible();
     await expect(card.getByTestId('outfit-cover-placeholder')).toBeVisible();
     await expect(card.getByText('No look yet', { exact: true })).toBeVisible();
     await expect(card.getByText('Image unavailable', { exact: true })).toHaveCount(0);
-    await expect(card.getByRole('button', { name: `Generate look for ${name}`, exact: true })).toBeVisible();
+    // No look-generation action appears on the card in any state; the card's
+    // only interactive element is its existing opener.
+    await expect(card.getByRole('button', { name: /Generate look|New look|Retry/ })).toHaveCount(0);
+    await expect(card.getByRole('button')).toHaveCount(1);
     // The placeholder is the Client's own graphic: no image is requested for it.
     await expect(card.getByRole('img')).toHaveCount(0);
+
+    // The applicable action lives inside Edit Outfit, in the Look section.
+    await card.getByRole('button', { name: `Edit ${name}`, exact: true }).click();
+    const editor = page.getByRole('dialog', { name: 'Edit Outfit', exact: true });
+    await expect(editor).toBeVisible();
+    await expect(editor.getByRole('button', { name: 'Generate look', exact: true })).toBeVisible();
+    await expect(editor.getByRole('img')).toHaveCount(0);
   });
 
   test('generates a look only after the confirmation, which omits base_photo_id', async ({ page }) => {
@@ -458,17 +473,27 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
     const card = page.getByRole('article').filter({ hasText: 'Weekend Casual' });
-    const confirmation = page.getByRole('dialog', { name: 'Generate a look for Weekend Casual?', exact: true });
+    const confirmation = page.getByRole('dialog', { name: 'Generate a look?', exact: true });
+    const editor = page.getByRole('dialog', { name: 'Edit Outfit', exact: true });
 
-    await card.getByRole('button', { name: 'New look for Weekend Casual', exact: true }).click();
+    // Opening the card starts nothing and exposes the action only in the editor.
+    await expect(card.getByRole('button', { name: /Generate look|New look|Retry/ })).toHaveCount(0);
+    await card.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
+    await expect(editor).toBeVisible();
+    await editor.getByRole('button', { name: 'New look', exact: true }).click();
     await expect(confirmation).toContainText('This uses 1 of your daily credits.');
+    await expect(editor).not.toBeVisible();
     await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(confirmation).not.toBeVisible();
+    // Cancel reopens the editor sequentially, with no request sent.
+    await expect(editor).toBeVisible();
     expect(state.mutations).toEqual([]);
 
-    await card.getByRole('button', { name: 'New look for Weekend Casual', exact: true }).click();
+    await editor.getByRole('button', { name: 'New look', exact: true }).click();
     await confirmation.getByRole('button', { name: 'Generate look (1 credit)', exact: true }).click();
     await expect(confirmation).not.toBeVisible();
+    await expect(editor).not.toBeVisible();
+    await expect(card.getByRole('button', { name: 'Edit Weekend Casual', exact: true })).toBeFocused();
     expect(state.mutations).toEqual([{ method: 'POST', path: '/vto/generations', body: { outfit_id: OUTFIT_ID } }]);
   });
 
@@ -696,10 +721,9 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     await page.getByPlaceholder('e.g. Weekend Casual').fill('Updated Name');
     await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Edit Outfit' })).not.toBeVisible();
-    const confirmation = page.getByRole('dialog', { name: 'Generate a look for Updated Name?', exact: true });
-    await expect(confirmation).toBeVisible();
-    await confirmation.getByRole('button', { name: 'Cancel' }).click();
-    await expect(confirmation).not.toBeVisible();
+    // A rename is a name-only PATCH and closes; it never opens the look
+    // confirmation.
+    await expect(page.getByRole('dialog', { name: 'Generate a look?', exact: true })).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Updated Name', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Old Name', exact: true })).not.toBeVisible();
     expect(state.mutations).toEqual([{ method: 'PATCH', path: `/outfits/${OUTFIT_ID}`, body: { name: 'Updated Name' } }]);
@@ -785,12 +809,12 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     // The outfit's first garment is never used as the outfit's image.
     await expect(empty.getByRole('img')).toHaveCount(0);
   });
-  test('paints each outfit cover state with its own action', async ({ page }) => {
+  test('paints each outfit cover state and exposes the applicable action only in Edit Outfit', async ({ page }) => {
     const state: MockState = {
       outfits: [
-        // A completed look with a signed url: the image, and New look.
+        // A completed look with a signed url: the image; the editor offers New look.
         { ...structuredClone(mockOutfit), id: '11111111-1111-4111-8111-111111111111', name: 'Look Outfit', generationCount: 2 },
-        // A running generation without a look: the skeleton, and no action.
+        // A running generation without a look: the skeleton, and no action anywhere on the card.
         {
           ...structuredClone(mockOutfit),
           id: '22222222-2222-4222-8222-222222222222',
@@ -798,7 +822,7 @@ test.describe('Outfit Management (mocked Client integration)', () => {
           latestGeneration: { id: GENERATION_ID, status: 'Processing', errorCode: null, createdAt: '2026-06-02T00:00:00.000Z' },
           look: null,
         },
-        // A failed last generation without a look: the failure sentence, and Retry.
+        // A failed last generation without a look: the failure sentence; the editor offers Retry.
         {
           ...structuredClone(mockOutfit),
           id: '33333333-3333-4333-8333-333333333333',
@@ -806,7 +830,7 @@ test.describe('Outfit Management (mocked Client integration)', () => {
           latestGeneration: { id: GENERATION_ID, status: 'Failed', errorCode: 'base_photo_unavailable', createdAt: '2026-06-02T00:00:00.000Z' },
           look: null,
         },
-        // A completed look whose url was not signed: Image unavailable, and New look.
+        // A completed look whose url was not signed: Image unavailable; the editor offers New look.
         {
           ...structuredClone(mockOutfit),
           id: '44444444-4444-4444-8444-444444444444',
@@ -814,7 +838,7 @@ test.describe('Outfit Management (mocked Client integration)', () => {
           latestGeneration: { id: GENERATION_ID, status: 'Complete', errorCode: null, createdAt: '2026-06-01T00:00:00.000Z' },
           look: { generationId: GENERATION_ID, url: null, createdAt: '2026-06-01T00:00:00.000Z' },
         },
-        // No generation at all: No look yet, and Generate look.
+        // No generation at all: No look yet; the editor offers Generate look.
         {
           ...structuredClone(mockOutfit),
           id: '55555555-5555-4555-8555-555555555555',
@@ -828,35 +852,76 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
 
+    const openEditorFor = async (name: string) => {
+      const article = outfitArticle(page, name);
+      await article.getByRole('button', { name: `Edit ${name}`, exact: true }).click();
+      const editor = page.getByRole('dialog', { name: 'Edit Outfit', exact: true });
+      await expect(editor).toBeVisible();
+      return editor;
+    };
+
     const look = outfitArticle(page, 'Look Outfit');
     // Issue 366 - the cache is tried first; the SVG fixture cannot decode from a
     // blob URL, so the error path repaints the signed URL. Both sources are the look.
     await expect(look.getByRole('img', { name: 'Look Outfit' }))
       .toHaveAttribute('src', /^(blob:|https:\/\/example\.com\/outfit-look\.png)/);
-    await expect(look.getByRole('button', { name: 'New look for Look Outfit', exact: true })).toBeVisible();
+    await expect(look.getByRole('button', { name: /Generate look|New look|Retry/ })).toHaveCount(0);
+    await expect(look.getByRole('button')).toHaveCount(1);
 
     const running = outfitArticle(page, 'Running Outfit');
     const skeleton = running.getByTestId('outfit-cover-skeleton-22222222-2222-4222-8222-222222222222');
     await expect(skeleton).toBeVisible();
     await expect(skeleton).toHaveAttribute('aria-busy', 'true');
     await expect(running.getByText('Generating…', { exact: true })).toBeVisible();
-    await expect(running.getByRole('button', { name: /for Running Outfit/ })).toHaveCount(0);
+    await expect(running.getByRole('button', { name: /Generate look|New look|Retry/ })).toHaveCount(0);
 
     const failed = outfitArticle(page, 'Failed Outfit');
     await expect(failed.getByText('Last try-on failed', { exact: true })).toBeVisible();
-    await expect(failed.getByRole('button', { name: 'Retry for Failed Outfit', exact: true })).toBeVisible();
+    await expect(failed.getByRole('button', { name: /Generate look|New look|Retry/ })).toHaveCount(0);
 
     const unsigned = outfitArticle(page, 'Unsigned Outfit');
     await expect(unsigned.getByText('Image unavailable', { exact: true })).toBeVisible();
-    await expect(unsigned.getByRole('button', { name: 'New look for Unsigned Outfit', exact: true })).toBeVisible();
     await expect(unsigned.getByRole('img')).toHaveCount(0);
+    await expect(unsigned.getByRole('button', { name: /Generate look|New look|Retry/ })).toHaveCount(0);
 
     const empty = outfitArticle(page, 'Empty Outfit');
     await expect(empty.getByText('No look yet', { exact: true })).toBeVisible();
-    await expect(empty.getByRole('button', { name: 'Generate look for Empty Outfit', exact: true })).toBeVisible();
+    await expect(empty.getByRole('button', { name: /Generate look|New look|Retry/ })).toHaveCount(0);
+
+    let editor = await openEditorFor('Look Outfit');
+    await expect(editor.getByRole('button', { name: 'New look', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(editor).not.toBeVisible();
+
+    editor = await openEditorFor('Running Outfit');
+    await expect(editor.getByTestId('outfit-look-badge-processing')).toBeVisible();
+    await expect(editor.getByRole('button', { name: /^(New look|Generate look|Retry)$/ })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(editor).not.toBeVisible();
+
+    editor = await openEditorFor('Failed Outfit');
+    await expect(editor.getByTestId('outfit-look-caption')).toHaveText('Last try-on failed');
+    await expect(editor.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(editor).not.toBeVisible();
+
+    editor = await openEditorFor('Unsigned Outfit');
+    await expect(editor.getByTestId('outfit-look-caption')).toHaveText('Image unavailable');
+    await expect(editor.getByRole('button', { name: 'New look', exact: true })).toBeVisible();
+    // The unsigned look never falls back to member garment images.
+    await expect(editor.getByRole('img')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(editor).not.toBeVisible();
+
+    editor = await openEditorFor('Empty Outfit');
+    await expect(editor.getByTestId('outfit-look-caption')).toHaveText('No look yet');
+    await expect(editor.getByRole('button', { name: 'Generate look', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(editor).not.toBeVisible();
 
     expect(state.mutations).toEqual([]);
   });
+
 });
 
 // jsdom cannot scroll or paint, so the scroll lock and the focus treatment are
@@ -908,7 +973,7 @@ test.describe('Wardrobe dialog scroll lock and focus rings (mocked Client integr
     expect(state.mutations).toEqual([]);
   });
 
-  test('stays locked through the real outfit-rename to look-dialog handoff', async ({ page }) => {
+  test('stays locked through the sequential Edit Outfit to look-confirmation handoff', async ({ page }) => {
     await page.setViewportSize({ width: 900, height: 520 });
     const state: MockState = { outfits: scrollingOutfits(6), mutations: [] };
     await setupOutfitMocks(page, state);
@@ -921,13 +986,15 @@ test.describe('Wardrobe dialog scroll lock and focus rings (mocked Client integr
 
     const outfitDialog = page.getByRole('dialog', { name: 'Edit Outfit' });
     await expect(outfitDialog).toBeVisible();
-    await page.getByPlaceholder('e.g. Weekend Casual').fill('Office Ready');
-    await outfitDialog.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await expect(outfitDialog.getByRole('button', { name: /Generate look|New look|Retry/ })).toHaveCount(1);
+    await outfitDialog.getByRole('button', { name: 'New look', exact: true }).click();
 
-    // The page must stay locked as the editor hands off to the confirmation.
-    const lookDialog = page.getByRole('dialog', { name: 'Generate a look for Office Ready?', exact: true });
+    // The page must stay locked as the editor closes and the standalone
+    // confirmation opens sequentially: one modal, one focus trap.
+    const lookDialog = page.getByRole('dialog', { name: 'Generate a look?', exact: true });
     await expect(lookDialog).toBeVisible();
     await expect(outfitDialog).not.toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(1);
     expect(await page.evaluate(() => document.body.style.overflow)).toBe('hidden');
     expect(await page.evaluate(() => window.scrollY)).toBe(before);
 
@@ -936,14 +1003,20 @@ test.describe('Wardrobe dialog scroll lock and focus rings (mocked Client integr
 
     await lookDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(lookDialog).not.toBeVisible();
+    // Cancel reopens the editor with the same one-at-a-time lock still held.
+    await expect(outfitDialog).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(1);
+    expect(await page.evaluate(() => document.body.style.overflow)).toBe('hidden');
+    expect(await page.evaluate(() => window.scrollY)).toBe(before);
+
+    await page.keyboard.press('Escape');
+    await expect(outfitDialog).not.toBeVisible();
     await expect.poll(() => page.evaluate(() => document.body.style.overflow)).toBe('');
     expect(await page.evaluate(() => window.scrollY)).toBe(before);
 
     await wheelOutsidePanel(page);
     expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(before);
 
-    expect(state.mutations).toEqual([
-      { method: 'PATCH', path: '/outfits/ffffffff-ffff-4fff-8fff-000000000000', body: { name: 'Office Ready' } },
-    ]);
+    expect(state.mutations).toEqual([]);
   });
 });

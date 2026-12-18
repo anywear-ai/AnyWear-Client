@@ -76,7 +76,10 @@ export default function ToTryOnList({
           <Badge variant="secondary">{counter}</Badge>
         </span>
       </p>
-      <ul data-testid="to-try-on-list" className="flex flex-col gap-2">
+      {/* A single minmax(0,1fr) grid track gives every row a definite width, so
+          a long unbroken name cannot inflate the page's intrinsic min-content
+          width through this list's flex chain. */}
+      <ul data-testid="to-try-on-list" className="grid grid-cols-1 gap-2">
         {items.map((item) => {
           const label = itemLabel(item);
           const isArchived = (item.archivedAt ?? null) !== null;
@@ -111,9 +114,20 @@ export default function ToTryOnList({
                         <span className="text-[10px] text-muted-foreground">No Image</span>
                       )}
                     </ItemMedia>
-                    <ItemContent>
-                      <ItemTitle>
-                        <span>{label}</span>
+                    <ItemContent className="min-w-0">
+                      <div data-bounded-title className="min-w-0 flex-1">
+                        <ItemTitle className="w-full min-w-0">
+                          <span className="block w-full min-w-0 truncate">{label}</span>
+                        </ItemTitle>
+                      </div>
+                      {isArchived && (
+                        <ItemDescription>
+                          Restore this piece in the Storage Box to try it on again.
+                        </ItemDescription>
+                      )}
+                    </ItemContent>
+                    {(isArchived || isSelected) && (
+                      <span className="flex shrink-0 flex-wrap items-center justify-end gap-1">
                         {isArchived && (
                           <span data-testid="to-try-on-archived">
                             <Badge variant="secondary">Archived</Badge>
@@ -125,13 +139,8 @@ export default function ToTryOnList({
                             Selected
                           </Badge>
                         )}
-                      </ItemTitle>
-                      {isArchived && (
-                        <ItemDescription>
-                          Restore this piece in the Storage Box to try it on again.
-                        </ItemDescription>
-                      )}
-                    </ItemContent>
+                      </span>
+                    )}
                   </CollapsibleTrigger>
                 </Collapsible>
               </div>

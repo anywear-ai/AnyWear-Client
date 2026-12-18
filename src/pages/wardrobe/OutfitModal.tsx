@@ -5,8 +5,11 @@ import { DialogClose } from '@/components/ui/dialog';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Item, ItemContent, ItemTitle } from '@/components/ui/item';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AppDialog } from '@/mobile/ResponsiveOverlay';
+import CachedImage from '../../components/CachedImage';
+import OutfitCoverPlaceholder from '../../components/OutfitCoverPlaceholder';
+import OutfitLookBadge from '../../components/OutfitLookBadge';
 import { usePatchOutfitsId, useDeleteOutfitsId } from '../../api/endpoints/outfits/outfits';
 import type { GetOutfits200OutfitsItem } from '../../api/model/getOutfits200OutfitsItem';
 import { getHttpStatus } from '../../lib/errors';
@@ -17,6 +20,12 @@ import {
   outfitLookCacheKeys,
 } from '../../lib/imageCacheCleanup';
 import { outfitHasActiveGeneration } from '../../lib/outfit-look';
+import {
+  classifyOutfitLookAction,
+  deriveOutfitLookMedia,
+  LOOK_MEDIA_CAPTIONS,
+  type LocalLookState,
+} from '../../lib/outfit-look';
 import {
   generationInProgressRefusal,
   runningTryOnClause,
@@ -85,34 +94,94 @@ function describeOutfitDeleteFailure(error: unknown): string {
   return 'Delete failed.';
 }
 
+/**
+ * The truthful status sentence for the Look section. The approved action label is
+ * decided separately by `classifyOutfitLookAction`.
+ */
+function lookStatusText(state: string, lookStatusUnavailable: boolean): string | null {
+  switch (state) {
+    case 'submitting':
+      return 'Starting the look…';
+    case 'accepted':
+      return lookStatusUnavailable
+        ? 'Look started; status unavailable'
+        : 'Look started — checking status…';
+    case 'unresolved':
+      return 'Look request not confirmed — checking status.';
+    case 'unknown':
+      return 'Look status unavailable. Refresh to check again.';
+    case 'active':
+      return 'Generating…';
+    default:
+      return null;
+  }
+}
+
 interface OutfitModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
-  /** The saved outfit, so the page can offer the confirmed look action right after a save. */
-  onSaved?: (outfit: { id: string; name?: string | null }) => void;
   /** A delete the Service completed. */
   onNotice?: (notice: { deletedOutfit: true }) => void;
   outfit?: GetOutfits200OutfitsItem;
+  /** Page-owned request state for this outfit's look. */
+  lookState?: LocalLookState;
+  /** True once an accepted look's authoritative status read has failed. */
+  lookStatusUnavailable?: boolean;
+  /** Hand-off to the standalone 1-credit confirmation; closes this editor first. */
+  onRequestLook?: (outfit: GetOutfits200OutfitsItem) => void;
+  /** Reopen the same unresolved confirmation (same request key) for recovery. */
+  onRecoverLook?: (outfitId: string) => void;
+  /** Bumped when an idle confirmation is dismissed and this editor reopens. */
+  returnFocusToken?: number;
 }
 
 /**
- * Issue 313 — the saved-outfit dialog, and only that.
+ * Issue 313/510 — the saved-outfit dialog.
  *
- * The creation mode is gone: an outfit is composed in the Fitting Room, where the
- * staged set and the base photo live. What is left is the pair of actions the
- * Wardrobe keeps — rename and delete — over a read-only member list that marks the
- * pieces now in the Storage Box. The patch body is `{ name }` alone, so the frozen
- * membership is the Service's rule enforced by this client's shape.
+ * The creation mode is gone: an outfit is composed in the Fitting Room. What is
+ * left is rename/delete over a read-only member list, plus the Look section that
+ * now owns the single Wardrobe look-generation entry (`New look`, `Generate look`
+ * or `Retry`, decided by the pure classifier from the live row). The patch body is
+ * `{ name }` alone, and a successful rename never opens the confirmation.
  */
-export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNotice, outfit }: OutfitModalProps) {
+export default function OutfitModal({
+  isOpen,
+  onClose,
+  onSuccess,
+  onNotice,
+  outfit,
+  lookState = 'idle',
+  lookStatusUnavailable = false,
+  onRequestLook,
+  onRecoverLook,
+  returnFocusToken = 0,
+}: OutfitModalProps) {
   const [name, setName] = useState(outfit?.name ?? '');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteFailure, setDeleteFailure] = useState<string | null>(null);
   const [saveFailure, setSaveFailure] = useState<string | null>(null);
+  // The resolved src+generation whose real image failed to load. Comparing it to
+  // the current key resets the failure when either source or generation changes.
+  const [imageFailedKey, setImageFailedKey] = useState<string | null>(null);
+  const lookActionRef = useRef<HTMLButtonElement | null>(null);
+  const lookHeadingRef = useRef<HTMLHeadingElement | null>(null);
 
   const { mutate: updateOutfit, isPending: isUpdating } = usePatchOutfitsId();
   const { mutate: deleteOutfit, isPending: isDeleting } = useDeleteOutfitsId();
+
+  // A dismissed confirmation asks the reopened editor to put focus back on the
+  // Look action, or on the Look heading when the refreshed state no longer offers
+  // that action.
+  useEffect(() => {
+    if (!isOpen || returnFocusToken === 0) return;
+    const timer = window.setTimeout(() => {
+      const action = lookActionRef.current;
+      if (action && !action.disabled) action.focus();
+      else lookHeadingRef.current?.focus();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, returnFocusToken]);
 
   const handleSubmit = () => {
     if (!outfit) return;
@@ -120,9 +189,10 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
     updateOutfit(
       { id: outfit.id, data: { name: name.trim() || undefined } },
       {
-        onSuccess: (saved) => {
+        onSuccess: () => {
+          // A rename is only a name save: refresh the row and close. It never
+          // opens the look confirmation.
           onSuccess();
-          onSaved?.(saved);
           onClose();
         },
         onError: (error: unknown) => setSaveFailure(describeOutfitSaveFailure(error)),
@@ -166,18 +236,36 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
     );
   };
 
+  if (!outfit) return null;
+
   const isPending = isUpdating || isDeleting;
   const submitLabel = isUpdating ? 'Saving...' : 'Save Changes';
-  const tryOnIsRunning = !!outfit && outfitHasActiveGeneration(outfit);
-  const confirmationCopy = outfit ? deleteConfirmationCopy(outfit) : '';
+  const tryOnIsRunning = outfitHasActiveGeneration(outfit);
+  const confirmationCopy = deleteConfirmationCopy(outfit);
   // Issue 350 — the disabled control's sentence names the outfit and the running
   // attempt, so the person knows which try-on to wait for.
-  const tryOnBlocker = outfit && tryOnIsRunning
+  const tryOnBlocker = tryOnIsRunning
     ? `${runningTryOnClause(runningTryOnOf(outfit), 'This outfit')}. Wait for it to finish, then delete the outfit.`
     : '';
-  const members = outfit?.wearableItems ?? [];
+  const members = outfit.wearableItems ?? [];
 
-  if (!outfit) return null;
+  const decision = classifyOutfitLookAction(outfit, lookState);
+  const media = deriveOutfitLookMedia(outfit, lookState);
+  const imageKey = media.image ? `${media.image.cacheKey}|${media.image.src}` : null;
+  const imageLoadFailed = imageKey !== null && imageFailedKey === imageKey;
+  const showImage = media.image !== null && !imageLoadFailed;
+  // An older signed look keeps its explicit "Last completed look" label; a
+  // runtime load failure replaces it with the truthful unavailable context.
+  const mediaCaption = imageLoadFailed
+    ? LOOK_MEDIA_CAPTIONS.imageUnavailable
+    : media.caption;
+  const statusText = lookStatusText(decision.state, lookStatusUnavailable);
+  const displayName = outfit.name || 'Untitled Outfit';
+  const draftDirty = name.trim() !== (outfit.name ?? '').trim();
+  const lookDisabled = draftDirty || isPending || showDeleteConfirm;
+  const showFailedBadge = decision.state === 'failed';
+  const showActiveBadge = decision.state === 'active'
+    && (decision.latestStatus === 'Pending' || decision.latestStatus === 'Processing');
 
   return (
     <AppDialog
@@ -189,10 +277,7 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
         <div className="flex w-full flex-wrap items-start justify-between gap-3">
           {showDeleteConfirm ? (
             <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <span className="text-sm text-destructive">{confirmationCopy}</span>
-              {tryOnIsRunning && (
-                <span className="text-sm text-destructive">{tryOnBlocker}</span>
-              )}
+              <span className="text-sm text-destructive break-words [overflow-wrap:anywhere]">{confirmationCopy}</span>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   variant="destructive"
@@ -209,11 +294,6 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
                   Cancel
                 </Button>
               </div>
-              {deleteFailure && (
-                <Alert variant="destructive">
-                  <AlertDescription>{deleteFailure}</AlertDescription>
-                </Alert>
-              )}
             </div>
           ) : (
             <Button
@@ -227,7 +307,7 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
               Delete Outfit
             </Button>
           )}
-          <div className="flex flex-wrap gap-3">
+          <div className="flex shrink-0 flex-wrap gap-3">
             <DialogClose disabled={isPending} render={<Button variant="outline" />}>
               Cancel
             </DialogClose>
@@ -253,7 +333,116 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
             />
           </Field>
 
-          <div>
+          <section
+            aria-labelledby="outfit-dialog-look-heading"
+            data-testid="outfit-look-section"
+            className="mt-4 min-w-0"
+          >
+            <h3
+              id="outfit-dialog-look-heading"
+              ref={lookHeadingRef}
+              tabIndex={-1}
+              className="text-sm font-medium outline-none"
+            >
+              Look
+            </h3>
+            <div className="mt-2 flex min-w-0 items-start gap-3">
+              <div
+                data-testid="outfit-look-preview"
+                className="h-20 w-16 shrink-0 overflow-hidden rounded-md border bg-muted"
+              >
+                {showImage && media.image ? (
+                  <CachedImage
+                    src={media.image.src}
+                    cacheKey={media.image.cacheKey}
+                    alt={media.current
+                      ? `Look for ${displayName}`
+                      : `Last completed look for ${displayName}`}
+                    data-testid="outfit-look-thumbnail"
+                    className="h-full w-full object-cover"
+                    onError={() => setImageFailedKey(imageKey)}
+                  />
+                ) : (
+                  <OutfitCoverPlaceholder compact />
+                )}
+              </div>
+              <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
+                {mediaCaption && (
+                  <p
+                    data-testid="outfit-look-caption"
+                    className="min-w-0 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                  >
+                    {mediaCaption}
+                  </p>
+                )}
+                <div className="flex min-w-0 flex-wrap items-center gap-1">
+                  {showFailedBadge && <OutfitLookBadge status="Failed" />}
+                  {showActiveBadge && <OutfitLookBadge status={decision.latestStatus} />}
+                  {statusText && (
+                    <p
+                      data-testid="outfit-look-status"
+                      className="min-w-0 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                    >
+                      {statusText}
+                    </p>
+                  )}
+                </div>
+                {decision.action && (
+                  <Button
+                    ref={lookActionRef}
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="outfit-look-action"
+                    disabled={lookDisabled}
+                    onClick={() => onRequestLook?.(outfit)}
+                  >
+                    {decision.action}
+                  </Button>
+                )}
+                {decision.action && draftDirty && (
+                  <p
+                    data-testid="outfit-look-draft-guidance"
+                    className="min-w-0 break-words text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                  >
+                    Save or discard your name change before generating a look.
+                  </p>
+                )}
+                {lookState === 'unresolved' && onRecoverLook && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="outfit-look-recovery"
+                    disabled={isPending || showDeleteConfirm}
+                    onClick={() => onRecoverLook(outfit.id)}
+                  >
+                    Review look request
+                  </Button>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {showDeleteConfirm && (tryOnIsRunning || deleteFailure) && (
+            <div className="mt-4 min-w-0 space-y-2" data-testid="outfit-delete-copy">
+              {tryOnIsRunning && (
+                <p
+                  data-testid="outfit-delete-blocker"
+                  className="min-w-0 break-words text-sm text-destructive [overflow-wrap:anywhere]"
+                >
+                  {tryOnBlocker}
+                </p>
+              )}
+              {deleteFailure && (
+                <Alert variant="destructive">
+                  <AlertDescription className="break-words [overflow-wrap:anywhere]">{deleteFailure}</AlertDescription>
+                </Alert>
+              )}
+            </div>
+          )}
+
+          <div className="mt-4 min-w-0">
             <div id="outfit-dialog-members-label" className="text-sm font-medium">
               Items in this outfit ({members.length})
             </div>
@@ -262,7 +451,7 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
             </p>
             <ul
               aria-labelledby="outfit-dialog-members-label"
-              className="max-h-64 overflow-y-auto space-y-1"
+              className="max-h-64 space-y-1 overflow-y-auto"
             >
               {members.length === 0 ? (
                 <li className="py-4 text-center text-sm text-muted-foreground">This outfit has no items.</li>
@@ -270,11 +459,17 @@ export default function OutfitModal({ isOpen, onClose, onSuccess, onSaved, onNot
                 members.map((item) => (
                   <li key={item.id} data-testid="outfit-member">
                     <Item variant="outline">
-                      <ItemContent>
-                        <ItemTitle>{item.name || item.category || 'Unknown'}</ItemTitle>
+                      <ItemContent className="min-w-0">
+                        <div data-bounded-title className="min-w-0 flex-1">
+                          <ItemTitle className="w-full min-w-0">
+                            <span className="block w-full min-w-0 truncate">
+                              {item.name || item.category || 'Unknown'}
+                            </span>
+                          </ItemTitle>
+                        </div>
                       </ItemContent>
                       {item.archivedAt && (
-                        <span data-testid="outfit-member-archived">
+                        <span data-testid="outfit-member-archived" className="shrink-0">
                           <Badge variant="secondary">Archived</Badge>
                         </span>
                       )}

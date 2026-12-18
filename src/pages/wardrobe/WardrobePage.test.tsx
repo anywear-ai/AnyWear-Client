@@ -3,7 +3,7 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { act, render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { checkDialogDismissal, checkPendingDialog } from '@/components/dialogTestSupport';
+import { checkDialogDismissal, checkPendingDialog, clickDialogOverlay } from '@/components/dialogTestSupport';
 import WardrobePage from './WardrobePage';
 import { customInstance } from '../../api/custom-instance';
 import { getGetWardrobeQueryKey } from '../../api/endpoints/wardrobe/wardrobe';
@@ -25,10 +25,14 @@ interface OutfitModalMockProps {
   isOpen: boolean;
   onClose?: () => void;
   onSuccess?: () => Promise<unknown> | void;
-  onSaved?: (outfit: { id: string; name?: string | null }) => void;
   /** A delete the Service completed; nothing else is owed to the page. */
   onNotice?: (notice: { deletedOutfit: true }) => void;
   outfit?: { id: string; name?: string | null } | null;
+  lookState?: string;
+  lookStatusUnavailable?: boolean;
+  onRequestLook?: (outfit: { id: string; name?: string | null }) => void;
+  onRecoverLook?: (outfitId: string) => void;
+  returnFocusToken?: number;
 }
 
 const outfitModal = vi.hoisted(() => ({
@@ -106,7 +110,11 @@ vi.mock('../../api/endpoints/outfits/outfits', () => ({
 }));
 
 vi.mock('../../api/endpoints/vto/vto', () => ({
-  usePostVtoGenerations: vi.fn(),
+  postVtoGenerations: vi.fn(),
+}));
+
+vi.mock('../../api/endpoints/users/users', () => ({
+  useGetUsersMe: vi.fn(),
 }));
 
 vi.mock('../../components/CachedImage', () => ({
@@ -140,18 +148,6 @@ vi.mock('./OutfitModal', async () => {
       <Dialog open={props.isOpen}>
         <DialogContent showCloseButton={false} data-testid="outfit-modal-stand-in">
           <DialogTitle>Edit Outfit</DialogTitle>
-          <button
-            type="button"
-            onClick={() => {
-              props.onSaved?.({
-                id: props.outfit?.id ?? 'outfit-1',
-                name: props.outfit?.name ?? 'Rainy Day',
-              });
-              props.onClose?.();
-            }}
-          >
-            Save outfit
-          </button>
           <button type="button" onClick={() => props.onClose?.()}>Close outfit</button>
         </DialogContent>
       </Dialog>
@@ -160,7 +156,7 @@ vi.mock('./OutfitModal', async () => {
 
   return {
     default: (props: OutfitModalMockProps) => {
-      // Record the real props so the tests can call the page's own onSaved wiring
+      // Record the real props so the tests can call the page's own Look hand-off
       // instead of relying on this stand-in.
       outfitModal.props = props;
       return <StandInOutfitModal {...props} />;
@@ -169,9 +165,10 @@ vi.mock('./OutfitModal', async () => {
 });
 
 import { useGetOutfits } from '../../api/endpoints/outfits/outfits';
-import { usePostVtoGenerations } from '../../api/endpoints/vto/vto';
+import { postVtoGenerations } from '../../api/endpoints/vto/vto';
+import { useGetUsersMe } from '../../api/endpoints/users/users';
 
-const generateLook = vi.fn();
+const generateLook = vi.mocked(postVtoGenerations);
 const customInstanceMock = vi.mocked(customInstance);
 
 /** The list the mocked Service answers `GET /wardrobe` with. */
@@ -355,12 +352,20 @@ function renderPage(options: { seed?: GetWardrobe200Item[]; categories?: string[
   return { ...rendered, queryClient };
 }
 
-function mockOutfits(data: ReturnType<typeof outfitResponse> | undefined) {
+function mockOutfits(
+  data: ReturnType<typeof outfitResponse> | undefined,
+  options: { isError?: boolean } = {},
+) {
   // The page re-reads the outfits after a delete - the fresh read the orphan
   // sweep needs - so the query mock answers `refetch` as well as its data.
   outfitsRefetch = vi.fn(async () =>
     outfitsRefetchFails ? { data: undefined, isError: true } : { data, isError: false });
-  vi.mocked(useGetOutfits).mockReturnValue({ data, isLoading: false, refetch: outfitsRefetch } as any);
+  vi.mocked(useGetOutfits).mockReturnValue({
+    data,
+    isLoading: false,
+    isError: options.isError ?? false,
+    refetch: outfitsRefetch,
+  } as any);
 }
 
 /** Opens the mocked Add Item dialog so its page wiring can be invoked. */
@@ -415,6 +420,7 @@ beforeEach(() => {
   defaultCategories = [];
   generateLook.mockReset();
   generateLook.mockResolvedValue({ generation_id: 'gen-2', outfit_id: 'outfit-1' });
+  vi.mocked(useGetUsersMe).mockReturnValue({ data: undefined } as any);
   outfitsRefetchFails = false;
   stubObjectUrls();
   resetImageCacheForTests();
@@ -437,7 +443,6 @@ beforeEach(() => {
     return Promise.resolve(undefined);
   }) as any);
 
-  vi.mocked(usePostVtoGenerations).mockReturnValue({ mutateAsync: generateLook, isPending: false } as any);
   mockOutfits(outfitResponse(outfit()));
 });
 
@@ -476,8 +481,23 @@ describe('WardrobePage image renditions', () => {
   });
 });
 
+const OUTFIT_POLL_MS = 10_000;
+
+function openOutfitEditor(name = 'Rainy Day') {
+  fireEvent.click(screen.getByRole('button', { name: `Edit ${name}` }));
+  if (!outfitModal.props) throw new Error('The Edit Outfit dialog did not open');
+  return outfitModal.props;
+}
+
+function requestLookFromEditor() {
+  const props = outfitModal.props;
+  if (!props?.onRequestLook || !props.outfit) throw new Error('The editor has no Look hand-off');
+  act(() => props.onRequestLook?.(props.outfit!));
+  return screen.getByRole('dialog', { name: 'Generate a look?' });
+}
+
 describe('WardrobePage saved outfit look cards', () => {
-  it('renders the completed look thumb with a cache key that names its generation and rendition', () => {
+  it('renders the completed look thumb with its generation-scoped cache key and no card action', () => {
     mockOutfits(outfitResponse(outfit({
       latestGeneration: { id: 'gen-1', status: 'Complete', errorCode: null, createdAt: '2026-06-01T00:00:00.000Z' },
       look: {
@@ -494,7 +514,12 @@ describe('WardrobePage saved outfit look cards', () => {
     expect(image).toHaveAttribute('src', LOOK_THUMB_URL);
     expect(image).toHaveAttribute('data-cache-key', 'outfit-look-gen-1-thumb');
     expect(screen.queryByTestId('outfit-look-badge-pending')).toBeNull();
-    expect(screen.getByRole('button', { name: 'New look for Rainy Day' })).toBeInTheDocument();
+    // The card's only interactive element is its existing opener.
+    const article = image.closest('article')!;
+    const buttons = within(article).getAllByRole('button');
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]).toHaveAccessibleName('Edit Rainy Day');
+    expect(within(article).queryByRole('button', { name: /New look|Generate look|Retry/ })).toBeNull();
   });
 
   it('renders an unnamed outfit as Untitled Outfit and a Service-derived name verbatim', () => {
@@ -514,24 +539,19 @@ describe('WardrobePage saved outfit look cards', () => {
 
     renderPage({ seed: [] });
 
-    // A null name keeps the page's own fallback, and its only edit control names
-    // that fallback rather than an absent string.
     expect(screen.getByRole('heading', { name: 'Untitled Outfit' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Edit outfit' })).toBeInTheDocument();
-    // A derived name comes from the Service and is shown exactly as returned.
     expect(screen.getByRole('heading', { name: 'T-Shirt, Jeans' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Edit T-Shirt, Jeans' })).toBeInTheDocument();
   });
 
   /**
-   * Issue 313 — a set saved from the Fitting Room's `Save outfit` path comes back
-   * with `latestGeneration` and `look` both null. That is the never-generated
-   * state: the bundled placeholder plus `Generate look`. The image-unavailable
-   * state has its own predicate (a `look.generationId` with a null `url`), and the
-   * two are never collapsed — painting the save as a failure would report a normal
-   * save as a broken generation.
+   * A set saved from the Fitting Room's `Save outfit` path comes back with
+   * `latestGeneration` and `look` both null. That is the never-generated state:
+   * the bundled placeholder, never the image-unavailable state and never an image
+   * request. The look action now lives only inside Edit Outfit.
    */
-  it('never derives the image from wearable items: no generation shows the placeholder and Generate look', () => {
+  it('never derives the image from wearable items: no generation shows the placeholder', () => {
     renderPage({ seed: [] });
 
     expect(screen.queryByTestId('outfit-thumbnail-outfit-1')).toBeNull();
@@ -539,22 +559,22 @@ describe('WardrobePage saved outfit look cards', () => {
     expect(screen.getByText('No look yet')).toBeInTheDocument();
     expect(screen.queryByText('Image unavailable')).toBeNull();
     expect(document.querySelector(`img[src="${ITEM_URL}"]`)).toBeNull();
-    expect(screen.getByRole('button', { name: 'Generate look for Rainy Day' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /New look|Generate look|Retry/ })).toBeNull();
     expect(screen.getByText('1 items')).toBeInTheDocument();
-    // An empty outfit paints the placeholder, never the running skeleton, and the
-    // bundled graphic is decorative: the caption carries the meaning.
     expect(screen.queryByTestId('outfit-cover-skeleton-outfit-1')).toBeNull();
     expect(screen.queryByRole('img')).toBeNull();
+    expect(screen.queryByTestId('outfit-status-row-outfit-1')).toBeNull();
   });
 
-  it('shows Pending as a skeleton with aria-busy and offers no second action while it is active', () => {
+  it('shows Pending as a skeleton with the badge and Generating copy in the passive footer row', () => {
     mockOutfits(outfitResponse(outfit({
       latestGeneration: { id: 'gen-2', status: 'Pending', errorCode: null, createdAt: '2026-06-02T00:00:00.000Z' },
     })));
 
     renderPage({ seed: [] });
 
-    expect(screen.getByTestId('outfit-look-badge-pending')).toHaveTextContent('Pending');
+    const badge = screen.getByTestId('outfit-look-badge-pending');
+    expect(badge).toHaveTextContent('Pending');
     const skeleton = screen.getByTestId('outfit-cover-skeleton-outfit-1');
     expect(skeleton).toHaveAttribute('aria-busy', 'true');
     expect(skeleton).toHaveClass('animate-pulse');
@@ -562,22 +582,42 @@ describe('WardrobePage saved outfit look cards', () => {
     expect(screen.queryByText('Generating look...')).toBeNull();
     expect(screen.queryByText('No look yet')).toBeNull();
     expect(screen.queryByRole('button', { name: /Generate look for|New look for|Retry for/ })).toBeNull();
+
+    const article = skeleton.closest('article')!;
+    const row = screen.getByTestId('outfit-status-row-outfit-1');
+    const title = screen.getByTestId('outfit-title-outfit-1');
+    const opener = within(article).getByRole('button', { name: 'Edit Rainy Day' });
+    // One non-actionable row, after the title, outside the opener.
+    expect(row).toContainElement(badge);
+    expect(row).toContainElement(screen.getByText('Generating…'));
+    expect(within(row).queryAllByRole('button')).toHaveLength(0);
+    expect(opener.contains(row)).toBe(false);
+    expect(title.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The title line holds only the bounded name: no badge or active copy.
+    expect(title).toHaveTextContent('Rainy Day');
+    expect(title.querySelector('[data-testid^="outfit-look-badge"]')).toBeNull();
+    expect(title).not.toHaveTextContent('Generating…');
+    expect(within(article).getAllByRole('button')).toHaveLength(1);
   });
 
-  it('shows Processing as a skeleton without an action', () => {
+  it('shows Processing as a skeleton with the badge and Generating copy in the passive footer row', () => {
     mockOutfits(outfitResponse(outfit({
       latestGeneration: { id: 'gen-2', status: 'Processing', errorCode: null, createdAt: '2026-06-02T00:00:00.000Z' },
     })));
 
     renderPage({ seed: [] });
 
-    expect(screen.getByTestId('outfit-look-badge-processing')).toHaveTextContent('Processing');
+    const badge = screen.getByTestId('outfit-look-badge-processing');
+    expect(badge).toHaveTextContent('Processing');
     expect(screen.getByTestId('outfit-cover-skeleton-outfit-1')).toHaveAttribute('aria-busy', 'true');
-    expect(screen.getByText('Generating…')).toBeInTheDocument();
+    const row = screen.getByTestId('outfit-status-row-outfit-1');
+    expect(row).toContainElement(badge);
+    expect(row).toContainElement(screen.getByText('Generating…'));
+    expect(within(row).queryAllByRole('button')).toHaveLength(0);
     expect(screen.queryByRole('button', { name: /Generate look for/ })).toBeNull();
   });
 
-  it('shows Last try-on failed and Retry when the last generation failed with no look', () => {
+  it('shows Last try-on failed and the Failed badge in the bottom status row with no card action', () => {
     mockOutfits(outfitResponse(outfit({
       latestGeneration: { id: 'gen-2', status: 'Failed', errorCode: 'base_photo_unavailable', createdAt: '2026-06-02T00:00:00.000Z' },
     })));
@@ -587,10 +627,20 @@ describe('WardrobePage saved outfit look cards', () => {
     expect(screen.getByText('Last try-on failed')).toBeInTheDocument();
     expect(screen.queryByText('No look yet')).toBeNull();
     expect(screen.queryByTestId('outfit-cover-skeleton-outfit-1')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Retry for Rainy Day' })).toBeInTheDocument();
+    const article = screen.getByText('Last try-on failed').closest('article')!;
+    const row = screen.getByTestId('outfit-status-row-outfit-1');
+    const title = screen.getByTestId('outfit-title-outfit-1');
+    const opener = within(article).getByRole('button', { name: 'Edit Rainy Day' });
+    expect(row).toContainElement(screen.getByTestId('outfit-look-badge-failed'));
+    expect(row).toHaveTextContent('Failed');
+    expect(row).not.toHaveTextContent('Generating…');
+    expect(opener.contains(row)).toBe(false);
+    expect(title.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(title).not.toHaveTextContent('Failed');
+    expect(within(article).getAllByRole('button')).toHaveLength(1);
   });
 
-  it('shows Image unavailable and New look when a completed look has no signed url', () => {
+  it('shows Image unavailable for an unsigned completed look with no card action', () => {
     mockOutfits(outfitResponse(outfit({
       latestGeneration: { id: 'gen-1', status: 'Complete', errorCode: null, createdAt: '2026-06-01T00:00:00.000Z' },
       look: { generationId: 'gen-1', url: null, createdAt: '2026-06-01T00:00:00.000Z' },
@@ -601,7 +651,8 @@ describe('WardrobePage saved outfit look cards', () => {
     expect(screen.getByText('Image unavailable')).toBeInTheDocument();
     expect(screen.queryByText('No look yet')).toBeNull();
     expect(screen.queryByTestId('outfit-thumbnail-outfit-1')).toBeNull();
-    expect(screen.getByRole('button', { name: 'New look for Rainy Day' })).toBeInTheDocument();
+    expect(screen.queryByTestId('outfit-status-row-outfit-1')).toBeNull();
+    expect(screen.queryByRole('button', { name: /New look|Generate look|Retry/ })).toBeNull();
   });
 
   it('paints the running skeleton instead of Image unavailable while a generation is active', () => {
@@ -615,10 +666,10 @@ describe('WardrobePage saved outfit look cards', () => {
     expect(screen.getByTestId('outfit-cover-skeleton-outfit-1')).toHaveAttribute('aria-busy', 'true');
     expect(screen.queryByText('Image unavailable')).toBeNull();
     expect(screen.queryByText('No look yet')).toBeNull();
-    expect(screen.queryByRole('button', { name: /New look for|Generate look for/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /New look|Generate look|Retry/ })).toBeNull();
   });
 
-  it('shows Failed with Retry while keeping the older completed look', () => {
+  it('shows Failed with the older completed look and no card action', () => {
     mockOutfits(outfitResponse(outfit({
       latestGeneration: { id: 'gen-2', status: 'Failed', errorCode: 'base_photo_unavailable', createdAt: '2026-06-02T00:00:00.000Z' },
       look: { generationId: 'gen-1', url: LOOK_URL, createdAt: '2026-06-01T00:00:00.000Z' },
@@ -627,47 +678,277 @@ describe('WardrobePage saved outfit look cards', () => {
     renderPage({ seed: [] });
 
     expect(screen.getByTestId('outfit-look-badge-failed')).toHaveTextContent('Failed');
-    // The older look keeps painting its retained url under the original key
-    // while the newest generation has no derivative.
     expect(screen.getByTestId('outfit-thumbnail-outfit-1')).toHaveAttribute('src', LOOK_URL);
     expect(screen.getByTestId('outfit-thumbnail-outfit-1')).toHaveAttribute('data-cache-key', 'outfit-look-gen-1');
-    expect(screen.getByRole('button', { name: 'Retry for Rainy Day' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /New look|Generate look|Retry/ })).toBeNull();
+    expect(screen.getByTestId('outfit-status-row-outfit-1')).toContainElement(screen.getByTestId('outfit-look-badge-failed'));
   });
 
-  it('starts nothing on load; Cancel in the confirmation spends nothing', async () => {
+  it('renders no invented badge or status row for Complete, null, unknown or malformed status', () => {
+    const fixtures = [
+      outfit({
+        id: 'outfit-complete',
+        name: 'Done',
+        latestGeneration: { id: 'gen-1', status: 'Complete', errorCode: null, createdAt: 'x' },
+        look: null,
+      }),
+      outfit({ id: 'outfit-null', name: 'Empty', latestGeneration: null, look: null }),
+      outfit({
+        id: 'outfit-unknown',
+        name: 'Mystery',
+        latestGeneration: { id: 'gen-1', status: 'Mystery', errorCode: null, createdAt: 'x' },
+        look: null,
+      }),
+      outfit({
+        id: 'outfit-malformed',
+        name: 'Malformed',
+        latestGeneration: { status: 'Failed' },
+        look: null,
+      }),
+      outfit({ id: 'outfit-missing', name: 'Missing', latestGeneration: undefined, look: null }),
+    ];
+    mockOutfits({ outfits: fixtures });
     renderPage({ seed: [] });
 
+    for (const fixture of fixtures) {
+      expect(screen.queryByTestId(`outfit-status-row-${fixture.id}`)).toBeNull();
+      expect(screen.queryByTestId(`outfit-look-badge-${fixture.name.toLowerCase()}`)).toBeNull();
+    }
+    expect(screen.queryAllByTestId(/outfit-look-badge/)).toHaveLength(0);
+    expect(screen.queryAllByText('Generating…')).toHaveLength(0);
+  });
+
+  it('renders no look-generation control on any card in every state, including malformed and inconsistent rows', () => {
+    const fixtures = [
+      outfit({ id: 'outfit-1', name: 'Never' }),
+      outfit({
+        id: 'outfit-2',
+        name: 'Signed',
+        latestGeneration: { id: 'gen-1', status: 'Complete', errorCode: null, createdAt: 'x' },
+        look: { generationId: 'gen-1', url: LOOK_URL, createdAt: 'x' },
+      }),
+      outfit({
+        id: 'outfit-3',
+        name: 'Unsigned',
+        latestGeneration: { id: 'gen-1', status: 'Complete', errorCode: null, createdAt: 'x' },
+        look: { generationId: 'gen-1', url: null, createdAt: 'x' },
+      }),
+      outfit({
+        id: 'outfit-4',
+        name: 'Failed',
+        latestGeneration: { id: 'gen-2', status: 'Failed', errorCode: null, createdAt: 'x' },
+        look: null,
+      }),
+      outfit({
+        id: 'outfit-5',
+        name: 'Failed older',
+        latestGeneration: { id: 'gen-2', status: 'Failed', errorCode: null, createdAt: 'x' },
+        look: { generationId: 'gen-1', url: LOOK_URL, createdAt: 'x' },
+      }),
+      outfit({
+        id: 'outfit-6',
+        name: 'Pending',
+        latestGeneration: { id: 'gen-2', status: 'Pending', errorCode: null, createdAt: 'x' },
+        look: null,
+      }),
+      outfit({
+        id: 'outfit-7',
+        name: 'Processing',
+        latestGeneration: { id: 'gen-2', status: 'Processing', errorCode: null, createdAt: 'x' },
+        look: null,
+      }),
+      outfit({
+        id: 'outfit-8',
+        name: 'Unknown',
+        latestGeneration: { id: 'gen-2', status: 'Unrecognized', errorCode: null, createdAt: 'x' },
+        look: null,
+      }),
+      outfit({
+        id: 'outfit-9',
+        name: 'Malformed',
+        latestGeneration: undefined,
+        look: null,
+      }),
+      outfit({
+        id: 'outfit-10',
+        name: 'Inconsistent',
+        latestGeneration: { id: 'gen-2', status: 'Complete', errorCode: null, createdAt: 'x' },
+        look: null,
+      }),
+    ];
+    mockOutfits({ outfits: fixtures });
+    renderPage({ seed: [] });
+
+    const articles = screen.getAllByRole('article');
+    expect(articles).toHaveLength(fixtures.length);
+    for (const article of articles) {
+      const buttons = within(article).getAllByRole('button');
+      expect(buttons).toHaveLength(1);
+      expect(buttons[0]).toHaveAccessibleName(/^Edit /);
+      expect(article.querySelectorAll('button[hidden], button[disabled], [role="menuitem"]')).toHaveLength(0);
+      expect(within(article).queryByRole('button', { name: /Generate look|New look|Retry/ })).toBeNull();
+      expect(within(article).queryByRole('menu')).toBeNull();
+    }
+  });
+
+  it('renders no look action on locally submitting and accepted cards', async () => {
+    let resolveLook!: (value: { generation_id: string; outfit_id: string }) => void;
+    generateLook.mockReturnValueOnce(new Promise((resolve) => { resolveLook = resolve; }));
+    renderPage({ seed: [] });
+
+    openOutfitEditor();
+    requestLookFromEditor();
+    fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
+    await waitFor(() => expect(generateLook).toHaveBeenCalledTimes(1));
+    // Submitting: the editor is closed and only the confirmation owns the screen.
+    expect(screen.queryByTestId('outfit-modal-stand-in')).toBeNull();
+    // The open modal hides the background from the accessibility tree, so read
+    // the article from the DOM for the whole-card absence check.
+    const backgroundArticle = document.querySelector('article')!;
+    expect(backgroundArticle.querySelectorAll('button, [role="button"], [role="menuitem"]')).toHaveLength(1);
+    expect(backgroundArticle.querySelector('[role="button"], button')?.getAttribute('aria-label')).toBe('Edit Rainy Day');
+
+    await act(async () => {
+      resolveLook({ generation_id: 'gen-2', outfit_id: 'outfit-1' });
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    // Accepted: the passive status row carries the active state, never a control.
+    const article = screen.getByRole('article');
+    expect(within(article).getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByTestId('outfit-status-row-outfit-1')).toHaveTextContent('Generating…');
+    expect(within(screen.getByTestId('outfit-status-row-outfit-1')).queryAllByRole('button')).toHaveLength(0);
+
+  });
+
+  it('renders no look action on a locally unresolved card after the ambiguous outcome is dismissed', async () => {
+    generateLook.mockRejectedValueOnce(new Error('Network Error'));
+    renderPage({ seed: [] });
+    openOutfitEditor();
+    requestLookFromEditor();
+    fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
+    await waitFor(() => expect(generateLook).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Generate a look?' })).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Generate a look?' })).toBeNull());
+    expect(outfitModal.props?.lookState).toBe('unresolved');
+    // The reopened editor also hides the background from the accessibility tree.
+    const article = document.querySelector('article')!;
+    expect(article.querySelectorAll('button, [role="button"], [role="menuitem"]')).toHaveLength(1);
+    expect(article.querySelector('[role="button"], button')?.getAttribute('aria-label')).toBe('Edit Rainy Day');
+  });
+
+  it('starts nothing on card open; the Look hand-off closes the editor and opens the standalone confirmation', () => {
+    renderPage({ seed: [] });
     expect(generateLook).not.toHaveBeenCalled();
 
-    const opener = screen.getByRole('button', { name: 'Generate look for Rainy Day' });
-    await checkDialogDismissal(opener, () => screen.getByRole('button', { name: 'Cancel' }));
-    fireEvent.click(opener);
-    const dialog = screen.getByRole('dialog');
+    const props = openOutfitEditor();
+    expect(generateLook).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog', { name: 'Generate a look?' })).toBeNull();
+    expect(props.onRequestLook).toBeTypeOf('function');
+
+    const dialog = requestLookFromEditor();
+    expect(screen.queryByTestId('outfit-modal-stand-in')).toBeNull();
+    expect(outfitModal.props?.isOpen).toBe(false);
     expect(dialog).toHaveTextContent('This uses 1 of your daily credits.');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(within(dialog).getByTestId('generate-look-outfit')).toHaveTextContent('Generate a new look for Rainy Day?');
     expect(generateLook).not.toHaveBeenCalled();
   });
 
-  it('confirms a generation without base_photo_id and refreshes the outfits and user queries', async () => {
-    const { queryClient } = renderPage({ seed: [] });
-    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+  it.each(['Cancel', 'Escape', 'overlay', 'Close'] as const)(
+    'dismissing an idle confirmation via %s sends nothing and reopens the editor with the same selection',
+    async (method) => {
+      renderPage({ seed: [] });
+      openOutfitEditor();
+      const dialog = requestLookFromEditor();
+      if (method === 'Cancel') {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      } else if (method === 'Escape') {
+        fireEvent.keyDown(within(dialog).getByRole('button', { name: 'Cancel' }), { key: 'Escape' });
+      } else if (method === 'Close') {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+      } else {
+        clickDialogOverlay();
+      }
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate look for Rainy Day' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Generate a look?' })).toBeNull());
+      expect(screen.getByTestId('outfit-modal-stand-in')).toBeInTheDocument();
+      expect(outfitModal.props?.isOpen).toBe(true);
+      expect(outfitModal.props?.outfit).toMatchObject({ id: 'outfit-1', name: 'Rainy Day' });
+      expect(outfitModal.props?.returnFocusToken).toBeGreaterThan(0);
+      expect(outfitModal.props?.lookStatusUnavailable).toBe(false);
+      expect(generateLook).not.toHaveBeenCalled();
+    },
+  );
+
+  it('confirms once with Mode A body and an idempotency key, installing the accepted latch and returning focus to the card', async () => {
+    const { queryClient } = renderPage({ seed: [] });
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockReturnValue(new Promise(() => {}));
+
+    openOutfitEditor();
+    requestLookFromEditor();
     fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
 
     await waitFor(() => expect(generateLook).toHaveBeenCalledTimes(1));
-    expect(generateLook).toHaveBeenCalledWith({ data: { outfit_id: 'outfit-1' } });
-    await waitFor(() => {
-      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['/outfits'] });
-      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['/users/me'] });
-    });
+    const [body, options] = generateLook.mock.calls[0] as [Record<string, unknown>, { headers: Record<string, string> }];
+    expect(body).toEqual({ outfit_id: 'outfit-1' });
+    expect(Object.keys(body)).toEqual(['outfit_id']);
+    expect(body).not.toHaveProperty('base_photo_id');
+    expect(options.headers['Idempotency-Key']).toMatch(/[0-9a-f-]{36}/);
+
+    // The 202 closes the confirmation immediately, even while invalidations hang.
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['/outfits'] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['/users/me'] });
+    const opener = screen.getByRole('button', { name: 'Edit Rainy Day' });
+    await waitFor(() => expect(opener).toHaveFocus());
+
+    // Reopening the same card reads the accepted latch, so the look action is withheld.
+    fireEvent.click(opener);
+    expect(outfitModal.props?.lookState).toBe('accepted');
   });
 
-  it('surfaces the exhausted-credits response and keeps the dialog open', async () => {
+  it('does not dispatch a fresh confirmation when the live row no longer offers a look action', async () => {
+    const { rerender, queryClient } = renderPage({ seed: [] });
+    openOutfitEditor();
+    requestLookFromEditor();
+
+    mockOutfits(outfitResponse(outfit({
+      latestGeneration: { id: 'gen-processing', status: 'Processing', errorCode: null, createdAt: 'x' },
+      look: null,
+    })));
+    rerender(<QueryClientProvider client={queryClient}><WardrobePage /></QueryClientProvider>);
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
+    await flush();
+
+    expect(generateLook).not.toHaveBeenCalled();
+    expect(within(screen.getByRole('dialog', { name: 'Generate a look?' })).getByRole('alert'))
+      .toHaveTextContent('This outfit changed');
+  });
+
+  it('cannot dispatch a second generation while the first confirm is in flight', async () => {
+    let resolveLook!: (value: { generation_id: string; outfit_id: string }) => void;
+    generateLook.mockReturnValueOnce(new Promise((resolve) => { resolveLook = resolve; }));
+    renderPage({ seed: [] });
+
+    openOutfitEditor();
+    requestLookFromEditor();
+    const confirm = screen.getByRole('button', { name: 'Generate look (1 credit)' });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(generateLook).toHaveBeenCalledTimes(1));
+    const dialog = screen.getByRole('dialog', { name: 'Generate a look?' });
+    expect(within(dialog).getByRole('button', { name: 'Starting...' })).toBeDisabled();
+    checkPendingDialog(dialog);
+    expect(generateLook).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveLook({ generation_id: 'gen-2', outfit_id: 'outfit-1' });
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(generateLook).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces a definitive refusal in the open confirmation and a later deliberate retry uses a fresh key', async () => {
     generateLook.mockRejectedValueOnce({
       response: {
         status: 429,
@@ -676,74 +957,190 @@ describe('WardrobePage saved outfit look cards', () => {
     });
     renderPage({ seed: [] });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate look for Rainy Day' }));
+    openOutfitEditor();
+    requestLookFromEditor();
     fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('Daily AI credits exhausted. Resets tomorrow.');
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-  });
-
-  it('cannot start a second generation while the first start is still settling', async () => {
-    const { queryClient } = renderPage({ seed: [] });
-    let releaseInvalidations!: () => void;
-    const invalidations = new Promise<void>((resolve) => {
-      releaseInvalidations = resolve;
-    });
-    const invalidate = vi
-      .spyOn(queryClient, 'invalidateQueries')
-      .mockReturnValue(invalidations);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Generate look for Rainy Day' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
-
-    // The 202 has resolved while both invalidations are still in flight: the
-    // exact window where the dialog used to re-enable and allow another charge.
     await waitFor(() => expect(generateLook).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(invalidate).toHaveBeenCalledTimes(2));
+    const dialog = screen.getByRole('dialog', { name: 'Generate a look?' });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Daily AI credits exhausted. Resets tomorrow.');
+    expect(dialog).toBeInTheDocument();
 
-    const confirm = screen.getByRole('button', { name: /Generate look \(1 credit\)|Starting\.\.\./ });
-
-    // Clicking the confirm again here is the duplicate the dialog used to allow.
-    fireEvent.click(confirm);
-
-    expect(generateLook).toHaveBeenCalledTimes(1);
-    expect(generateLook).toHaveBeenCalledWith({ data: { outfit_id: 'outfit-1' } });
-    expect(confirm).toHaveTextContent('Starting...');
-    expect(confirm).toBeDisabled();
-    checkPendingDialog(screen.getByRole('dialog'));
-
-    await act(async () => {
-      releaseInvalidations();
-    });
+    generateLook.mockResolvedValueOnce({ generation_id: 'gen-2', outfit_id: 'outfit-1' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Generate look (1 credit)' }));
+    await waitFor(() => expect(generateLook).toHaveBeenCalledTimes(2));
+    const firstKey = (generateLook.mock.calls[0][1] as { headers: Record<string, string> }).headers['Idempotency-Key'];
+    const secondKey = (generateLook.mock.calls[1][1] as { headers: Record<string, string> }).headers['Idempotency-Key'];
+    expect(secondKey).not.toBe(firstKey);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
-  it('opens the same 1-credit confirmation from onSaved', () => {
+  it('keeps the original key and body for a manual retry of the same unresolved confirmation', async () => {
+    generateLook.mockRejectedValueOnce(new Error('Network Error'));
     renderPage({ seed: [] });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Edit Rainy Day' }));
+    openOutfitEditor();
+    requestLookFromEditor();
+    fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
+    await waitFor(() => expect(generateLook).toHaveBeenCalledTimes(1));
+    const firstCall = generateLook.mock.calls[0];
+    const firstKey = (firstCall[1] as { headers: Record<string, string> }).headers['Idempotency-Key'];
+    const dialog = screen.getByRole('dialog', { name: 'Generate a look?' });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Network Error');
+    // The confirmation stays open after an ambiguous transport outcome.
+    expect(dialog).toBeInTheDocument();
 
-    const props = outfitModal.props;
-    expect(props?.outfit).toMatchObject({ id: 'outfit-1', name: 'Rainy Day' });
-    const onSaved = props?.onSaved;
-    expect(onSaved).toBeTypeOf('function');
+    generateLook.mockResolvedValueOnce({ generation_id: 'gen-2', outfit_id: 'outfit-1' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Generate look (1 credit)' }));
+    await waitFor(() => expect(generateLook).toHaveBeenCalledTimes(2));
+    const secondCall = generateLook.mock.calls[1];
+    expect(secondCall[0]).toEqual(firstCall[0]);
+    expect(secondCall[0]).toBe(firstCall[0]);
+    expect((secondCall[1] as { headers: Record<string, string> }).headers['Idempotency-Key']).toBe(firstKey);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
 
-    act(() => onSaved?.({ id: 'outfit-1', name: 'Rainy Day Updated' }));
+  it('keeps an unresolved attempt across dismissal, offers recovery, and reopens the same-key confirmation', async () => {
+    generateLook.mockRejectedValueOnce(new Error('Network Error'));
+    renderPage({ seed: [] });
 
-    const dialog = screen.getByRole('dialog');
-    expect(dialog).toHaveTextContent('Generate a look for Rainy Day Updated?');
-    expect(dialog).toHaveTextContent('This uses 1 of your daily credits.');
-    expect(generateLook).not.toHaveBeenCalled();
+    openOutfitEditor();
+    requestLookFromEditor();
+    fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
+    await waitFor(() => expect(generateLook).toHaveBeenCalledTimes(1));
+    const firstKey = (generateLook.mock.calls[0][1] as { headers: Record<string, string> }).headers['Idempotency-Key'];
+    const firstBody = generateLook.mock.calls[0][0];
+
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Generate a look?' })).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Generate a look?' })).toBeNull());
+    expect(outfitModal.props?.lookState).toBe('unresolved');
+    expect(generateLook).toHaveBeenCalledTimes(1);
+
+    // Reopening the confirmation for that same attempt is the recovery path.
+    act(() => outfitModal.props?.onRecoverLook?.('outfit-1'));
+    const recovered = screen.getByRole('dialog', { name: 'Generate a look?' });
+    expect(within(recovered).getByTestId('generate-look-recovery')).toBeInTheDocument();
+    expect(within(recovered).getByRole('alert')).toHaveTextContent('Network Error');
+    expect(generateLook).toHaveBeenCalledTimes(1);
+
+    generateLook.mockResolvedValueOnce({ generation_id: 'gen-2', outfit_id: 'outfit-1' });
+    fireEvent.click(within(recovered).getByRole('button', { name: 'Generate look (1 credit)' }));
+    await waitFor(() => expect(generateLook).toHaveBeenCalledTimes(2));
+    expect(generateLook.mock.calls[1][0]).toEqual(firstBody);
+    expect((generateLook.mock.calls[1][1] as { headers: Record<string, string> }).headers['Idempotency-Key']).toBe(firstKey);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('keeps polling outfits and credits while an unresolved attempt exists even with a stale non-active row', async () => {
+    generateLook.mockRejectedValueOnce(new Error('Network Error'));
+    renderPage({ seed: [] });
+
+    openOutfitEditor();
+    requestLookFromEditor();
+    fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
+    await waitFor(() => expect(generateLook).toHaveBeenCalledTimes(1));
+
+    const outfitOptions = vi.mocked(useGetOutfits).mock.calls.at(-1)?.[0] as {
+      query: { refetchInterval: (query: { state: { data: unknown } }) => number | false };
+    };
+    expect(outfitOptions.query.refetchInterval({
+      state: { data: { outfits: [outfit()] } },
+    })).toBe(OUTFIT_POLL_MS);
+    const userOptions = vi.mocked(useGetUsersMe).mock.calls.at(-1)?.[0] as {
+      query: { enabled: boolean; refetchInterval: number | false };
+    };
+    expect(userOptions.query.enabled).toBe(true);
+    expect(userOptions.query.refetchInterval).toBe(OUTFIT_POLL_MS);
+  });
+
+  it('keeps an accepted latch and polling across a stale or failed read, then clears on the authoritative generation', async () => {
+    const staleComplete = outfit({
+      latestGeneration: { id: 'gen-1', status: 'Complete', errorCode: null, createdAt: 'x' },
+      look: { generationId: 'gen-1', url: LOOK_URL, createdAt: 'x' },
+    });
+    mockOutfits(outfitResponse(staleComplete));
+    const { rerender, queryClient } = renderPage({ seed: [] });
+    openOutfitEditor();
+    requestLookFromEditor();
+    fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    // A stale cached-like read (old Complete generation) must not clear the latch.
+    mockOutfits(outfitResponse(staleComplete));
+    rerender(<QueryClientProvider client={queryClient}><WardrobePage /></QueryClientProvider>);
+    await flush();
+    const staleOptions = vi.mocked(useGetOutfits).mock.calls.at(-1)?.[0] as {
+      query: { refetchInterval: (query: { state: { data: unknown } }) => number | false };
+    };
+    expect(staleOptions.query.refetchInterval({
+      state: { data: { outfits: [staleComplete] } },
+    })).toBe(OUTFIT_POLL_MS);
+    expect(vi.mocked(useGetUsersMe).mock.calls.at(-1)?.[0]).toMatchObject({
+      query: { enabled: true, refetchInterval: OUTFIT_POLL_MS },
+    });
+
+    // A failed refresh leaves the accepted latch and polling in place too.
+    mockOutfits(outfitResponse(staleComplete), { isError: true });
+    rerender(<QueryClientProvider client={queryClient}><WardrobePage /></QueryClientProvider>);
+    await waitFor(() => expect(outfitModal.props?.lookStatusUnavailable).toBe(true));
+    expect(outfitModal.props?.lookState).toBe('accepted');
+    expect(vi.mocked(useGetOutfits).mock.calls.at(-1)?.[0]).toMatchObject({
+      query: { refetchInterval: expect.any(Function) },
+    });
+
+    // An authoritative read reflecting the accepted generation in a recognized
+    // state clears the latch.
+    mockOutfits(outfitResponse(outfit({
+      latestGeneration: { id: 'gen-2', status: 'Complete', errorCode: null, createdAt: 'x' },
+      look: { generationId: 'gen-2', url: LOOK_URL, createdAt: 'x' },
+    })));
+    rerender(<QueryClientProvider client={queryClient}><WardrobePage /></QueryClientProvider>);
+    await waitFor(() => expect(outfitModal.props?.lookState).toBe('idle'));
+  });
+
+  it('clears an accepted latch when a newer authoritative latest generation supersedes it', async () => {
+    const { rerender, queryClient } = renderPage({ seed: [] });
+    openOutfitEditor();
+    requestLookFromEditor();
+    fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    mockOutfits(outfitResponse(outfit({
+      latestGeneration: { id: 'gen-newer', status: 'Pending', errorCode: null, createdAt: 'x' },
+      look: null,
+    })));
+    rerender(<QueryClientProvider client={queryClient}><WardrobePage /></QueryClientProvider>);
+    await waitFor(() => expect(outfitModal.props?.lookState).toBe('idle'));
+  });
+
+  it('treats a later authoritative terminal Failed as a new confirmation with a new key', async () => {
+    generateLook.mockRejectedValueOnce(new Error('Network Error'));
+    const { rerender, queryClient } = renderPage({ seed: [] });
+    openOutfitEditor();
+    requestLookFromEditor();
+    fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
+    await waitFor(() => expect(generateLook).toHaveBeenCalledTimes(1));
+    const firstKey = (generateLook.mock.calls[0][1] as { headers: Record<string, string> }).headers['Idempotency-Key'];
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Generate a look?' })).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(outfitModal.props?.lookState).toBe('unresolved'));
+
+    mockOutfits(outfitResponse(outfit({
+      latestGeneration: { id: 'gen-failed', status: 'Failed', errorCode: 'base_photo_unavailable', createdAt: 'x' },
+      look: null,
+    })));
+    rerender(<QueryClientProvider client={queryClient}><WardrobePage /></QueryClientProvider>);
+    await waitFor(() => expect(outfitModal.props?.lookState).toBe('idle'));
+
+    // The ordinary Retry is now a new explicit confirmation with a fresh key.
+    generateLook.mockResolvedValueOnce({ generation_id: 'gen-2', outfit_id: 'outfit-1' });
+    act(() => outfitModal.props?.onRequestLook?.(outfitModal.props.outfit!));
+    const dialog = screen.getByRole('dialog', { name: 'Generate a look?' });
+    expect(within(dialog).queryByTestId('generate-look-recovery')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Generate look (1 credit)' }));
+    await waitFor(() => expect(generateLook).toHaveBeenCalledTimes(2));
+    const secondKey = (generateLook.mock.calls[1][1] as { headers: Record<string, string> }).headers['Idempotency-Key'];
+    expect(secondKey).not.toBe(firstKey);
   });
 });
-
-/**
- * Issue 313 — the Wardrobe keeps every card action but no creation entry.
- *
- * `POST /outfits` has exactly one caller in the app (the Fitting Room's save
- * path), so this page must offer no control that could reach it: no `+ Create
- * Outfit`, and no create button in the empty state either.
- */
 describe('WardrobePage outfit creation entry', () => {
   it('offers no create entry on a page that already has outfits', () => {
     renderPage({ seed: [] });
@@ -763,7 +1160,7 @@ describe('WardrobePage outfit creation entry', () => {
     expect(screen.queryByRole('button', { name: /Create Outfit/ })).toBeNull();
   });
 
-  it('renders only view, rename, delete, Generate look and the member badge as card actions', () => {
+  it('renders only the edit opener as a card action; no look action lives on the card', () => {
     mockOutfits(outfitResponse(outfit({
       wearableItems: [
         { id: 'item-1', name: 'Coat', category: 'Outerwear', images: [], archivedAt: '2026-03-01T09:00:00.000Z' },
@@ -771,9 +1168,10 @@ describe('WardrobePage outfit creation entry', () => {
     })));
     renderPage({ seed: [] });
 
-    // The card's actions: open the edit dialog, and start the confirmed look.
-    expect(screen.getByRole('button', { name: 'Edit Rainy Day' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Generate look for Rainy Day' })).toBeInTheDocument();
+    const opener = screen.getByRole('button', { name: 'Edit Rainy Day' });
+    expect(opener).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Generate look|New look|Retry/ })).toBeNull();
+    expect(within(opener.closest('article')!).getAllByRole('button')).toEqual([opener]);
     // The member badge lives in the edit dialog, over the frozen member list.
     expect(screen.queryByTestId('outfit-member-archived')).toBeNull();
   });
@@ -871,8 +1269,8 @@ describe('WardrobePage dialog scroll lock', () => {
     renderPage({ seed: [] });
     expect(isDocumentScrollLocked()).toBe(false);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate look for Rainy Day' }));
-    const dialog = screen.getByRole('dialog', { name: 'Generate a look for Rainy Day?' });
+    openOutfitEditor();
+    const dialog = requestLookFromEditor();
     await waitFor(() => expect(isDocumentScrollLocked()).toBe(true));
 
     const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
@@ -883,28 +1281,36 @@ describe('WardrobePage dialog scroll lock', () => {
     }
 
     fireEvent.click(cancel);
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Generate a look?' })).toBeNull());
+    // The editor reopened sequentially; closing it releases the one scroll lock.
+    expect(screen.getByRole('dialog', { name: 'Edit Outfit' })).toBeInTheDocument();
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Close outfit' }));
     await waitFor(() => expect(isDocumentScrollLocked()).toBe(false));
   });
 
-  it('stays locked while the outfit dialog closes under the look dialog', async () => {
+  it('keeps one modal and one scroll lock through the sequential editor-to-confirmation handoff', async () => {
     renderPage({ seed: [] });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Edit Rainy Day' }));
-    const outfitDialog = screen.getByTestId('outfit-modal-stand-in');
+    openOutfitEditor();
     await waitFor(() => expect(isDocumentScrollLocked()).toBe(true));
 
-    // The save opens the look confirmation before the outfit dialog closes: the
-    // real OutfitModal calls onSaved, then onClose.
-    fireEvent.click(within(outfitDialog).getByRole('button', { name: 'Save outfit' }));
-    const lookDialog = screen.getByRole('dialog', { name: 'Generate a look for Rainy Day?' });
+    // Activating the Look action closes the editor and opens the standalone
+    // confirmation in one sequential handoff; the two dialogs never stack.
+    const lookDialog = requestLookFromEditor();
     await waitFor(() => expect(isDocumentScrollLocked()).toBe(true));
 
     expect(screen.queryByTestId('outfit-modal-stand-in')).toBeNull();
     expect(isDocumentScrollLocked()).toBe(true);
-    expect(screen.getByRole('dialog', { name: 'Generate a look for Rainy Day?' })).toBeInTheDocument();
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(screen.getByRole('dialog', { name: 'Generate a look?' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Edit Outfit' })).toBeNull();
 
     fireEvent.click(within(lookDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Edit Outfit' })).toBeInTheDocument());
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(isDocumentScrollLocked()).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Close outfit' }));
     await waitFor(() => expect(isDocumentScrollLocked()).toBe(false));
   });
 });

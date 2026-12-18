@@ -33,7 +33,7 @@ export default function OutfitLookupNotice({ outfit, isLoading }: OutfitLookupNo
 
   return (
     <Alert data-testid="outfit-lookup-hit" role="status">
-      <Item variant="muted">
+      <Item variant="muted" className="min-w-0">
         <ItemMedia variant="image">
           {lookImage ? (
             <CachedImage
@@ -45,8 +45,12 @@ export default function OutfitLookupNotice({ outfit, isLoading }: OutfitLookupNo
             <span className="text-[10px] text-muted-foreground">No look</span>
           )}
         </ItemMedia>
-        <ItemContent>
-          <ItemTitle>{name}</ItemTitle>
+        <ItemContent className="min-w-0">
+          <div data-bounded-title className="min-w-0 flex-1">
+            <ItemTitle className="w-full min-w-0">
+              <span className="block w-full min-w-0 truncate">{name}</span>
+            </ItemTitle>
+          </div>
           <ItemDescription>Saved outfit · {records}</ItemDescription>
         </ItemContent>
       </Item>

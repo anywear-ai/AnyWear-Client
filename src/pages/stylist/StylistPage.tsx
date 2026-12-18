@@ -30,7 +30,7 @@ import StylistComposerStatus from '../../components/stylist/StylistComposerStatu
 import StylistImageDataRenderer from '../../components/stylist/StylistImageDataRenderer';
 import VerifiedAssistantMessage from '../../components/stylist/VerifiedAssistantMessage';
 import StylistTaskGroup from '../../components/stylist/StylistTaskCard';
-import { StylistRunActivityContext } from '../../components/stylist/stylist-run-activity-context';
+import { StylistRunTruthContext, type StylistRunTruth } from '../../components/stylist/stylist-run-activity-context';
 import {
   ChildGateApprovalContext,
   type ChildGateResponder,
@@ -80,8 +80,10 @@ import {
   buildPriorHistory,
   currentRootReply,
   mergeThreadMessages,
+  subagentErrors,
   subagentParentLinks,
   unresolvedUserImageIds,
+  withSubagentErrors,
   withUnavailableUserImages,
   type StylistThreadMessage,
 } from './stylistHistory';
@@ -110,12 +112,17 @@ const STYLIST_SUGGESTIONS = [
 ];
 
 /**
- * Whether a run row status is a nonterminal active run with work in flight.
- * Only these runs' rebuilt replies may hold a delegated card in the honest
- * reconnecting state: the authoritative state has not settled yet.
+ * The Client-owned delegated-task truth derived from one authoritative run
+ * status read (#509). A nonterminal active run (`running` / `waiting_children`)
+ * is `active`; an `unknown` status (a partial read whose status read failed)
+ * stays `reconnecting`; a terminal failed run is `failed`; everything else is
+ * `live` and the task card derives its state from the runtime data.
  */
-function runIsActive(status: string, terminal: boolean): boolean {
-  return !terminal && (status === 'running' || status === 'waiting_children');
+function runTruthOf(status: string): StylistRunTruth {
+  if (status === 'running' || status === 'waiting_children') return 'active';
+  if (status === 'unknown') return 'reconnecting';
+  if (status === 'failed') return 'failed';
+  return 'live';
 }
 
 /**
@@ -129,7 +136,7 @@ function localHistory(
   read: Pick<ColdRebuild, 'messages' | 'status' | 'interrupts' | 'approvals' | 'events'>,
   showThinking: boolean,
 ): ReturnType<typeof fromAgUiSnapshotMessages> {
-  return settleUnattachedActionState(fromAgUiSnapshotMessages(
+  return withSubagentErrors(settleUnattachedActionState(fromAgUiSnapshotMessages(
     withAuthoritativeInterrupts(read.messages, {
       status: read.status,
       interrupts: read.interrupts,
@@ -137,7 +144,7 @@ function localHistory(
     }),
     { showThinking, joinAdjacentAssistantMessages: true },
     subagentParentLinks(read.events),
-  ));
+  )), subagentErrors(read.events));
 }
 
 /** A suffix can start inside a text block or an already visible call. */
@@ -339,10 +346,11 @@ export default function StylistPage() {
   }, [failure]);
   // True while a same-session whole-reply Refresh is pending (transient only).
   const [refreshPending, setRefreshPending] = useState(false);
-  // The latest authoritative read says the current durable run is still active
-  // (nonterminal `running` / `waiting_children`). A rebuilt reply from such a
-  // run must not let an unresolved delegated task card settle to Done.
-  const [activeRun, setActiveRun] = useState(false);
+  // The Client-owned delegated-task transport/run truth (#509): `reconnecting`
+  // from a transport drop (before the async resync) and on an unreachable or
+  // `unknown` read, `active` for an authoritative rebuilt running/waiting
+  // run, `failed` for an authoritative terminal failure, else `live`.
+  const [runTruth, setRunTruth] = useState<StylistRunTruth>('live');
   // The persisted durable run of a reopened, still-active run whose journal is
   // replayed into an isolated pending view until canonical history settles it.
   const [recoveryRunId, setRecoveryRunId] = useState<string | null>(null);
@@ -456,7 +464,7 @@ export default function StylistPage() {
       if (reachable !== null) {
         agent.adoptCursor(reachable.lastSeq);
         rememberSubagentLinks(subagentLinksRef.current, reachable.events);
-        setActiveRun(runIsActive(reachable.status, reachable.terminal));
+        setRunTruth(runTruthOf(reachable.status));
       }
       // A terminal failed run contributes no assistant reply: its journal's
       // partial output is pending-only and the canonical history stays prior.
@@ -517,6 +525,7 @@ export default function StylistPage() {
             approvals: reachable?.approvals ?? [],
           }),
           currentParentToolCallIds: subagentParentLinks(reachable?.events ?? []),
+          currentSubagentErrors: subagentErrors(reachable?.events ?? []),
           showThinking: thinkingVisible,
           resolveImages,
         });
@@ -558,6 +567,12 @@ export default function StylistPage() {
     onError: (error) => {
       const next = failureFor(error);
       if (next.kind !== 'none') {
+        // The pinned runtime synthesizes RUN_ERROR on a dropped stream and
+        // marks the root and nested work incomplete/error. That is transport
+        // unknown, not a terminal failure: switch the delegated-task truth
+        // BEFORE the async resync so the very first render is reconnecting.
+        if (next.kind === 'disconnected') setRunTruth('reconnecting');
+        else if (next.kind === 'failed') setRunTruth('failed');
         // A Stop captured while an admission was in flight stays an in-memory
         // intent across a 409 `run_active`: the conflict names the run to
         // Reattach to, after which the verified durable id may receive it.
@@ -623,7 +638,7 @@ export default function StylistPage() {
       return { kind: 'not-activated', failure: { kind: 'failed' } };
     }
     runtime.thread.reset([...prefix, ...reply]);
-    setActiveRun(false);
+    setRunTruth('live');
     setEpoch((value) => value + 1);
     return { kind: 'activated' };
   }, [agent, thinkingVisible, resolveImages, runtime]);
@@ -705,7 +720,7 @@ export default function StylistPage() {
       if (useChatStore.getState().durableRunId !== null) return;
       const canonical = await buildPriorHistory(entries, null, thinkingVisible, resolveImages);
       runtime.thread.reset(canonical);
-      setActiveRun(false);
+      setRunTruth('live');
       setEpoch((value) => value + 1);
     } catch {
       // The old canonical branch already shown by history.load remains valid.
@@ -781,7 +796,7 @@ export default function StylistPage() {
 
     useChatStore.getState().resetConversation();
     verifiedRunIdRef.current = null;
-    setActiveRun(false);
+    setRunTruth('live');
     setFailure({ kind: 'none' });
     setRecoveryRunId(null);
     setEpoch((value) => value + 1);
@@ -836,7 +851,7 @@ export default function StylistPage() {
         // branch must keep showing rather than being silently lost.
         refreshOrchestrator?.handleCancel();
         runtime.thread.reset([...prefix, ...reply]);
-        setActiveRun(false);
+        setRunTruth('live');
         setEpoch((value) => value + 1);
         setFailure({ kind: 'none' });
         useChatStore.getState().setDurableRunId(runId);
@@ -867,7 +882,7 @@ export default function StylistPage() {
         }
       }
       runtime.thread.reset([...current.slice(0, end), ...reply]);
-      setActiveRun(false);
+      setRunTruth('live');
       setEpoch((value) => value + 1);
       setFailure({ kind: 'none' });
       useChatStore.getState().setDurableRunId(runId);
@@ -968,13 +983,16 @@ export default function StylistPage() {
       readonly type?: unknown;
       readonly outcome?: { readonly type?: unknown } | null;
     };
-    if (record.type === EventType.RUN_STARTED) setActiveRun(false);
+    if (record.type === EventType.RUN_STARTED) setRunTruth('live');
     if (record.type === EventType.RUN_FINISHED) {
       const outcome = record.outcome?.type;
-      setActiveRun(false);
+      setRunTruth('live');
       if (outcome !== 'interrupt') clearStopRequest();
     } else if (record.type === EventType.RUN_ERROR) {
-      setActiveRun(false);
+      // A wire RUN_ERROR is an authoritative terminal failure (the synthetic
+      // RUN_ERROR the pinned runtime raises on a dropped stream never reaches
+      // this adapter-level handler).
+      setRunTruth('failed');
       clearStopRequest();
     }
   }, [clearStopRequest, finishConfirmedCancellation, refreshOrchestrator]);
@@ -1099,7 +1117,7 @@ export default function StylistPage() {
     if (read.terminal && (pendingStopRef.current === null || read.runId === verifiedRunIdRef.current)) {
       clearStopRequest();
     }
-    setActiveRun(runIsActive(read.status, read.terminal));
+    setRunTruth(runTruthOf(read.status));
     agent.adoptCursor(read.lastSeq);
     rememberSubagentLinks(subagentLinksRef.current, read.events);
     const hydrated = await hydrateRead(read);
@@ -1142,6 +1160,7 @@ export default function StylistPage() {
       async (read) => {
         if (useChatStore.getState().durableRunId !== durableRunId) return;
         if (!read.reachable) {
+          setRunTruth('reconnecting');
           setFailure({ kind: 'disconnected' });
           return;
         }
@@ -1153,10 +1172,14 @@ export default function StylistPage() {
           await retryPriorHistory(durableRunId);
           await applyRead(read);
         } catch {
+          setRunTruth('reconnecting');
           setFailure({ kind: 'disconnected' });
         }
       },
-      () => setFailure({ kind: 'disconnected' }),
+      () => {
+        setRunTruth('reconnecting');
+        setFailure({ kind: 'disconnected' });
+      },
     );
   }, [agent, applyRead, retryPriorHistory, finishConfirmedCancellation]);
   useEffect(() => {
@@ -1168,6 +1191,7 @@ export default function StylistPage() {
       async (read) => {
         if (useChatStore.getState().durableRunId !== durableRunId) return;
         if (!read.reachable) {
+          setRunTruth('reconnecting');
           setFailure({ kind: 'disconnected' });
           return;
         }
@@ -1179,12 +1203,16 @@ export default function StylistPage() {
           await retryPriorHistory(durableRunId);
           await applyRead(read);
         } catch {
+          setRunTruth('reconnecting');
           setFailure({ kind: 'disconnected' });
           return;
         }
         setFailure({ kind: 'none' });
       },
-      () => setFailure({ kind: 'disconnected' }),
+      () => {
+        setRunTruth('reconnecting');
+        setFailure({ kind: 'disconnected' });
+      },
     );
   }, [agent, applyRead, retryPriorHistory, finishConfirmedCancellation]);
 
@@ -1205,7 +1233,7 @@ export default function StylistPage() {
     const entries = threadId === null ? [] : await agent.readThreadHistory(threadId);
     const prior = await buildPriorHistory(entries, durableRunId, thinkingVisible, resolveImages);
     runtime.thread.reset(prior);
-    setActiveRun(false);
+    setRunTruth('live');
     setEpoch((value) => value + 1);
   }, [agent, runtime, thinkingVisible, resolveImages]);
 
@@ -1225,7 +1253,7 @@ export default function StylistPage() {
       finishConfirmedCancellation(durableRunId);
       return;
     }
-    setActiveRun(runIsActive(read.status, read.terminal));
+    setRunTruth(runTruthOf(read.status));
     if (read.terminal) clearStopRequest();
     const threadId = useChatStore.getState().threadId;
     const entries = threadId === null ? [] : await agent.readThreadHistory(threadId);
@@ -1250,6 +1278,7 @@ export default function StylistPage() {
         approvals: read.approvals,
       }),
       currentParentToolCallIds: subagentParentLinks(read.events),
+      currentSubagentErrors: subagentErrors(read.events),
       showThinking: thinkingVisible,
       resolveImages,
     });
@@ -1356,6 +1385,7 @@ export default function StylistPage() {
         try {
           await retryPriorHistory(durableRunId);
         } catch {
+          setRunTruth('reconnecting');
           setFailure({ kind: 'disconnected' });
           return;
         }
@@ -1394,6 +1424,7 @@ export default function StylistPage() {
               );
               return;
             }
+            setRunTruth('reconnecting');
             setFailure({ kind: 'disconnected' });
             return;
           }
@@ -1415,7 +1446,11 @@ export default function StylistPage() {
       const last = events[events.length - 1];
       const current = runtime.thread.getState();
       if (current.isRunning || current.messages !== messages || useChatStore.getState().durableRunId !== durableRunId) return;
-      if (terminated) setActiveRun(false);
+      // A wire RUN_ERROR terminator is an authoritative terminal failure; any
+      // other terminator (success, parked interrupt) resolves the truth back
+      // to live (a parked gate still derives Waiting from its pending gate).
+      if (terminated) setRunTruth(last?.kind === EventType.RUN_ERROR ? 'failed' : 'live');
+      let terminalFailure = false;
       if (!terminated) {
         // The replay ended without a wire terminator. The run's events page
         // (JSON) may still authoritatively report terminal cancelled (for
@@ -1423,7 +1458,8 @@ export default function StylistPage() {
         try {
           const state = await agent.readTerminalState(durableRunId, agent.appliedSeq);
           if (useChatStore.getState().durableRunId !== durableRunId) return;
-          setActiveRun(runIsActive(state.status, state.terminal));
+          setRunTruth(runTruthOf(state.status));
+          terminalFailure = state.terminal && state.status === 'failed';
           if (state.terminal && state.status === 'cancelled') {
             finishConfirmedCancellation(durableRunId);
             return;
@@ -1440,6 +1476,7 @@ export default function StylistPage() {
       if (isParkedPage(events) || interruptsInJournal(events).length > 0 || hasImageJournalRows(events)) {
         const read = await agent.coldRebuild(durableRunId);
         if (!read.reachable) {
+          setRunTruth('reconnecting');
           setFailure({ kind: 'disconnected' });
           return;
         }
@@ -1462,6 +1499,7 @@ export default function StylistPage() {
         if (currentRootReply(messages) !== undefined) {
           const read = await agent.coldRebuild(durableRunId);
           if (!read.reachable) {
+            setRunTruth('reconnecting');
             setFailure({ kind: 'disconnected' });
             return;
           }
@@ -1470,7 +1508,7 @@ export default function StylistPage() {
             return;
           }
           rememberSubagentLinks(subagentLinksRef.current, read.events);
-          setActiveRun(runIsActive(read.status, read.terminal));
+          setRunTruth(runTruthOf(read.status));
           const hydrated = await hydrateRead(read);
           const rebuilt = withUnavailableUserImages(
             localHistory(hydrated.read, thinkingVisible),
@@ -1489,9 +1527,12 @@ export default function StylistPage() {
       );
       if (paintedSeq !== undefined) agent.adoptCursor(paintedSeq);
       if (terminated) clearStopRequest();
-      setFailure(terminated && last?.kind === EventType.RUN_ERROR ? { kind: 'failed' } : { kind: 'none' });
+      setFailure(terminalFailure || (terminated && last?.kind === EventType.RUN_ERROR)
+        ? { kind: 'failed' }
+        : { kind: 'none' });
     } catch {
       // Keep the disconnected banner and cursor for another press.
+      setRunTruth('reconnecting');
     } finally {
       reading.current = false;
       setReconnecting(false);
@@ -1595,11 +1636,11 @@ export default function StylistPage() {
                 onKeyDownCapture={onStopCaptureKeyDown}
               >
                 <StylistImageDataRenderer />
-                <StylistRunActivityContext.Provider value={activeRun}>
+                <StylistRunTruthContext.Provider value={runTruth}>
                   <ChildGateApprovalContext.Provider value={respondToChildGate}>
                     <Thread autoFocus={false} components={threadComponents} />
                   </ChildGateApprovalContext.Provider>
-                </StylistRunActivityContext.Provider>
+                </StylistRunTruthContext.Provider>
               </div>
             </div>
           </StylistComposerStatusContext.Provider>

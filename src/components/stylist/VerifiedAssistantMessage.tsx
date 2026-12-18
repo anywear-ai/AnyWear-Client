@@ -50,6 +50,7 @@ import type { FileMessagePartComponent, ImageMessagePartComponent } from '@assis
 import { verifiedReloadRunConfig, visibleReplyAnchor } from '@/lib/chat/reply-refresh';
 import { useReplyRefreshControls } from './reply-refresh-context';
 import StylistTaskGroup from './StylistTaskCard';
+import { useStylistRunTruth } from './stylist-run-activity-context';
 
 // The official Thread's `components.AssistantMessage` composition point.
 //
@@ -185,7 +186,15 @@ const VerifiedRefreshRunButton: FC = () => {
   );
 };
 
-const MessageError: FC = () => (
+const MessageError: FC = () => {
+  const truth = useStylistRunTruth();
+  // A dropped stream makes the pinned runtime synthesize RUN_ERROR and mark
+  // the message incomplete/error with the transport text. That is not an
+  // authoritative failure: while the truth is transport-unknown, the existing
+  // "Connection lost." banner owns the state and the synthetic message error
+  // must not render as a failed reply.
+  if (truth === 'reconnecting') return null;
+  return (
   <MessagePrimitive.Error>
     <ErrorPrimitive.Root className="aui-message-error-root group/error border-destructive bg-destructive/10 text-destructive dark:bg-destructive/5 data-[run-state=in-progress]:border-border data-[run-state=in-progress]:bg-muted/40 data-[run-state=in-progress]:text-muted-foreground mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border p-3 text-sm data-[run-state=stale]:border-amber-500/40 data-[run-state=stale]:bg-amber-500/10 data-[run-state=stale]:text-amber-800 dark:text-red-200 dark:data-[run-state=stale]:text-amber-200">
       <TriangleAlertIcon className="hidden size-4 shrink-0 group-data-[run-state=stale]/error:block" />
@@ -210,7 +219,8 @@ const MessageError: FC = () => (
       </AuiIf>
     </ErrorPrimitive.Root>
   </MessagePrimitive.Error>
-);
+  );
+};
 
 const MessageFile: FileMessagePartComponent = (part) => {
   const image =

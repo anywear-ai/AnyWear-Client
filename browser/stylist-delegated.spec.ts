@@ -876,3 +876,121 @@ test('a stream drop while the delegated child is still active keeps the card Rec
   await taskHeader(page).click();
   await expect(page.locator('[data-slot="task-card-transcript"]')).toContainText('Still looking for the coat.');
 });
+test('a held resync still shows Reconnecting… (Working) from the first post-drop render, never Couldn’t finish', async ({
+  authenticatedPage: page,
+}) => {
+  interface Harness {
+    controller: ReadableStreamDefaultController<Uint8Array> | null;
+  }
+  await page.addInitScript(() => {
+    const w = window as unknown as { fetch: typeof window.fetch; __activeHarness: Harness };
+    const harness: Harness = { controller: null };
+    w.__activeHarness = harness;
+    const original = w.fetch.bind(window);
+    w.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method === 'POST' && url.endsWith('/chat')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) { harness.controller = controller; },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      return original(input, init);
+    };
+  });
+
+  const prefix = activeDelegatedPrefix();
+  const suffix = activeDelegatedSuffix();
+  let suffixAvailable = false;
+  let releaseResync!: () => void;
+  const resyncGate = new Promise<void>((resolve) => { releaseResync = resolve; });
+  let resyncHeld = false;
+  let statusServed = 0;
+  await page.route(/http:\/\/localhost:3000\/chat\/runs\/[^/]+\/events/, async (route) => {
+    const accept = route.request().headers().accept ?? '';
+    const after = Number(new URL(route.request().url()).searchParams.get('after_seq') ?? '0');
+    if (accept.includes('text/event-stream')) {
+      if (after === 0) {
+        // Hold the disconnect's authoritative resync read open.
+        if (!resyncHeld) { resyncHeld = true; await resyncGate; }
+        return route.fulfill({
+          contentType: 'text/event-stream', body: sse(suffixAvailable ? [...prefix, ...suffix] : prefix),
+        });
+      }
+      if (after === 10) return route.fulfill({ contentType: 'text/event-stream', body: sse(suffix) });
+      return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"unexpected_after"}' });
+    }
+    statusServed += 1;
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        run_id: RUN_ID,
+        status: suffixAvailable ? 'succeeded' : 'running',
+        terminal: suffixAvailable,
+        last_seq: suffixAvailable ? 17 : 10,
+        events: [],
+      }),
+    });
+  });
+  await page.route('http://localhost:3000/chat/approvals', (route) => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify({ approvals: [] }),
+  }));
+  await page.route(/http:\/\/localhost:3000\/chat\/threads\/[^/]+\/messages/, (route) => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ thread_id: THREAD_ID, messages: [], next_cursor: null }),
+  }));
+
+  await page.goto('/stylist');
+  await send(page, 'show me my clothes');
+  const emit = async (event: Record<string, unknown>) => {
+    await page.evaluate((payload: Record<string, unknown>) => {
+      const harness = (window as unknown as { __activeHarness: Harness }).__activeHarness;
+      harness.controller?.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`));
+    }, event);
+  };
+  for (const item of prefix) await emit(item);
+  await expect(taskCard(page)).toHaveAttribute('data-state', 'working');
+  await expect(taskHeader(page)).toContainText('Working');
+
+  // Drop the stream while the child is still active, with the resync held.
+  await page.evaluate(() => {
+    const harness = (window as unknown as { __activeHarness: Harness }).__activeHarness;
+    harness.controller?.error(new TypeError('network connection dropped'));
+  });
+  await expect(page.getByText('Connection lost.', { exact: true })).toBeVisible();
+  // The resync has not answered yet: this is the immediate post-drop state.
+  expect(resyncHeld).toBe(true);
+  expect(statusServed).toBe(0);
+  await expect(taskHeader(page)).toContainText('Reconnecting…');
+  await expect(taskCard(page)).toHaveAttribute('data-state', 'working');
+  const immediateHeader = await taskHeader(page).textContent();
+  expect(immediateHeader).not.toContain('Done');
+  expect(immediateHeader).not.toContain('Couldn’t finish');
+  await expect(page.getByText('Couldn’t finish', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Done', { exact: true })).toHaveCount(0);
+  // Neither the synthetic transport text nor a synthetic message error block.
+  await expect(page.getByText('network connection dropped', { exact: false })).toHaveCount(0);
+  await expect(page.locator('.aui-message-error-root')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Allow' })).toHaveCount(0);
+  await expect(assistantRoots(page)).toHaveCount(1);
+
+  // Release the authoritative active resync: still Reconnecting…, never Done.
+  releaseResync();
+  await expect.poll(() => statusServed).toBeGreaterThan(0);
+  await page.waitForTimeout(150);
+  await expect(taskHeader(page)).toContainText('Reconnecting…');
+  await expect(taskCard(page)).toHaveAttribute('data-state', 'working');
+  await expect(page.getByText('Couldn’t finish', { exact: true })).toHaveCount(0);
+
+  // The authoritative state then resolves to completion: Done.
+  suffixAvailable = true;
+  await page.getByRole('button', { name: 'Reconnect', exact: true }).click();
+  await expect(page.getByText('Wear the coat with the boots.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Connection lost.', { exact: true })).toHaveCount(0);
+  await expect(taskCard(page)).toHaveAttribute('data-state', 'done');
+  await expect(taskHeader(page)).toContainText('Done');
+  await expect(assistantRoots(page)).toHaveCount(1);
+  await taskHeader(page).click();
+  await expect(page.locator('[data-slot="task-card-transcript"]')).toContainText('Still looking for the coat.');
+});

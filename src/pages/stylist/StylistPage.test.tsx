@@ -2185,3 +2185,219 @@ describe('StylistPage — live parked snapshot with an unresolved user image (#5
     expect(JSON.stringify(localStorage)).not.toContain(CDN);
   });
 });
+
+describe('StylistPage — ordinary pending terminal-success recovery (I+B acceptance)', () => {
+  it('keeps a live ordinary pending success retryable across canonical failures and clears it only after canonical success', async () => {
+    let posts = 0;
+    let resumed = false;
+    let canonicalReads = 0;
+    let canonicalFailuresRemaining = 0;
+    const journalAfterSeqs: number[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/chat')) {
+        posts += 1;
+        if (posts === 1) return parkStream();
+        resumed = true;
+        canonicalFailuresRemaining = 2;
+        return successStream(20, 'Done.');
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        canonicalReads += 1;
+        if (canonicalFailuresRemaining > 0) {
+          canonicalFailuresRemaining -= 1;
+          return json({ error: 'unavailable' }, 503);
+        }
+        return json({
+          thread_id: THREAD,
+          messages: resumed
+            ? [{ run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Done.' } }]
+            : [],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
+        if (accept.includes('text/event-stream')) {
+          journalAfterSeqs.push(after);
+          if (after === 0) return resumed ? successStream(20, 'Done.') : parkStream();
+          return sse([]);
+        }
+        return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
+          run_id: RUN,
+          status: resumed ? 'succeeded' : 'waiting_approval',
+          terminal: resumed,
+          last_seq: resumed ? 24 : 5,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('Try that coat on.');
+    fireEvent.click(await screen.findByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(posts).toBe(2));
+
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByText('Done.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+    expect(canonicalReads).toBe(1);
+
+    // The first Reconnect replays no unread wire events because the live
+    // success already advanced the cursor. Its terminal JSON status and the
+    // canonical read still determine the outcome: this second 503 must leave
+    // the pending slot, disconnected banner and Reconnect available.
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(canonicalReads).toBe(2));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByText('Done.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull();
+    expect(journalAfterSeqs).toContain(24);
+
+    // Only the third authoritative canonical read/import succeeds and clears
+    // the pending classification and failed transport banner.
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(
+      document.querySelector('[data-slot="aui_assistant-message-pending"]'),
+    ).toBeNull());
+    expect(await screen.findByText('Done.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+      .toHaveLength(1);
+    expect(canonicalReads).toBe(3);
+    expect(useChatStore.getState().durableRunId).toBe(RUN);
+  });
+
+  it('recovers a cold-reopened ordinary pending success after canonical failures and clears it on authoritative import', async () => {
+    seedRun();
+    const prefix = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+      event(2, {
+        type: 'CUSTOM',
+        name: 'anywear.user_message',
+        value: {
+          message: { id: 'cold-user', role: 'user', content: 'Reloaded pending question.' },
+        },
+      }),
+      event(3, { type: 'TEXT_MESSAGE_START', messageId: 'cold-reply', role: 'assistant' }),
+      event(4, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'cold-reply', delta: 'Cold pending answer.' }),
+    ];
+    const suffix = [
+      event(5, { type: 'TEXT_MESSAGE_END', messageId: 'cold-reply' }),
+      event(6, {
+        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' },
+      }),
+    ];
+    let terminal = false;
+    let canonicalReads = 0;
+    let canonicalFailuresRemaining = 0;
+    let releaseWarm: (() => void) | null = null;
+    const warmGate = new Promise<void>((resolve) => { releaseWarm = resolve; });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') throw new Error('a cold reopen must not POST');
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        canonicalReads += 1;
+        if (terminal && canonicalFailuresRemaining > 0) {
+          canonicalFailuresRemaining -= 1;
+          return json({ error: 'unavailable' }, 503);
+        }
+        return json({
+          thread_id: THREAD,
+          messages: terminal
+            ? [{
+              run_id: RUN,
+              message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Cold pending answer.' },
+            }]
+            : [],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');
+        if (accept.includes('text/event-stream')) {
+          if (after === 0) return sse(terminal ? [...prefix, ...suffix] : prefix);
+          if (after === 4) {
+            if (!terminal) {
+              terminal = true;
+              canonicalFailuresRemaining = 2;
+              await warmGate;
+            }
+            return sse(suffix);
+          }
+          return sse([]);
+        }
+        return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
+          run_id: RUN,
+          status: terminal ? 'succeeded' : 'running',
+          terminal,
+          last_seq: terminal ? 6 : 4,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await waitFor(() => expect(
+      document.querySelector('[data-slot="aui_assistant-message-pending"]'),
+    ).not.toBeNull());
+    expect(screen.getByText('Cold pending answer.')).toBeInTheDocument();
+    expect(screen.getByText('Reloaded pending question.')).toBeInTheDocument();
+    expect(screen.queryByText('Connection lost.')).toBeNull();
+    expect(canonicalReads).toBe(1);
+
+    releaseWarm!();
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByText('Cold pending answer.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+    expect(canonicalReads).toBe(2);
+
+    // Reconnect with the terminal cursor already applied must still consult
+    // the authoritative terminal status and retry canonical import. A second
+    // failed canonical read leaves the pending slot, banner and retry action
+    // in place instead of clearing the failure or resetting the generic view.
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(canonicalReads).toBe(3));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByText('Connection lost.')).toBeInTheDocument();
+    expect(screen.getByText('Cold pending answer.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(
+      document.querySelector('[data-slot="aui_assistant-message-pending"]'),
+    ).toBeNull());
+    expect(await screen.findByText('Cold pending answer.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
+    expect(screen.getAllByText('Cold pending answer.')).toHaveLength(1);
+    expect(screen.getAllByText('Reloaded pending question.')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+      .toHaveLength(1);
+    expect(canonicalReads).toBe(4);
+  });
+});

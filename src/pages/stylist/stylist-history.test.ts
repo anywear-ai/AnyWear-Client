@@ -727,6 +727,59 @@ describe('one-slot pending conversation projection (I+B)', () => {
     expect(entries.some((entry) => entry.message.id === 'history:r2:0')).toBe(true);
   });
 
+  it('replacement withholds a trailing retired user-only image tail and keeps the admitted current image user', async () => {
+    const RETIRED = '33333333-3333-4333-8333-333333333333';
+    const CURRENT = '55555555-5555-4555-8555-555555555555';
+    const entries: ThreadHistoryEntry[] = [
+      { runId: RUN_1, message: user('u0', 'Root question', CHAT_1) },
+      { runId: RUN_1, message: assistant('history:r1:0', 'Earlier committed reply.') },
+      { runId: RUN_2, message: user('u1', 'Parent question', CHAT_2) },
+      { runId: RUN_2, message: assistant('history:r2:1', 'Target reply.') },
+      { runId: RETIRED, message: user('u2-image', 'Retired image-only tail question', CHAT_2) },
+    ];
+    const canonicalBefore = structuredClone(entries);
+    const currentUser = user('current-image-user', 'Current image question', CHAT_1);
+    const view = await buildPendingConversationView({
+      historyEntries: entries,
+      currentRunId: CURRENT,
+      read: {
+        replacement: {
+          version: 1,
+          kind: 'replacement',
+          target: {
+            anchor: 'history:r2:1',
+            reply_run_id: RUN_2,
+            withhold_through_reply_run_id: RUN_2,
+          },
+        },
+        messages: [currentUser, assistant('live-pending', 'Replacement pending.')],
+        status: 'waiting_approval',
+        interrupts: [],
+        approvals: [],
+        events: [],
+      },
+      showThinking: true,
+      resolveImages: resolve,
+    });
+
+    expect(view.identity.kind).toBe('replacement');
+    expect(view.recovery).toBe(false);
+    expect(view.messages.map((message) => `${message.role}:${message.id}`)).toEqual([
+      'user:u0',
+      'assistant:history:r1:0',
+      'user:u1',
+      'user:current-image-user',
+      'assistant:live-pending',
+    ]);
+    expect(view.messages.some((message) => message.id === 'history:r2:1')).toBe(false);
+    expect(view.messages.some((message) => message.id === 'u2-image')).toBe(false);
+    expect(view.committedAssistantIds).toEqual(['history:r1:0']);
+    expect(view.committedAssistantIds).not.toContain('live-pending');
+    // Withholding is view-only; the authoritative history and its image refs
+    // stay byte-for-byte untouched.
+    expect(entries).toEqual(canonicalBefore);
+  });
+
   it('leaves canonical history unchanged and guesses no pending slot when the active target is invalid', async () => {
     const entries: ThreadHistoryEntry[] = [
       { runId: RUN_2, message: user('u2', 'Parent question', CHAT_2) },

@@ -90,7 +90,14 @@ export interface ReplacementWithheldRange {
  * an active replacement. The retained parent user (even when its CUSTOM row
  * shares the target reply's run id) precedes the first non-user target-reply
  * entry. The range runs through the last non-user entry of the declared
- * withhold boundary, including interleaved old-tail user rows.
+ * withhold boundary, including interleaved old-tail user rows. A retired tail
+ * can also end in user-only rows: a later ordinary run may have admitted an
+ * image-bearing CUSTOM user and then failed or been cancelled without a
+ * visible reply, so its users still appear after the declared reply boundary.
+ * When every entry after that boundary is a user row, those trailing old-tail
+ * users are part of the withheld slice too. Any non-user row after the
+ * boundary belongs to a newer visible run and leaves its surrounding rows
+ * retained.
  */
 export function replacementWithheldRange<Entry extends ReplacementHistoryEntry>(
   entries: readonly Entry[],
@@ -123,7 +130,10 @@ export function replacementWithheldRange<Entry extends ReplacementHistoryEntry>(
     && entry.runId === target.withhold_through_reply_run_id
     && entry.message.role === 'assistant'
   ))) return null;
-  return { start: targetFirst, end: boundaryLast };
+  const trailingUsersOnly = entries.slice(boundaryLast + 1).every((entry) => (
+    entry.message.role === 'user'
+  ));
+  return { start: targetFirst, end: trailingUsersOnly ? entries.length - 1 : boundaryLast };
 }
 
 /**

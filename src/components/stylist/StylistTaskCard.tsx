@@ -24,6 +24,7 @@ import {
 } from '@/components/assistant-ui/elements/reasoning.aui';
 import { ToolFallback } from '@/components/assistant-ui/elements/tool-fallback.aui';
 import { useChildGateApproval } from './delegated-approval-context';
+import { useStylistActiveRun } from './stylist-run-activity-context';
 
 // The app-owned `Thread.components.TaskGroup` composition (#509).
 //
@@ -48,6 +49,12 @@ const STATE_LABELS: Record<TaskCardState, string> = {
   failed: 'Couldn’t finish',
   cancelled: 'Cancelled',
 };
+
+/**
+ * The card's honest label while the run is authoritatively still active but a
+ * rebuilt view lost the task's own terminal facts: not Done, not failed.
+ */
+const RECONNECTING_LABEL = 'Reconnecting…';
 
 function pendingGateOf(messages: readonly ThreadMessage[] | undefined): ToolCallMessagePart | undefined {
   for (const message of messages ?? []) {
@@ -198,10 +205,18 @@ const TaskLane: FC<{
   onOpenChange: (toolCallId: string, open: boolean) => void;
 }> = ({ index, isOpen, onOpenChange }) => {
   const part = useAuiState((state) => state.message.parts[index]) as unknown as TaskPart | undefined;
+  const activeRun = useStylistActiveRun();
   const elapsed = useElapsed(part?.timing);
   if (part?.type !== 'tool-call') return null;
-  const state = stateOf(part);
-  const stateLabel = STATE_LABELS[state];
+  const derived = stateOf(part);
+  // A rebuilt view of an authoritatively ACTIVE run cannot prove a delegated
+  // task finished: `settleUnattachedActionState` removed the unattached
+  // requires-action status (so there is no local Allow/Deny) and the journal
+  // fold carries no terminal subagent outcome. Without a task result the card
+  // must not settle to Done: it stays honestly "Reconnecting…" instead.
+  const reconnecting = activeRun && derived === 'done' && part.result === undefined;
+  const state: TaskCardState = reconnecting ? 'working' : derived;
+  const stateLabel = reconnecting ? RECONNECTING_LABEL : STATE_LABELS[state];
   const messages = part.messages ?? [];
   const gate = pendingGateOf(messages);
   const childError = childErrorOf(messages);

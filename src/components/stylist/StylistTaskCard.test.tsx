@@ -26,6 +26,8 @@ import StylistTaskGroup from './StylistTaskCard';
 import VerifiedAssistantMessage from './VerifiedAssistantMessage';
 import { ChatImageServiceContext } from './chat-image-context';
 import { ChildGateApprovalContext, type ChildGateResponder } from './delegated-approval-context';
+import { StylistRunActivityContext } from './stylist-run-activity-context';
+import { settleUnattachedActionState } from '@/lib/chat/local-history';
 
 type Subscriber = Record<string, ((payload: any) => void) | undefined>;
 
@@ -110,11 +112,13 @@ function DelegatedThread({
   showThinking = true,
   history,
   respond,
+  activeRun = false,
 }: {
   readonly agent: HttpAgent;
   readonly showThinking?: boolean;
   readonly history?: ThreadHistoryAdapter;
   readonly respond?: ChildGateResponder;
+  readonly activeRun?: boolean;
 }) {
   const runtime = useAgUiRuntime({
     agent,
@@ -134,11 +138,13 @@ function DelegatedThread({
         resolveUrls: async (ids) => new Map(ids.map((id) => [id, { status: 'ok' as const, url: `https://img.test/${id}.png` }])),
       }}>
         <ChildGateApprovalContext.Provider value={responder}>
-          <StylistImageDataRenderer />
-          <Thread
-            autoFocus={false}
-            components={{ AssistantMessage: VerifiedAssistantMessage, TaskGroup: StylistTaskGroup }}
-          />
+          <StylistRunActivityContext.Provider value={activeRun}>
+            <StylistImageDataRenderer />
+            <Thread
+              autoFocus={false}
+              components={{ AssistantMessage: VerifiedAssistantMessage, TaskGroup: StylistTaskGroup }}
+            />
+          </StylistRunActivityContext.Provider>
         </ChildGateApprovalContext.Provider>
       </ChatImageServiceContext.Provider>
     </AssistantRuntimeProvider>
@@ -763,5 +769,75 @@ describe('#509 task card: reasoning, images and elapsed', () => {
     expect(card()).toHaveAttribute('data-state', 'done');
     expect(headerButton().textContent).not.toMatch(/\d+\s*[sm]\b/);
     expect(headerButton()).toHaveTextContent('Done');
+  });
+});
+
+describe('#509 task card: rebuilt view of an authoritatively active run', () => {
+  // The exact shape the page's cold rebuild produces after a stream drop while
+  // the child is still active: the journal fold has the root task call with NO
+  // result, conversion marks it requires-action, and the page's
+  // `settleUnattachedActionState` drops that status to complete/unknown so no
+  // local Allow/Deny is offered for a gate the Agent would refuse.
+  const inFlight = [
+    { id: 'u1', role: 'user', content: 'show me my clothes' },
+    {
+      id: 'm1', role: 'assistant', content: 'Let me check your wardrobe.',
+      toolCalls: [{ id: 'tc-task', type: 'function', function: { name: 'task', arguments: '{"subagent_type":"wardrobe_scout"}' } }],
+    },
+    { id: 'cm1', role: 'assistant', subagentRunId: 'child-1', content: 'Still looking for the coat.' },
+  ];
+  const links = new Map<string, string | undefined>([['child-1', 'tc-task']]);
+  const converted = settleUnattachedActionState(
+    (fromAgUiSnapshotMessages as any)(inFlight, { showThinking: true, joinAdjacentAssistantMessages: true }, links),
+  );
+  const history: ThreadHistoryAdapter = {
+    load: async () => ExportedMessageRepository.fromArray(converted as any),
+    append: async () => undefined,
+  };
+
+  it('reads Reconnecting… (never Done or Couldn’t finish) while the active run is unresolved, then Done when it settles', async () => {
+    const agent = scriptedAgent(() => undefined).agent;
+    const { rerender } = render(<DelegatedThread agent={agent} history={history} activeRun />);
+    await flushMany(8);
+
+    expect(card()).toHaveAttribute('data-state', 'working');
+    expect(within(headerButton()).getByText('Reconnecting…', { exact: true })).toBeInTheDocument();
+    expect(within(headerButton()).queryByText('Done', { exact: true })).toBeNull();
+    expect(within(headerButton()).queryByText('Couldn’t finish', { exact: true })).toBeNull();
+    expect(liveStatus()).toHaveTextContent('Reconnecting…: Wardrobe scout');
+    // No dangling local Allow/Deny for the settled unattached action state.
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    expect(assistantRoots()).toHaveLength(1);
+    // The rebuilt child text is still the read-only nested trace.
+    fireEvent.click(headerButton());
+    expect(transcript()).toHaveTextContent('Still looking for the coat.');
+    expect(document.querySelectorAll('.aui-assistant-action-bar-root')).toHaveLength(1);
+
+    // The authoritative state settles (the active-run flag clears): Done.
+    rerender(<DelegatedThread agent={agent} history={history} activeRun={false} />);
+    await flush();
+    expect(card()).toHaveAttribute('data-state', 'done');
+    expect(within(headerButton()).getByText('Done', { exact: true })).toBeInTheDocument();
+    expect(liveStatus()).toHaveTextContent('Done: Wardrobe scout');
+  });
+
+  it('keeps Done for a rebuilt active run whose task call already has its result', async () => {
+    const settledRaw = [
+      ...inFlight,
+      { id: 'tc-task:result', role: 'tool', toolCallId: 'tc-task', content: 'null' },
+    ];
+    const settled = settleUnattachedActionState(
+      (fromAgUiSnapshotMessages as any)(settledRaw, { showThinking: true, joinAdjacentAssistantMessages: true }, links),
+    );
+    const settledHistory: ThreadHistoryAdapter = {
+      load: async () => ExportedMessageRepository.fromArray(settled as any),
+      append: async () => undefined,
+    };
+    render(<DelegatedThread agent={scriptedAgent(() => undefined).agent} history={settledHistory} activeRun />);
+    await flushMany(8);
+    expect(card()).toHaveAttribute('data-state', 'done');
+    expect(within(headerButton()).getByText('Done', { exact: true })).toBeInTheDocument();
+    expect(within(headerButton()).queryByText('Reconnecting…', { exact: true })).toBeNull();
   });
 });

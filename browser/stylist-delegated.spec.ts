@@ -736,3 +736,143 @@ test('a dropped delegated stream reconciles a new-root-step warm suffix into the
   await expect(page.locator('[data-slot="task-card-transcript"]').nth(0)).toContainText('CHILD CATALOG TEXT');
   await expect(page.locator('[data-slot="task-card-transcript"]').nth(1)).toContainText('SECOND CHILD ANSWER');
 });
+
+/** Delegated wire while the child is still active: no terminal event, no task result. */
+function activeDelegatedPrefix(): Record<string, unknown>[] {
+  return [
+    seq(1, { type: 'RUN_STARTED', threadId: THREAD_ID, runId: `${RUN_ID}#1` }),
+    seq(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
+    seq(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Let me check your wardrobe.' }),
+    seq(4, { type: 'TEXT_MESSAGE_END', messageId: 'm1' }),
+    seq(5, { type: 'TOOL_CALL_START', toolCallId: 'tc-task', toolCallName: 'task', parentMessageId: 'm1' }),
+    seq(6, { type: 'TOOL_CALL_ARGS', toolCallId: 'tc-task', delta: '{"subagent_type":"wardrobe_scout"}' }),
+    seq(7, { type: 'TOOL_CALL_END', toolCallId: 'tc-task' }),
+    seq(8, {
+      type: 'SUBAGENT_STARTED', subagentRunId: 'child-1', name: 'wardrobe_scout',
+      parentToolCallId: 'tc-task', parentMessageId: 'm1',
+    }),
+    seq(9, { type: 'TEXT_MESSAGE_START', messageId: 'cm1', role: 'assistant', subagentRunId: 'child-1' }),
+    seq(10, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'cm1', delta: 'Still looking for the coat.', subagentRunId: 'child-1' }),
+  ];
+}
+
+/** The rest of the delegated turn: child finishes, task result, root final text. */
+function activeDelegatedSuffix(): Record<string, unknown>[] {
+  return [
+    seq(11, { type: 'TEXT_MESSAGE_END', messageId: 'cm1', subagentRunId: 'child-1' }),
+    seq(12, { type: 'SUBAGENT_FINISHED', subagentRunId: 'child-1' }),
+    seq(13, { type: 'TOOL_CALL_RESULT', toolCallId: 'tc-task', content: 'null', role: 'tool', messageId: 'tc-task:result' }),
+    seq(14, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }),
+    seq(15, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Wear the coat with the boots.' }),
+    seq(16, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }),
+    seq(17, { type: 'RUN_FINISHED', threadId: THREAD_ID, runId: `${RUN_ID}#1`, outcome: { type: 'success' } }),
+  ];
+}
+
+test('a stream drop while the delegated child is still active keeps the card Reconnecting…, then Reconnect resolves it to Done', async ({
+  authenticatedPage: page,
+}) => {
+  interface Harness {
+    controller: ReadableStreamDefaultController<Uint8Array> | null;
+  }
+  await page.addInitScript(() => {
+    const w = window as unknown as { fetch: typeof window.fetch; __activeHarness: Harness };
+    const harness: Harness = { controller: null };
+    w.__activeHarness = harness;
+    const original = w.fetch.bind(window);
+    w.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method === 'POST' && url.endsWith('/chat')) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) { harness.controller = controller; },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      return original(input, init);
+    };
+  });
+
+  const prefix = activeDelegatedPrefix();
+  const suffix = activeDelegatedSuffix();
+  let suffixAvailable = false;
+  await page.route(/http:\/\/localhost:3000\/chat\/runs\/[^/]+\/events/, (route) => {
+    const accept = route.request().headers().accept ?? '';
+    const after = Number(new URL(route.request().url()).searchParams.get('after_seq') ?? '0');
+    if (accept.includes('text/event-stream')) {
+      if (after === 0) {
+        return route.fulfill({
+          contentType: 'text/event-stream', body: sse(suffixAvailable ? [...prefix, ...suffix] : prefix),
+        });
+      }
+      if (after === 10) return route.fulfill({ contentType: 'text/event-stream', body: sse(suffix) });
+      return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"unexpected_after"}' });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        run_id: RUN_ID,
+        status: suffixAvailable ? 'succeeded' : 'running',
+        terminal: suffixAvailable,
+        last_seq: suffixAvailable ? 17 : 10,
+        events: [],
+      }),
+    });
+  });
+  await page.route('http://localhost:3000/chat/approvals', (route) => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify({ approvals: [] }),
+  }));
+  await page.route(/http:\/\/localhost:3000\/chat\/threads\/[^/]+\/messages/, (route) => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ thread_id: THREAD_ID, messages: [], next_cursor: null }),
+  }));
+
+  await page.goto('/stylist');
+  await send(page, 'show me my clothes');
+  const emit = async (event: Record<string, unknown>) => {
+    await page.evaluate((payload: Record<string, unknown>) => {
+      const harness = (window as unknown as { __activeHarness: Harness }).__activeHarness;
+      harness.controller?.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`));
+    }, event);
+  };
+  for (const item of prefix) await emit(item);
+
+  // Live: the delegated child is still working (nested running) -> Working.
+  await expect(taskCard(page)).toHaveAttribute('data-state', 'working');
+  await expect(taskHeader(page)).toContainText('Working');
+  await expect(assistantRoots(page)).toHaveCount(1);
+
+  // The connection drops BEFORE any child terminal event and BEFORE the task
+  // result. The authoritative resync read says the run is still running.
+  await page.evaluate(() => {
+    const harness = (window as unknown as { __activeHarness: Harness }).__activeHarness;
+    harness.controller?.error(new TypeError('network connection dropped'));
+  });
+  await expect(page.getByText('Connection lost.', { exact: true })).toBeVisible();
+  await expect(taskHeader(page)).toContainText('Reconnecting…');
+  await expect(taskCard(page)).toHaveAttribute('data-state', 'working');
+  const headerText = await taskHeader(page).textContent();
+  expect(headerText).not.toContain('Done');
+  expect(headerText).not.toContain('Couldn’t finish');
+  await expect(page.getByText('Done', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Couldn’t finish', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Allow' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Deny' })).toHaveCount(0);
+  // Still ONE root reply and ONE action bar after the resync rebuild.
+  await expect(assistantRoots(page)).toHaveCount(1);
+  await expect(page.locator('.aui-assistant-action-bar-root')).toHaveCount(1);
+
+  // Authoritative state resolves: Reconnect reads the remainder of the turn.
+  suffixAvailable = true;
+  await page.getByRole('button', { name: 'Reconnect', exact: true }).click();
+  await expect(page.getByText('Wear the coat with the boots.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Connection lost.', { exact: true })).toHaveCount(0);
+  await expect(taskCard(page)).toHaveAttribute('data-state', 'done');
+  await expect(taskHeader(page)).toContainText('Done');
+  await expect(assistantRoots(page)).toHaveCount(1);
+  await expect(page.locator('.aui-assistant-action-bar-root')).toHaveCount(1);
+  // The delegated card stays nested in the one reply with its child trace.
+  await expect(taskCard(page)).toHaveCount(1);
+  await taskHeader(page).click();
+  await expect(page.locator('[data-slot="task-card-transcript"]')).toContainText('Still looking for the coat.');
+});

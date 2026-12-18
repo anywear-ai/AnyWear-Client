@@ -24,7 +24,7 @@ import {
 } from '@/components/assistant-ui/elements/reasoning.aui';
 import { ToolFallback } from '@/components/assistant-ui/elements/tool-fallback.aui';
 import { useChildGateApproval } from './delegated-approval-context';
-import { useStylistActiveRun } from './stylist-run-activity-context';
+import { useStylistRunTruth } from './stylist-run-activity-context';
 
 // The app-owned `Thread.components.TaskGroup` composition (#509).
 //
@@ -205,21 +205,39 @@ const TaskLane: FC<{
   onOpenChange: (toolCallId: string, open: boolean) => void;
 }> = ({ index, isOpen, onOpenChange }) => {
   const part = useAuiState((state) => state.message.parts[index]) as unknown as TaskPart | undefined;
-  const activeRun = useStylistActiveRun();
+  const truth = useStylistRunTruth();
   const elapsed = useElapsed(part?.timing);
   if (part?.type !== 'tool-call') return null;
-  const derived = stateOf(part);
-  // A rebuilt view of an authoritatively ACTIVE run cannot prove a delegated
-  // task finished: `settleUnattachedActionState` removed the unattached
-  // requires-action status (so there is no local Allow/Deny) and the journal
-  // fold carries no terminal subagent outcome. Without a task result the card
-  // must not settle to Done: it stays honestly "Reconnecting…" instead.
-  const reconnecting = activeRun && derived === 'done' && part.result === undefined;
-  const state: TaskCardState = reconnecting ? 'working' : derived;
-  const stateLabel = reconnecting ? RECONNECTING_LABEL : STATE_LABELS[state];
   const messages = part.messages ?? [];
   const gate = pendingGateOf(messages);
   const childError = childErrorOf(messages);
+  const derived = stateOf(part);
+  const completed = part.result !== undefined;
+  // Transport/run truth overrides only a task that has NOT settled: a task
+  // result keeps Done, a pending gate keeps Waiting for your approval.
+  let state: TaskCardState = derived;
+  if (truth !== 'live' && !completed && gate === undefined) {
+    if (truth === 'failed') {
+      // An authoritative terminal failed run: the reply failed even though a
+      // rebuilt journal view cannot produce a task result.
+      state = 'failed';
+    } else if (truth === 'reconnecting') {
+      // Transport unknown: the runtime's synthetic RUN_ERROR ("incomplete /
+      // error") is not an authoritative failure. Stay honestly reconnecting.
+      state = 'working';
+    } else if (derived !== 'failed' && derived !== 'cancelled') {
+      // Authoritative active run (running / waiting_children): a no-result
+      // task cannot claim Done, but a child failure the rebuild itself proves
+      // (SUBAGENT_ERROR) or a cancellation stays truthful.
+      state = 'working';
+    }
+  }
+  const reconnecting = truth !== 'live' && truth !== 'failed'
+    && !completed && gate === undefined && state === 'working';
+  const stateLabel = reconnecting ? RECONNECTING_LABEL : STATE_LABELS[state];
+  // The synthetic transport error is not a child failure: its text must not
+  // leak into the card's result while the truth is still unknown.
+  const shownChildError = truth === 'reconnecting' ? undefined : childError;
   return (
     <div data-slot="stylist-task">
       <span role="status" aria-live="polite" className="sr-only">{stateLabel}: {workName(part)}</span>
@@ -231,7 +249,7 @@ const TaskLane: FC<{
         open={isOpen(part.toolCallId)}
         onOpenChange={(next) => onOpenChange(part.toolCallId, next)}
         actions={gate !== undefined ? <ChildGateAction gate={gate} /> : undefined}
-        result={childError !== undefined ? <p className="m-0 whitespace-pre-wrap">{childError}</p> : undefined}
+        result={shownChildError !== undefined ? <p className="m-0 whitespace-pre-wrap">{shownChildError}</p> : undefined}
       >
         {messages.length > 0 ? (
           <ReadonlyThreadProvider messages={messages}>

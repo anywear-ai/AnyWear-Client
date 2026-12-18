@@ -33,6 +33,84 @@ export function subagentParentLinks(
   return links;
 }
 
+/**
+ * The authoritative child-run errors the journal's `SUBAGENT_ERROR` events
+ * publish, keyed by child run id. The journal fold carries text/tool rows but
+ * no lifecycle status, so a rebuilt view must re-apply the failure the event
+ * names — the same fact the live runtime's `SUBAGENT_ERROR` sets — to stay
+ * truthful: `Couldn’t finish` with its inline error, not a settled Done (#509).
+ */
+export function subagentErrors(
+  events: readonly { readonly payload: unknown }[],
+): Map<string, string | undefined> {
+  const errors = new Map<string, string | undefined>();
+  for (const { payload } of events) {
+    if (!isRecord(payload) || payload.type !== 'SUBAGENT_ERROR') continue;
+    const runId = payload.subagentRunId;
+    if (typeof runId !== 'string' || runId === '') continue;
+    errors.set(runId, typeof payload.message === 'string' && payload.message !== '' ? payload.message : undefined);
+  }
+  return errors;
+}
+
+type RebuildPartShape = {
+  readonly type?: unknown;
+  readonly messages?: readonly ThreadMessage[];
+};
+
+/**
+ * Re-applies those authoritative child errors to the nested messages of a
+ * rebuilt (journal-folded) view. Only the nested child message whose id is the
+ * failed run id gets `status: incomplete/error`; everything else is untouched.
+ */
+export function withSubagentErrors<T extends ThreadMessageLike>(
+  messages: readonly T[],
+  errors: ReadonlyMap<string, string | undefined>,
+): T[] {
+  if (errors.size === 0) return messages as T[];
+  const fixNested = (message: ThreadMessage): ThreadMessage => {
+    let changed = false;
+    const content = message.content.map((part) => {
+      const shape = part as unknown as RebuildPartShape;
+      if (shape.type !== 'tool-call' || shape.messages === undefined) return part;
+      const children = shape.messages.map((child) => {
+        const next = fixNested(child);
+        if (next !== child) changed = true;
+        return next;
+      });
+      if (children.every((child, index) => child === shape.messages![index])) return part;
+      return { ...part, messages: children } as typeof part;
+    });
+    if (errors.has(message.id)) {
+      const error = errors.get(message.id);
+      return {
+        ...message,
+        content: changed ? content : message.content,
+        status: { type: 'incomplete', reason: 'error', ...(error !== undefined ? { error } : {}) },
+      } as ThreadMessage;
+    }
+    return (changed ? { ...message, content } : message) as ThreadMessage;
+  };
+  let anyChanged = false;
+  const fixed = messages.map((message) => {
+    const content = message.content;
+    if (typeof content === 'string') return message;
+    let changed = false;
+    const parts = content.map((part) => {
+      const shape = part as unknown as RebuildPartShape;
+      if (shape.type !== 'tool-call' || shape.messages === undefined) return part;
+      const children = shape.messages.map(fixNested);
+      if (children.every((child, index) => child === shape.messages![index])) return part;
+      changed = true;
+      return { ...part, messages: children } as typeof part;
+    });
+    if (!changed) return message;
+    anyChanged = true;
+    return { ...message, content: parts } as T;
+  });
+  return anyChanged ? fixed : (messages as T[]);
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -213,6 +291,8 @@ export interface ConversationHistoryInput {
   readonly prepareCurrent?: (messages: readonly Message[]) => readonly unknown[];
   /** `SUBAGENT_STARTED.parentToolCallId` links from the current run's journal. */
   readonly currentParentToolCallIds?: ReadonlyMap<string, string | undefined>;
+  /** `SUBAGENT_ERROR` child-run outcomes from the current run's journal. */
+  readonly currentSubagentErrors?: ReadonlyMap<string, string | undefined>;
   readonly showThinking: boolean;
   readonly resolveImages: (imageIds: readonly string[]) => Promise<ChatImageUrlLookup>;
 }
@@ -273,12 +353,12 @@ export async function buildConversationHistory(
   const prepared = input.prepareCurrent === undefined
     ? currentHydrated
     : input.prepareCurrent(currentHydrated);
-  const currentThread = withUnavailableUserImages(settleUnattachedActionState(
+  const currentThread = withUnavailableUserImages(withSubagentErrors(settleUnattachedActionState(
     fromAgUiSnapshotMessages(prepared, {
       showThinking: input.showThinking,
       joinAdjacentAssistantMessages: true,
     }, input.currentParentToolCallIds),
-  ), unavailable);
+  ), input.currentSubagentErrors ?? new Map()), unavailable);
   return mergeThreadMessages(priorThread, currentThread) as StylistThreadMessage[];
 }
 

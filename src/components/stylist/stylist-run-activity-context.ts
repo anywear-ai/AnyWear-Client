@@ -1,19 +1,27 @@
 import { createContext, useContext } from 'react';
 
 /**
- * Whether the latest authoritative read of the current durable run says the run
- * is still active (nonterminal `running` / `waiting_children`) and the visible
- * reply is a rebuilt view of it.
+ * What the Client currently knows about the delegated run's transport and
+ * terminal truth (#509). It is app-owned state only: no new event, history
+ * field, server status or official TaskCard state.
  *
- * A rebuilt journal view cannot prove that a delegated task finished: the
- * unattached-action settlement drops the requires-action state (so no local
- * Allow/Deny is offered for a gate the Agent would refuse) and the journal
- * fold carries no terminal subagent outcome. While this is true a task card
- * whose task call has no result must not read "Done"; it shows the honest
- * reconnecting state until an authoritative state resolves it.
+ *   * `live` — no transport unknown and no authoritative failure; the task
+ *     card derives its state from the runtime's own message data.
+ *   * `reconnecting` — the transport dropped (the pinned runtime synthesized
+ *     RUN_ERROR) or an authoritative read was unreachable / `unknown`. A task
+ *     with no result and no pending gate must read `Working` + `Reconnecting…`;
+ *     the synthetic runtime error is never shown as a failure.
+ *   * `active` — an authoritative read says the run is nonterminal active
+ *     (`running` / `waiting_children`) and the visible reply is its rebuilt
+ *     view. A no-result task is `Working` + `Reconnecting…`, unless the rebuilt
+ *     content itself proves a child failure/cancellation.
+ *   * `failed` — an authoritative terminal failed run (terminal RUN_ERROR or
+ *     run status `failed`). A no-result task reads `Couldn’t finish`.
  */
-export const StylistRunActivityContext = createContext(false);
+export type StylistRunTruth = 'live' | 'reconnecting' | 'active' | 'failed';
 
-export function useStylistActiveRun(): boolean {
-  return useContext(StylistRunActivityContext);
+export const StylistRunTruthContext = createContext<StylistRunTruth>('live');
+
+export function useStylistRunTruth(): StylistRunTruth {
+  return useContext(StylistRunTruthContext);
 }

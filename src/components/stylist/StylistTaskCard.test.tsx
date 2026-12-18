@@ -26,7 +26,7 @@ import StylistTaskGroup from './StylistTaskCard';
 import VerifiedAssistantMessage from './VerifiedAssistantMessage';
 import { ChatImageServiceContext } from './chat-image-context';
 import { ChildGateApprovalContext, type ChildGateResponder } from './delegated-approval-context';
-import { StylistRunActivityContext } from './stylist-run-activity-context';
+import { StylistRunTruthContext, type StylistRunTruth } from './stylist-run-activity-context';
 import { settleUnattachedActionState } from '@/lib/chat/local-history';
 
 type Subscriber = Record<string, ((payload: any) => void) | undefined>;
@@ -112,13 +112,13 @@ function DelegatedThread({
   showThinking = true,
   history,
   respond,
-  activeRun = false,
+  runTruth = 'live',
 }: {
   readonly agent: HttpAgent;
   readonly showThinking?: boolean;
   readonly history?: ThreadHistoryAdapter;
   readonly respond?: ChildGateResponder;
-  readonly activeRun?: boolean;
+  readonly runTruth?: StylistRunTruth;
 }) {
   const runtime = useAgUiRuntime({
     agent,
@@ -138,13 +138,13 @@ function DelegatedThread({
         resolveUrls: async (ids) => new Map(ids.map((id) => [id, { status: 'ok' as const, url: `https://img.test/${id}.png` }])),
       }}>
         <ChildGateApprovalContext.Provider value={responder}>
-          <StylistRunActivityContext.Provider value={activeRun}>
+          <StylistRunTruthContext.Provider value={runTruth}>
             <StylistImageDataRenderer />
             <Thread
               autoFocus={false}
               components={{ AssistantMessage: VerifiedAssistantMessage, TaskGroup: StylistTaskGroup }}
             />
-          </StylistRunActivityContext.Provider>
+          </StylistRunTruthContext.Provider>
         </ChildGateApprovalContext.Provider>
       </ChatImageServiceContext.Provider>
     </AssistantRuntimeProvider>
@@ -797,7 +797,7 @@ describe('#509 task card: rebuilt view of an authoritatively active run', () => 
 
   it('reads Reconnecting… (never Done or Couldn’t finish) while the active run is unresolved, then Done when it settles', async () => {
     const agent = scriptedAgent(() => undefined).agent;
-    const { rerender } = render(<DelegatedThread agent={agent} history={history} activeRun />);
+    const { rerender } = render(<DelegatedThread agent={agent} history={history} runTruth="active" />);
     await flushMany(8);
 
     expect(card()).toHaveAttribute('data-state', 'working');
@@ -815,7 +815,7 @@ describe('#509 task card: rebuilt view of an authoritatively active run', () => 
     expect(document.querySelectorAll('.aui-assistant-action-bar-root')).toHaveLength(1);
 
     // The authoritative state settles (the active-run flag clears): Done.
-    rerender(<DelegatedThread agent={agent} history={history} activeRun={false} />);
+    rerender(<DelegatedThread agent={agent} history={history} runTruth="live" />);
     await flush();
     expect(card()).toHaveAttribute('data-state', 'done');
     expect(within(headerButton()).getByText('Done', { exact: true })).toBeInTheDocument();
@@ -834,10 +834,103 @@ describe('#509 task card: rebuilt view of an authoritatively active run', () => 
       load: async () => ExportedMessageRepository.fromArray(settled as any),
       append: async () => undefined,
     };
-    render(<DelegatedThread agent={scriptedAgent(() => undefined).agent} history={settledHistory} activeRun />);
+    render(<DelegatedThread agent={scriptedAgent(() => undefined).agent} history={settledHistory} runTruth="active" />);
     await flushMany(8);
     expect(card()).toHaveAttribute('data-state', 'done');
     expect(within(headerButton()).getByText('Done', { exact: true })).toBeInTheDocument();
     expect(within(headerButton()).queryByText('Reconnecting…', { exact: true })).toBeNull();
+  });
+});
+
+describe('#509 task card: transport/run truth beats the synthetic runtime state', () => {
+  const inFlight = [
+    { id: 'u1', role: 'user', content: 'show me my clothes' },
+    {
+      id: 'm1', role: 'assistant', content: 'Let me check your wardrobe.',
+      toolCalls: [{ id: 'tc-task', type: 'function', function: { name: 'task', arguments: '{"subagent_type":"wardrobe_scout"}' } }],
+    },
+    { id: 'cm1', role: 'assistant', subagentRunId: 'child-1', content: 'Still looking for the coat.' },
+  ];
+  const links = new Map<string, string | undefined>([['child-1', 'tc-task']]);
+  const rebuilt = settleUnattachedActionState(
+    (fromAgUiSnapshotMessages as any)(inFlight, { showThinking: true, joinAdjacentAssistantMessages: true }, links),
+  );
+  // What the pinned runtime leaves after a dropped stream: it synthesizes
+  // RUN_ERROR and marks the nested child incomplete/error with that message.
+  const withChildErrorStatus = (error: string) => (rebuilt as any[]).map((message) => {
+    if (!Array.isArray(message.content)) return message;
+    return {
+      ...message,
+      content: message.content.map((part: any) => (
+        part.type === 'tool-call' && Array.isArray(part.messages)
+          ? {
+            ...part,
+            messages: part.messages.map((child: any) => ({
+              ...child,
+              status: { type: 'incomplete', reason: 'error', error },
+            })),
+          }
+          : part
+      )),
+    };
+  });
+  const asHistory = (messages: readonly unknown[]): ThreadHistoryAdapter => ({
+    load: async () => ExportedMessageRepository.fromArray(messages as any),
+    append: async () => undefined,
+  });
+
+  it('reads Reconnecting… (Working) when truth is reconnecting even though the runtime marked the child incomplete/error', async () => {
+    const synthetic = withChildErrorStatus('network connection dropped');
+    const syntheticHistory = asHistory(synthetic);
+    const agent = scriptedAgent(() => undefined).agent;
+    const { rerender } = render(<DelegatedThread agent={agent} history={syntheticHistory} runTruth="reconnecting" />);
+    await flushMany(8);
+
+    expect(card()).toHaveAttribute('data-state', 'working');
+    expect(within(headerButton()).getByText('Reconnecting…', { exact: true })).toBeInTheDocument();
+    expect(within(headerButton()).queryByText('Couldn’t finish', { exact: true })).toBeNull();
+    expect(screen.queryByText('Couldn’t finish', { exact: true })).toBeNull();
+    // The synthetic transport error message must not leak into the card.
+    expect(document.body.textContent).not.toContain('network connection dropped');
+
+    // Only an authoritative terminal failed truth reads Couldn’t finish.
+    rerender(<DelegatedThread agent={agent} history={syntheticHistory} runTruth="failed" />);
+    await flush();
+    expect(card()).toHaveAttribute('data-state', 'failed');
+    expect(within(headerButton()).getByText('Couldn’t finish', { exact: true })).toBeInTheDocument();
+  });
+
+  it('reads Couldn’t finish when truth is authoritatively failed even though the rebuilt view settled complete', async () => {
+    render(<DelegatedThread agent={scriptedAgent(() => undefined).agent} history={asHistory(rebuilt)} runTruth="failed" />);
+    await flushMany(8);
+    expect(card()).toHaveAttribute('data-state', 'failed');
+    expect(within(headerButton()).getByText('Couldn’t finish', { exact: true })).toBeInTheDocument();
+    expect(within(headerButton()).queryByText('Done', { exact: true })).toBeNull();
+  });
+
+  it('keeps an authoritative child error failed while the run truth is active', async () => {
+    render(<DelegatedThread
+      agent={scriptedAgent(() => undefined).agent}
+      history={asHistory(withChildErrorStatus('Scout failed.'))}
+      runTruth="active"
+    />);
+    await flushMany(8);
+    expect(card()).toHaveAttribute('data-state', 'failed');
+    expect(within(headerButton()).getByText('Couldn’t finish', { exact: true })).toBeInTheDocument();
+    expect(card().querySelector('[data-slot="task-card-result"]')).toHaveTextContent('Scout failed.');
+  });
+
+  it('keeps a completed task with its result Done while the truth is reconnecting', async () => {
+    const settledRaw = [
+      ...inFlight,
+      { id: 'tc-task:result', role: 'tool', toolCallId: 'tc-task', content: 'null' },
+    ];
+    const settled = settleUnattachedActionState(
+      (fromAgUiSnapshotMessages as any)(settledRaw, { showThinking: true, joinAdjacentAssistantMessages: true }, links),
+    );
+    render(<DelegatedThread agent={scriptedAgent(() => undefined).agent} history={asHistory(settled)} runTruth="reconnecting" />);
+    await flushMany(8);
+    expect(card()).toHaveAttribute('data-state', 'done');
+    expect(within(headerButton()).getByText('Done', { exact: true })).toBeInTheDocument();
   });
 });

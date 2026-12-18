@@ -461,7 +461,7 @@ test('an explicit Stop during a live delegated run shows no error banner and dis
   await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeVisible();
 });
 
-test('last-turn history rebuild reads the folded delegated run: one root reply, root text and root image, child nested', async ({
+test('last-turn history rebuild and the following cold reload keep the delegated image step on its text root', async ({
   authenticatedPage: page,
 }) => {
   await mockImages(page);
@@ -498,6 +498,85 @@ test('last-turn history rebuild reads the folded delegated run: one root reply, 
   await expect(first.locator('[data-slot="anywear-image-item"] img')).toHaveAttribute('src', WARDROBE_DISPLAY);
   expect(await first.textContent()).not.toContain('CHILD CATALOG TEXT');
   await expect(taskCard(page)).toHaveCount(1);
+
+  // A second cold reload now serves run1 from canonical per-step history:
+  // an empty image-carrier assistant step + its activity + the text step,
+  // followed by run2's canonical text. The image step must remain on run1's
+  // text root; it is not a third committed reply.
+  await page.route(/http:\/\/localhost:3000\/chat\/runs\/[^/]+\/events/, (route) => {
+    const firstRun = route.request().url().includes(RUN_ID);
+    const runEvents = firstRun ? events : next;
+    const last = runEvents[runEvents.length - 1] as { metadata: { anywear: { seq: number } } };
+    if ((route.request().headers().accept ?? '').includes('text/event-stream')) {
+      return route.fulfill({ contentType: 'text/event-stream', body: sse(runEvents) });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        replacement: { version: 1, kind: 'ordinary', target: null },
+        run_id: firstRun ? RUN_ID : REPLACING_RUN,
+        status: 'succeeded',
+        terminal: true,
+        last_seq: last.metadata.anywear.seq,
+        events: [],
+      }),
+    });
+  });
+  await page.route(/http:\/\/localhost:3000\/chat\/threads\/[^/]+\/messages/, (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      thread_id: THREAD_ID,
+      messages: [
+        { run_id: RUN_ID, message: { id: `history:${RUN_ID}:4`, role: 'assistant', content: '' } },
+        {
+          run_id: RUN_ID,
+          message: {
+            id: `history:${RUN_ID}:4:image`,
+            role: 'activity',
+            activityType: 'anywear.image',
+            content: {
+              version: 1,
+              images: [{ imageId: WARDROBE_IMAGE, itemId: 'item-w', name: 'Navy coat' }],
+            },
+          },
+        },
+        {
+          run_id: RUN_ID,
+          message: { id: `history:${RUN_ID}:5`, role: 'assistant', content: 'Wear the coat with the boots.' },
+        },
+        {
+          run_id: REPLACING_RUN,
+          message: { id: `history:${REPLACING_RUN}:1`, role: 'assistant', content: 'Anything else?' },
+        },
+      ],
+      next_cursor: null,
+    }),
+  }));
+
+  await page.reload();
+  await expect(page.getByText('Wear the coat with the boots.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Anything else?', { exact: true })).toBeVisible();
+  await expect(assistantRoots(page)).toHaveCount(2);
+  await expect(pendingRoots(page)).toHaveCount(0);
+  // The official action bar autohides on the non-last root: only the new
+  // follow-up reply keeps the committed Copy/Refresh/More controls.
+  await expect(page.locator('.aui-assistant-action-bar-root')).toHaveCount(1);
+  const coldFirst = assistantRoots(page).nth(0);
+  await expect(coldFirst).toContainText('Wear the coat with the boots.');
+  await expect(coldFirst.locator('[data-slot="anywear-image-item"] img')).toHaveAttribute('src', WARDROBE_DISPLAY);
+  expect(await coldFirst.textContent()).not.toContain('CHILD CATALOG TEXT');
+  expect(await coldFirst.evaluate((element) => {
+    const image = element.querySelector('[data-slot="anywear-image-activity"]');
+    const text = [...element.querySelectorAll('.aui-md p')]
+      .find((node) => node.textContent?.includes('Wear the coat with the boots.'));
+    return Boolean(image && text && (image.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING));
+  })).toBe(true);
+  const coldSecond = assistantRoots(page).nth(1);
+  await expect(coldSecond).toContainText('Anything else?');
+  await expect(coldSecond.locator('.aui-assistant-action-bar-root')).toHaveCount(1);
+  await expect(coldFirst.locator('.aui-assistant-action-bar-root')).toHaveCount(0);
 });
 
 test('Refresh on a delegated reply reloads the whole reply with the validated root anchor and swaps in the canonical replacement', async ({

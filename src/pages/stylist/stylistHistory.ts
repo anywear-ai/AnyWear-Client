@@ -320,13 +320,121 @@ function convertHistoryRuns(
     const runId = entries[start].runId;
     let end = start + 1;
     while (end < entries.length && entries[end].runId === runId) end += 1;
-    converted.push(...fromAgUiMessages(hydrated.slice(start, end), {
-      showThinking,
-      joinAdjacentAssistantMessages: true,
-    }));
+    converted.push(...coalesceActivityOnlyRunMessages(
+      fromAgUiMessages(hydrated.slice(start, end), {
+        showThinking,
+        joinAdjacentAssistantMessages: true,
+      }),
+    ));
     start = end;
   }
   return converted;
+}
+
+function contentParts(message: StylistThreadMessage): readonly unknown[] {
+  return Array.isArray(message.content) ? message.content : [];
+}
+
+/** A converted assistant carrying only activity/data parts, with no visible reply. */
+function isActivityOnlyAssistant(message: StylistThreadMessage): boolean {
+  if (message.role !== 'assistant') return false;
+  const content = contentParts(message);
+  return content.length > 0 && content.every((part) => isRecord(part) && part.type === 'data');
+}
+
+/** An assistant with visible text; data-only and tool-only fragments are not targets. */
+function isTextBearingAssistant(message: StylistThreadMessage): boolean {
+  return message.role === 'assistant' && contentParts(message).some((part) => (
+    isRecord(part)
+    && part.type === 'text'
+    && typeof part.text === 'string'
+    && part.text.trim() !== ''
+  ));
+}
+
+/**
+ * Merges two converted-metadata records without losing the activity-only
+ * predecessor's fields. The text-bearing successor keeps precedence, while
+ * both custom-metadata bags survive.
+ */
+function mergeAssistantMetadata(previous: unknown, target: unknown): unknown {
+  if (previous === undefined) return target;
+  if (target === undefined) return previous;
+  if (!isRecord(previous) || !isRecord(target)) return target;
+  const merged: Record<string, unknown> = { ...previous, ...target };
+  if (isRecord(previous.custom) && isRecord(target.custom)) {
+    merged.custom = { ...previous.custom, ...target.custom };
+  }
+  return merged;
+}
+
+function mergeActivityIntoAssistant(
+  preceding: readonly StylistThreadMessage[],
+  target: StylistThreadMessage,
+): StylistThreadMessage {
+  let metadata: unknown = (target as { readonly metadata?: unknown }).metadata;
+  let status: unknown = (target as { readonly status?: unknown }).status;
+  for (const previous of [...preceding].reverse()) {
+    metadata = mergeAssistantMetadata(
+      (previous as { readonly metadata?: unknown }).metadata,
+      metadata,
+    );
+    if (status === undefined) {
+      status = (previous as { readonly status?: unknown }).status;
+    }
+  }
+  const inherited = preceding.reduce<Record<string, unknown>>(
+    (fields, message) => ({ ...fields, ...message }),
+    {},
+  );
+  return {
+    ...inherited,
+    ...target,
+    id: target.id,
+    role: target.role,
+    content: [
+      ...preceding.flatMap((message) => [...contentParts(message)]),
+      ...contentParts(target),
+    ],
+    ...(metadata !== undefined ? { metadata } : {}),
+    ...(status !== undefined ? { status } : {}),
+  } as StylistThreadMessage;
+}
+
+/**
+ * The official adjacent-assistant folding only joins when the preceding
+ * assistant already carries text or a tool call. Canonical per-step history
+ * can instead put an image activity on an empty assistant step before the
+ * text-bearing assistant of the same run, leaving a data-only root beside the
+ * reply. Coalesce only those pure activity/data fragments, only within this
+ * run's converted block, and only into the directly following text-bearing
+ * assistant: its id stays the root id while the activity's data parts come
+ * first. Reasoning, tool-only, and trailing activity-only messages are left
+ * untouched; a non-assistant boundary stops the coalescing window.
+ */
+export function coalesceActivityOnlyRunMessages(
+  messages: readonly StylistThreadMessage[],
+): StylistThreadMessage[] {
+  const coalesced: StylistThreadMessage[] = [];
+  let pending: StylistThreadMessage[] = [];
+  for (const message of messages) {
+    if (isActivityOnlyAssistant(message)) {
+      pending.push(message);
+      continue;
+    }
+    if (pending.length > 0 && isTextBearingAssistant(message)) {
+      coalesced.push(mergeActivityIntoAssistant(pending, message));
+      pending = [];
+      continue;
+    }
+    if (pending.length > 0) {
+      coalesced.push(...pending);
+      pending = [];
+    }
+    coalesced.push(message);
+  }
+  if (pending.length > 0) coalesced.push(...pending);
+  return coalesced;
 }
 
 /**

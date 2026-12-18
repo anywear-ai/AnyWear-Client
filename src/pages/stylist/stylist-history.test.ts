@@ -5,7 +5,14 @@ import { foldJournalMessages } from '../../lib/chat/journal-page';
 import { clearChatImageUrlCache } from '../../lib/chat/image-url-cache';
 import type { ThreadHistoryEntry } from '../../lib/chat/history';
 import type { ChatImageUrlLookup } from '../../lib/chat/image-service';
-import { buildConversationHistory, buildPriorHistory, mergeThreadMessages, unresolvedUserImageIds, withUnavailableUserImages } from './stylistHistory';
+import {
+  buildConversationHistory,
+  buildPendingConversationView,
+  buildPriorHistory,
+  mergeThreadMessages,
+  unresolvedUserImageIds,
+  withUnavailableUserImages,
+} from './stylistHistory';
 
 const RUN_1 = '11111111-1111-4111-8111-111111111111';
 const RUN_2 = '22222222-2222-4222-8222-222222222222';
@@ -254,5 +261,155 @@ describe('live thread unresolved user-image detection (#500 round 3)', () => {
     ];
     expect([...unresolvedUserImageIds(messages)]).toEqual([CHAT_1]);
     expect(unresolvedUserImageIds([{ id: 'u3', role: 'user', content: 'text', attachments: [] }]).size).toBe(0);
+  });
+});
+
+describe('one-slot pending conversation projection (I+B)', () => {
+  const parent = { runId: RUN_1, message: assistant('history:r1:0', 'Earlier reply.') };
+
+  it('ordinary drops every current-run canonical item and keeps exactly one snapshot pending slot', async () => {
+    const entries: ThreadHistoryEntry[] = [
+      { runId: RUN_1, message: user('u1', 'First question', CHAT_1) },
+      parent,
+      { runId: RUN_2, message: user('u2', 'Admitted current question', CHAT_2) },
+      { runId: RUN_2, message: assistant('history:r2:0', 'Committed preamble.') },
+      { runId: RUN_2, message: activity('history:r2:0:image', WARDROBE_2, 'Wool Coat') },
+      { runId: RUN_2, message: user('u2-duplicate', 'Admitted current question', CHAT_2) },
+    ];
+    const before = entries.map((entry) => entry.message.id);
+    const view = await buildPendingConversationView({
+      historyEntries: entries,
+      currentRunId: RUN_2,
+      read: {
+        replacement: { version: 1, kind: 'ordinary', target: null },
+        messages: [assistant('live-current', 'Pending answer.')],
+        status: 'waiting_approval',
+        interrupts: [],
+        approvals: [],
+        events: [],
+      },
+      showThinking: true,
+      resolveImages: resolve,
+    });
+
+    expect(view.identity.kind).toBe('ordinary');
+    expect(view.recovery).toBe(false);
+    expect(view.messages.map((message) => `${message.role}:${message.id}`)).toEqual([
+      `user:u1`,
+      `assistant:history:r1:0`,
+      `user:u2`,
+      `assistant:live-current`,
+    ]);
+    expect(view.committedAssistantIds).toEqual(['history:r1:0']);
+    expect(view.committedAssistantIds).not.toContain('live-current');
+    expect(view.messages.some((message) => message.id === 'history:r2:0')).toBe(false);
+    expect(view.messages.some((message) => message.id === 'u2-duplicate')).toBe(false);
+    // Projection is view-only: the canonical read it was given is untouched.
+    expect(entries.map((entry) => entry.message.id)).toEqual(before);
+  });
+
+  it('ordinary keeps the admitted user once when the snapshot has no user row', async () => {
+    const view = await buildPendingConversationView({
+      historyEntries: [
+        { runId: RUN_1, message: parent.message },
+        { runId: RUN_2, message: user('u2', 'Admitted current question', CHAT_2) },
+      ],
+      currentRunId: RUN_2,
+      read: {
+        replacement: { version: 1, kind: 'ordinary', target: null },
+        messages: [assistant('live-current', 'Pending answer.')],
+        status: 'running',
+        interrupts: [],
+        approvals: [],
+        events: [],
+      },
+      showThinking: true,
+      resolveImages: resolve,
+    });
+    expect(view.messages.map((message) => `${message.role}:${message.id}`)).toEqual([
+      'assistant:history:r1:0', 'user:u2', 'assistant:live-current',
+    ]);
+  });
+
+  it('replacement keeps the prefix through its retained parent user, withholds target and tail, and puts the pending slot at the target', async () => {
+    const TAIL = '33333333-3333-4333-8333-333333333333';
+    const BOUNDARY = '44444444-4444-4444-8444-444444444444';
+    const entries: ThreadHistoryEntry[] = [
+      { runId: RUN_1, message: user('u1', 'Earlier question', CHAT_1) },
+      parent,
+      { runId: RUN_2, message: user('u2', 'Parent question', CHAT_2) },
+      { runId: RUN_2, message: assistant('history:r2:0', 'Target reply.') },
+      { runId: RUN_2, message: assistant('history:r2:1', 'Target tail.') },
+      { runId: TAIL, message: user('u3', 'Interleaved old-tail question', CHAT_2) },
+      { runId: TAIL, message: assistant('history:r3:0', 'Old tail reply.') },
+      { runId: BOUNDARY, message: assistant('history:r4:0', 'Last affected reply.') },
+    ];
+    const view = await buildPendingConversationView({
+      historyEntries: entries,
+      currentRunId: BOUNDARY,
+      read: {
+        replacement: {
+          version: 1,
+          kind: 'replacement',
+          target: {
+            anchor: 'history:r2:0',
+            reply_run_id: RUN_2,
+            withhold_through_reply_run_id: BOUNDARY,
+          },
+        },
+        messages: [assistant('live-new', 'Replacement pending.')],
+        status: 'waiting_approval',
+        interrupts: [],
+        approvals: [],
+        events: [],
+      },
+      showThinking: true,
+      resolveImages: resolve,
+    });
+    expect(view.identity.kind).toBe('replacement');
+    expect(view.recovery).toBe(false);
+    expect(view.messages.map((message) => `${message.role}:${message.id}`)).toEqual([
+      'user:u1', 'assistant:history:r1:0', 'user:u2', 'assistant:live-new',
+    ]);
+    for (const hidden of ['history:r2:0', 'history:r2:1', 'u3', 'history:r3:0', 'history:r4:0']) {
+      expect(view.messages.some((message) => message.id === hidden)).toBe(false);
+    }
+    expect(view.committedAssistantIds).not.toContain('live-new');
+    expect(entries.some((entry) => entry.message.id === 'history:r2:0')).toBe(true);
+  });
+
+  it('leaves canonical history unchanged and guesses no pending slot when the active target is invalid', async () => {
+    const entries: ThreadHistoryEntry[] = [
+      { runId: RUN_2, message: user('u2', 'Parent question', CHAT_2) },
+      { runId: RUN_2, message: assistant('history:r2:0', 'Canonical target.') },
+    ];
+    const view = await buildPendingConversationView({
+      historyEntries: entries,
+      currentRunId: '33333333-3333-4333-8333-333333333333',
+      read: {
+        replacement: {
+          version: 1,
+          kind: 'replacement',
+          target: {
+            anchor: 'history:other:0',
+            reply_run_id: RUN_2,
+            withhold_through_reply_run_id: RUN_2,
+          },
+        },
+        messages: [assistant('live-new', 'Must not be shown.')],
+        status: 'waiting_approval',
+        interrupts: [],
+        approvals: [],
+        events: [],
+      },
+      showThinking: true,
+      resolveImages: resolve,
+    });
+    expect(view.identity.kind).toBe('unknown');
+    expect(view.recovery).toBe(true);
+    expect(view.messages.map((message) => `${message.role}:${message.id}`)).toEqual([
+      'user:u2', 'assistant:history:r2:0',
+    ]);
+    expect(view.messages.some((message) => message.id === 'live-new')).toBe(false);
   });
 });

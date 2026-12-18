@@ -248,6 +248,20 @@ test('renders the official ToolFallback Allow gate for add_wardrobe_item and loa
       ]),
     });
   });
+  await page.route(/http:\/\/localhost:3000\/chat\/threads\/[^/]+\/messages/, (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      thread_id: 'thread',
+      messages: posts >= 2
+        ? [{
+            run_id: RUN_BASE,
+            message: { id: `history:${RUN_BASE}:2`, role: 'assistant', content: 'Added to your wardrobe.' },
+          }]
+        : [],
+      next_cursor: null,
+    }),
+  }));
 
   await page.goto('/stylist');
   const input = page.getByRole('textbox', { name: 'Message input', exact: true });
@@ -340,7 +354,6 @@ test.describe('phone coarse-pointer official ImageZoom', () => {
         ]),
       });
     });
-
     await page.goto('/stylist');
     const input = page.getByRole('textbox', { name: 'Message input', exact: true });
     await input.fill('Show my coat.');
@@ -410,6 +423,21 @@ test.describe('phone coarse-pointer official ImageZoom', () => {
         ]),
       });
     });
+
+    await page.route(/http:\/\/localhost:3000\/chat\/threads\/[^/]+\/messages/, (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        thread_id: 'thread',
+        messages: chatBodies.length >= 2
+          ? [{
+              run_id: RUN_BASE,
+              message: { id: `history:${RUN_BASE}:2`, role: 'assistant', content: 'Approval handled.' },
+            }]
+          : [],
+        next_cursor: null,
+      }),
+    }));
 
     await page.goto('/stylist');
     const input = page.getByRole('textbox', { name: 'Message input', exact: true });

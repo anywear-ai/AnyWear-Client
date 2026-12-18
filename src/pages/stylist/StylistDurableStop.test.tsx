@@ -143,7 +143,7 @@ function installOpenOrdinaryRun(
     if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: history(), next_cursor: null });
     if (url.includes('/chat/runs/')) {
       return runs === undefined
-        ? json({ run_id: RUN, status: 'running', terminal: false, last_seq: 3, events: [] })
+        ? json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'running', terminal: false, last_seq: 3, events: [] })
         : runs(url, init);
     }
     if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
@@ -206,7 +206,7 @@ describe('durable Stop — confirmed cancellation', () => {
       if (init?.method === 'POST') return stream.response;
       if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
       if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
-      if (url.includes('/chat/runs/')) return json({ run_id: RUN, status: 'running', terminal: false, last_seq: 3, events: [] });
+      if (url.includes('/chat/runs/')) return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'running', terminal: false, last_seq: 3, events: [] });
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected request: ${url}`);
     });
@@ -268,7 +268,7 @@ describe('durable Stop — confirmed cancellation', () => {
       }
       if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
       if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
-      if (url.includes('/chat/runs/')) return json({ run_id: RUN2, status: 'running', terminal: false, last_seq: 1, events: [] });
+      if (url.includes('/chat/runs/')) return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN2, status: 'running', terminal: false, last_seq: 1, events: [] });
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected request: ${url}`);
     });
@@ -373,7 +373,7 @@ describe('durable Stop — cold-reopened lost-race success retains earlier repli
       }
       if (url.includes('/chat/runs/')) {
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
-        return json({ run_id: REPLACING, status: 'running', terminal: false, last_seq: 42, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: REPLACING, status: 'running', terminal: false, last_seq: 42, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected request: ${url}`);
@@ -394,6 +394,7 @@ describe('durable Stop — cold-reopened lost-race success retains earlier repli
     await screen.findByRole('button', { name: 'Stop generating' });
     fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
 
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('Fresh reply.')).toBeInTheDocument();
     await waitFor(() => expect(document.body.textContent).not.toContain('Target reply.'));
     await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
@@ -640,7 +641,7 @@ describe('durable Stop — terminal races', () => {
       }
       if (url.includes('/chat/runs/')) {
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
-        return json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected request: ${url}`);
@@ -653,9 +654,11 @@ describe('durable Stop — terminal races', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(chatPosts).toBe(2));
     expect(await screen.findByRole('button', { name: 'Stop generating' })).toBeInTheDocument();
-    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('New reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
     await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
@@ -701,7 +704,7 @@ describe('durable Stop — terminal races', () => {
       if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
       if (url.includes('/chat/runs/')) {
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
-        return json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected request: ${url}`);
@@ -731,7 +734,7 @@ describe('durable Stop — terminal races', () => {
       undefined,
       (_url, init) => {
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
-        return json({ run_id: RUN, status: 'failed', terminal: true, last_seq: 3, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'failed', terminal: true, last_seq: 3, events: [] });
       },
     );
     fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
@@ -880,7 +883,7 @@ describe('durable Stop — unconfirmed cancel command', () => {
       if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
       if (url.includes('/chat/runs/')) {
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
-        return json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected request: ${url}`);
@@ -895,7 +898,8 @@ describe('durable Stop — unconfirmed cancel command', () => {
     await screen.findByRole('button', { name: 'Stop generating' });
     fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
     expect(await screen.findByText('Can’t confirm the stop yet; the reply may still be continuing.')).toBeInTheDocument();
-    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
 
     stream.enqueue(event(43, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }));
     stream.enqueue(event(44, {
@@ -929,6 +933,7 @@ describe('durable Stop — unconfirmed cancel command', () => {
             : sse([]);
         }
         return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
           run_id: RUN,
           status: warm ? 'cancelled' : 'running',
           terminal: warm,
@@ -964,6 +969,7 @@ describe('durable Stop — unconfirmed cancel command', () => {
       (_url, init) => {
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
         return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
           run_id: RUN,
           status: warm ? 'cancelled' : 'running',
           terminal: warm,
@@ -1034,7 +1040,7 @@ describe('durable Stop — parked boundary', () => {
       if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
       if (url.includes('/chat/runs/')) {
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return parked;
-        return json({ run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 3, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 3, events: [] });
       }
       if (url.endsWith('/chat/approvals')) {
         return json({
@@ -1083,7 +1089,7 @@ describe('durable Stop — lost admission via 409 Reattach', () => {
             event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm9', delta: 'Active run partial.' }),
           ]);
         }
-        return json({ run_id: RUN, status: 'running', terminal: false, last_seq: 3, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'running', terminal: false, last_seq: 3, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected request: ${url}`);
@@ -1138,7 +1144,7 @@ describe('durable Stop — lost admission via 409 Reattach', () => {
       if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: canonical, next_cursor: null });
       if (url.includes(`/chat/runs/${PREV}/events`)) {
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
-        return json({ run_id: PREV, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: PREV, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
       }
       if (url.includes(`/chat/runs/${RUN}/events`)) {
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
@@ -1148,7 +1154,7 @@ describe('durable Stop — lost admission via 409 Reattach', () => {
             event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm9', delta: 'Active run partial.' }),
           ]);
         }
-        return json({ run_id: RUN, status: 'running', terminal: false, last_seq: 3, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'running', terminal: false, last_seq: 3, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected request: ${url}`);
@@ -1193,7 +1199,7 @@ describe('durable Stop — cold reopen and canonical GET membership', () => {
             }),
           ]);
         }
-        return json({ run_id: RUN, status: 'cancelled', terminal: true, last_seq: 5, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'cancelled', terminal: true, last_seq: 5, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       if (url.includes('/chat/threads/')) {
@@ -1238,7 +1244,7 @@ describe('durable Stop — cold reopen and canonical GET membership', () => {
             }),
           ]);
         }
-        return json({ run_id: RUN, status: 'cancelled', terminal: true, last_seq: 5, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'cancelled', terminal: true, last_seq: 5, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       if (url.includes('/chat/threads/')) {
@@ -1279,7 +1285,7 @@ describe('durable Stop — cold reopen and canonical GET membership', () => {
             event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm9', delta: 'Pending preamble.' }),
           ]);
         }
-        return json({ run_id: REPLACING, status: 'cancelled', terminal: true, last_seq: 3, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: REPLACING, status: 'cancelled', terminal: true, last_seq: 3, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       if (url.includes('/chat/threads/')) {
@@ -1333,7 +1339,7 @@ describe('durable Stop — cold reopen and canonical GET membership', () => {
           }
           return sse([]);
         }
-        return json({ run_id: REPLACING, status: 'running', terminal: false, last_seq: 3, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: REPLACING, status: 'running', terminal: false, last_seq: 3, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       if (url.includes('/chat/threads/')) {
@@ -1389,7 +1395,7 @@ describe('durable Stop — cold reopen and canonical GET membership', () => {
           }
           return sse([]);
         }
-        return json({ run_id: RUN, status: 'running', terminal: false, last_seq: 3, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'running', terminal: false, last_seq: 3, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       if (url.includes('/chat/threads/')) {
@@ -1439,7 +1445,7 @@ describe('durable Stop — failed pre-ID admission', () => {
       }
       if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
       if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
-      if (url.includes('/chat/runs/')) return json({ run_id: NEXT_RUN, status: 'running', terminal: false, last_seq: 1, events: [] });
+      if (url.includes('/chat/runs/')) return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: NEXT_RUN, status: 'running', terminal: false, last_seq: 1, events: [] });
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected request: ${url}`);
     });
@@ -1507,7 +1513,7 @@ describe('durable Stop — already_terminal success reconciliation retry', () =>
       }
       if (url.includes('/chat/runs/')) {
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
-        return json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected request: ${url}`);
@@ -1523,17 +1529,19 @@ describe('durable Stop — already_terminal success reconciliation retry', () =>
     fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
 
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
-    // The pending Refresh and its old branch are still intact after the read
-    // rejection; no committed success was dropped or rolled back.
-    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    // The pending Refresh slot and its rollback data are still intact after
+    // the read rejection; no committed success was dropped or rolled back.
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
     expect(screen.queryByText('New reply.')).toBeNull();
     expect(screen.getByText('Refreshing the reply...')).toBeInTheDocument();
     expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
-    expect(screen.queryByText('Pending replacement.')).toBeNull();
+    expect(screen.getByText('Pending replacement.')).toBeInTheDocument();
     expect(useChatStore.getState().durableRunId).toBe(REPLACING);
     expect(threadReads).toBe(2);
 
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('New reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
     await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());

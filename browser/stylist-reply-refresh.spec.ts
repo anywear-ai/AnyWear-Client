@@ -23,13 +23,14 @@ function successEvents(runId: string, messageId: string, text: string) {
 /**
  * The whole visible reply Refresh (#508) through a real browser runtime: the
  * Refresh action sends the corrected forwardedProps.runConfig anchor as a new
- * turn, the old reply stays published while the replacement POST is pending,
- * and only the canonical history read after success replaces it.
+ * turn, the old reply and tail are withheld from view while the replacement
+ * POST is pending, and only the canonical history read after success promotes
+ * the new reply at that position.
  *
  * Service and Agent boundaries are mocked (Client-owned browser integration);
  * no real model, Service, or database is involved.
  */
-test('Refresh keeps the old whole reply until canonical success replaces it', async ({
+test('Refresh withholds the old whole reply until canonical success replaces it', async ({
   authenticatedPage: page,
 }) => {
   const posts: Array<Record<string, any>> = [];
@@ -92,13 +93,17 @@ test('Refresh keeps the old whole reply until canonical success replaces it', as
     anywear: { reloadTarget: { version: 1, targetAssistantId: 'm1' } },
   });
 
-  // While the replacement POST is pending, the old reply stays published.
-  await expect(page.getByText('Old reply.', { exact: true })).toBeVisible();
+  // While the replacement POST is pending, the old reply is withheld and the
+  // one pending slot sits at the target position.
+  await expect(page.getByText('Old reply.', { exact: true })).toHaveCount(0);
+  await expect(page.locator('[data-slot="aui_assistant-message-pending"]')).toBeVisible();
+  await expect(page.getByText('Updating this reply — not applied yet.', { exact: true })).toBeVisible();
   await expect(page.getByText('New reply.', { exact: true })).toHaveCount(0);
 
   releaseReplacement!();
   await expect(page.getByText('New reply.', { exact: true })).toBeVisible();
   await expect(page.getByText('Old reply.', { exact: true })).toHaveCount(0);
+  await expect(page.locator('[data-slot="aui_assistant-message-pending"]')).toHaveCount(0);
   await expect(page.locator('[data-slot="aui_reply-refresh-pending"]')).toHaveCount(0);
   await expect(page.getByText('What should I wear?', { exact: true })).toBeVisible();
 });

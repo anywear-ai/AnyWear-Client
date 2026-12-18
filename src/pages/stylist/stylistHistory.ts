@@ -12,6 +12,12 @@ import {
 import type { ChatImageUrlLookup } from '../../lib/chat/image-service';
 import { imageIdFromRef } from '../../lib/chat/image-limits';
 import { settleUnattachedActionState } from '../../lib/chat/local-history';
+import type { ColdRebuild } from '../../lib/chat/agent-adapter';
+import {
+  replacementWithheldRange,
+  resolveActiveReplacementDescriptor,
+  type ReplacementDescriptor,
+} from '../../lib/chat/replacement-identity';
 
 export type StylistThreadMessage = ReturnType<typeof fromAgUiMessages>[number];
 
@@ -360,6 +366,133 @@ export async function buildConversationHistory(
     }, input.currentParentToolCallIds),
   ), input.currentSubagentErrors ?? new Map()), unavailable);
   return mergeThreadMessages(priorThread, currentThread) as StylistThreadMessage[];
+}
+
+export interface PendingConversationInput {
+  readonly historyEntries: readonly ThreadHistoryEntry[];
+  readonly currentRunId: string;
+  readonly read: Pick<
+    ColdRebuild,
+    'replacement' | 'messages' | 'status' | 'interrupts' | 'approvals' | 'events'
+  >;
+  readonly prepareCurrent?: (messages: readonly Message[]) => readonly unknown[];
+  readonly currentParentToolCallIds?: ReadonlyMap<string, string | undefined>;
+  readonly currentSubagentErrors?: ReadonlyMap<string, string | undefined>;
+  readonly showThinking: boolean;
+  readonly resolveImages: (imageIds: readonly string[]) => Promise<ChatImageUrlLookup>;
+}
+
+export interface PendingConversationView {
+  readonly messages: StylistThreadMessage[];
+  /** Canonical assistants that are committed replies before the pending slot. */
+  readonly committedAssistantIds: readonly string[];
+  readonly identity: ReplacementDescriptor;
+  /** Nonterminal `unknown`: canonical history is shown unchanged for recovery. */
+  readonly recovery: boolean;
+}
+
+/**
+ * Builds the one-slot pending projection for a nonterminal current run.
+ *
+ * A validated ordinary run drops every canonical row owned by the current
+ * durableRunId and uses the hydrated snapshot/preamble as the only reply. A
+ * validated replacement keeps the canonical prefix through the retained parent
+ * user, withholds the target reply and old-branch tail from view only, and puts
+ * the snapshot at the target position. Unknown identity leaves canonical
+ * history untouched and attaches no pending gate.
+ */
+export async function buildPendingConversationView(
+  input: PendingConversationInput,
+): Promise<PendingConversationView> {
+  const assistantIdsOf = (messages: readonly StylistThreadMessage[]): string[] => messages.flatMap((message) => (
+    message.role === 'assistant' && typeof message.id === 'string' ? [message.id] : []
+  ));
+  const identity = resolveActiveReplacementDescriptor(input.read.replacement, input.historyEntries);
+  if (identity.kind === 'unknown') {
+    const messages = await buildPriorHistory(
+      input.historyEntries,
+      null,
+      input.showThinking,
+      input.resolveImages,
+    );
+    return {
+      messages: [...messages],
+      committedAssistantIds: assistantIdsOf(messages),
+      identity,
+      recovery: true,
+    };
+  }
+
+  let visibleEntries: readonly ThreadHistoryEntry[];
+  if (identity.kind === 'ordinary') {
+    visibleEntries = historyEntriesExcludingRun(input.historyEntries, input.currentRunId);
+    if (!(input.read.messages as readonly Message[]).some((message) => message.role === 'user')) {
+      // The admitted user may exist only as the canonical current-run row
+      // while the journal snapshot contains assistant output alone. Keep one
+      // canonical occurrence so the turn still has its normal user position.
+      const admitted = input.historyEntries.find((entry) => (
+        entry.runId === input.currentRunId
+        && entry.message.role === 'user'
+      ));
+      if (admitted !== undefined) visibleEntries = [...visibleEntries, admitted];
+    }
+  } else {
+    const range = replacementWithheldRange(input.historyEntries, identity.target);
+    if (range === null) {
+      const messages = await buildPriorHistory(input.historyEntries, null, input.showThinking, input.resolveImages);
+      return {
+        messages: [...messages],
+        committedAssistantIds: input.historyEntries
+          .filter((entry) => entry.message.role === 'assistant')
+          .map((entry) => entry.message.id)
+          .filter((id, index, ids) => ids.indexOf(id) === index),
+        identity: { version: 1, kind: 'unknown', target: null },
+        recovery: true,
+      };
+    }
+    visibleEntries = historyEntriesExcludingRun(
+      [...input.historyEntries.slice(0, range.start), ...input.historyEntries.slice(range.end + 1)],
+      input.currentRunId,
+    );
+  }
+  const priorRaw = visibleEntries.map((entry) => entry.message);
+  const currentRaw = input.read.messages as readonly Message[];
+  const { messages: hydrated, unavailable } = await hydrateMessageImages(
+    [...priorRaw, ...currentRaw],
+    input.resolveImages,
+  );
+  const priorHydrated = hydrated.slice(0, priorRaw.length);
+  const currentHydrated = hydrated.slice(priorRaw.length);
+  const priorThread = withUnavailableUserImages(settleUnattachedActionState(
+    convertHistoryRuns(visibleEntries, priorHydrated, input.showThinking),
+  ), unavailable);
+  const prepared = input.prepareCurrent === undefined
+    ? currentHydrated
+    : input.prepareCurrent(currentHydrated);
+  const currentThread = withUnavailableUserImages(withSubagentErrors(settleUnattachedActionState(
+    fromAgUiSnapshotMessages(prepared, {
+      showThinking: input.showThinking,
+      joinAdjacentAssistantMessages: true,
+    }, input.currentParentToolCallIds),
+  ), input.currentSubagentErrors ?? new Map()), unavailable);
+  const pendingAssistantIds = new Set(
+    currentThread.flatMap((message) => (
+      message.role === 'assistant' && typeof message.id === 'string' ? [message.id] : []
+    )),
+  );
+  const messages = mergeThreadMessages(priorThread, currentThread) as StylistThreadMessage[];
+  return {
+    messages,
+    committedAssistantIds: messages.flatMap((message) => (
+      message.role === 'assistant'
+      && typeof message.id === 'string'
+      && !pendingAssistantIds.has(message.id)
+        ? [message.id]
+        : []
+    )),
+    identity,
+    recovery: false,
+  };
 }
 
 /** Converts only the prior runs' messages (the retry path after a history read failed). */

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FC, type PropsWithChildren } from 'react';
+import { useContext, useState, type FC, type PropsWithChildren } from 'react';
 import {
   ActionBarMorePrimitive,
   ActionBarPrimitive,
@@ -11,6 +11,7 @@ import {
   MessagePrimitive,
   useAui,
   useAuiState,
+  type ToolCallMessagePartComponent,
 } from '@assistant-ui/react';
 import {
   CheckIcon,
@@ -49,6 +50,10 @@ import { cn } from '@/lib/utils';
 import type { FileMessagePartComponent, ImageMessagePartComponent } from '@assistant-ui/react';
 import { verifiedReloadRunConfig, visibleReplyAnchor } from '@/lib/chat/reply-refresh';
 import { useReplyRefreshControls } from './reply-refresh-context';
+import {
+  PendingReplacementDenyContext,
+  usePendingReplyDisplay,
+} from './pending-reply-context';
 import StylistTaskGroup from './StylistTaskCard';
 import { useStylistRunTruth } from './stylist-run-activity-context';
 
@@ -341,89 +346,177 @@ const BranchPicker: FC<BranchPickerPrimitive.Root.Props> = ({
   </BranchPickerPrimitive.Root>
 );
 
+const StylistToolFallback: ToolCallMessagePartComponent = (props) => {
+  const pending = usePendingReplyDisplay();
+  const denyReplacement = useContext(PendingReplacementDenyContext);
+  if (pending?.identity !== 'replacement' || denyReplacement === null) {
+    return <ToolFallback {...props} />;
+  }
+  return (
+    <ToolFallback
+      {...props}
+      respondToApproval={async (response) => {
+        if ('approved' in response && response.approved === false) {
+          denyReplacement();
+          return;
+        }
+        await props.respondToApproval(response);
+      }}
+    />
+  );
+};
+
+const AssistantMessageContent: FC<{ readonly withError?: boolean }> = ({ withError = true }) => (
+  <div
+    data-slot="aui_assistant-message-content"
+    className="text-foreground px-2 leading-relaxed wrap-break-word"
+  >
+    <MessagePrimitive.GroupedParts groupBy={taskAwareGroupBy}>
+      {({ part, children }) => {
+        switch (part.type) {
+          case 'group-chainOfThought':
+            return <div data-slot="aui_chain-of-thought">{children}</div>;
+          case 'group-tool':
+            return <DefaultToolGroup group={part}>{children}</DefaultToolGroup>;
+          case 'group-task':
+            return <StylistTaskGroup group={part} />;
+          case 'group-reasoning': {
+            const running = part.status.type === 'running';
+            return (
+              <ReasoningRoot streaming={running}>
+                <ReasoningTrigger
+                  active={running}
+                  duration={reasoningDuration(part.timing)}
+                />
+                <ReasoningContent aria-busy={running}>
+                  <ReasoningText>{children}</ReasoningText>
+                </ReasoningContent>
+              </ReasoningRoot>
+            );
+          }
+          case 'text':
+            return <MarkdownText />;
+          case 'reasoning':
+            return <Reasoning {...part} />;
+          case 'tool-call':
+            return part.toolUI ?? <StylistToolFallback {...part} />;
+          case 'data':
+            return part.dataRendererUI;
+          case 'file':
+            return <FilePart {...part} />;
+          case 'image':
+            return <ImagePart {...part} />;
+          case 'indicator':
+            return (
+              <span
+                data-slot="aui_assistant-message-indicator"
+                className="animate-pulse font-sans motion-reduce:animate-none"
+                aria-label="Assistant is working"
+              >
+                {'●'}
+              </span>
+            );
+          default:
+            return null;
+        }
+      }}
+    </MessagePrimitive.GroupedParts>
+    {withError && <MessageError />}
+  </div>
+);
+
 /**
- * The app-owned `Thread` `AssistantMessage` composition prop.
+ * The app-owned committed assistant root.
  *
  * The official Thread's own `AssistantMessage` remains vendored verbatim; this
  * component mirrors its composition to bind the Refresh controls to the
  * validated whole-reply anchor.
  */
-const VerifiedAssistantMessage: FC = () => {
+export const PENDING_REPLACEMENT_NOTICE = 'The original reply and any later replies this update would replace are temporarily hidden, not deleted. They will be restored if the update is denied, fails, is cancelled, expires or otherwise does not take effect.';
+
+/**
+ * One persistent assistant frame whose root slot switches between the
+ * transient pending state and the committed state. Keeping the same component
+ * tree preserves task-card disclosure and other local UI state on promotion.
+ */
+const AssistantMessageFrame: FC<{ readonly pending: boolean }> = ({ pending }) => {
+  const pendingDisplay = usePendingReplyDisplay();
   const ACTION_BAR_PT = 'pt-1.5';
   const ACTION_BAR_HEIGHT = `min-h-7.5 ${ACTION_BAR_PT}`;
+  const identity = pendingDisplay?.identity === 'replacement' ? 'replacement' : 'ordinary';
+  const label = identity === 'replacement'
+    ? 'Updating this reply — not applied yet.'
+    : pendingDisplay?.status === 'awaiting_grant'
+      ? 'Sign in again to continue — this reply is not finished yet.'
+      : pendingDisplay?.status === 'waiting_approval'
+        ? 'Waiting for approval — this reply is not finished yet.'
+        : 'Continuing — not yet applied.';
 
   return (
     <MessagePrimitive.Root
-      data-slot="aui_assistant-message-root"
+      data-slot={pending ? 'aui_assistant-message-pending' : 'aui_assistant-message-root'}
       data-role="assistant"
+      data-pending-kind={pending ? identity : undefined}
       className="fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto] motion-reduce:animate-none"
     >
-      <div
-        data-slot="aui_assistant-message-content"
-        className="text-foreground px-2 leading-relaxed wrap-break-word"
-      >
-        <MessagePrimitive.GroupedParts groupBy={taskAwareGroupBy}>
-          {({ part, children }) => {
-            switch (part.type) {
-              case 'group-chainOfThought':
-                return <div data-slot="aui_chain-of-thought">{children}</div>;
-              case 'group-tool':
-                return <DefaultToolGroup group={part}>{children}</DefaultToolGroup>;
-              case 'group-task':
-                return <StylistTaskGroup group={part} />;
-              case 'group-reasoning': {
-                const running = part.status.type === 'running';
-                return (
-                  <ReasoningRoot streaming={running}>
-                    <ReasoningTrigger
-                      active={running}
-                      duration={reasoningDuration(part.timing)}
-                    />
-                    <ReasoningContent aria-busy={running}>
-                      <ReasoningText>{children}</ReasoningText>
-                    </ReasoningContent>
-                  </ReasoningRoot>
-                );
-              }
-              case 'text':
-                return <MarkdownText />;
-              case 'reasoning':
-                return <Reasoning {...part} />;
-              case 'tool-call':
-                return part.toolUI ?? <ToolFallback {...part} />;
-              case 'data':
-                return part.dataRendererUI;
-              case 'file':
-                return <FilePart {...part} />;
-              case 'image':
-                return <ImagePart {...part} />;
-              case 'indicator':
-                return (
-                  <span
-                    data-slot="aui_assistant-message-indicator"
-                    className="animate-pulse font-sans motion-reduce:animate-none"
-                    aria-label="Assistant is working"
-                  >
-                    {'●'}
-                  </span>
-                );
-              default:
-                return null;
-            }
-          }}
-        </MessagePrimitive.GroupedParts>
-        <MessageError />
-      </div>
+      {pending && (
+        <div
+          role="status"
+          data-slot="aui_pending-reply-notice"
+          className="text-muted-foreground mx-2 mb-2 rounded-md border px-3 py-2 text-sm"
+        >
+          <p className="font-medium">{label}</p>
+          {identity === 'replacement' && (
+            <p data-slot="aui_pending-reply-restore-notice" className="mt-1">
+              {PENDING_REPLACEMENT_NOTICE}
+            </p>
+          )}
+        </div>
+      )}
+      <AssistantMessageContent withError={!pending} />
 
-      <div
-        data-slot="aui_assistant-message-footer"
-        className={cn('ms-2 flex items-center', ACTION_BAR_HEIGHT)}
-      >
-        <BranchPicker />
-        <AssistantActionBar />
-      </div>
+      {!pending && (
+        <div
+          data-slot="aui_assistant-message-footer"
+          className={cn('ms-2 flex items-center', ACTION_BAR_HEIGHT)}
+        >
+          <BranchPicker />
+          <AssistantActionBar />
+        </div>
+      )}
     </MessagePrimitive.Root>
   );
+};
+
+/**
+ * The app-owned committed assistant root.
+ *
+ * The official Thread's own `AssistantMessage` remains vendored verbatim; this
+ * component mirrors its composition to bind the Refresh controls to the
+ * validated whole-reply anchor.
+ */
+const VerifiedAssistantMessage: FC = () => <AssistantMessageFrame pending={false} />;
+
+/**
+ * The single transient pending reply slot. It uses the same official parts,
+ * TaskCard/nested child trace and gates as a committed reply, but exposes a
+ * distinct root, a not-yet-applied notice, and no committed-reply actions or
+ * branch controls.
+ */
+export const PendingParkedAssistant: FC = () => <AssistantMessageFrame pending />;
+
+/**
+ * Thread assistant-message selector. Only canonical committed assistants are
+ * normal roots; the trailing hydrated snapshot/continuation of the one pending
+ * run is the transient pending slot.
+ */
+export const StylistAssistantMessage: FC = () => {
+  const pending = usePendingReplyDisplay();
+  const id = useAuiState((state) => state.message.id);
+  const isPending = pending !== null
+    && pending.identity !== 'unknown'
+    && !pending.committedAssistantIds.has(id);
+  return <AssistantMessageFrame pending={isPending} />;
 };
 
 export default VerifiedAssistantMessage;

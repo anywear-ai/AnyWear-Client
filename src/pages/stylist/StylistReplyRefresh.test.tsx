@@ -147,7 +147,9 @@ describe('Reply refresh probe', () => {
     });
 
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByText('Updating this reply — not applied yet.')).toBeInTheDocument();
     expect(screen.queryByText('New reply.')).toBeNull();
     expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
     // Pending state is same-session only: localStorage keeps just the pointers.
@@ -161,6 +163,7 @@ describe('Reply refresh probe', () => {
     expect(JSON.stringify(persisted)).not.toContain('snapshot');
 
     resolveSecond!();
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('New reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
     expect(screen.queryByText('Refreshing the reply...')).toBeNull();
@@ -213,6 +216,7 @@ describe('Reply refresh probe', () => {
     expect(document.querySelector('.aui-branch-picker-root')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('First refreshed reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
     await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
@@ -220,6 +224,7 @@ describe('Reply refresh probe', () => {
     expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('Second refreshed reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('First refreshed reply.')).toBeNull());
     await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
@@ -509,6 +514,7 @@ describe('Reply refresh probe', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(screen.queryByText('The stylist is not available right now.')).toBeNull());
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('Replacement.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
     await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
@@ -570,8 +576,9 @@ describe('Reply refresh probe', () => {
     await waitFor(() => expect(posts.length).toBe(2));
     const stop = await screen.findByRole('button', { name: 'Stop generating' });
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(screen.getByText('Old reply.')).toBeInTheDocument();
-    expect(screen.queryByText('Pending replacement.')).toBeNull();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByText('Pending replacement.')).toBeInTheDocument();
 
     fireEvent.click(stop);
     expect(await screen.findByText('Stopping…')).toBeInTheDocument();
@@ -584,11 +591,12 @@ describe('Reply refresh probe', () => {
     expect(cancelHeaders.get('X-AnyWear-Client-Version')).toBeTruthy();
     // While the cancel response is in flight the stream, pending view and old
     // visible branch are still kept.
-    expect(screen.getByText('Old reply.')).toBeInTheDocument();
-    expect(screen.queryByText('Pending replacement.')).toBeNull();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(screen.getByText('Pending replacement.')).toBeInTheDocument();
 
     releaseCancel!();
     await waitFor(() => expect(screen.queryByText('Stopping…')).toBeNull());
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(screen.getByText('Old reply.')).toBeInTheDocument();
     await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
     expect(screen.queryByText('Pending replacement.')).toBeNull();
@@ -655,11 +663,13 @@ describe('Reply refresh probe', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
-    expect(screen.getByText('Old reply.')).toBeInTheDocument();
-    expect(screen.queryByText('Partial replacement.')).toBeNull();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByText('Partial replacement.')).toBeInTheDocument();
     expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('New reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
     expect(screen.queryByText('Partial replacement.')).toBeNull();
@@ -719,9 +729,10 @@ describe('Reply refresh probe', () => {
     fireEvent.click(refreshes[0]);
     await waitFor(() => expect(posts).toBe(3));
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
-    expect(screen.getByText('First reply.')).toBeInTheDocument();
-    expect(screen.getByText('Second reply.')).toBeInTheDocument();
-    expect(screen.getByText('Second question')).toBeInTheDocument();
+    expect(screen.queryByText('First reply.')).toBeNull();
+    expect(screen.queryByText('Second reply.')).toBeNull();
+    expect(screen.queryByText('Second question')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
     expect(document.querySelector('[data-slot="aui_reply-refresh-pending"]')).not.toBeNull();
 
     oldCanonicalVisible = true;
@@ -806,6 +817,15 @@ describe('Reply refresh probe', () => {
           throw new Error(`unexpected journal replay after_seq=${after}`);
         }
         return json({
+          replacement: {
+            version: 1,
+            kind: 'replacement',
+            target: {
+              anchor: `history:${RUN}:1`,
+              reply_run_id: RUN,
+              withhold_through_reply_run_id: RUN,
+            },
+          },
           run_id: REPLACING,
           status: completed ? 'succeeded' : 'running',
           terminal: completed,
@@ -825,7 +845,8 @@ describe('Reply refresh probe', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(posts.length).toBe(2));
     await waitFor(() => expect(useChatStore.getState().durableRunId).toBe(REPLACING));
-    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
     expect(screen.getByText('Refreshing the reply...')).toBeInTheDocument();
 
     // Route leave/teardown: the pinned runtime's detach aborts the active run
@@ -838,12 +859,15 @@ describe('Reply refresh probe', () => {
     // run drives recovery; the old canonical branch stays published until the
     // terminal success is reconciled through canonical GET.
     render(<StylistPage />);
-    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+    expect(await screen.findByText('Updating this reply — not applied yet.')).toBeInTheDocument();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
     expect(screen.getByText('Updating the conversation...')).toBeInTheDocument();
-    expect(screen.queryByText('Pending preamble.')).toBeNull();
+    expect(screen.getByText('Pending preamble.')).toBeInTheDocument();
     expect(screen.queryByText('Refreshing the reply...')).toBeNull();
 
     releaseWarm!();
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('Recovered reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
     expect(screen.getAllByText('Pending preamble.')).toHaveLength(1);
@@ -895,6 +919,7 @@ describe('Reply refresh probe', () => {
           throw new Error(`unexpected journal replay after_seq=${after}`);
         }
         return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
           run_id: RUN,
           status: completed ? 'succeeded' : 'running',
           terminal: completed,
@@ -910,12 +935,14 @@ describe('Reply refresh probe', () => {
     render(<StylistPage />);
     expect(await screen.findByText('Updating the conversation...')).toBeInTheDocument();
     expect(screen.queryByText('Refreshing the reply...')).toBeNull();
-    // The active ordinary run's own output is pending until the terminal
-    // canonical re-read; it is not spliced in as committed history.
-    expect(screen.queryByText('Ordinary active reply.')).toBeNull();
+    // The active ordinary run's output is the one pending slot until the
+    // terminal canonical re-read; its canonical current-run rows are dropped.
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByText('Ordinary active reply.')).toBeInTheDocument();
     expect(screen.queryByText('Committed step.')).toBeNull();
 
     releaseWarm!();
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('Ordinary active reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Updating the conversation...')).toBeNull());
     expect(screen.queryByText('The reply failed.')).toBeNull();
@@ -981,12 +1008,14 @@ describe('Reply refresh probe', () => {
     });
 
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(screen.getByText('First reply.')).toBeInTheDocument();
-    expect(screen.getByText('Second reply.')).toBeInTheDocument();
-    expect(screen.getByText('Second question')).toBeInTheDocument();
+    expect(screen.queryByText('First reply.')).toBeNull();
+    expect(screen.queryByText('Second reply.')).toBeNull();
+    expect(screen.queryByText('Second question')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
     expect(screen.queryByText('Fresh first reply.')).toBeNull();
 
     resolveReplacement!();
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
     expect(await screen.findByText('Fresh first reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('First reply.')).toBeNull());
     await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());

@@ -168,6 +168,148 @@ describe('Reply refresh probe', () => {
     expect(useChatStore.getState().durableRunId).toBe('33333333-3333-4333-8333-333333333333');
   });
 
+  it('keeps one assistant branch and hides the picker through two successive successful Refreshes', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const FIRST = '12121212-1212-4121-8121-121212121212';
+    const SECOND = '34343434-3434-4343-8343-343434343434';
+    const posts: Record<string, any>[] = [];
+    let activation = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Old reply.' });
+        if (posts.length === 2) {
+          activation = 1;
+          return replyStream({ startSeq: 30, runId: FIRST, messageId: 'm2', text: 'First refreshed reply.' });
+        }
+        activation = 2;
+        return replyStream({ startSeq: 60, runId: SECOND, messageId: 'm3', text: 'Second refreshed reply.' });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: activation === 0
+            ? []
+            : activation === 1
+              ? [{ run_id: FIRST, message: { id: 'history:first:1', role: 'assistant', content: 'First refreshed reply.' } }]
+              : [{ run_id: SECOND, message: { id: 'history:second:1', role: 'assistant', content: 'Second refreshed reply.' } }],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+    expect(document.querySelector('.aui-branch-picker-root')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('First refreshed reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
+    expect(screen.getByText('What should I wear?')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Second refreshed reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('First refreshed reply.')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
+    expect(screen.getByText('What should I wear?')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(1);
+    expect(posts.slice(1).map((body) => body.forwardedProps.runConfig.anywear.reloadTarget.targetAssistantId)).toEqual([
+      'm1', 'history:first:1',
+    ]);
+    expect(useChatStore.getState().durableRunId).toBe(SECOND);
+  });
+
+  it('preserves a genuine user-edit branch across a successful whole-reply Refresh and keeps it switchable', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const EDITED = 'abababab-abab-4bab-8bab-abababababab';
+    const REFRESHED = 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd';
+    const posts: Record<string, any>[] = [];
+    let activated = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Original reply.' });
+        if (posts.length === 3) {
+          activated = true;
+          return replyStream({ startSeq: 60, runId: REFRESHED, messageId: 'm3', text: 'Refreshed reply.' });
+        }
+        return replyStream({ startSeq: 30, runId: EDITED, messageId: 'm2', text: 'Edited reply.' });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: activated
+            ? [{ run_id: REFRESHED, message: { id: `history:${REFRESHED}:1`, role: 'assistant', content: 'Refreshed reply.' } }]
+            : [],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return json({ run_id: RUN, status: 'succeeded', terminal: true, last_seq: 5, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('Original question');
+    expect(await screen.findByText('Original reply.')).toBeInTheDocument();
+
+    const userRoot = document.querySelector('[data-slot="aui_user-message-root"]')!;
+    fireEvent.mouseEnter(userRoot);
+    fireEvent.click(document.querySelector('.aui-user-action-edit')!);
+    const editInput = document.querySelector('.aui-edit-composer-input') as HTMLTextAreaElement;
+    fireEvent.change(editInput, { target: { value: 'Edited question' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(await screen.findByText('Edited reply.')).toBeInTheDocument();
+
+    // This top-level user alternative is a real branch, not a phantom reply.
+    expect(document.querySelector('.aui-branch-picker-state')?.textContent).toBe('2 / 2');
+    expect(document.querySelectorAll('.aui-branch-picker-root')).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(posts).toHaveLength(3));
+    expect(await screen.findByText('Refreshed reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Edited reply.')).toBeNull());
+    // The replacement retired its old reply branch but did not wipe the real
+    // user-edit branch: only that user picker remains, and it still switches.
+    expect(document.querySelectorAll('.aui-branch-picker-root')).toHaveLength(1);
+    expect(document.querySelector('.aui-branch-picker-state')?.textContent).toBe('2 / 2');
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"]')).toHaveLength(1);
+
+    const picker = document.querySelector('.aui-branch-picker-root') as HTMLElement;
+    fireEvent.click(picker.querySelectorAll('button')[0]!);
+    expect(await screen.findByText('Original question')).toBeInTheDocument();
+    expect(await screen.findByText('Original reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Edited question')).toBeNull();
+    expect(screen.queryByText('Refreshed reply.')).toBeNull();
+    expect(document.querySelector('.aui-branch-picker-state')?.textContent).toBe('1 / 2');
+
+    const switchedPicker = document.querySelector('.aui-branch-picker-root') as HTMLElement;
+    fireEvent.click(switchedPicker.querySelectorAll('button')[1]!);
+    expect(await screen.findByText('Edited question')).toBeInTheDocument();
+    expect(await screen.findByText('Refreshed reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Original question')).toBeNull();
+    expect(screen.queryByText('Original reply.')).toBeNull();
+  });
+
   it('cold-reopened Refresh keeps every earlier retained reply and the visible parent user when text-only users are omitted from GET', async () => {
     useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
     const REPLACING = 'abababab-abab-4bab-8bab-abababababab';
@@ -250,6 +392,7 @@ describe('Reply refresh probe', () => {
 
     expect(await screen.findByText('Fresh reply.')).toBeInTheDocument();
     await waitFor(() => expect(document.body.textContent).not.toContain('Target reply.'));
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
     // r0 and the visible parent user predate the selected r1 reply and stay.
     expect(screen.getByText('Earlier reply.')).toBeInTheDocument();
     expect(screen.getByText('Show my outfit')).toBeInTheDocument();
@@ -306,6 +449,7 @@ describe('Reply refresh probe', () => {
     expect(screen.queryByText('Partial preamble.')).toBeNull();
     await waitFor(() => expect(screen.queryByText('Refreshing the reply...')).toBeNull());
     expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
     // Rollback also puts the old persisted run pointer back (not the failed
     // unactivated replacement), so a reload rebuilds the old branch.
     expect(useChatStore.getState().durableRunId).toBe(RUN);
@@ -359,6 +503,7 @@ describe('Reply refresh probe', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
     expect(await screen.findByText('The stylist is not available right now.')).toBeInTheDocument();
     expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
     expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
@@ -366,6 +511,7 @@ describe('Reply refresh probe', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
     expect(await screen.findByText('Replacement.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Old reply.')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
     expect(posts).toHaveLength(3);
     expect(posts[2].forwardedProps.turnId).not.toBe(posts[1].forwardedProps.turnId);
   });
@@ -444,6 +590,7 @@ describe('Reply refresh probe', () => {
     releaseCancel!();
     await waitFor(() => expect(screen.queryByText('Stopping…')).toBeNull());
     expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
     expect(screen.queryByText('Pending replacement.')).toBeNull();
     expect(screen.queryByText('The reply failed.')).toBeNull();
     await waitFor(() => expect(screen.queryByText('Refreshing the reply...')).toBeNull());
@@ -842,6 +989,7 @@ describe('Reply refresh probe', () => {
     resolveReplacement!();
     expect(await screen.findByText('Fresh first reply.')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('First reply.')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
     expect(screen.queryByText('Second reply.')).toBeNull();
     expect(screen.queryByText('Second question')).toBeNull();
     expect(screen.getByText('First question')).toBeInTheDocument();

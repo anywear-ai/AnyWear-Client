@@ -118,7 +118,10 @@ function resumedStream(): Response {
 
 interface Call { readonly url: string; readonly init?: RequestInit }
 
-function installParkedFetch(): { calls: Call[]; posts: Record<string, any>[] } {
+function installParkedFetch(
+  onChat?: (posts: Record<string, any>[]) => Response,
+  history?: () => readonly unknown[],
+): { calls: Call[]; posts: Record<string, any>[] } {
   const calls: Call[] = [];
   const posts: Record<string, any>[] = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -126,7 +129,7 @@ function installParkedFetch(): { calls: Call[]; posts: Record<string, any>[] } {
     calls.push({ url, init });
     if (init?.method === 'POST' && url.endsWith('/chat')) {
       posts.push(JSON.parse(String(init.body)));
-      return resumedStream();
+      return onChat?.(posts) ?? resumedStream();
     }
     if (url.endsWith('/chat/capabilities')) {
       return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
@@ -136,7 +139,7 @@ function installParkedFetch(): { calls: Call[]; posts: Record<string, any>[] } {
       // replacement; the row itself is excluded as the current run.
       return json({
         thread_id: THREAD,
-        messages: [{
+        messages: history?.() ?? [{
           run_id: RUN,
           message: { id: `history:${RUN}:0`, role: 'assistant', content: 'placeholder' },
         }],
@@ -226,6 +229,52 @@ describe('/stylist parked delegated reload (#509)', () => {
     expect(roots()).toHaveLength(1);
     expect(document.querySelectorAll('.aui-assistant-action-bar-root')).toHaveLength(1);
     expect(calls.some((call) => call.url.includes('/chat/runs/'))).toBe(true);
+  });
+
+  it('completes a delegated reply, then a whole-reply Refresh leaves one branch and removes the old delegated tree', async () => {
+    const REFRESHED = 'efefefef-efef-4fef-8fef-efefefefefef';
+    let activated = false;
+    const { posts } = installParkedFetch(
+      (posted) => {
+        if (posted.length === 1) return resumedStream();
+        activated = true;
+        return sse([
+          seq(40, { type: 'RUN_STARTED', threadId: THREAD, runId: `${REFRESHED}#1` }),
+          seq(41, { type: 'TEXT_MESSAGE_START', messageId: 'refresh-m', role: 'assistant' }),
+          seq(42, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'refresh-m', delta: 'A plain replacement reply.' }),
+          seq(43, { type: 'TEXT_MESSAGE_END', messageId: 'refresh-m' }),
+          seq(44, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${REFRESHED}#1`, outcome: { type: 'success' } }),
+        ]);
+      },
+      () => (activated
+        ? [{ run_id: REFRESHED, message: { id: `history:${REFRESHED}:1`, role: 'assistant', content: 'A plain replacement reply.' } }]
+        : [{ run_id: RUN, message: { id: `history:${RUN}:0`, role: 'assistant', content: 'placeholder' } }]),
+    );
+    render(<StylistPage />);
+    await waitFor(() => expect(card()).not.toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    await waitFor(() => expect(card()).toHaveAttribute('data-state', 'done'));
+
+    const roots = () => document.querySelectorAll<HTMLElement>('[data-slot="aui_assistant-message-root"]');
+    expect(roots()).toHaveLength(1);
+    const root = roots()[0]!;
+    expect(root).toHaveTextContent('Let me check your wardrobe.');
+    expect(root).toHaveTextContent('Wear the coat with the boots.');
+    expect(root.querySelector('[data-slot="task-card"]')).not.toBeNull();
+    // The nested delegated child/task parts are inside one root reply, never
+    // sibling repository branches.
+    expect(document.querySelector('.aui-branch-picker-root')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(await screen.findByText('A plain replacement reply.')).toBeInTheDocument();
+    await waitFor(() => expect(document.body.textContent).not.toContain('Wear the coat with the boots.'));
+    await waitFor(() => expect(document.querySelector('.aui-branch-picker-root')).toBeNull());
+    expect(roots()).toHaveLength(1);
+    expect(document.querySelector('[data-slot="task-card"]')).toBeNull();
+    expect(document.body.textContent).not.toContain('The virtual try-on is ready.');
+    expect(document.body.textContent).not.toContain('CHILD CATALOG TEXT');
   });
 });
 

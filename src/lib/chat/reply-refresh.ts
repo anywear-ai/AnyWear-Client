@@ -90,7 +90,15 @@ export interface ReplyRefreshHost {
   getMessages(): readonly ThreadMessage[];
   isRunning(): boolean;
   exportRepository(): ExportedMessageRepository;
-  importRepository(repository: ExportedMessageRepository): void;
+  /**
+   * Restores a branch snapshot. On a final rollback the optional prune flag
+   * also removes transient branches (such as the optimistic replacement
+   * placeholder) that are not in the snapshot repository.
+   */
+  importRepository(
+    repository: ExportedMessageRepository,
+    options?: { readonly pruneExtraBranches?: boolean },
+  ): void;
   getCursor(): number;
   restoreCursor(cursor: number): void;
   getDurableRunId(): string | null;
@@ -492,7 +500,7 @@ export class ReplyRefreshOrchestrator {
     this.#restoring = true;
     try {
       this.#setPending(null);
-      this.#host.importRepository(pending.snapshot.repository);
+      this.#host.importRepository(pending.snapshot.repository, { pruneExtraBranches: true });
       this.#host.restoreCursor(pending.snapshot.cursor);
       this.#host.restoreDurableRunId(pending.snapshot.durableRunId);
     } finally {

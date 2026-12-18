@@ -460,12 +460,11 @@ export class ReplyRefreshOrchestrator {
         this.#sawRunning = false;
         this.#transportDropped = false;
         this.#host.setFailure({ kind: 'none' });
-      } else if (committedSuccess) {
-        // A committed terminal success is preserved for retry: the canonical
-        // read did not import it yet, so the snapshot stays pending (never
-        // rolled back/lost) and the existing disconnected banner offers retry.
-        this.#host.setFailure({ kind: 'disconnected' });
       } else {
+        // The canonical read itself succeeded and confirmed there is no
+        // committed visible current-run answer: this is a real nonactivation,
+        // even when a terminal success was observed. Only a thrown read (the
+        // catch below) stays retryable as committed success.
         this.#rollback(pending, result.failure ?? pending.snapshot.failure);
       }
     } catch {

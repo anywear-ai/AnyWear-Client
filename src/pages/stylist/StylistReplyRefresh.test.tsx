@@ -244,6 +244,57 @@ describe('Reply refresh probe', () => {
     expect(useChatStore.getState().durableRunId).toBe(REPLACING);
   });
 
+  it('rolls a live RUN_FINISHED success back as failed when canonical GET confirms there is no visible answer', async () => {
+    const REPLACING = 'acacacac-acac-4cac-8cac-acacacacacac';
+    const posts: Record<string, any>[] = [];
+    let canonicalReads = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Old reply.' });
+        return replyStream({ startSeq: 30, runId: REPLACING, messageId: 'm2', text: 'Uncommitted optimistic reply.' });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        canonicalReads += 1;
+        // Successful canonical read: no visible committed row for REPLACING.
+        return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
+          run_id: REPLACING,
+          status: 'succeeded',
+          terminal: true,
+          last_seq: 5,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+
+    // Successful negative canonical read is nonactivation, not a thrown read
+    // error: roll back to the old snapshot and its durable pointer with the
+    // failed outcome, and never keep pending/Reconnect forever.
+    expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
+    expect(screen.getByText('Old reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Uncommitted optimistic reply.')).toBeNull();
+    expect(screen.queryByText('Connection lost.')).toBeNull();
+    expect(useChatStore.getState().durableRunId).toBe(RUN);
+    expect(canonicalReads).toBeGreaterThanOrEqual(1);
+  });
+
   it('keeps one assistant branch and hides the picker through two successive successful Refreshes', async () => {
     useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
     const FIRST = '12121212-1212-4121-8121-121212121212';
@@ -974,6 +1025,100 @@ describe('Reply refresh probe', () => {
     expect(screen.queryByText('Partial replacement.')).toBeNull();
     expect(screen.queryByText('Connection lost.')).toBeNull();
     expect(screen.queryByText('Refreshing the reply...')).toBeNull();
+    expect(posts).toHaveLength(2);
+  });
+
+  it('keeps a warm-replayed terminal success pending when canonical GET fails, then retries to canonical truth', async () => {
+    useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+    const REPLACING = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const posts: Record<string, any>[] = [];
+    let replayed = false;
+    let failCanonical = false;
+    let canonicalReads = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length === 1) {
+          return replyStream({ startSeq: 1, runId: RUN, messageId: 'm1', text: 'Old reply.' });
+        }
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(30, { type: 'RUN_STARTED', threadId: THREAD, runId: `${REPLACING}#1` }))}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(31, { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' }))}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event(32, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Partial replacement.' }))}\n\n`));
+            setTimeout(() => controller.error(new TypeError('network connection dropped')), 8);
+          },
+        }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+      if (url.includes('/chat/threads/')) {
+        canonicalReads += 1;
+        if (replayed && failCanonical) return json({ error: 'unavailable' }, 503);
+        return json({
+          thread_id: THREAD,
+          messages: replayed
+            ? [{ run_id: REPLACING, message: { id: `history:${REPLACING}:1`, role: 'assistant', content: 'Canonical new reply.' } }]
+            : [],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        const accept = new Headers(init?.headers).get('accept') ?? '';
+        if (accept.includes('text/event-stream')) {
+          if (!replayed) {
+            replayed = true;
+            failCanonical = true;
+          }
+          return sse([
+            event(33, { type: 'TEXT_MESSAGE_END', messageId: 'm2' }),
+            event(34, {
+              type: 'RUN_FINISHED', threadId: THREAD, runId: `${REPLACING}#1`, outcome: { type: 'success' },
+            }),
+          ]);
+        }
+        return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
+          run_id: REPLACING,
+          status: 'succeeded',
+          terminal: true,
+          last_seq: 34,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected request ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<StylistPage />);
+    await sendTurn('What should I wear?');
+    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByText('Partial replacement.')).toBeInTheDocument();
+
+    // WarmReattach/readTerminalState proves terminal success without the live
+    // handleAgentEvent path. The first canonical read throws; success must stay
+    // pending (not roll back to Old reply/the old durable pointer).
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(canonicalReads).toBeGreaterThanOrEqual(1));
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
+    expect(screen.getByText('Updating this reply — not applied yet.')).toBeInTheDocument();
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(screen.getByText('Partial replacement.')).toBeInTheDocument();
+    expect(useChatStore.getState().durableRunId).toBe(REPLACING);
+
+    failCanonical = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
+    expect(await screen.findByText('Canonical new reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
+    expect(screen.queryByText('Old reply.')).toBeNull();
+    expect(useChatStore.getState().durableRunId).toBe(REPLACING);
     expect(posts).toHaveLength(2);
   });
 

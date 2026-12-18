@@ -335,6 +335,10 @@ function runTruthOf(status: string): StylistRunTruth {
   return 'live';
 }
 
+function isSuccessfulRunOutcome(outcome: unknown): boolean {
+  return outcome === 'success' || outcome === 'succeeded' || outcome === 'succeeded_with_tool_errors';
+}
+
 /**
  * The official local history for one authoritative journal read.
  *
@@ -1543,7 +1547,7 @@ export default function StylistPage() {
         const durableRunId = useChatStore.getState().durableRunId;
         if (
           durableRunId !== null
-          && (outcome === 'success' || outcome === 'succeeded' || outcome === 'succeeded_with_tool_errors')
+          && isSuccessfulRunOutcome(outcome)
         ) {
           committedSuccessRunIdsRef.current.add(durableRunId);
         }
@@ -2174,6 +2178,7 @@ export default function StylistPage() {
           finishConfirmedCancellation(durableRunId);
           return;
         }
+        let terminalStatusSucceeded = false;
         if (!terminated) {
           const state = await agent.readTerminalState(durableRunId, agent.appliedSeq);
           if (!state.terminal) {
@@ -2203,6 +2208,18 @@ export default function StylistPage() {
             finishConfirmedCancellation(durableRunId);
             return;
           }
+          terminalStatusSucceeded = state.status === 'succeeded'
+            || state.status === 'succeeded_with_tool_errors';
+        }
+        const warmOutcome = last?.kind === EventType.RUN_FINISHED
+          ? (last.payload as { readonly outcome?: { readonly type?: unknown } }).outcome?.type
+          : undefined;
+        if (terminalStatusSucceeded || isSuccessfulRunOutcome(warmOutcome)) {
+          // warmReattach/readTerminalState prove terminal success without
+          // dispatching the live handleAgentEvent callback. Mark it before
+          // finishAfterReconnect so a thrown canonical read stays retryable
+          // instead of rolling the old snapshot back as current truth.
+          committedSuccessRunIdsRef.current.add(durableRunId);
         }
         clearStopRequest();
         await orchestrator.finishAfterReconnect();

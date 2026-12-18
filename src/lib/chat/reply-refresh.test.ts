@@ -472,6 +472,38 @@ describe('ReplyRefreshOrchestrator', () => {
     orchestrator.dispose();
   });
 
+  it('rolls a committed terminal success back on a successful negative canonical result', async () => {
+    const old = message('a1');
+    const { host, state, reconcileActivated } = fakeHost({
+      messages: [old],
+      cursor: 4,
+      durableRunId: 'old-run',
+      committedSuccess: true,
+      reconcile: async () => ({ kind: 'not-activated', failure: { kind: 'failed' } }),
+    });
+    const orchestrator = new ReplyRefreshOrchestrator(host);
+    orchestrator.connect();
+    orchestrator.beginVerifiedRefresh('a1', vi.fn());
+    state.running = true;
+    state.listener?.();
+    state.durableRunId = 'new-run';
+    expect(orchestrator.handleRunError({ kind: 'disconnected' })).toBe(true);
+    state.running = false;
+    state.listener?.();
+
+    await orchestrator.finishAfterReconnect();
+
+    expect(reconcileActivated).toHaveBeenCalledTimes(1);
+    // A canonical read that succeeded and confirmed no visible answer is a
+    // real nonactivation, even though the terminal outcome was success.
+    expect(orchestrator.isPending).toBe(false);
+    expect(state.messages.map((item) => item.id)).toEqual(['a1']);
+    expect(state.cursor).toBe(4);
+    expect(state.durableRunId).toBe('old-run');
+    expect(state.failure).toEqual({ kind: 'failed' });
+    orchestrator.dispose();
+  });
+
   it('rolls the snapshot back on a failed replacement and on cancellation', () => {
     const old = message('a1');
     const first = fakeHost({ messages: [old], cursor: 4, durableRunId: 'old-run' });

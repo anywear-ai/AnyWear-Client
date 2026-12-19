@@ -104,7 +104,7 @@ test('accepts a push to main as a handoff and refuses every other event or ref',
   for (const event of ['pull_request', 'pull_request_target', 'workflow_run', 'release', 'schedule', 'merge_group']) {
     assert.throws(
       () => assertClientPublication({ ...environment, ...declared, GITHUB_EVENT_NAME: event }, 'verify', metadata),
-      /Publication requires the main deploy workflow dispatch or a push to main/,
+      /Publication requires the main handoff workflow dispatch or a push to main/,
       `expected ${event} to be refused`,
     );
   }
@@ -121,7 +121,7 @@ test('accepts a push to main as a handoff and refuses every other event or ref',
       GITHUB_EVENT_NAME: 'push',
       GITHUB_WORKFLOW_REF: 'git-malu/AnyWear-Client/.github/workflows/release.yml@refs/tags/v1.2.3',
     }, 'verify', metadata),
-    /Publication requires the main deploy workflow dispatch or a push to main/,
+    /Publication requires the main handoff workflow dispatch or a push to main/,
   );
 });
 
@@ -165,7 +165,7 @@ test('#266: the workflow ref must be this run\'s own repository, release.yml and
   for (const [label, override] of mismatches) {
     assert.throws(
       () => assertClientPublication({ ...environment, ...declared, ...override }, 'verify', metadata),
-      /Publication requires the main deploy workflow dispatch or a push to main/,
+      /Publication requires the main handoff workflow dispatch or a push to main/,
       `expected ${label} to be refused`,
     );
   }

@@ -27,8 +27,8 @@ Beta serves it. Under the single-writer model
 | Verify identity, declared interface, compiled assets and the manifest | Client `verify` |
 | Dispatch `AnyWear-Infra` `.github/workflows/mutate.yml` (`operation=publish-client`) and read the created run back | Client `handoff` |
 | Live-interface refusal, S3 sync, CloudFront invalidation, publication record | `AnyWear-Infra` `deploy` |
-| Post-publication `smoke` qualification, held inside the same Infra run | `AnyWear-Infra` `e2e-hold` → `AnyWear-E2E` `smoke` |
-| The verdict | The Infra `deploy` job, not the Client run; the `e2e-hold` outcome is recorded separately, and the Client `handoff` reports the `deploy` job conclusion rather than the `e2e-hold` or whole-run conclusion |
+| Post-publication `smoke` qualification, held inside the same Infra run | `AnyWear-Infra` `e2e-gate` → `AnyWear-E2E` `smoke` |
+| The verdict | The Infra `deploy` job, not the Client run; the `e2e-gate` outcome is recorded separately, and the Client `handoff` reports the `deploy` job conclusion rather than the `e2e-gate` or whole-run conclusion |
 
 The Client holds **no AWS credential anywhere**: no `environment:`, no
 `id-token: write`, no role, no AWS CLI. The one credential the publication chain
@@ -159,7 +159,7 @@ Then it reads the created run back:
    interval until the `deploy` job's conclusion is non-null, under the 150-minute
    ceiling.
    - `success` → the run URL and the conclusion are written to the step summary and
-     the job succeeds. It does **not** wait for Infra's `e2e-hold`; that job records
+     the job succeeds. It does **not** wait for Infra's `e2e-gate`; that job records
      its own `passed`, `failed` or `unobserved` outcome.
    - `skipped` → the handoff fails, naming the Infra run URL: a skipped run is not a
      publication.
@@ -187,10 +187,10 @@ values: `api_base_url`, `cognito_user_pool_id` and `cognito_client_id`.
    job, recording the Infra run URL and the conclusion in the step summary.
 4. Open the Infra run. It owns the live-interface refusal, the S3 sync, the
    CloudFront invalidation, the publication record and the held post-publication
-   `smoke`. `e2e-hold` records `passed`, `failed` or `unobserved`: a red `smoke`
+   `smoke`. `e2e-gate` records `passed`, `failed` or `unobserved`: a red `smoke`
    records `failed` and leaves the publication and the `deploy` job's success
-   standing, while `unobserved` fails the hold job. The Client `handoff` reports the
-   `deploy` job conclusion, not the `e2e-hold` or whole-run conclusion.
+   standing, while `unobserved` fails the gate job. The Client `handoff` reports the
+   `deploy` job conclusion, not the `e2e-gate` or whole-run conclusion.
 
 The `beta-client-publish` concurrency group serializes Client build-and-handoff
 runs, does not cancel an active handoff, and queues up to 100 pending runs
@@ -240,11 +240,11 @@ job states.
 A new `publish-client` run proceeds through `verify` and then `deploy`: the
 live-interface refusal (which refuses a bundle built for a different Beta
 interface), an S3 sync with `--delete`, one CloudFront invalidation and the
-publication record. After `deploy` succeeds, `e2e-hold` dispatches the
+publication record. After `deploy` succeeds, `e2e-gate` dispatches the
 post-publication E2E `smoke` in `AnyWear-E2E` and observes it to a terminal state
 under a 55-minute ceiling, recording `passed`, `failed` or `unobserved` in the job
 output and step summary. A red `smoke` records `failed` and leaves the publication
-and the `deploy` job's success standing; `unobserved` fails the hold job. A retry is
+and the `deploy` job's success standing; `unobserved` fails the gate job. A retry is
 not a diagnostics-only check.
 
 Starting or reactivating Beta is a separate lifecycle action that requires the
@@ -254,7 +254,7 @@ and `publish-client` changes no stack and launches no task.
 ### Reading the failure before choosing
 
 A failed observation is not by itself proof that the bundle was not published: the
-named Infra `deploy` job may have succeeded and `e2e-hold` may later record a
+named Infra `deploy` job may have succeeded and `e2e-gate` may later record a
 failing qualification. A matched Infra run that already completed without success
 is judged once from its job list; one still active is polled until the `deploy`
 conclusion is non-null.

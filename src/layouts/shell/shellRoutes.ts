@@ -23,7 +23,7 @@ export interface ShellSection {
   tabs: readonly ShellSectionTab[];
 }
 
-/** What `ShellTopRow` renders: the section strip or the plain root label. */
+/** What `ShellTopRow` renders on desktop: the section strip or the plain label. */
 export type TopRowState =
   | { kind: 'tabs'; tabs: readonly ShellSectionTab[] }
   | { kind: 'label'; label: string };
@@ -51,7 +51,36 @@ export const SHELL_SECTIONS: readonly ShellSection[] = [
 ];
 
 /**
- * The top row's single decision point.
+ * `/stylist` and the dedicated Add wardrobe photo page are cross-route actions,
+ * not descendants of any root: a path prefix alone never creates ownership.
+ */
+function isUnownedActionRoute(normalized: string): boolean {
+  return normalized === '/stylist'
+    || normalized === '/wardrobe/add-photo'
+    || normalized.startsWith('/wardrobe/add-photo/');
+}
+
+/**
+ * Routes that only exist as phone-owned full pages. They keep the phone shell
+ * presentation when a phone-width window is widened, so an open full page keeps
+ * its one Back, live roots and bounded route-region scroll until it is left.
+ */
+export function isPhoneOwnedRoute(pathname: string): boolean {
+  const normalized = pathname === '/' ? '/dashboard' : pathname;
+  return normalized === '/wardrobe/add-photo'
+    || /^\/wardrobe\/items\/[^/]+\/?$/.test(normalized)
+    || /^\/wardrobe\/outfits\/[^/]+\/?$/.test(normalized)
+    || /^\/fitting-room\/wizard\/[^/]+\/?$/.test(normalized);
+}
+
+/** The active Settings section strip for an exact child route, if any. */
+export function sectionForPath(pathname: string): ShellSection | undefined {
+  const normalized = pathname === '/' ? '/dashboard' : pathname;
+  return SHELL_SECTIONS.find((section) => section.tabs.some((tab) => tab.to === normalized));
+}
+
+/**
+ * The top row's desktop decision point.
  *
  * `/` normalises to `/dashboard` so the index redirect never paints an empty
  * row. A section renders its strip only when the pathname is one of its tabs and
@@ -60,28 +89,31 @@ export const SHELL_SECTIONS: readonly ShellSection[] = [
  */
 export function topRowState(pathname: string): TopRowState {
   const normalized = pathname === '/' ? '/dashboard' : pathname;
-
-  const section = SHELL_SECTIONS.find(
-    (candidate) => normalized === candidate.to || normalized.startsWith(`${candidate.to}/`),
-  );
-  const showTabs = section !== undefined
-    && section.tabs.length > 1
-    && section.tabs.some((tab) => tab.to === normalized);
-  if (section !== undefined && showTabs) {
+  const section = sectionForPath(normalized);
+  if (section !== undefined && section.tabs.length > 1) {
     return { kind: 'tabs', tabs: section.tabs };
   }
+  return { kind: 'label', label: topRowTitle(normalized) };
+}
 
-  if (normalized === '/stylist') return { kind: 'label', label: 'Stylist' };
-
+/**
+ * The phone top-row title. The Settings hub and its children keep the stable
+ * section title `Settings` while each page's `h1` carries the specific title.
+ */
+export function topRowTitle(pathname: string): string {
+  const normalized = pathname === '/' ? '/dashboard' : pathname;
+  if (normalized === '/settings' || normalized.startsWith('/settings/')) return 'Settings';
+  if (normalized === '/stylist') return 'Stylist';
   const root = SHELL_ROOTS.find(
     (candidate) => normalized === candidate.to || normalized.startsWith(`${candidate.to}/`),
   );
-  return { kind: 'label', label: root?.label ?? 'Stylist' };
+  return root?.label ?? 'Stylist';
 }
 
 /** The one root-activity rule: a root or its descendant; `/stylist` matches none. */
 export function activeShellRoot(pathname: string): ShellRoot | undefined {
   const normalized = pathname === '/' ? '/dashboard' : pathname;
+  if (isUnownedActionRoute(normalized)) return undefined;
   return SHELL_ROOTS.find(
     (candidate) => normalized === candidate.to
       || (candidate.end !== true && normalized.startsWith(`${candidate.to}/`)),

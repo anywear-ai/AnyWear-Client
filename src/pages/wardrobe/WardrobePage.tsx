@@ -12,8 +12,14 @@ import {
 } from '@/components/ui/item';
 import { Spinner } from '@/components/ui/spinner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useState, useEffect, useCallback, useMemo, useRef, type Dispatch, type SetStateAction } from 'react';
-import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import {
+  useInRouterContext,
+  useLocation,
+  useNavigate,
+  type Location,
+  type NavigateFunction,
+} from 'react-router-dom';
 import {
   useDeleteWardrobeItemsItemId,
   useGetWardrobeCategories,
@@ -66,11 +72,11 @@ import { GetWardrobeParams } from '../../api/model/getWardrobeParams';
 import { GetOutfits200OutfitsItem } from '../../api/model/getOutfits200OutfitsItem';
 import { TaggingStatusResponse } from '../../api/model/taggingStatusResponse';
 import { useQueryClient } from '@tanstack/react-query';
+import { useAppMode } from '@/mobile/widthPolicy';
 import {
-  clearAddWardrobePhotoIntent,
-  readAddWardrobePhotoIntent,
-  subscribeToAddWardrobePhotoRequest,
-} from '@/mobile/addPhotoIntent';
+  clearMyOutfitsArrivalIntent,
+  readMyOutfitsArrivalIntent,
+} from '@/mobile/screenReturn';
 
 /** Whether the item still has a tagging task the aggregate stream can advance. */
 function isInFlightItem(item: GetWardrobe200Item): boolean {
@@ -191,33 +197,26 @@ function recognizedGenerationId(value: unknown): string | null {
   return generation.id;
 }
 
-/** Router-aware half of the one-shot Add handoff; kept out of router-less unit mounts. */
-export function AddWardrobePhotoIntentBridge({
-  setOpen,
-}: {
-  setOpen: Dispatch<SetStateAction<boolean>>;
-}) {
-  const location = useLocation();
+function WardrobePageWithRouter() {
   const navigate = useNavigate();
-  const consumedNonce = useRef<string | null>(null);
-
-  useEffect(() => {
-    const intent = readAddWardrobePhotoIntent(location.state);
-    if (intent === null || consumedNonce.current === intent.nonce) return;
-    consumedNonce.current = intent.nonce;
-    setOpen(true);
-    navigate(
-      { pathname: location.pathname, search: location.search, hash: location.hash },
-      { replace: true, state: clearAddWardrobePhotoIntent(location.state) },
-    );
-  }, [location.hash, location.pathname, location.search, location.state, navigate, setOpen]);
-
-  return null;
+  const location = useLocation();
+  return <WardrobePageContent navigate={navigate} location={location} />;
 }
 
 export default function WardrobePage() {
-  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const inRouter = useInRouterContext();
+  if (!inRouter) return <WardrobePageContent />;
+  return <WardrobePageWithRouter />;
+}
+
+function WardrobePageContent({
+  navigate,
+  location,
+}: {
+  navigate?: NavigateFunction;
+  location?: Location;
+}) {
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isOutfitModalOpen, setIsOutfitModalOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<GetWardrobe200Item | null>(null);
   // The page keeps the selected outfit's ID, never a copied row: the dialog reads
@@ -257,10 +256,12 @@ export default function WardrobePage() {
   // that started it, and a row that was already gone (or whose images are still
   // being cleaned up).
   const [notice, setNotice] = useState<PageNotice | null>(null);
+  const isPhone = useAppMode() === 'phone';
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const pendingMyOutfitsFocus = useRef<string | null>(null);
+  const consumedArrivalNonce = useRef<string | null>(null);
 
   const listRegionRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => subscribeToAddWardrobePhotoRequest(() => setIsAddModalOpen(true)), []);
 
   const queryClient = useQueryClient();
 
@@ -544,6 +545,37 @@ export default function WardrobePage() {
 
   const outfits = useMemo(() => outfitsResponse?.outfits ?? [], [outfitsResponse]);
 
+  // Cold Edit Outfit fallback brings the existing My Outfits section into view
+  // and moves focus to its heading/list region. The one-shot router state is
+  // consumed (cleared by a state-only replace) so a later independent Wardrobe
+  // visit never replays it; no new route, query or hash exists.
+  useEffect(() => {
+    if (!location || !navigate) return;
+    const intent = readMyOutfitsArrivalIntent(location.state);
+    if (intent === null || consumedArrivalNonce.current === intent.nonce) return;
+    consumedArrivalNonce.current = intent.nonce;
+    pendingMyOutfitsFocus.current = intent.nonce;
+    navigate(
+      { pathname: location.pathname, search: location.search, hash: location.hash },
+      { replace: true, state: clearMyOutfitsArrivalIntent(location.state) },
+    );
+  }, [location, navigate]);
+
+  useEffect(() => {
+    if (pendingMyOutfitsFocus.current === null) return;
+    const region = outfitsRegionRef.current;
+    if (region !== null) {
+      region.scrollIntoView({ block: 'start' });
+      region.focus();
+      pendingMyOutfitsFocus.current = null;
+      return;
+    }
+    if (!outfitsQuery.isLoading) {
+      headingRef.current?.focus();
+      pendingMyOutfitsFocus.current = null;
+    }
+  }, [outfits, outfitsQuery.isLoading]);
+
   const selectedOutfit = selectedOutfitId === null
     ? null
     : outfits.find((candidate) => candidate.id === selectedOutfitId) ?? null;
@@ -617,6 +649,10 @@ export default function WardrobePage() {
   }, [lookTarget, isOutfitModalOpen, outfits]);
 
   const handleOutfitClick = (outfit: GetOutfits200OutfitsItem) => {
+    if (isPhone && navigate) {
+      navigate(`/wardrobe/outfits/${outfit.id}`);
+      return;
+    }
     setSelectedOutfitId(outfit.id);
     setIsOutfitModalOpen(true);
   };
@@ -765,14 +801,19 @@ export default function WardrobePage() {
 
   return (
     <div>
-      {inRouter ? <AddWardrobePhotoIntentBridge setOpen={setIsAddModalOpen} /> : null}
       <div className="flex justify-between items-center gap-4 mb-6">
         <div>
           <p className="text-sm font-medium text-primary">Your collection</p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">Wardrobe</h1>
+          <h1 ref={headingRef} tabIndex={-1} className="mt-1 text-2xl font-semibold tracking-tight text-foreground outline-none">Wardrobe</h1>
         </div>
         <Button
-          onClick={() => setIsAddModalOpen(true)}
+          onClick={() => {
+            if (isPhone && navigate) {
+              navigate('/wardrobe/add-photo');
+              return;
+            }
+            setIsAddModalOpen(true);
+          }}
         >
           Add Item
         </Button>
@@ -790,11 +831,21 @@ export default function WardrobePage() {
           }
         }}
       >
-        <TabsList>
-          <TabsTrigger value="active">
+        <TabsList className={isPhone ? 'h-auto w-full max-w-full' : undefined}>
+          <TabsTrigger
+            value="active"
+            className={isPhone
+              ? 'min-w-0 flex-1 basis-0 whitespace-normal px-2 py-2 text-center leading-tight after:hidden data-active:font-semibold data-active:underline data-active:decoration-2 data-active:underline-offset-4 aria-selected:font-semibold aria-selected:underline aria-selected:decoration-2 aria-selected:underline-offset-4'
+              : undefined}
+          >
             Active
           </TabsTrigger>
-          <TabsTrigger value="storage">
+          <TabsTrigger
+            value="storage"
+            className={isPhone
+              ? 'min-w-0 flex-1 basis-0 whitespace-normal px-2 py-2 text-center leading-tight after:hidden data-active:font-semibold data-active:underline data-active:decoration-2 data-active:underline-offset-4 aria-selected:font-semibold aria-selected:underline aria-selected:decoration-2 aria-selected:underline-offset-4'
+              : undefined}
+          >
             Storage Box
           </TabsTrigger>
         </TabsList>
@@ -891,7 +942,12 @@ export default function WardrobePage() {
                               variant="outline"
                               aria-label={`View ${item.name || item.category || 'wardrobe item'} details`}
                               onClick={() => {
-                                if (!isProcessing) setSelectedItem(item);
+                                if (isProcessing) return;
+                                if (isPhone && navigate) {
+                                  navigate(`/wardrobe/items/${item.id}`);
+                                  return;
+                                }
+                                setSelectedItem(item);
                               }}
                             />
                           )}

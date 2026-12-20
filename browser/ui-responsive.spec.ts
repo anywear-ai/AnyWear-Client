@@ -56,12 +56,19 @@ test('wardrobe and Fitting Room layouts fit target browser widths', async ({ pag
 
     await page.goto('/fitting-room');
     await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room' })).toBeVisible();
-    await expect(page.getByRole('heading', { level: 2, name: 'Wardrobe', exact: true })).toBeVisible();
-    await expect(page.getByRole('heading', { level: 2, name: 'To try on', exact: true })).toBeVisible();
-    // The platform, not the width, decides the entry set: every width keeps the
-    // one Upload entry the web build renders.
-    await expect(page.getByRole('button', { name: 'Upload', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Take photo' })).toHaveCount(0);
+    if (layout.width < 768) {
+      // Phone `/fitting-room` is the hub; Step 1 is the first pushed wizard page.
+      await page.getByRole('button', { name: 'Start', exact: true }).click();
+      await expect(page.getByText('Step 1 of 5')).toBeVisible();
+      await expect(page.getByRole('heading', { level: 1, name: 'Wardrobe', exact: true })).toBeVisible();
+    } else {
+      await expect(page.getByRole('heading', { level: 2, name: 'Wardrobe', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { level: 2, name: 'To try on', exact: true })).toBeVisible();
+      // The platform, not the width, decides the entry set: every width keeps the
+      // one Upload entry the web build renders.
+      await expect(page.getByRole('button', { name: 'Upload', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Take photo' })).toHaveCount(0);
+    }
     const wearableGrid = page.getByTestId('room-wardrobe-grid');
     await expect(page.getByRole('button', { name: 'Add T-Shirt to try on' })).toBeVisible();
     await expect.poll(async () => (await wearableGrid.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(' ').length))).toBe(layout.wearableColumns);

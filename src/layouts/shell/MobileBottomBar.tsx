@@ -1,29 +1,77 @@
-import { ImagePlus, LayoutDashboard, ScanLine, Settings, Shirt } from 'lucide-react';
-import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { LayoutDashboard, Plus, Settings, Shirt, SquareUserRound, type LucideIcon } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 
-import { Button } from '@/mobile/TouchButton';
 import { cn } from '@/lib/utils';
-import {
-  ADD_WARDROBE_PHOTO_STATE_KEY,
-  createAddWardrobePhotoIntent,
-  requestAddWardrobePhoto,
-} from '@/mobile/addPhotoIntent';
+import { isNavigationBlocked } from '@/mobile/navigationGuard';
 import { activeShellRoot, SHELL_ROOTS } from './shellRoutes';
 
-const ROOT_ICONS = {
-  '/dashboard': LayoutDashboard,
-  '/wardrobe': Shirt,
-  '/fitting-room': ScanLine,
-  '/settings': Settings,
-} as const;
+interface RootIcon {
+  Icon: LucideIcon;
+  /** The selected glyph cue: filled same symbol, or heavier stroke where a fill would erase the form. */
+  selected: { fill?: 'currentColor' | 'none'; strokeWidth?: number };
+}
 
+/**
+ * Final mappings: Fitting Room is `SquareUserRound` (heavier stroke 2.75, never
+ * a solid fill — a fill erases the user cut-out); centre Add is the plain
+ * `Plus`. Dashboard/Wardrobe keep filled selected forms; Settings stays
+ * heavier-stroke only. These are phone-bar mappings: the desktop Sidebar keeps
+ * its own icons.
+ */
+const ROOT_ICONS: Record<string, RootIcon> = {
+  '/dashboard': { Icon: LayoutDashboard, selected: { fill: 'currentColor' } },
+  '/wardrobe': { Icon: Shirt, selected: { fill: 'currentColor' } },
+  '/fitting-room': { Icon: SquareUserRound, selected: { strokeWidth: 2.75, fill: 'none' } },
+  '/settings': { Icon: Settings, selected: { strokeWidth: 2.75, fill: 'none' } },
+};
+
+/**
+ * Option B: one continuous boundaryless, backgroundless bar. There are no
+ * separators, borders, shadows, per-cell fills, pills, tiles, badges or a
+ * square behind Add. Each of the five cells is a real, disjoint full-cell
+ * layout target (>=44×44); the only persistent cue is the selected root's icon
+ * and its stronger foreground. Press/tap feedback is transient `:active` only.
+ */
 const CELL_CLASSES =
-  'h-auto min-h-16 w-full min-w-0 flex-col gap-1 whitespace-normal rounded-none border-0 border-t-[3px] px-1 py-2 text-center text-[11px] leading-tight';
+  'anywear-bar-cell inline-flex h-16 w-full min-w-0 items-center justify-center rounded-none border-0 bg-transparent p-0 text-muted-foreground outline-none transition-[opacity,color] duration-100 select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:opacity-60 motion-reduce:transition-none motion-reduce:active:opacity-100';
 
 export default function MobileBottomBar() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const active = activeShellRoot(pathname);
+
+  const rootLink = (root: (typeof SHELL_ROOTS)[number]) => {
+    const mapping = ROOT_ICONS[root.to]!;
+    const Icon = mapping.Icon;
+    const isCurrent = active?.to === root.to;
+    const exactly = pathname === root.to || (root.to === '/dashboard' && pathname === '/');
+    return (
+      <Link
+        key={root.to}
+        to={root.to}
+        aria-label={root.label}
+        aria-current={isCurrent ? (exactly ? 'page' : 'location') : undefined}
+        onClick={(event) => {
+          if (isNavigationBlocked()) {
+            event.preventDefault();
+            return;
+          }
+          // A cued root (exact or descendant) is a strict no-op: no push,
+          // replace, pop, history entry, slide or scroll/focus reset.
+          if (isCurrent) event.preventDefault();
+        }}
+        className={cn(CELL_CLASSES, isCurrent && 'text-foreground')}
+      >
+        <Icon
+          aria-hidden="true"
+          className="size-5 shrink-0"
+          fill={isCurrent ? mapping.selected.fill : 'none'}
+          strokeWidth={isCurrent ? mapping.selected.strokeWidth : 2}
+        />
+      </Link>
+    );
+  };
+
   const roots = {
     dashboard: SHELL_ROOTS.find((root) => root.to === '/dashboard')!,
     wardrobe: SHELL_ROOTS.find((root) => root.to === '/wardrobe')!,
@@ -31,63 +79,24 @@ export default function MobileBottomBar() {
     settings: SHELL_ROOTS.find((root) => root.to === '/settings')!,
   };
 
-  const rootLink = (root: (typeof SHELL_ROOTS)[number]) => {
-    const Icon = ROOT_ICONS[root.to as keyof typeof ROOT_ICONS];
-    const current = active?.to === root.to;
-    return (
-      <NavLink
-        key={root.to}
-        to={root.to}
-        end={root.end}
-        replace
-        onClick={(event) => {
-          if (pathname === root.to) event.preventDefault();
-        }}
-        aria-current={current ? 'page' : undefined}
-        className={cn(
-          'inline-flex shrink-0 items-center justify-center border-transparent bg-clip-padding text-sm font-medium outline-none transition-all select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
-          CELL_CLASSES,
-          current
-            ? 'border-t-primary bg-muted font-semibold text-foreground'
-            : 'text-muted-foreground hover:bg-muted hover:text-foreground',
-        )}
-      >
-        <Icon aria-hidden="true" className="size-5 shrink-0" />
-        <span className="block w-full break-words">{root.label}</span>
-      </NavLink>
-    );
-  };
-
   const onAdd = () => {
-    if (pathname === '/wardrobe') {
-      requestAddWardrobePhoto();
-      return;
-    }
-    navigate('/wardrobe', {
-      state: {
-        [ADD_WARDROBE_PHOTO_STATE_KEY]: createAddWardrobePhotoIntent(),
-      },
-    });
+    if (isNavigationBlocked()) return;
+    navigate('/wardrobe/add-photo');
   };
 
   return (
-    <nav aria-label="Mobile navigation" className="shrink-0 border-t bg-background">
+    <nav aria-label="Mobile navigation" className="shrink-0">
       <div className="grid w-full grid-cols-5">
         {rootLink(roots.dashboard)}
         {rootLink(roots.wardrobe)}
-        <Button
+        <button
           type="button"
-          size="default"
           aria-label="Add wardrobe photo"
           onClick={onAdd}
-          className={cn(
-            CELL_CLASSES,
-            'border-t-primary bg-primary text-primary-foreground hover:bg-primary/90',
-          )}
+          className={cn(CELL_CLASSES, 'font-normal')}
         >
-          <ImagePlus aria-hidden="true" className="size-5 shrink-0" />
-          <span className="block w-full">Add</span>
-        </Button>
+          <Plus aria-hidden="true" className="size-5 shrink-0" fill="none" strokeWidth={2} />
+        </button>
         {rootLink(roots.fittingRoom)}
         {rootLink(roots.settings)}
       </div>

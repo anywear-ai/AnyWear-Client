@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 
 export interface ObservedRoute {
@@ -6,16 +6,58 @@ export interface ObservedRoute {
   pathname: string;
 }
 
+export type ScreenTransitionKind = 'forward' | 'back' | 'none';
+
+export interface ScreenTransition {
+  token: number;
+  kind: ScreenTransitionKind;
+}
+
 let entries: ObservedRoute[] = [];
 let index = -1;
 let popHandler: (() => void) | null = null;
+let version = 0;
+let pendingPopAnimation = false;
+let transition: ScreenTransition = { token: 0, kind: 'none' };
+const listeners = new Set<() => void>();
 
 function emit(): void {
-  // Route observations are intentionally external and synchronous; consumers
-  // read them from Back events rather than from React's render cycle.
+  version += 1;
+  for (const listener of [...listeners]) listener();
+}
+
+function setTransition(kind: ScreenTransitionKind): void {
+  transition = { token: transition.token + 1, kind };
+}
+
+export function subscribeRouteHistory(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function getRouteHistoryVersion(): number {
+  return version;
+}
+
+export function getRouteTransition(): ScreenTransition {
+  return transition;
+}
+
+/** Re-renders when the observed ledger changes (a predecessor appeared or went away). */
+export function useRouteHistoryVersion(): number {
+  return useSyncExternalStore(subscribeRouteHistory, getRouteHistoryVersion, getRouteHistoryVersion);
+}
+
+/** The animation intent of the latest observed route change. */
+export function useRouteTransition(): ScreenTransition {
+  return useSyncExternalStore(subscribeRouteHistory, getRouteTransition, getRouteTransition);
 }
 
 export function resetRouteHistory(current?: { key: string; pathname: string }): void {
+  pendingPopAnimation = false;
+  setTransition('none');
   if (current === undefined) {
     entries = [];
     index = -1;
@@ -31,8 +73,14 @@ export function observeRouteChange(
   navigationType: string,
 ): void {
   if (navigationType === 'REPLACE') {
-    if (index < 0) resetRouteHistory(location);
-    else entries[index] = { key: location.key, pathname: location.pathname };
+    if (index < 0) {
+      entries = [{ key: location.key, pathname: location.pathname }];
+      index = 0;
+    } else {
+      entries[index] = { key: location.key, pathname: location.pathname };
+    }
+    pendingPopAnimation = false;
+    setTransition('none');
     emit();
     return;
   }
@@ -40,18 +88,31 @@ export function observeRouteChange(
     entries = entries.slice(0, index + 1);
     entries.push({ key: location.key, pathname: location.pathname });
     index = entries.length - 1;
+    pendingPopAnimation = false;
+    setTransition('forward');
     emit();
     return;
   }
   // A browser-pop entry only joins the ledger when its key was observed here.
+  const previousIndex = index;
   const found = entries.findIndex((entry) => entry.key === location.key);
   if (found >= 0) {
     entries[found] = { key: location.key, pathname: location.pathname };
     index = found;
-  } else {
-    resetRouteHistory(location);
+    // The top-row Back consumes its predecessor before asking React Router to
+    // pop, so the cursor is already at the destination when the POP arrives.
+    const kind: ScreenTransitionKind = pendingPopAnimation || found < previousIndex
+      ? 'back'
+      : found > previousIndex
+        ? 'forward'
+        : 'none';
+    pendingPopAnimation = false;
+    setTransition(kind);
+    emit();
+    return;
   }
-  emit();
+  pendingPopAnimation = false;
+  resetRouteHistory(location);
 }
 
 export function observedRouteHistory(): readonly ObservedRoute[] {
@@ -82,8 +143,16 @@ export function popObservedRoute(): boolean {
   if (popHandler === null || observedRoutePredecessor() === null) return false;
   const predecessor = consumeObservedRoutePredecessor();
   if (predecessor === null) return false;
+  pendingPopAnimation = true;
   popHandler();
   return true;
+}
+
+/** Test seam: the transition presenter is a pure reader of this module. */
+export function resetRouteTransitionsForTests(): void {
+  pendingPopAnimation = false;
+  setTransition('none');
+  emit();
 }
 
 /**
@@ -97,7 +166,7 @@ export function RouteHistoryObserver() {
   const initialized = useRef(false);
   const initialLocation = useRef(location);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     resetRouteHistory({
       key: initialLocation.current.key,
       pathname: initialLocation.current.pathname,
@@ -108,7 +177,7 @@ export function RouteHistoryObserver() {
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!initialized.current) {
       initialized.current = true;
       return;

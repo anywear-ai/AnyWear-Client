@@ -7,23 +7,32 @@ import { cn } from '@/lib/utils';
 import { useAppMode } from '@/mobile/widthPolicy';
 
 import ChatEntry from './ChatEntry';
-import { topRowState } from './shellRoutes';
+import TopRowBack from './TopRowBack';
+import { isPhoneOwnedRoute, sectionForPath, topRowState, topRowTitle } from './shellRoutes';
 
 /**
- * The row above the routed content: the official `SidebarTrigger` (the mobile
- * `Sheet` opener), the current destination or section links, and `Ask Stylist`.
+ * The row above the routed content.
+ *
+ * Desktop keeps the official `SidebarTrigger` and the section/title row exactly
+ * as it was. On phone the row is always `[reserved 72×44 Back slot] [title]
+ * [Ask Stylist]`, 52px tall with 16px gutters and 8px gaps. Settings children
+ * carry the stable `Settings` title and their three route links move into a
+ * separate full-width wrapped strip immediately below the row — links, not tabs.
  */
 export default function ShellTopRow() {
   const { pathname } = useLocation();
   const state = topRowState(pathname);
   const appMode = useAppMode();
-  const isPhone = appMode === 'phone';
+  const isPhone = appMode === 'phone' || isPhoneOwnedRoute(pathname);
+  const section = isPhone ? sectionForPath(pathname) : undefined;
 
-  return (
+  const header = (
     <header
+      data-testid="shell-top-row"
       className={cn(
-        'flex h-12 shrink-0 items-center gap-2 border-b bg-background px-4',
-        isPhone ? 'static h-auto min-h-12 py-1' : 'sticky top-0 z-10',
+        isPhone
+          ? 'flex shrink-0 items-center gap-2 px-4 py-1'
+          : 'sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 border-b bg-background px-4',
       )}
     >
       {isPhone ? null : (
@@ -34,7 +43,8 @@ export default function ShellTopRow() {
           </div>
         </>
       )}
-      {state.kind === 'tabs' ? (
+      {isPhone ? <TopRowBack /> : null}
+      {!isPhone && state.kind === 'tabs' ? (
         <nav
           aria-label="Section navigation"
           className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
@@ -43,20 +53,55 @@ export default function ShellTopRow() {
             <NavLink
               key={tab.to}
               to={tab.to}
-              replace={isPhone}
               className={cn(buttonVariants({
                 variant: pathname === tab.to ? 'secondary' : 'ghost',
                 size: 'sm',
-              }), isPhone ? 'min-h-11 min-w-11 px-3' : undefined)}
+              }))}
             >
               {tab.label}
             </NavLink>
           ))}
         </nav>
       ) : (
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">{state.label}</span>
+        <span className="min-w-0 flex-1 truncate text-left text-sm font-medium">
+          {isPhone ? topRowTitle(pathname) : state.kind === 'tabs' ? '' : state.label}
+        </span>
       )}
       <ChatEntry />
     </header>
+  );
+
+  if (!isPhone || section === undefined) return header;
+
+  return (
+    <>
+      {header}
+      <nav
+        aria-label="Section navigation"
+        className="flex w-full shrink-0 flex-wrap items-center gap-2 px-4 pb-2"
+      >
+        {section.tabs.map((tab) => {
+          const current = pathname === tab.to;
+          return (
+            <NavLink
+              key={tab.to}
+              to={tab.to}
+              aria-current={current ? 'page' : undefined}
+              className={cn(
+                buttonVariants({
+                  variant: current ? 'secondary' : 'ghost',
+                  size: 'sm',
+                }),
+                'min-h-11 min-w-11 shrink-0 whitespace-nowrap px-3',
+                current
+                  && 'font-semibold underline decoration-2 underline-offset-4 aria-[current=page]:font-semibold',
+              )}
+            >
+              {tab.label}
+            </NavLink>
+          );
+        })}
+      </nav>
+    </>
   );
 }

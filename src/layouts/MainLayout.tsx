@@ -4,17 +4,21 @@ import { Outlet, useLocation } from 'react-router-dom';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
-import { RouteHistoryObserver } from '@/mobile/routeHistory';
+import { RouteHistoryObserver, useRouteTransition } from '@/mobile/routeHistory';
+import { consumeLandingFocus, focusRouteLanding } from '@/mobile/screenReturn';
 import { resetRouteScroll, setRouteScrollRegion } from '@/mobile/scrollOwner';
 import { AndroidBackCoordinator } from '@/mobile/useAndroidBack';
 import { useAppMode } from '@/mobile/widthPolicy';
+import { resetFittingRoomSession } from '@/mobile/fittingRoomSession';
 import ProfileSyncStatus from '../components/ProfileSyncStatus';
+import PhoneFittingRoomGenerationHost from '../pages/fitting-room/PhoneFittingRoomGenerationHost';
 import RouteErrorBoundary from '../components/RouteErrorBoundary';
 import RouteLoading from '../components/RouteLoading';
 import { routeDestinationName } from '../lib/routeDestination';
 import MobileBottomBar from './shell/MobileBottomBar';
 import RootNavigation from './shell/RootNavigation';
 import ShellTopRow from './shell/ShellTopRow';
+import { isPhoneOwnedRoute } from './shell/shellRoutes';
 
 /**
  * The signed-in shell: desktop keeps the official shadcn Sidebar and document
@@ -24,14 +28,18 @@ import ShellTopRow from './shell/ShellTopRow';
 export default function MainLayout() {
   const location = useLocation();
   const appMode = useAppMode();
-  const isPhone = appMode === 'phone';
+  const isPhone = appMode === 'phone' || isPhoneOwnedRoute(location.pathname);
   const isStylist = location.pathname === '/stylist';
   const routeRegionRef = useRef<HTMLDivElement>(null);
   const modeRef = useRef(appMode);
+  const transition = useRouteTransition();
+  const seenTransition = useRef(transition.token);
 
   useEffect(() => {
-    modeRef.current = appMode;
-  }, [appMode]);
+    // A phone-owned full page keeps the phone route-region scroll owner when a
+    // widened window stays on that mounted page.
+    modeRef.current = isPhone ? 'phone' : appMode;
+  }, [appMode, isPhone]);
 
   useEffect(() => {
     setRouteScrollRegion(routeRegionRef.current);
@@ -41,6 +49,56 @@ export default function MainLayout() {
   useEffect(() => {
     resetRouteScroll(modeRef.current);
   }, [location.pathname]);
+
+  // The Fitting Room wizard controller is in-memory, signed-in-session state:
+  // leaving the authenticated shell resets it (logout, 401, refusal, session).
+  useEffect(() => () => {
+    resetFittingRoomSession();
+  }, []);
+
+  // Directional page transitions are driven by the observed ledger: PUSH enters
+  // from the right, a POP reverses it, REPLACE (and any reset) stays instant.
+  // Reduced motion is enforced in CSS, so history, guards and focus do not change.
+  useEffect(() => {
+    if (transition.token === seenTransition.current) return;
+    seenTransition.current = transition.token;
+    const region = routeRegionRef.current;
+    if (region === null) return;
+    region.classList.remove('anywear-screen-forward', 'anywear-screen-back');
+    if (transition.kind !== 'none') {
+      // Restart the keyframe even when two consecutive pushes share a kind.
+      void region.offsetWidth;
+      region.classList.add(
+        transition.kind === 'forward' ? 'anywear-screen-forward' : 'anywear-screen-back',
+      );
+    }
+
+    const landing = transition.kind === 'back' || consumeLandingFocus();
+    let cancelled = false;
+    let frame = 0;
+    let attempts = 0;
+    if (landing) {
+      const attempt = () => {
+        if (cancelled) return;
+        if (!focusRouteLanding(routeRegionRef.current)) {
+          attempts += 1;
+          if (attempts < 60) frame = requestAnimationFrame(attempt);
+        }
+      };
+      attempt();
+    }
+
+    const clear = () => {
+      region.classList.remove('anywear-screen-forward', 'anywear-screen-back');
+    };
+    region.addEventListener('animationend', clear, { once: true });
+    return () => {
+      cancelled = true;
+      if (frame !== 0) cancelAnimationFrame(frame);
+      region.removeEventListener('animationend', clear);
+      clear();
+    };
+  }, [transition.token, transition.kind]);
 
   return (
     <TooltipProvider>
@@ -52,6 +110,7 @@ export default function MainLayout() {
       >
         <RouteHistoryObserver />
         <AndroidBackCoordinator />
+        <PhoneFittingRoomGenerationHost />
         <SidebarProvider
           className={cn(
             isPhone ? 'h-full min-h-0 min-w-0 overflow-hidden' : undefined,
@@ -70,6 +129,7 @@ export default function MainLayout() {
 
             <div
               ref={routeRegionRef}
+              data-testid="route-region"
               className={isPhone
                 ? isStylist
                   ? 'flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4'

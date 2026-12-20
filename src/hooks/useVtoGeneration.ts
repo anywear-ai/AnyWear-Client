@@ -17,12 +17,15 @@ function isTerminalStatus(data: VtoStatusResponse): boolean {
   return data.status === 'Complete' || data.status === 'Failed';
 }
 
-export default function useVtoGeneration() {
+/**
+ * Watches one accepted generation: the 10-second fallback status read, the SSE
+ * stream merged through the same arbiter, and the settle invalidations. The
+ * accepted id is owned outside this hook by the Fitting Room session controller,
+ * so the watcher can live in a host mounted across route changes.
+ */
+export function useVtoGenerationStatus(vtoId: string | null) {
   const queryClient = useQueryClient();
-  const [vtoId, setVtoId] = useState<string | null>(null);
   const sseRef = useRef<ReturnType<typeof connectSse> | null>(null);
-
-  const generateMutation = usePostVtoGenerations();
 
   const statusQuery = useGetVtoGenerationsGenerationId(vtoId ?? '', {
     query: {
@@ -103,9 +106,25 @@ export default function useVtoGeneration() {
     queryClient.invalidateQueries({ queryKey: ['/vto/generations'] as const });
   }, [vtoId, isTerminal, invalidateProfile, queryClient]);
 
-  const result: VtoStatusResponse | null = statusQuery.data ?? null;
-  const errorMessage: string | null = statusQuery.data?.error_message ?? (generateMutation.isError ? 'Failed to start generation' : null);
-  const isPolling = !!vtoId && !isTerminal;
+  return {
+    status,
+    result: statusQuery.data ?? null,
+    errorMessage: statusQuery.data?.error_message ?? null,
+    isPolling: !!vtoId && !isTerminal,
+    isTerminal,
+  };
+}
+
+export default function useVtoGeneration() {
+  const queryClient = useQueryClient();
+  const [vtoId, setVtoId] = useState<string | null>(null);
+
+  const generateMutation = usePostVtoGenerations();
+  const { status, result, errorMessage, isPolling, isTerminal } = useVtoGenerationStatus(vtoId);
+
+  const invalidateProfile = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['/users/me'] as const });
+  }, [queryClient]);
 
   const generate = useCallback(async (params: PostVtoGenerationsBody) => {
     setVtoId(null);
@@ -115,5 +134,14 @@ export default function useVtoGeneration() {
     invalidateProfile();
   }, [generateMutation, queryClient, invalidateProfile]);
 
-  return { generate, status, result, errorMessage, isPolling, isTerminal, vtoId, isStarting: generateMutation.isPending };
+  return {
+    generate,
+    status,
+    result,
+    errorMessage: errorMessage ?? (generateMutation.isError ? 'Failed to start generation' : null),
+    isPolling,
+    isTerminal,
+    vtoId,
+    isStarting: generateMutation.isPending,
+  };
 }

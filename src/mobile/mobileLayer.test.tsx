@@ -2,19 +2,10 @@
 import { StrictMode, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setTestViewportWidth } from '@/test/viewport';
-import { AddWardrobePhotoIntentBridge } from '@/pages/wardrobe/WardrobePage';
-import {
-  ADD_WARDROBE_PHOTO_STATE_KEY,
-  clearAddWardrobePhotoIntent,
-  createAddWardrobePhotoIntent,
-  readAddWardrobePhotoIntent,
-  requestAddWardrobePhoto,
-  subscribeToAddWardrobePhotoRequest,
-} from './addPhotoIntent';
 import { performBackAction, createBackCoordinator } from './backCoordinator';
 import {
   dismissTopControlledOverlay,
@@ -125,49 +116,6 @@ describe('observed route history', () => {
     expect(observedRouteHistory()).toHaveLength(2);
     unmount();
     expect(observedRouteHistory()).toEqual([]);
-  });
-});
-
-describe('one-shot Add wardrobe photo intent', () => {
-  it('has unique nonces and clears only its own state key', () => {
-    const first = createAddWardrobePhotoIntent();
-    const second = createAddWardrobePhotoIntent();
-    expect(first.nonce).not.toBe(second.nonce);
-    expect(readAddWardrobePhotoIntent({ [ADD_WARDROBE_PHOTO_STATE_KEY]: first })).toEqual(first);
-    expect(clearAddWardrobePhotoIntent({ [ADD_WARDROBE_PHOTO_STATE_KEY]: first, keep: 'yes' })).toEqual({ keep: 'yes' });
-    expect(clearAddWardrobePhotoIntent({ [ADD_WARDROBE_PHOTO_STATE_KEY]: first })).toBeNull();
-    expect(readAddWardrobePhotoIntent({ [ADD_WARDROBE_PHOTO_STATE_KEY]: { nonce: '' } })).toBeNull();
-  });
-
-  it('consumes the router-state intent once under StrictMode and replace-clears it', () => {
-    const intent = createAddWardrobePhotoIntent();
-    const setOpen = vi.fn();
-    function LocationProbe() {
-      const location = useLocation();
-      return <output data-testid="state">{JSON.stringify(location.state)}</output>;
-    }
-    render(
-      <StrictMode>
-        <MemoryRouter initialEntries={[{ pathname: '/wardrobe', state: { [ADD_WARDROBE_PHOTO_STATE_KEY]: intent, kept: 1 } }]}>
-          <Routes>
-            <Route path="/wardrobe" element={<><AddWardrobePhotoIntentBridge setOpen={setOpen} /><LocationProbe /></>} />
-          </Routes>
-        </MemoryRouter>
-      </StrictMode>,
-    );
-    expect(setOpen).toHaveBeenCalledExactlyOnceWith(true);
-    expect(screen.getByTestId('state')).toHaveTextContent('{"kept":1}');
-    expect(screen.getByTestId('state')).not.toHaveTextContent(intent.nonce);
-  });
-
-  it('delivers the direct-owner request only to current subscribers', () => {
-    const listener = vi.fn();
-    const unsubscribe = subscribeToAddWardrobePhotoRequest(listener);
-    requestAddWardrobePhoto();
-    expect(listener).toHaveBeenCalledTimes(1);
-    unsubscribe();
-    requestAddWardrobePhoto();
-    expect(listener).toHaveBeenCalledTimes(1);
   });
 });
 

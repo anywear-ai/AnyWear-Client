@@ -62,7 +62,7 @@ export default function SettingsHubPage() {
             ) : entry.kind === 'route' ? (
               <Item
                 variant="outline"
-                className="[@media(any-pointer:coarse)]:min-h-11"
+                className="[@media(any-pointer:coarse)]:min-h-11 max-md:min-h-11"
                 render={<Link to={entry.to} />}
               >
                 <ItemContent>

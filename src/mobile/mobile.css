@@ -4,7 +4,49 @@
  * expose no className seam, anchored on their pinned hooks.
  */
 
-@media (any-pointer: coarse) {
+/*
+ * Screen transitions. Only the routed region animates: a PUSH enters from the
+ * right, a POP reverses that direction, REPLACE has no animation class at all.
+ * Under reduced motion the class is still applied but changes nothing.
+ */
+@keyframes anywear-screen-forward {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes anywear-screen-back {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+
+.anywear-screen-forward {
+  animation: anywear-screen-forward 220ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.anywear-screen-back {
+  animation: anywear-screen-back 220ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anywear-screen-forward,
+  .anywear-screen-back {
+    animation: none !important;
+  }
+
+  .anywear-bar-cell {
+    transition: none !important;
+  }
+
+  .anywear-bar-cell:active {
+    opacity: 1 !important;
+  }
+}
+
+/*
+ * Width-scoped phone geometry: the 44×44 floor follows the 768px boundary, not
+ * the pointer type, so a narrow fine-pointer window keeps the same targets.
+ */
+@media (any-pointer: coarse), (max-width: 767px) {
   [data-slot="input"],
   [data-slot="textarea"],
   [data-slot="select-trigger"],
@@ -48,10 +90,17 @@
     height: auto;
     min-height: 2.75rem;
     max-width: 100%;
-    overflow-x: auto;
+    /* Phone segments must keep every label inside its control: no internal
+       horizontal scroll is an accepted way to make them fit. */
+    overflow-x: visible;
   }
 
   [data-slot="tabs-trigger"] {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  [data-slot="switch"] {
     min-width: 2.75rem;
     min-height: 2.75rem;
   }
@@ -134,6 +183,10 @@
 
   .aui-tool-fallback-trigger,
   .aui-reasoning-trigger {
+    min-height: 2.75rem;
+  }
+
+  .aui-thread-welcome-suggestion {
     min-height: 2.75rem;
   }
 

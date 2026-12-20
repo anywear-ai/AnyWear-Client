@@ -53,12 +53,23 @@ async function measureBar(page: Page) {
   return mobileNav(page).evaluate((nav) => {
     const wrapper = nav.firstElementChild as HTMLElement;
     const cells = Array.from(wrapper.children) as HTMLElement[];
+    const navStyle = getComputedStyle(nav);
     return {
       height: nav.getBoundingClientRect().height,
       columns: getComputedStyle(wrapper).gridTemplateColumns.split(' ').filter(Boolean),
-      cellBoxes: cells.map((cell) => {
+      borderTopWidth: navStyle.borderTopWidth,
+      boxShadow: navStyle.boxShadow,
+      cells: cells.map((cell) => {
         const box = cell.getBoundingClientRect();
-        return { width: box.width, height: box.height };
+        const style = getComputedStyle(cell);
+        return {
+          width: box.width,
+          height: box.height,
+          backgroundColor: style.backgroundColor,
+          borderTopWidth: style.borderTopWidth,
+          boxShadow: style.boxShadow,
+          text: cell.innerText.trim(),
+        };
       }),
       slots: cells.map((cell) => cell.getAttribute('aria-label') ?? cell.textContent?.trim() ?? ''),
     };
@@ -68,7 +79,7 @@ async function measureBar(page: Page) {
 test.afterEach(({ page }) => expectOnlyMockedCalls(page));
 
 for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }]) {
-  test(`the five-slot phone shell is persistent and exclusive at ${viewport.width}px`, async ({ page }) => {
+  test(`the five-slot icon-only phone shell is persistent and exclusive at ${viewport.width}px`, async ({ page }) => {
     await mockService(page);
     await page.setViewportSize(viewport);
     await page.goto('/dashboard');
@@ -79,49 +90,57 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
     await expect(bar).toBeVisible();
     const measured = await measureBar(page);
     expect(measured.slots).toEqual(['Dashboard', 'Wardrobe', 'Add wardrobe photo', 'Fitting Room', 'Settings']);
-    await expect(bar.getByRole('button', { name: 'Add wardrobe photo', exact: true })).toHaveText('Add');
     expect(measured.columns).toHaveLength(5);
-    expect(measured.cellBoxes).toHaveLength(5);
-    expect(measured.height).toBeGreaterThanOrEqual(64);
-    for (const cell of measured.cellBoxes) {
+    expect(measured.cells).toHaveLength(5);
+    expect(measured.borderTopWidth).toBe('0px');
+    expect(measured.boxShadow).toBe('none');
+    for (const cell of measured.cells) {
+      // Every cell is a real, disjoint full-cell target with no painted box.
       expect(cell.width).toBeGreaterThanOrEqual(44);
-      expect(cell.height).toBeGreaterThanOrEqual(64);
-      expect(Math.abs(cell.width - measured.cellBoxes[0]!.width)).toBeLessThan(1);
+      expect(cell.height).toBeGreaterThanOrEqual(44);
+      expect(Math.abs(cell.width - measured.cells[0]!.width)).toBeLessThan(1);
+      expect(cell.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+      expect(cell.borderTopWidth).toBe('0px');
+      expect(cell.boxShadow).toBe('none');
+      expect(cell.text).toBe('');
     }
-    const fittingLabel = bar.getByRole('link', { name: 'Fitting Room', exact: true }).locator('span');
-    expect(await fittingLabel.evaluate((element) => ({
-      text: element.textContent,
-      clipped: getComputedStyle(element).textOverflow === 'ellipsis' || getComputedStyle(element).overflow === 'hidden',
-      widthFits: element.scrollWidth <= element.clientWidth + 1,
-    }))).toEqual({ text: 'Fitting Room', clipped: false, widthFits: true });
+    expect(await bar.locator('span').count()).toBe(0);
 
     await expect(page.getByRole('navigation', { name: 'Primary navigation' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Toggle Sidebar' })).toHaveCount(0);
     await expect(page.getByRole('dialog', { name: 'Sidebar' })).toHaveCount(0);
     await expect(bar.getByRole('link', { name: 'Dashboard', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(bar.getByRole('button', { name: 'Add wardrobe photo', exact: true }))
+      .not.toHaveAttribute('aria-current');
 
-    const beforeGrowth = measured.height;
-    await page.evaluate(() => { document.documentElement.style.fontSize = '24px'; });
-    await expect.poll(async () => (await measureBar(page)).height).toBeGreaterThan(beforeGrowth);
-    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
-
-    // Root links replace; Settings marks its descendants; /stylist marks no root.
+    // Roots push and become the cued exact page; the cued root is a no-op.
     for (const [label, path] of [['Wardrobe', '/wardrobe'], ['Fitting Room', '/fitting-room'], ['Settings', '/settings']] as const) {
       await bar.getByRole('link', { name: label, exact: true }).click();
       await expect(page).toHaveURL(new RegExp(`${path}$`));
       await expect(bar).toBeVisible();
       await expect(bar.getByRole('link', { name: label, exact: true })).toHaveAttribute('aria-current', 'page');
     }
+    const cued = bar.getByRole('link', { name: 'Settings', exact: true });
+    const urlBefore = page.url();
+    const historyBefore = await page.evaluate(() => history.length);
+    await cued.click();
+    expect(page.url()).toBe(urlBefore);
+    expect(await page.evaluate(() => history.length)).toBe(historyBefore);
+
     await page.goto('/settings/account');
     await expect(page.getByRole('heading', { level: 1, name: 'Account information' })).toBeVisible();
-    await expect(bar.getByRole('link', { name: 'Settings', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(bar.getByRole('link', { name: 'Settings', exact: true })).toHaveAttribute('aria-current', 'location');
+    await expect(page.getByRole('button', { name: 'Back to All settings', exact: true })).toBeVisible();
+    const strip = page.getByRole('navigation', { name: 'Section navigation' });
+    await expect(strip.getByRole('link', { name: 'Account', exact: true })).toHaveAttribute('aria-current', 'page');
+    await expect(strip.getByRole('link')).toHaveCount(3);
+
     await page.goto('/stylist');
     await expect(page.getByRole('heading', { level: 1, name: 'Stylist' })).toBeAttached();
     await expect(bar).toBeVisible();
     await expect(bar.locator('[aria-current]')).toHaveCount(0);
     const ask = page.getByRole('link', { name: 'Ask Stylist', exact: true });
     await expect(ask).toBeVisible();
-    await expect(ask).toHaveAttribute('aria-current', 'page');
     const askBox = await ask.boundingBox();
     expect(askBox!.width).toBeGreaterThanOrEqual(44);
     expect(askBox!.height).toBeGreaterThanOrEqual(44);
@@ -168,19 +187,13 @@ test('all five bar controls are keyboard reachable in sequence with visible focu
   }
   expect(order).toEqual(['Dashboard', 'Wardrobe', 'Add wardrobe photo', 'Fitting Room', 'Settings']);
 
-  // Reverse order remains within the same bar.
-  await page.keyboard.press('Shift+Tab');
-  await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement)?.textContent?.trim())).toContain('Fitting Room');
-
-  // Enter on a root link and on Add.
   await page.goto('/dashboard');
   await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
   await bar.getByRole('link', { name: 'Wardrobe', exact: true }).focus();
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/wardrobe$/);
+  await expect(page.getByTestId('top-row-back')).toHaveAccessibleName('Back');
 
-  await bar.getByRole('link', { name: 'Dashboard', exact: true }).click();
-  await expect(page).toHaveURL(/\/dashboard$/);
   const add = bar.getByRole('button', { name: 'Add wardrobe photo', exact: true });
   await add.focus();
   await page.keyboard.press('Tab');
@@ -188,53 +201,12 @@ test('all five bar controls are keyboard reachable in sequence with visible focu
   await expect(add).toBeFocused();
   const focusBox = await add.boundingBox();
   expect(focusBox!.width).toBeGreaterThanOrEqual(44);
-  expect(focusBox!.height).toBeGreaterThanOrEqual(64);
+  expect(focusBox!.height).toBeGreaterThanOrEqual(44);
   await page.keyboard.press('Enter');
-  await expect(page).toHaveURL(/\/wardrobe$/);
-  const addDialog = page.getByRole('dialog', { name: 'Add Wardrobe Item' });
-  await expect(addDialog).toHaveCount(1);
-  await expect(page.locator('[data-slot="drawer-content"]')).toBeVisible();
-  const geometry = await page.evaluate(() => {
-    const popup = document.querySelector('[data-slot="drawer-popup"]') as HTMLElement;
-    const header = document.querySelector('[data-slot="drawer-header"]') as HTMLElement;
-    const footer = document.querySelector('[data-slot="drawer-footer"]') as HTMLElement;
-    const body = document.querySelector('[data-app-overlay-body]') as HTMLElement;
-    return {
-      popupBottom: popup.getBoundingClientRect().bottom,
-      popupTop: popup.getBoundingClientRect().top,
-      viewportHeight: window.innerHeight,
-      headerOutside: !body.contains(header) && header.parentElement === body.parentElement,
-      footerOutside: !body.contains(footer) && footer.parentElement === body.parentElement,
-      bodyOverflow: getComputedStyle(body).overflowY,
-      headerShrink: getComputedStyle(header).flexShrink,
-      footerShrink: getComputedStyle(footer).flexShrink,
-    };
-  });
-  expect(geometry.popupTop).toBeGreaterThanOrEqual(0);
-  expect(geometry.popupBottom).toBeLessThanOrEqual(geometry.viewportHeight + 1);
-  expect(geometry.headerOutside).toBe(true);
-  expect(geometry.footerOutside).toBe(true);
-  expect(geometry.bodyOverflow).toBe('auto');
-  expect(geometry.headerShrink).toBe('0');
-  expect(geometry.footerShrink).toBe('0');
-
-  await addDialog.getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Add Wardrobe Item' })).toHaveCount(0);
-  // Reload and Back cannot replay the consumed nonce intent.
-  await page.reload();
-  await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible();
-  await expect(page.getByRole('dialog', { name: 'Add Wardrobe Item' })).toHaveCount(0);
-  await page.goBack();
-  await expect(page).toHaveURL(/\/dashboard$/);
-  await page.goForward();
-  await expect(page).toHaveURL(/\/wardrobe$/);
-  await expect(page.getByRole('dialog', { name: 'Add Wardrobe Item' })).toHaveCount(0);
-
-  // On Wardrobe the centre action invokes the same owner without a history entry.
-  const historyBefore = await page.evaluate(() => history.length);
-  await mobileNav(page).getByRole('button', { name: 'Add wardrobe photo', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Add Wardrobe Item' })).toHaveCount(1);
-  expect(await page.evaluate(() => history.length)).toBe(historyBefore);
+  await expect(page).toHaveURL(/\/wardrobe\/add-photo$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Add wardrobe photo' })).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('[data-slot="drawer-content"]')).toHaveCount(0);
 });
 
 test('767/768 swap exclusive navigation siblings without a mobile Sheet', async ({ page }) => {

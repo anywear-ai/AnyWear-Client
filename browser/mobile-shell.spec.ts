@@ -36,6 +36,7 @@ async function setupMocks(page: Page) {
       '/outfits': { outfits: [] },
       '/vto/base-photos': [],
       '/vto/generations': { generations: [], total: 0, page: 1, limit: 12, nextPage: null },
+      [`/wardrobe/items/${ITEM_ID}`]: mockItems[0],
     };
     if (path in responses) {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(responses[path]) });
@@ -45,7 +46,7 @@ async function setupMocks(page: Page) {
   });
 }
 
-test('the 390 px shell uses the persistent five-slot bar and carries the touch layer', async ({ page }) => {
+test('the 390 px shell uses the icon-only five-slot bar, full pages and carries the touch layer', async ({ page }) => {
   await setupMocks(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/wardrobe');
@@ -71,25 +72,31 @@ test('the 390 px shell uses the persistent five-slot bar and carries the touch l
     .toBe('manipulation');
 
   // Wardrobe imagery cannot be selected or long-pressed into a callout; the
-  // editable fields in the details dialog keep text selection.
+  // editable fields on the full Item Details page keep text selection.
   await expect.poll(() => page.locator('img').first().evaluate((element) => getComputedStyle(element).userSelect)).toBe('none');
 
   await page.getByRole('button', { name: 'View T-Shirt details' }).click();
-  await expect(page.getByRole('dialog', { name: 'Item Details' })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/wardrobe/items/${ITEM_ID}$`));
+  await expect(page.getByRole('heading', { level: 1, name: 'Item Details' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Item Details' })).toHaveCount(0);
+  await expect(page.getByTestId('top-row-back')).toHaveAccessibleName('Back');
   await expect
     .poll(() => page.getByRole('textbox', { name: 'Name' }).evaluate((element) => getComputedStyle(element).userSelect))
     .toBe('text');
-  await page.keyboard.press('Escape');
+  await page.getByTestId('top-row-back').click();
+  await expect(page).toHaveURL(/\/wardrobe$/);
 
-  // The web build offers one upload entry in the Add dialog at this width; the
-  // Android pair belongs to the Android app, not to a narrow browser window.
-  await page.getByRole('button', { name: 'Add Item' }).click();
-  const addDialog = page.getByRole('dialog', { name: 'Add Wardrobe Item' });
-  await expect(addDialog).toBeVisible();
-  await expect(page.locator('[data-slot="drawer-content"]')).toBeVisible();
-  await expect(addDialog.getByText('Upload a file or take a photo')).toBeVisible();
-  await expect(addDialog.getByText('Take photo')).toHaveCount(0);
-  await expect(addDialog.locator('input[type="file"]')).toHaveCount(1);
+  // Add is a dedicated signed-in phone page, not a Drawer or Dialog. This web
+  // build is upload-only: the Android pair belongs to the Android app.
+  await page.getByRole('button', { name: 'Add Item', exact: true }).click();
+  await expect(page).toHaveURL(/\/wardrobe\/add-photo$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Add wardrobe photo' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Choose image to upload', exact: true })).toBeVisible();
+  await expect(page.getByText('Take photo', { exact: true })).toHaveCount(0);
+  await expect(page.locator('input[type="file"][accept="image/jpeg,image/png,image/webp"]')).toHaveCount(1);
+  await expect(page.locator('input[type="file"][accept="image/*"]')).toHaveCount(0);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('[data-slot="drawer-content"]')).toHaveCount(0);
 });
 
 test.afterEach(({ page }) => expectOnlyMockedCalls(page));

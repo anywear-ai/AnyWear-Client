@@ -140,9 +140,19 @@ interface ItemDetailsEditorProps {
   onSuccess: () => void;
   onDeleted: (outcome: 'deleted' | 'already-gone') => void;
   onRetagStarted: () => void;
+  /** The desktop Dialog, or the phone full-page route surface reusing the same editor. */
+  surface?: 'dialog' | 'page';
 }
 
-function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onRetagStarted }: ItemDetailsEditorProps) {
+export function ItemDetailsEditor({
+  item,
+  isOpen,
+  onClose,
+  onSuccess,
+  onDeleted,
+  onRetagStarted,
+  surface = 'dialog',
+}: ItemDetailsEditorProps) {
   const [name, setName] = useState(item.name || '');
   const [category, setCategory] = useState(item.category || '');
   const [attrs, setAttrs] = useState<StyleAttributeFields>(() => parseStyleAttributes(item.styleAttributes));
@@ -347,14 +357,8 @@ function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onReta
   // offers the Android pair or the web build's one `+` tile.
   const android = isAndroidApp();
 
-  return (
-    <AppDialog
-      open={isOpen}
-      onOpenChange={(open) => { if (!open) requestClose(); }}
-      title="Item Details"
-      maxWidthClassName="sm:max-w-xl md:max-w-2xl lg:max-w-4xl"
-      bodyClassName="flex flex-col gap-4"
-    >
+  const body = (
+    <>
           <div className="flex flex-wrap items-center gap-2">
             {item.taggingStatus === 'failed' && (
               <Badge variant="destructive">Tagging Failed</Badge>
@@ -585,12 +589,42 @@ function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onReta
                     <AlertDescription>{lifecycleFailure}</AlertDescription>
                   </Alert>
                 )}
-                <DialogClose disabled={isArchiving || isRestoring} render={<Button type="button" variant="outline" />}>
-                  Cancel
-                </DialogClose>
+                {surface === 'page' ? (
+                  <Button type="button" variant="outline" onClick={requestClose} disabled={isArchiving || isRestoring}>
+                    Cancel
+                  </Button>
+                ) : (
+                  <DialogClose disabled={isArchiving || isRestoring} render={<Button type="button" variant="outline" />}>
+                    Cancel
+                  </DialogClose>
+                )}
               </div>
             </form>
           </div>
+    </>
+  );
+
+  if (surface === 'page') {
+    return (
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+        <div>
+          <p className="text-sm font-medium text-primary">Wardrobe</p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">Item Details</h1>
+        </div>
+        {body}
+      </div>
+    );
+  }
+
+  return (
+    <AppDialog
+      open={isOpen}
+      onOpenChange={(open) => { if (!open) requestClose(); }}
+      title="Item Details"
+      maxWidthClassName="sm:max-w-xl md:max-w-2xl lg:max-w-4xl"
+      bodyClassName="flex flex-col gap-4"
+    >
+      {body}
     </AppDialog>
   );
 }

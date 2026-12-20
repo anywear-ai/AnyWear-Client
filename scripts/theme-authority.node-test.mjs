@@ -52,22 +52,55 @@ function vendoredSourceText() {
   return text;
 }
 
+/** Top-level blocks of the app's small mobile sheet, prelude and body split at depth 0. */
+function topLevelCssBlocks(text) {
+  const clean = text.replace(/\/\*[\s\S]*?\*\//g, '').trim();
+  const blocks = [];
+  let index = 0;
+  while (index < clean.length) {
+    const open = clean.indexOf('{', index);
+    if (open < 0) break;
+    const prelude = clean.slice(index, open).trim();
+    let depth = 0;
+    let close = -1;
+    for (let cursor = open; cursor < clean.length; cursor += 1) {
+      if (clean[cursor] === '{') depth += 1;
+      if (clean[cursor] === '}') {
+        depth -= 1;
+        if (depth === 0) { close = cursor; break; }
+      }
+    }
+    assert.ok(close > open, `mobile CSS block is closed: ${prelude}`);
+    blocks.push({ prelude, body: clean.slice(open + 1, close) });
+    index = close + 1;
+  }
+  return blocks;
+}
+
 function mobileCssBody(mobileText) {
   const clean = mobileText.replace(/\/\*[\s\S]*?\*\//g, '').trim();
-  const prefix = '@media (any-pointer: coarse)';
-  assert.ok(clean.startsWith(`${prefix} {`), 'mobile stylesheet only contains coarse-pointer rules');
-  assert.ok(clean.endsWith('}'), 'mobile coarse media block is closed');
-  let depth = 0;
-  let close = -1;
-  for (let index = clean.indexOf('{'); index < clean.length; index += 1) {
-    if (clean[index] === '{') depth += 1;
-    if (clean[index] === '}') {
-      depth -= 1;
-      if (depth === 0) { close = index; break; }
-    }
+  const geometry = topLevelCssBlocks(clean).find(
+    (block) => block.prelude === '@media (any-pointer: coarse), (max-width: 767px)',
+  );
+  assert.ok(geometry, 'mobile geometry block is width- and coarse-pointer-scoped (#520)');
+  // #520 adds only the app-owned transition/press rules at the top level. Every
+  // official-anchor geometry rule stays inside the one phone geometry block.
+  const preludes = topLevelCssBlocks(clean).map((block) => block.prelude);
+  assert.deepEqual(preludes, [
+    '@keyframes anywear-screen-forward',
+    '@keyframes anywear-screen-back',
+    '.anywear-screen-forward',
+    '.anywear-screen-back',
+    '@media (prefers-reduced-motion: reduce)',
+    '@media (any-pointer: coarse), (max-width: 767px)',
+  ]);
+  const reduced = topLevelCssBlocks(clean).find(
+    (block) => block.prelude === '@media (prefers-reduced-motion: reduce)',
+  );
+  for (const selector of mobileSelectors(reduced.body)) {
+    assert.ok(selector.startsWith('.anywear-'), `reduced-motion rule is app-owned: ${selector}`);
   }
-  assert.equal(close, clean.length - 1, 'all mobile rules live inside the coarse-pointer media block');
-  return clean.slice(clean.indexOf('{') + 1, close);
+  return geometry.body;
 }
 
 function mobileSelectors(body) {

@@ -37,9 +37,16 @@ interface BasePhotoSelectorProps {
   selectedPhotoId: string | null;
   onSelect: (id: string | null) => void;
   onUploaded: (id: string) => void;
+  /** True while a base-photo upload is unresolved; Step 3 keeps Next disabled until it settles. */
+  onUploadingChange?: (uploading: boolean) => void;
 }
 
-export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploaded }: BasePhotoSelectorProps) {
+export default function BasePhotoSelector({
+  selectedPhotoId,
+  onSelect,
+  onUploaded,
+  onUploadingChange,
+}: BasePhotoSelectorProps) {
   const isPhone = useAppMode() === 'phone';
   const queryClient = useQueryClient();
   const libraryInputRef = useRef<HTMLInputElement>(null);
@@ -113,6 +120,7 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
     if (!file) return;
 
     setIsUploading(true);
+    onUploadingChange?.(true);
     setUploadError(null);
     try {
       validateImageFile(file);
@@ -143,6 +151,7 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
       setUploadError(err instanceof Error ? err.message : 'Failed to upload base photo');
     } finally {
       setIsUploading(false);
+      onUploadingChange?.(false);
       input.value = '';
     }
   };

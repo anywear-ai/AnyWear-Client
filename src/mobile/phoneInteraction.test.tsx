@@ -76,6 +76,7 @@ import {
   resetOutfitReturnFocusForTests,
 } from './outfitReturnFocus';
 import {
+  catchUpAcceptedOutfitLookHandoffs,
   clearAcceptedOutfitLookHandoffs,
   handoffAcceptedOutfitLook,
   peekAcceptedOutfitLookHandoffs,
@@ -83,6 +84,8 @@ import {
 import {
   clearOutfitLookAttempt,
   peekOutfitLookAttempt,
+  peekOutfitLookAttempts,
+  rememberOutfitLookAttempt,
   rememberUnresolvedOutfitLookAttempt,
   resetOutfitLookAttemptsForTests,
   syncOutfitLookAttempts,
@@ -640,7 +643,7 @@ describe('final re-audit: surface latch, attempts and outcome retry', () => {
     });
   });
 
-  it('stores unresolved look attempts across swaps and preserves the key while a retry is submitting', () => {
+  it('exposes submitting and unresolved look attempts in one shared table across swaps', () => {
     const attempt = {
       outfitId: 'outfit-1',
       idempotencyKey: 'key-1',
@@ -651,12 +654,13 @@ describe('final re-audit: surface latch, attempts and outcome retry', () => {
     };
     rememberUnresolvedOutfitLookAttempt(attempt);
     expect(peekOutfitLookAttempt('outfit-1')).toMatchObject({ idempotencyKey: 'key-1', errorMessage: 'ambiguous' });
-    // WardrobePage's submitting state keeps the previously stored unresolved key.
-    syncOutfitLookAttempts({
-      'outfit-1': { ...attempt, phase: 'submitting', errorMessage: null },
+    // A retry that starts submitting keeps the same key and stays visible to
+    // Wardrobe/Dialog (it must not fall back to idle and mint another UUID).
+    rememberOutfitLookAttempt({ ...attempt, phase: 'submitting', errorMessage: null });
+    expect(peekOutfitLookAttempt('outfit-1')).toMatchObject({
+      idempotencyKey: 'key-1', phase: 'submitting', errorMessage: null,
     });
-    expect(peekOutfitLookAttempt('outfit-1')?.idempotencyKey).toBe('key-1');
-    expect(peekOutfitLookAttempt('outfit-1')?.phase).toBe('unresolved');
+    expect(peekOutfitLookAttempts()['outfit-1']?.phase).toBe('submitting');
     // A definitive outcome or authoritative reconcile clears it.
     syncOutfitLookAttempts({});
     expect(peekOutfitLookAttempt('outfit-1')).toBeNull();
@@ -789,5 +793,95 @@ describe('independent review: one generation controller', () => {
     expect(getFittingRoomSession().accepted).toBeNull();
     expect(getFittingRoomSession().draft).toBeNull();
     expect(getFittingRoomSession().generationAttempt).toBeNull();
+  });
+});
+
+describe('focused final remediation: handoff race and retry scope identity', () => {
+  it('catches up an accepted-look handoff that lands after the render snapshot and before subscription', () => {
+    // Wardrobe rendered its initial state from this empty snapshot.
+    expect(peekAcceptedOutfitLookHandoffs()).toEqual({});
+    // The 202 lands in the gap before its passive effect subscribes.
+    handoffAcceptedOutfitLook('outfit-race', {
+      generationId: 'generation-race', baselineLatestGenerationId: null,
+    });
+    const seen: Array<[string, unknown]> = [];
+    const unsubscribe = catchUpAcceptedOutfitLookHandoffs((outfitId, latch) => {
+      seen.push([outfitId, latch]);
+    });
+    expect(seen).toEqual([['outfit-race', {
+      generationId: 'generation-race', baselineLatestGenerationId: null,
+    }]]);
+    expect(peekAcceptedOutfitLookHandoffs()).toEqual({});
+    // A handoff after subscription reaches the listener and stays pending for a future mount.
+    handoffAcceptedOutfitLook('outfit-late', {
+      generationId: 'generation-late', baselineLatestGenerationId: null,
+    });
+    expect(seen).toHaveLength(2);
+    expect(peekAcceptedOutfitLookHandoffs()).toHaveProperty('outfit-late');
+    unsubscribe();
+  });
+
+  it('shares retry:<generation> scope between Step 5 Retry and hub History Retry for the same target', async () => {
+    const post = vi.mocked(postVtoGenerations);
+    post.mockReset();
+    ensureWizardDraft('room-1');
+    acceptWizardGeneration('generation-A', { outfit_id: 'outfit-A', base_photo_id: 'photo-accepted' });
+    resetDraftForRoom('room-1'); // hub after leaving Step 5
+    post.mockRejectedValueOnce(Object.assign(new Error('Request failed'), {
+      response: { status: 503, data: { message: 'Retry outcome unknown' } },
+    }));
+    const acceptedBody = { outfit_id: 'outfit-A', base_photo_id: 'photo-accepted' };
+    await expect(submitPhoneGeneration(acceptedBody, { retry: true })).resolves.toMatchObject({ status: 'error' });
+    const firstKey = (post.mock.calls[0]?.[1] as { headers?: Record<string, string> })?.headers?.['Idempotency-Key'];
+    expect(firstKey).toBeTruthy();
+
+    post.mockResolvedValueOnce({ generation_id: 'generation-A-retry', outfit_id: 'outfit-A' } as never);
+    // Hub History Retry for generation A rebuilds a body from the history row;
+    // the unresolved retry:A must replay the original retry body/key instead.
+    await expect(submitPhoneGeneration(
+      { outfit_id: 'outfit-A', base_photo_id: 'photo-history-different' },
+      { retrySourceGenerationId: 'generation-A' },
+    )).resolves.toMatchObject({ status: 'accepted', generationId: 'generation-A-retry' });
+    expect(post.mock.calls[1]?.[0]).toEqual(acceptedBody);
+    expect((post.mock.calls[1]?.[1] as { headers?: Record<string, string> })?.headers?.['Idempotency-Key'])
+      .toBe(firstKey);
+  });
+
+  it('never reuses an ambiguous Compose request for a different History Retry target', async () => {
+    const post = vi.mocked(postVtoGenerations);
+    post.mockReset();
+    ensureWizardDraft('room-1');
+    setDraftStep(4);
+    const composeBody = { base_photo_id: 'photo-X', wearable_item_ids: ['item-X'] };
+    post.mockRejectedValueOnce(Object.assign(new Error('Request failed'), {
+      response: { status: 503, data: { message: 'Compose outcome unknown' } },
+    }));
+    await expect(submitPhoneGeneration(composeBody)).resolves.toMatchObject({ status: 'error' });
+    const composeKey = (post.mock.calls[0]?.[1] as { headers?: Record<string, string> })?.headers?.['Idempotency-Key'];
+    expect(composeKey).toBeTruthy();
+
+    const historyBody = { base_photo_id: 'photo-Y', wearable_item_ids: ['item-Y'] };
+    post.mockRejectedValueOnce(Object.assign(new Error('Request failed'), {
+      response: { status: 503, data: { message: 'History retry outcome unknown' } },
+    }));
+    await expect(submitPhoneGeneration(
+      historyBody,
+      { retrySourceGenerationId: 'generation-Y' },
+    )).resolves.toMatchObject({ status: 'error' });
+    const historyKey = (post.mock.calls[1]?.[1] as { headers?: Record<string, string> })?.headers?.['Idempotency-Key'];
+    expect(historyKey).toBeTruthy();
+    expect(historyKey).not.toBe(composeKey);
+    expect(post.mock.calls[1]?.[0]).toEqual(historyBody);
+
+    // Repeating that same explicit History Retry after its ambiguous failure
+    // replays the same key/body rather than minting another UUID.
+    post.mockResolvedValueOnce({ generation_id: 'generation-Y-retry', outfit_id: 'outfit-Y' } as never);
+    await expect(submitPhoneGeneration(
+      { base_photo_id: 'photo-Z', wearable_item_ids: ['item-Z'] },
+      { retrySourceGenerationId: 'generation-Y' },
+    )).resolves.toMatchObject({ status: 'accepted' });
+    expect((post.mock.calls[2]?.[1] as { headers?: Record<string, string> })?.headers?.['Idempotency-Key'])
+      .toBe(historyKey);
+    expect(post.mock.calls[2]?.[0]).toEqual(historyBody);
   });
 });

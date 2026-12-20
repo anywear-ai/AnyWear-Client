@@ -2840,3 +2840,182 @@ test.describe('independent Development review remediation', () => {
     await expect(page.getByRole('button', { name: 'Re-tag', exact: true })).toBeEnabled();
   });
 });
+
+test.describe('focused final remediation', () => {
+  test('a held phone Look POST is visible to a widened desktop Wardrobe dialog and its recovery reuses the key', async ({ page }) => {
+    const state = await setupPhone(page, makeState({ outfits: [structuredClone(outfit)] }));
+    await page.goto('/wardrobe');
+    await page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
+    await page.getByTestId('outfit-look-action').click();
+    const confirmation = page.getByRole('dialog', { name: 'Generate a look?', exact: true });
+    const gate = deferred();
+    state.generationWait = gate.promise;
+    state.generationFailuresRemaining = 1;
+    await confirmation.getByRole('button', { name: 'Generate look (1 credit)', exact: true }).click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
+    const firstKey = state.mutations.find((entry) => entry.path === '/vto/generations')?.idempotencyKey;
+    expect(firstKey).toBeTruthy();
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(page.getByRole('heading', { level: 1, name: 'Wardrobe', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: 'Edit Outfit', exact: true });
+    await expect(editor).toBeVisible();
+    // Shared store shows the held attempt: no idle Generate-look action and no second POST.
+    await expect(page.getByTestId('outfit-look-action')).toHaveCount(0);
+    expect(state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
+
+    gate.resolve();
+    const recovery = page.getByTestId('outfit-look-recovery');
+    await expect(recovery).toBeVisible();
+    await recovery.click();
+    const secondDialog = page.getByRole('dialog', { name: 'Generate a look?', exact: true });
+    await expect(secondDialog.getByTestId('generate-look-recovery')).toBeVisible();
+    await secondDialog.getByRole('button', { name: 'Generate look (1 credit)', exact: true }).click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(2);
+    const posts = state.mutations.filter((entry) => entry.path === '/vto/generations');
+    expect(posts[1]?.idempotencyKey).toBe(firstKey);
+    expect(posts[1]?.body).toEqual(posts[0]?.body);
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByTestId(`outfit-status-row-${OUTFIT_ID}`)).toContainText('Generating');
+  });
+
+  test('Step 5 Retry ambiguous scope is replayed by hub History Retry for the same generation', async ({ page }) => {
+    const generatedId = `${GENERATION_ID}-1`;
+    const state = await setupPhone(page, makeState({
+      generations: [{ ...structuredClone(historyRow), id: generatedId, status: 'Failed' }],
+      generationStatus: 'Failed',
+    }));
+    await page.goto('/fitting-room');
+    await walkToCompose(page);
+    await page.getByRole('button', { name: 'Generate try-on', exact: true }).click();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
+    const retry = page.getByRole('button', { name: 'Retry', exact: true });
+    await expect(retry).toBeVisible();
+    const firstGate = deferred();
+    state.generationWait = firstGate.promise;
+    state.generationFailuresRemaining = 1;
+    await retry.click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(2);
+    const firstRetry = state.mutations.filter((entry) => entry.path === '/vto/generations')[1];
+    expect(firstRetry?.idempotencyKey).toBeTruthy();
+    firstGate.resolve();
+    await expect(retry).toBeEnabled();
+
+    for (const step of [4, 3, 2, 1]) {
+      await page.getByTestId('top-row-back').click();
+      await expect(page).toHaveURL(new RegExp(`/fitting-room/wizard/${step}$`));
+    }
+    await page.getByTestId('top-row-back').click();
+    await expect(page).toHaveURL(/\/fitting-room$/);
+    const secondGate = deferred();
+    state.generationWait = secondGate.promise;
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(3);
+    const posts = state.mutations.filter((entry) => entry.path === '/vto/generations');
+    expect(posts[2]?.idempotencyKey).toBe(firstRetry?.idempotencyKey);
+    expect(posts[2]?.body).toEqual(firstRetry?.body);
+    secondGate.resolve();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
+  });
+
+  test('hub History Retry for a different generation never replays an ambiguous Compose request', async ({ page }) => {
+    const state = await setupPhone(page, makeState({
+      generations: [{
+        ...structuredClone(historyRow),
+        status: 'Failed',
+        items: [{ id: ITEM_ID_2, name: 'Jeans', category: 'Bottom', images: itemTwo.images }],
+      }],
+      generationFailuresRemaining: 1,
+    }));
+    await page.goto('/fitting-room');
+    await walkToCompose(page);
+    await page.getByRole('button', { name: 'Generate try-on', exact: true }).click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
+    const composePost = state.mutations.find((entry) => entry.path === '/vto/generations');
+    expect(composePost?.idempotencyKey).toBeTruthy();
+    for (const step of [3, 2, 1]) {
+      await page.getByTestId('top-row-back').click();
+      await expect(page).toHaveURL(new RegExp(`/fitting-room/wizard/${step}$`));
+    }
+    await page.getByTestId('top-row-back').click();
+    await expect(page).toHaveURL(/\/fitting-room$/);
+
+    const gate = deferred();
+    state.generationWait = gate.promise;
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(2);
+    const posts = state.mutations.filter((entry) => entry.path === '/vto/generations');
+    expect(posts[1]?.idempotencyKey).toBeTruthy();
+    expect(posts[1]?.idempotencyKey).not.toBe(composePost?.idempotencyKey);
+    expect(posts[1]?.body).toMatchObject({ wearable_item_ids: [ITEM_ID_2] });
+    expect(posts[1]?.body).not.toEqual(composePost?.body);
+    gate.resolve();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
+  });
+
+  test('browser Forward to Compose while the base-photo upload is unresolved refuses Generate until the confirmed photo is selected', async ({ page }) => {
+    const state = await setupPhone(page, makeState({ lookupOutfit: structuredClone(outfit) }));
+    state.basePhotoListOmitUploaded = true;
+    await page.goto('/fitting-room');
+    await walkToCompose(page);
+    await page.getByTestId('top-row-back').click();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/3$/);
+    await expect(page.getByRole('button', { name: 'Selected base photo 1, default', exact: true })).toBeVisible();
+    await expect.poll(() => state.basePhotoListRequests ?? 0).toBeGreaterThan(0);
+    const requestsBefore = state.basePhotoListRequests ?? 0;
+    const uploadGate = deferred();
+    state.basePhotoUploadUrlWait = uploadGate.promise;
+    const galleryGate = deferred();
+    state.basePhotoListWait = galleryGate.promise;
+    const fileInput = page.locator('input[type="file"][accept="image/jpeg,image/png,image/webp"]');
+    await fileInput.setInputFiles([{ name: 'forward-held.png', mimeType: 'image/png', buffer: TINY_PNG }]);
+    await expect.poll(() => state.mutations.filter(
+      (entry) => entry.path === '/vto/base-photos/upload-url',
+    )).toHaveLength(1);
+    await expect(page.getByRole('button', { name: 'Next: Compose outfit', exact: true })).toBeDisabled();
+
+    await page.goForward();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/4$/);
+    await expect(page.getByTestId('outfit-lookup-hit')).toBeVisible();
+    const generate = page.getByRole('button', { name: 'Generate try-on', exact: true });
+    await expect(generate).toBeDisabled();
+    await expect(page.getByText('Wait for the base photo upload to finish')).toBeVisible();
+    await generate.evaluate((element) => {
+      const button = element as HTMLButtonElement;
+      button.disabled = false;
+      button.click();
+      button.disabled = true;
+    });
+    expect(state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(0);
+
+    // Release the upload: its confirmation lands, but the gallery refetch is
+    // still held, so Compose must remain refused through that interval too.
+    uploadGate.resolve();
+    await expect.poll(() => state.mutations.some(
+      (entry) => entry.path === '/vto/base-photos/upload',
+    )).toBe(true);
+    await expect.poll(() => state.basePhotoListRequests ?? 0).toBeGreaterThan(requestsBefore);
+    await expect(generate).toBeDisabled();
+    await expect(page.getByText('Wait for the base photo upload to finish')).toBeVisible();
+    await generate.evaluate((element) => {
+      const button = element as HTMLButtonElement;
+      button.disabled = false;
+      button.click();
+      button.disabled = true;
+    });
+    expect(state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(0);
+
+    galleryGate.resolve();
+    await expect(generate).toBeEnabled();
+    await expect(page.getByText('Wait for the base photo upload to finish')).toHaveCount(0);
+    await generate.click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
+    expect(state.mutations.find((entry) => entry.path === '/vto/generations')?.body).toMatchObject({
+      base_photo_id: 'uploaded-base-photo',
+    });
+  });
+});

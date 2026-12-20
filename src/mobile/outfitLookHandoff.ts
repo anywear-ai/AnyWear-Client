@@ -38,6 +38,23 @@ export function subscribeAcceptedOutfitLook(
   };
 }
 
+/**
+ * Install the subscription first, then merge everything still pending. A 202
+ * that lands after Wardrobe rendered its initial state but before its effect
+ * runs is therefore caught up and only the entries actually merged are cleared.
+ * Events arriving after this call stay pending for the next mount's handoff.
+ */
+export function catchUpAcceptedOutfitLookHandoffs(
+  apply: (outfitId: string, latch: AcceptedOutfitLookHandoff) => void,
+): () => void {
+  const unsubscribe = subscribeAcceptedOutfitLook(apply);
+  for (const [outfitId, latch] of Object.entries(peekAcceptedOutfitLookHandoffs())) {
+    apply(outfitId, latch);
+    clearAcceptedOutfitLookHandoff(outfitId);
+  }
+  return unsubscribe;
+}
+
 export function clearAcceptedOutfitLookHandoff(outfitId: string): void {
   if (pending[outfitId] === undefined) return;
   const next = { ...pending };

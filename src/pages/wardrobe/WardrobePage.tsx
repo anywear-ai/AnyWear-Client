@@ -78,14 +78,13 @@ import {
   readMyOutfitsArrivalIntent,
 } from '@/mobile/screenReturn';
 import {
+  catchUpAcceptedOutfitLookHandoffs,
   clearAcceptedOutfitLookHandoff,
-  clearAcceptedOutfitLookHandoffs,
   peekAcceptedOutfitLookHandoffs,
-  subscribeAcceptedOutfitLook,
 } from '@/mobile/outfitLookHandoff';
 import { consumeOutfitReturnFocus, peekOutfitReturnFocus } from '@/mobile/outfitReturnFocus';
 import { normalizePathname } from '@/mobile/pathname';
-import { peekOutfitLookAttempts, syncOutfitLookAttempts } from '@/mobile/outfitLookAttemptStore';
+import { updateOutfitLookAttempts, useOutfitLookAttempts } from '@/mobile/outfitLookAttemptStore';
 
 function findOutfitCard(region: HTMLElement | null, outfitId: string): HTMLElement | null {
   if (region === null) return null;
@@ -249,18 +248,13 @@ function WardrobePageContent({
   // Held from the confirm click until the request and its refreshes settle, so
   // the confirmation cannot start a second charge while the first one starts.
   const [isStartingLook, setIsStartingLook] = useState(false);
-  const [lookAttempts, setLookAttempts] = useState<Record<string, LookAttempt>>(
-    () => peekOutfitLookAttempts(),
-  );
-  // The module store is shared with the phone Edit Outfit page's unresolved
-  // attempts so leaving and reopening either surface keeps the original key.
+  // The module store is the single shared look-attempt table for both the
+  // phone full page and these desktop/phone card dialogs: a held submitting
+  // attempt from the other surface is visible here immediately.
+  const lookAttempts = useOutfitLookAttempts();
   const updateLookAttempts = useCallback(
     (update: (previous: Record<string, LookAttempt>) => Record<string, LookAttempt>) => {
-      setLookAttempts((previous) => {
-        const next = update(previous);
-        if (next !== previous) syncOutfitLookAttempts(next);
-        return next;
-      });
+      updateOutfitLookAttempts(update);
     },
     [],
   );
@@ -298,14 +292,20 @@ function WardrobePageContent({
   // Dialog) hands its latch off so Wardrobe's polling and authoritative-read
   // clearing keep running without a gap across the return.
   const wardrobeLocationPathname = location ? normalizePathname(location.pathname).toLowerCase() : undefined;
-  useEffect(() => {
-    clearAcceptedOutfitLookHandoffs();
-  }, []);
-
-  // A 202 can arrive after the editor unmounted (Back while its POST was held).
-  // The accepted latch still lands here without navigating or taking focus.
-  useEffect(() => subscribeAcceptedOutfitLook((outfitId, latch) => {
-    setAcceptedLooks((previous) => ({ ...previous, [outfitId]: latch }));
+  // Subscribe before merging the pending snapshot: a 202 that lands after the
+  // render snapshot but before this passive effect cannot fall through the gap
+  // and be erased. Only the entries merged here are cleared; later events stay
+  // pending for a future mount and still land in this mounted page.
+  useEffect(() => catchUpAcceptedOutfitLookHandoffs((outfitId, latch) => {
+    setAcceptedLooks((previous) => {
+      const existing = previous[outfitId];
+      if (existing
+        && existing.generationId === latch.generationId
+        && existing.baselineLatestGenerationId === latch.baselineLatestGenerationId) {
+        return previous;
+      }
+      return { ...previous, [outfitId]: latch };
+    });
   }), []);
 
   const queryClient = useQueryClient();
@@ -787,6 +787,9 @@ function WardrobePageContent({
     if (!lookTarget || lookInFlightRef.current !== null) return;
     const outfitId = lookTarget.id;
     const existing = lookAttempts[outfitId];
+    // A held attempt from another surface is already in the shared table;
+    // never mint a fresh UUID while its POST is still unresolved.
+    if (existing?.phase === 'submitting') return;
     const reuseAttempt = existing?.phase === 'unresolved' && existing.outfitId === outfitId
       ? existing
       : null;
@@ -1343,7 +1346,8 @@ function WardrobePageContent({
         outfitName={lookTarget
           ? (outfits.find((outfit) => outfit.id === lookTarget.id)?.name ?? lookTarget.name ?? null)
           : null}
-        isSubmitting={isStartingLook}
+        isSubmitting={isStartingLook
+          || (lookTarget !== null && lookAttempts[lookTarget.id]?.phase === 'submitting')}
         errorMessage={lookError}
         isRecovery={!!lookTarget && lookAttempts[lookTarget.id]?.phase === 'unresolved'}
         onCancel={cancelGenerateLook}

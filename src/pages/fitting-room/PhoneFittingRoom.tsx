@@ -363,14 +363,20 @@ export function PhoneFittingRoomHub() {
     }
   };
 
-  const handleRetryGeneration = async (body: PostVtoGenerationsBody) => {
+  const handleRetryGeneration = async (
+    body: PostVtoGenerationsBody,
+    sourceGenerationId?: string,
+  ) => {
     if (isCreatePending) return;
     if (activeRoomId === null) throw new Error('No fitting room is available.');
     if (roomLocked) return;
     ensureWizardDraft(activeRoomId);
     const originSessionEpoch = getFittingRoomSessionEpoch();
     const originDraftEpoch = getFittingRoomSession().draft?.epoch;
-    const outcome = await submitPhoneGeneration(body);
+    const outcome = await submitPhoneGeneration(
+      body,
+      sourceGenerationId === undefined ? {} : { retrySourceGenerationId: sourceGenerationId },
+    );
     if (outcome.status === 'accepted') {
       // Invalidation is background work: the accepted 202 owns the push to the
       // terminal step and must not wait on a slow profile/history refetch.
@@ -930,10 +936,17 @@ function WizardStep4(data: PhoneData) {
 
   const hasTicks = validTicks.length >= 1 && validTicks.length <= MAX_TICKED_ITEMS;
   const isBusy = isPhoneGenerationInFlight(session) || draft.saving || acceptedPending;
-  const canCompose = hasTicks && !isBusy && !isLookupInFlight && (draft.tryItOn ? !!selectedBasePhotoId : true);
+  const canCompose = hasTicks
+    && !isBusy
+    && !draft.basePhotoUploading
+    && !isLookupInFlight
+    && (draft.tryItOn ? !!selectedBasePhotoId : true);
 
   const handleGenerate = useCallback(async () => {
     if (!selectedBasePhotoId || validTicks.length < 1 || validTicks.length > MAX_TICKED_ITEMS) return;
+    // Forward/back can reach Compose while the confirmed photo is still being
+    // resolved into the gallery; never fall back to the previous default.
+    if (draft.basePhotoUploading) return;
     if (lookupQuery.isFetching) return;
     if (lookupError) {
       refusal(lookupError, draft.epoch);
@@ -968,6 +981,7 @@ function WizardStep4(data: PhoneData) {
     }
   }, [
     selectedBasePhotoId, validTicks, lookupQuery.isFetching, lookupError, refusal, draft.prompt, draft.epoch,
+    draft.basePhotoUploading,
     matchedOutfit, queryClient, navigate,
   ]);
 
@@ -1030,6 +1044,11 @@ function WizardStep4(data: PhoneData) {
             )}
             {hasTicks && draft.tryItOn && !selectedBasePhotoId && !isLoadingBasePhotos && (
               <p className="text-center text-xs text-muted-foreground">Select a base photo to start</p>
+            )}
+            {hasTicks && draft.tryItOn && draft.basePhotoUploading && (
+              <p className="text-center text-xs text-muted-foreground">
+                Wait for the base photo upload to finish
+              </p>
             )}
             {credits === undefined && draft.tryItOn && (
               <p className="text-center text-xs text-muted-foreground">

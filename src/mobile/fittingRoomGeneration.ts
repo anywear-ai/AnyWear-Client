@@ -29,7 +29,12 @@ function isDefinitiveRefusal(error: unknown): boolean {
  */
 export async function submitPhoneGeneration(
   body: PostVtoGenerationsBody,
-  options: { retry?: boolean; outcomeOnly?: boolean } = {},
+  options: {
+    retry?: boolean;
+    outcomeOnly?: boolean;
+    /** Hub History Retry: a stable scope keyed by that history generation. */
+    retrySourceGenerationId?: string;
+  } = {},
 ): Promise<PhoneGenerationOutcome> {
   const session = getFittingRoomSession();
   const sessionEpoch = getFittingRoomSessionEpoch();
@@ -52,6 +57,15 @@ export async function submitPhoneGeneration(
     draftEpoch = session.draft.epoch;
     retriedGenerationId = accepted.generationId;
     scopeKey = `retry:${accepted.generationId}`;
+  } else if (options.retrySourceGenerationId !== undefined) {
+    if (session.draft === null) return { status: 'skipped' };
+    // A history retry keeps the ordinary draft-bound success behavior (Step 5),
+    // but its identity is the source generation: Step 5 Retry/History Retry for
+    // A share retry:A, while a different target never inherits Compose's scope.
+    kind = 'compose';
+    draftEpoch = session.draft.epoch;
+    retriedGenerationId = options.retrySourceGenerationId;
+    scopeKey = `retry:${options.retrySourceGenerationId}`;
   } else {
     if (session.draft === null) return { status: 'skipped' };
     kind = 'compose';

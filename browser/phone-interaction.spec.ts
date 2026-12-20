@@ -1813,6 +1813,9 @@ test.describe('phone wizard review fixes', () => {
     await walkToCompose(page);
     const gate = deferred();
     state.generationWait = gate.promise;
+    // The lookup/initial query can still be settling under suite load; the
+    // same-tick double click must target an actually enabled Generate control.
+    await expect(page.getByRole('button', { name: 'Generate try-on', exact: true })).toBeEnabled();
 
     await page.evaluate(() => {
       const button = Array.from(document.querySelectorAll('button'))

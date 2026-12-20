@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, ImagePlus, X } from 'lucide-react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -16,8 +16,13 @@ import {
   taggingLabel,
   useWardrobePhotoUploader,
 } from '@/hooks/useWardrobePhotoUploader';
+import { useWardrobeList } from '@/hooks/useWardrobeList';
+import { useWardrobeTaggingStream } from '@/hooks/useWardrobeTaggingStream';
 import { isAndroidApp } from '@/lib/platform';
 import { observedRoutePredecessor, popObservedRoute } from '@/mobile/routeHistory';
+import { useRouteHistoryVersion } from '@/mobile/routeHistory';
+import { isPhonePresentation } from '@/mobile/phoneOwnedPresentation';
+import { useAppMode } from '@/mobile/widthPolicy';
 
 export const ADD_WARDROBE_PHOTO_PATH = '/wardrobe/add-photo';
 
@@ -34,9 +39,19 @@ const NO_FILE_NOTICE = 'No photo was added. Choose an image to upload to continu
  * always offers `Choose image to upload`, and other shells show no camera
  * control at all. No app-level permission, denial or availability state exists.
  */
-export default function AddPhotoPage() {
+function AddPhotoPageContent() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
+  const {
+    items: liveWardrobeItems,
+    refetch: refetchWardrobe,
+    notifyStreamState,
+  } = useWardrobeList({});
+  useWardrobeTaggingStream({
+    items: liveWardrobeItems,
+    refetch: refetchWardrobe,
+    notifyStreamState,
+  });
   const pathnameRef = useRef(pathname);
   const mountedRef = useRef(false);
   const libraryInputRef = useRef<HTMLInputElement>(null);
@@ -55,6 +70,13 @@ export default function AddPhotoPage() {
   }, []);
 
   const uploader = useWardrobePhotoUploader({
+    items: liveWardrobeItems,
+    onItemsCreated: () => {
+      // A confirmed photo is an ordinary item: refresh the live list so its
+      // tagging status can advance through the aggregate stream while the batch
+      // stays on this page.
+      void refetchWardrobe();
+    },
     onSingleSuccess: () => {
       // The upload can settle after the page was left. Only a still-current
       // page performs the one normal return.
@@ -282,4 +304,17 @@ export default function AddPhotoPage() {
       </Card>
     </div>
   );
+}
+
+/**
+ * Phone-owned route entry. A desktop cold/direct load replaces into the existing
+ * desktop flow (the Wardrobe Add Dialog); a phone-opened page widened within the
+ * same open cycle keeps the phone presentation.
+ */
+export default function AddPhotoPage() {
+  const appMode = useAppMode();
+  const { pathname } = useLocation();
+  useRouteHistoryVersion();
+  if (!isPhonePresentation(pathname, appMode)) return <Navigate to="/wardrobe" replace />;
+  return <AddPhotoPageContent />;
 }

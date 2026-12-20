@@ -1,14 +1,18 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/mobile/TouchButton';
 import { Spinner } from '@/components/ui/spinner';
+import { AppDialog } from '@/mobile/ResponsiveOverlay';
 import { useGetWardrobeItemsId } from '@/api/endpoints/wardrobe/wardrobe';
 import { getErrorMessage, getHttpStatus } from '@/lib/errors';
-import { observedRoutePredecessor, popObservedRoute } from '@/mobile/routeHistory';
-import { ItemDetailsEditor } from './ItemDetailsModal';
+import { observedRoutePredecessor, popObservedRoute, useRouteHistoryVersion } from '@/mobile/routeHistory';
+import { isPhonePresentation } from '@/mobile/phoneOwnedPresentation';
+import { useAppMode } from '@/mobile/widthPolicy';
+import ItemDetailsModal, { ItemDetailsEditor } from './ItemDetailsModal';
+import WardrobePage from './WardrobePage';
 
 function PageFrame({ children }: { children: React.ReactNode }) {
   return (
@@ -23,12 +27,25 @@ function PageFrame({ children }: { children: React.ReactNode }) {
 }
 
 /**
+ * Phone-owned route entry. Phone opens the full page; desktop cold/direct URLs
+ * resolve the record and open the existing Dialog over Wardrobe, with the list
+ * as the explicit fallback on close. The presentation is latched at entry.
+ */
+export default function ItemDetailsPage() {
+  const appMode = useAppMode();
+  const { pathname } = useLocation();
+  useRouteHistoryVersion();
+  if (isPhonePresentation(pathname, appMode)) return <PhoneItemDetailsPage />;
+  return <DesktopItemDetailsPage />;
+}
+
+/**
  * Phone full-page Item Details. The record is resolved by id through the
  * existing generated read, never from a selected-object router snapshot, so a
  * refresh or direct load keeps the same loading / error / not-found states as a
  * card-opened view. Desktop card activation still uses the local Dialog.
  */
-export default function ItemDetailsPage() {
+function PhoneItemDetailsPage() {
   const { itemId = '' } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -103,6 +120,70 @@ export default function ItemDetailsPage() {
           void query.refetch();
         }}
       />
+    </>
+  );
+}
+
+/**
+ * Desktop cold/direct Item Details: the existing Wardrobe list stays mounted in
+ * the page region and the existing Item Details Dialog opens over it as soon as
+ * the record resolves by id. Closing replaces to the list (no pushed entry, no
+ * predecessor and therefore no fabricated Back history).
+ */
+function DesktopItemDetailsPage() {
+  const { itemId = '' } = useParams();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const query = useGetWardrobeItemsId(itemId, { query: { enabled: itemId.length > 0, retry: false } });
+  const close = () => navigate('/wardrobe', { replace: true });
+  const item = query.data;
+
+  return (
+    <>
+      <WardrobePage />
+      {item && (
+        <ItemDetailsModal
+          key={item.id}
+          item={item}
+          isOpen
+          onClose={close}
+          onSuccess={() => {
+            void queryClient.invalidateQueries({ queryKey: ['/wardrobe'] });
+            close();
+          }}
+          onDeleted={() => {
+            void queryClient.invalidateQueries({ queryKey: ['/wardrobe'] });
+            close();
+          }}
+          onRetagStarted={() => {
+            void queryClient.invalidateQueries({ queryKey: ['/wardrobe'] });
+            close();
+          }}
+        />
+      )}
+      {!item && !query.isLoading && (
+        <AppDialog
+          open
+          onOpenChange={(open) => { if (!open) close(); }}
+          title="Item Details"
+          footer={(
+            <>
+              <Button type="button" variant="outline" onClick={() => { void query.refetch(); }}>
+                Retry
+              </Button>
+              <Button type="button" onClick={close}>Back to Wardrobe</Button>
+            </>
+          )}
+        >
+          <Alert variant={getHttpStatus(query.error) === 404 ? undefined : 'destructive'}>
+            <AlertDescription>
+              {getHttpStatus(query.error) === 404
+                ? 'This item no longer exists in your wardrobe.'
+                : getErrorMessage(query.error, 'The item could not be loaded. Try again.')}
+            </AlertDescription>
+          </Alert>
+        </AppDialog>
+      )}
     </>
   );
 }

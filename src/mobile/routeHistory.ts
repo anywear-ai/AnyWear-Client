@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
+import { observePhoneOwnedRouteChange } from './phoneOwnedPresentation';
 
 export interface ObservedRoute {
   key: string;
@@ -65,6 +66,7 @@ export function resetRouteHistory(current?: { key: string; pathname: string }): 
     entries = [{ key: current.key, pathname: current.pathname }];
     index = 0;
   }
+  observePhoneOwnedRouteChange(null, current?.pathname ?? null);
   emit();
 }
 
@@ -72,6 +74,7 @@ export function observeRouteChange(
   location: { key: string; pathname: string },
   navigationType: string,
 ): void {
+  const previousPathname = index >= 0 ? entries[index]?.pathname ?? null : null;
   if (navigationType === 'REPLACE') {
     if (index < 0) {
       entries = [{ key: location.key, pathname: location.pathname }];
@@ -81,6 +84,7 @@ export function observeRouteChange(
     }
     pendingPopAnimation = false;
     setTransition('none');
+    observePhoneOwnedRouteChange(previousPathname, location.pathname);
     emit();
     return;
   }
@@ -90,6 +94,7 @@ export function observeRouteChange(
     index = entries.length - 1;
     pendingPopAnimation = false;
     setTransition('forward');
+    observePhoneOwnedRouteChange(previousPathname, location.pathname);
     emit();
     return;
   }
@@ -108,6 +113,7 @@ export function observeRouteChange(
         : 'none';
     pendingPopAnimation = false;
     setTransition(kind);
+    observePhoneOwnedRouteChange(previousPathname, location.pathname);
     emit();
     return;
   }

@@ -47,6 +47,7 @@ import {
 import { TooltipIconButton } from '@/components/assistant-ui/elements/tooltip-icon-button';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { COARSE_TARGET } from '@/mobile/touch';
 import type { FileMessagePartComponent, ImageMessagePartComponent } from '@assistant-ui/react';
 import { verifiedReloadRunConfig, visibleReplyAnchor } from '@/lib/chat/reply-refresh';
 import { useReplyRefreshControls } from './reply-refresh-context';
@@ -172,7 +173,7 @@ const VerifiedRefreshRunButton: FC = () => {
       type="button"
       variant="ghost"
       size="sm"
-      className="h-7 gap-1.5 disabled:hidden"
+      className={cn('h-7 gap-1.5 disabled:hidden', COARSE_TARGET)}
       disabled={disabled}
       onClick={() => {
         const reload = (): void => {

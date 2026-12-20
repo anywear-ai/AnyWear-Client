@@ -1,6 +1,6 @@
 import { useState, useCallback, useMemo, useLayoutEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useInRouterContext, useLocation } from 'react-router-dom';
+import { Navigate, useInRouterContext, useLocation } from 'react-router-dom';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Card, CardContent } from '@/components/ui/card';
 import FittingRoomErrorBoundary from '../../components/fitting-room/FittingRoomErrorBoundary';
@@ -40,6 +40,8 @@ import { getErrorMessage } from '../../lib/errors';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
 import type { PostVtoGenerationsBody } from '../../api/model/postVtoGenerationsBody';
 import { useAppMode } from '../../mobile/widthPolicy';
+import { useRouteHistoryVersion } from '../../mobile/routeHistory';
+import { isPhonePresentation } from '../../mobile/phoneOwnedPresentation';
 import { PhoneFittingRoomHub, PhoneFittingRoomWizardRoute } from './PhoneFittingRoom';
 
 /** The sentence a sixth tick shows: refused on the Client, before any request. */
@@ -604,8 +606,11 @@ export function FittingRoomDesktopPage() {
 
 function FittingRoomRoute() {
   const location = useLocation();
-  const isPhone = useAppMode() === 'phone';
+  const appMode = useAppMode();
+  useRouteHistoryVersion();
+  const isPhone = isPhonePresentation(location.pathname, appMode);
   if (location.pathname.startsWith('/fitting-room/wizard/')) {
+    if (!isPhone) return <Navigate to="/fitting-room" replace />;
     return <PhoneFittingRoomWizardRoute />;
   }
   if (isPhone) return <PhoneFittingRoomHub />;

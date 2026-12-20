@@ -1,10 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/mobile/TouchButton';
 import { Spinner } from '@/components/ui/spinner';
+import { AppDialog } from '@/mobile/ResponsiveOverlay';
 import { useGetOutfitsId } from '@/api/endpoints/outfits/outfits';
 import { postVtoGenerations } from '@/api/endpoints/vto/vto';
 import { useGetUsersMe } from '@/api/endpoints/users/users';
@@ -17,13 +18,18 @@ import {
   type OutfitLookState,
 } from '@/lib/outfit-look';
 import { getErrorMessage, getHttpStatus } from '@/lib/errors';
-import { observedRoutePredecessor, popObservedRoute } from '@/mobile/routeHistory';
+import { observedRoutePredecessor, popObservedRoute, useRouteHistoryVersion } from '@/mobile/routeHistory';
+import { isPhonePresentation } from '@/mobile/phoneOwnedPresentation';
+import { useAppMode } from '@/mobile/widthPolicy';
+import { handoffAcceptedOutfitLook } from '@/mobile/outfitLookHandoff';
+import { requestOutfitReturnFocus } from '@/mobile/outfitReturnFocus';
 import {
   createMyOutfitsArrivalIntent,
   MY_OUTFITS_ARRIVAL_STATE_KEY,
 } from '@/mobile/screenReturn';
 import OutfitModal from './OutfitModal';
 import GenerateLookDialog from './GenerateLookDialog';
+import WardrobePage from './WardrobePage';
 
 interface LookAttempt {
   idempotencyKey: string;
@@ -70,7 +76,21 @@ function PageFrame({ children }: { children: React.ReactNode }) {
  * Dialog. The paid Generate Look confirmation is a registered phone Dialog
  * overlaying this mounted page; cancelling sends nothing and restores focus.
  */
+/**
+ * Phone-owned route entry. Phone opens the full page; a desktop cold/direct URL
+ * resolves the record and opens the existing Edit Outfit Dialog over Wardrobe,
+ * with the list as the explicit fallback on close. The presentation latches at
+ * entry so a phone-opened page widened stays the same mounted full page.
+ */
 export default function OutfitPage() {
+  const appMode = useAppMode();
+  const { pathname } = useLocation();
+  useRouteHistoryVersion();
+  if (isPhonePresentation(pathname, appMode)) return <OutfitRouteContent desktop={false} />;
+  return <OutfitRouteContent desktop />;
+}
+
+function OutfitRouteContent({ desktop }: { desktop: boolean }) {
   const { outfitId = '' } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -80,6 +100,9 @@ export default function OutfitPage() {
   const [lookError, setLookError] = useState<string | null>(null);
   const [isStartingLook, setIsStartingLook] = useState(false);
   const [returnFocusToken, setReturnFocusToken] = useState(0);
+  // Desktop direct-ID flow mirrors the Wardrobe dialog sequence: the editor
+  // closes for the one paid confirmation and reopens intact after idle cancel.
+  const [isEditorOpen, setIsEditorOpen] = useState(true);
   const lookInFlightRef = useRef<string | null>(null);
 
   const hasOutstandingLook = acceptedLook !== null || lookAttempt?.phase === 'unresolved';
@@ -123,6 +146,10 @@ export default function OutfitPage() {
   }, [outfit]);
 
   const leave = () => {
+    if (desktop) {
+      navigate('/wardrobe', { replace: true });
+      return;
+    }
     if (observedRoutePredecessor() !== null && popObservedRoute()) return;
     navigate('/wardrobe', {
       replace: true,
@@ -140,6 +167,7 @@ export default function OutfitPage() {
 
   const requestLookFromEditor = (row: { id: string; name?: string | null }) => {
     setLookError(null);
+    if (desktop) setIsEditorOpen(false);
     setLookTarget({ id: row.id, name: row.name ?? null });
   };
 
@@ -147,12 +175,14 @@ export default function OutfitPage() {
     if (lookInFlightRef.current !== null) return;
     setLookTarget(null);
     setLookError(null);
+    if (desktop) setIsEditorOpen(true);
     setReturnFocusToken((token) => token + 1);
   };
 
   const recoverLookRequest = (id: string) => {
     if (!lookAttempt || lookAttempt.phase !== 'unresolved') return;
     setLookError(lookAttempt.errorMessage ?? null);
+    if (desktop) setIsEditorOpen(false);
     setLookTarget({ id, name: outfit?.name ?? null });
   };
 
@@ -178,6 +208,7 @@ export default function OutfitPage() {
     lookInFlightRef.current = outfit.id;
     setIsStartingLook(true);
     setLookError(null);
+    if (desktop) setIsEditorOpen(false);
     setLookAttempt(submittingAttempt);
     try {
       const result = await postVtoGenerations(attempt.body, {
@@ -198,11 +229,21 @@ export default function OutfitPage() {
       setLookError(null);
       setIsStartingLook(false);
       lookInFlightRef.current = null;
+      handoffAcceptedOutfitLook(outfit.id, {
+        generationId,
+        baselineLatestGenerationId: attempt.baselineLatestGenerationId,
+      });
+      requestOutfitReturnFocus(outfit.id);
       void Promise.all([
         queryClient.invalidateQueries({ queryKey: ['/outfits'] as const }),
         queryClient.invalidateQueries({ queryKey: ['/users/me'] as const }),
       ]);
-      void query.refetch();
+      // Existing post-accept return: phone pops its warm invoker (cold replaces
+      // with the My Outfits arrival); desktop direct closes the Dialog and
+      // replaces to the Wardrobe list. Wardrobe consumes the handoff latch and
+      // card/list focus intent on mount.
+      if (desktop) navigate('/wardrobe', { replace: true });
+      else leave();
     } catch (error) {
       const status = getHttpStatus(error);
       const definitive = typeof status === 'number' && status >= 400 && status < 500;
@@ -223,6 +264,18 @@ export default function OutfitPage() {
   };
 
   if (query.isLoading && !outfit) {
+    if (desktop) {
+      return (
+        <>
+          <WardrobePage />
+          <AppDialog open onOpenChange={(open) => { if (!open) leave(); }} title="Edit Outfit">
+            <div className="py-8 text-center">
+              <Spinner aria-label="Loading outfit" />
+            </div>
+          </AppDialog>
+        </>
+      );
+    }
     return (
       <PageFrame>
         <div className="py-12 text-center">
@@ -235,6 +288,34 @@ export default function OutfitPage() {
   if (!outfit) {
     const status = getHttpStatus(query.error);
     const notFound = status === 404;
+    if (desktop) {
+      return (
+        <>
+          <WardrobePage />
+          <AppDialog
+            open
+            onOpenChange={(open) => { if (!open) leave(); }}
+            title="Edit Outfit"
+            footer={(
+              <>
+                <Button type="button" variant="outline" onClick={() => { void query.refetch(); }}>
+                  Retry
+                </Button>
+                <Button type="button" onClick={leave}>Back to My outfits</Button>
+              </>
+            )}
+          >
+            <Alert variant={notFound ? undefined : 'destructive'}>
+              <AlertDescription>
+                {notFound
+                  ? 'This outfit no longer exists.'
+                  : getErrorMessage(query.error, 'The outfit could not be loaded. Try again.')}
+              </AlertDescription>
+            </Alert>
+          </AppDialog>
+        </>
+      );
+    }
     return (
       <PageFrame>
         {notFound ? (
@@ -257,10 +338,11 @@ export default function OutfitPage() {
 
   return (
     <>
+      {desktop ? <WardrobePage /> : null}
       <OutfitModal
         key={outfit.id}
-        isOpen
-        surface="page"
+        isOpen={desktop ? isEditorOpen : true}
+        surface={desktop ? 'dialog' : 'page'}
         onClose={leave}
         onSuccess={() => {
           void queryClient.invalidateQueries({ queryKey: ['/outfits'] as const });

@@ -16,7 +16,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { TrackedSelect as Select } from '@/mobile/TrackedSelect';
-import { useState, useRef } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { usePatchWardrobeItemsId, usePostWardrobeItemsItemIdArchive, usePostWardrobeItemsItemIdRestore, usePostWardrobeItemsItemIdRetag } from '../../api/endpoints/wardrobe/wardrobe';
 import { GetWardrobe200Item } from '../../api/model/getWardrobe200Item';
 import type { PostWardrobeItemsIdUpload200 } from '../../api/model/postWardrobeItemsIdUpload200';
@@ -31,6 +31,7 @@ import { getImageRendition, type ImageUrls } from '../../lib/image-utils';
 import { isAndroidApp } from '../../lib/platform';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
 import { AppDialog } from '@/mobile/ResponsiveOverlay';
+import { useProtectedRouteLeave } from '@/mobile/navigationGuard';
 
 /** #140's terminal code: the provider cannot decode the stored image format. */
 const INPUT_IMAGE_UNSUPPORTED_FORMAT_CODE = 'input_image_unsupported_format';
@@ -183,6 +184,18 @@ export function ItemDetailsEditor({
   const { mutateAsync: archiveItem, isPending: isArchiving } = usePostWardrobeItemsItemIdArchive();
   const { mutateAsync: restoreItem, isPending: isRestoring } = usePostWardrobeItemsItemIdRestore();
   const { mutateAsync: retagItem, isPending: isRetagging } = usePostWardrobeItemsItemIdRetag();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const pendingWrite = isUpdating || isArchiving || isRestoring || isRetagging || isAddingImage;
+  // A full-page protected submit refuses route-leaving (Top Back, links and
+  // Android Back consume) until it settles; the desktop Dialog keeps its own
+  // close guard and does not change behavior here.
+  useProtectedRouteLeave(surface === 'page' && pendingWrite, 'item-details-page-pending');
 
   // Every close path — Escape, the backdrop, the close control and Cancel — runs
   // through this guard, so an in-flight lifecycle change keeps its surface and its
@@ -228,7 +241,7 @@ export function ItemDetailsEditor({
           weatherTags: tags.length > 0 ? tags : undefined,
         },
       });
-      onSuccess();
+      if (mountedRef.current) onSuccess();
     } catch (error) {
       console.error('Failed to update item:', error);
       // A sentence written after the shell is replaced would paint over the
@@ -257,14 +270,14 @@ export function ItemDetailsEditor({
       return;
     }
     // The item leaves the view it was in, so the dialog closes and the page re-reads.
-    onDeleted('deleted');
+    if (mountedRef.current) onDeleted('deleted');
   };
   const handleRetag = async () => {
     if (!item.id) return;
     setActionError(null);
     try {
       await retagItem({ itemId: item.id });
-      onRetagStarted();
+      if (mountedRef.current) onRetagStarted();
     } catch (error) {
       console.error('Failed to re-tag item:', error);
       if (isClientVersionRefused()) return;

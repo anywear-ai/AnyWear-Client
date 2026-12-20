@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate, useParams, Navigate } from 'react-router-dom';
 
@@ -50,9 +50,11 @@ import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
 import type { PostVtoGenerationsBody } from '../../api/model/postVtoGenerationsBody';
 import {
   getFittingRoomSession,
+  getFittingRoomSessionRevision,
   ensureWizardDraft,
   markAcceptedViewed,
   patchWizardDraft,
+  patchWizardDraftIfEpoch,
   resetDraftForRoom,
   setDraftStep,
   setWizardNotice,
@@ -60,11 +62,13 @@ import {
   useFittingRoomSession,
 } from '../../mobile/fittingRoomSession';
 import { submitPhoneGeneration } from '../../mobile/fittingRoomGeneration';
+import { startPhoneBasePhotoUpload } from '../../mobile/phoneBasePhotoUpload';
 import { registerControlledOverlay } from '../../mobile/overlayRegistry';
 import { useRouteLeaveGuard } from '../../mobile/navigationGuard';
 
 const TOO_MANY_SELECTED = `You can try on up to ${MAX_TICKED_ITEMS} at a time. Unselect one to add another.`;
 const NO_DRAFT_NOTICE = 'Start a try-on from the Fitting Room hub to continue.';
+const VIEW_CURRENT_RESULT_STATE = 'anywearViewFittingRoomResult';
 const STEP_TITLES = ['Wardrobe', 'To try on', 'Choose a base photo', 'Compose your outfit', 'Your try-on result'] as const;
 
 const WIZARD_STEPS = [1, 2, 3, 4, 5] as const;
@@ -153,15 +157,20 @@ function usePhoneFittingRoomData() {
 }
 
 function useWizardRefusal(refetchRoom: () => Promise<unknown>) {
-  return useCallback((error: unknown) => {
+  return useCallback((error: unknown, epoch?: number) => {
     if (isClientVersionRefused()) return;
+    const draft = getFittingRoomSession().draft;
+    if (epoch !== undefined && draft?.epoch !== epoch) return;
     const { untickIds, message } = describeSelectionRefusal(error);
     if (untickIds.length > 0) {
-      const current = getFittingRoomSession().draft?.tickedIds ?? [];
-      setWizardTicks(current.filter((id) => !untickIds.includes(id)));
+      const current = draft?.tickedIds ?? [];
+      const tickedIds = current.filter((id) => !untickIds.includes(id));
+      if (epoch === undefined) setWizardTicks(tickedIds);
+      else patchWizardDraftIfEpoch(epoch, { tickedIds });
       void refetchRoom();
     }
-    setWizardNotice(message);
+    if (epoch === undefined) setWizardNotice(message);
+    else patchWizardDraftIfEpoch(epoch, { notice: message });
   }, [refetchRoom]);
 }
 
@@ -290,10 +299,15 @@ export function PhoneFittingRoomHub() {
   };
 
   const handleReuseOutfit = async (wearableItemIds: string[]) => {
+    if (isCreatePending) return;
     if (!activeRoomId || wearableItemIds.length === 0 || roomLocked) return;
+    const revision = getFittingRoomSessionRevision();
     setNotice(null);
     try {
       await stageItems({ fittingRoomId: activeRoomId, data: { wearable_item_ids: wearableItemIds } });
+      // A room switch/create/delete during the staging await replaces the draft:
+      // the old reuse must not tick or navigate the replacement room.
+      if (getFittingRoomSessionRevision() !== revision) return;
       ensureWizardDraft(activeRoomId);
       setWizardTicks(wearableItemIds);
       setDraftStep(2);
@@ -302,10 +316,15 @@ export function PhoneFittingRoomHub() {
       navigate('/fitting-room/wizard/2');
     } catch (error) {
       if (isClientVersionRefused()) return;
+      if (getFittingRoomSessionRevision() !== revision) return;
       const { untickIds, message } = describeSelectionRefusal(error);
       if (untickIds.length > 0) {
-        const current = getFittingRoomSession().draft?.tickedIds ?? [];
-        setWizardTicks(current.filter((id) => !untickIds.includes(id)));
+        const draft = getFittingRoomSession().draft;
+        if (draft !== null) {
+          patchWizardDraftIfEpoch(draft.epoch, {
+            tickedIds: draft.tickedIds.filter((id) => !untickIds.includes(id)),
+          });
+        }
         void refetchRoom();
       }
       setNotice(message);
@@ -313,12 +332,15 @@ export function PhoneFittingRoomHub() {
   };
 
   const handleRetryGeneration = async (body: PostVtoGenerationsBody) => {
+    if (isCreatePending) return;
     if (activeRoomId === null) throw new Error('No fitting room is available.');
     if (roomLocked) return;
     ensureWizardDraft(activeRoomId);
     const outcome = await submitPhoneGeneration(body);
     if (outcome.status === 'accepted') {
-      await Promise.all([
+      // Invalidation is background work: the accepted 202 owns the push to the
+      // terminal step and must not wait on a slow profile/history refetch.
+      void Promise.all([
         queryClient.invalidateQueries({ queryKey: ['/vto/generations'] as const }),
         queryClient.invalidateQueries({ queryKey: ['/users/me'] as const }),
       ]);
@@ -344,7 +366,7 @@ export function PhoneFittingRoomHub() {
             <div
               role="group"
               aria-label="Fitting rooms"
-              className="flex flex-wrap items-center gap-2"
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
             >
               {rooms.map((entry) => {
                 const isSelected = entry.id === activeRoomId;
@@ -357,9 +379,15 @@ export function PhoneFittingRoomHub() {
                     onClick={() => selectRoom(entry.id)}
                     aria-pressed={isSelected}
                     disabled={roomLocked || isCreatePending}
+                    className="h-auto min-h-11 min-w-0 max-w-full shrink flex-wrap justify-start whitespace-normal py-2 text-left"
                   >
-                    {entry.name}
-                    <span className="text-xs opacity-80">{entry.itemCount}</span>
+                    <span
+                      data-room-name=""
+                      className="min-w-0 whitespace-normal break-words text-left [overflow-wrap:anywhere]"
+                    >
+                      {entry.name}
+                    </span>
+                    <span className="shrink-0 text-xs opacity-80">{entry.itemCount}</span>
                   </Button>
                 );
               })}
@@ -481,7 +509,13 @@ export function PhoneFittingRoomHub() {
             <Button
               type="button"
               variant="outline"
-              onClick={() => navigate('/fitting-room/wizard/5')}
+              disabled={isCreatePending}
+              onClick={() => {
+                if (isCreatePending) return;
+                navigate('/fitting-room/wizard/5', {
+                  state: { [VIEW_CURRENT_RESULT_STATE]: true },
+                });
+              }}
             >
               View current result
             </Button>
@@ -559,9 +593,13 @@ export function PhoneFittingRoomWizardRoute() {
 
 function PhoneFittingRoomWizard({ step }: { step: WizardStep }) {
   const data = usePhoneFittingRoomData();
+  const location = useLocation();
+  const viewOnly = (location.state as Record<string, unknown> | null)?.[VIEW_CURRENT_RESULT_STATE] === true;
   useEffect(() => {
-    setDraftStep(step);
-  }, [step]);
+    // Viewing the accepted result from the hub is outcome viewing, not wizard
+    // progress: it must never rewrite the resettable room-bound draft step.
+    if (!viewOnly) setDraftStep(step);
+  }, [step, viewOnly]);
   if (data.session.draft === null) {
     return (
       <Navigate
@@ -616,12 +654,15 @@ function WizardStep1(data: PhoneData) {
 
   const handleToggle = async (itemId: string) => {
     if (!activeRoomId) return;
+    const epoch = getFittingRoomSession().draft?.epoch;
     setWizardNotice(null);
     try {
       if (stagedItems.some((item) => item.id === itemId)) {
         await removeStagedItem({ fittingRoomId: activeRoomId, wearableItemId: itemId });
         const current = getFittingRoomSession().draft?.tickedIds ?? [];
-        setWizardTicks(current.filter((id) => id !== itemId));
+        if (epoch !== undefined) {
+          patchWizardDraftIfEpoch(epoch, { tickedIds: current.filter((id) => id !== itemId) });
+        }
         await refetchRoom();
         await queryClient.invalidateQueries({ queryKey: ['/fitting-rooms'] as const });
         return;
@@ -630,7 +671,7 @@ function WizardStep1(data: PhoneData) {
       queryClient.setQueryData(getGetFittingRoomsFittingRoomIdQueryKey(activeRoomId), updated);
       await queryClient.invalidateQueries({ queryKey: ['/fitting-rooms'] as const });
     } catch (error) {
-      refusal(error);
+      refusal(error, epoch);
     }
   };
 
@@ -695,15 +736,18 @@ function WizardStep2(data: PhoneData) {
 
   const handleRemove = async (itemId: string) => {
     if (!activeRoomId) return;
+    const epoch = getFittingRoomSession().draft?.epoch;
     setWizardNotice(null);
     try {
       await removeStagedItem({ fittingRoomId: activeRoomId, wearableItemId: itemId });
       const current = getFittingRoomSession().draft?.tickedIds ?? [];
-      setWizardTicks(current.filter((id) => id !== itemId));
+      if (epoch !== undefined) {
+        patchWizardDraftIfEpoch(epoch, { tickedIds: current.filter((id) => id !== itemId) });
+      }
       await refetchRoom();
       await queryClient.invalidateQueries({ queryKey: ['/fitting-rooms'] as const });
     } catch (error) {
-      refusal(error);
+      refusal(error, epoch);
     }
   };
 
@@ -750,26 +794,16 @@ function WizardStep2(data: PhoneData) {
 function WizardStep3(data: PhoneData) {
   const navigate = useNavigate();
   const {
-    session, basePhotoSelection, selectedBasePhotoId, stagedIds,
+    session, selectedBasePhotoId, stagedIds,
   } = data;
   const draft = session.draft!;
-  const selectionSourceRef = useRef(basePhotoSelection.source);
-  useLayoutEffect(() => {
-    selectionSourceRef.current = basePhotoSelection.source;
-  });
 
   const handleSelect = useCallback((id: string | null) => {
     patchWizardDraft({ chosenBasePhotoId: id });
   }, []);
 
-  const handleUploaded = useCallback((id: string) => {
-    if (selectionSourceRef.current !== 'chosen') {
-      patchWizardDraft({ chosenBasePhotoId: id });
-    }
-  }, []);
-
-  const handleUploadingChange = useCallback((uploading: boolean) => {
-    patchWizardDraft({ basePhotoUploading: uploading });
+  const handleUploadFile = useCallback((file: File) => {
+    void startPhoneBasePhotoUpload(file);
   }, []);
 
   return (
@@ -780,8 +814,10 @@ function WizardStep3(data: PhoneData) {
           <BasePhotoSelector
             selectedPhotoId={selectedBasePhotoId}
             onSelect={handleSelect}
-            onUploaded={handleUploaded}
-            onUploadingChange={handleUploadingChange}
+            onUploaded={() => undefined}
+            onUploadFile={handleUploadFile}
+            externalUploading={draft.basePhotoUploading}
+            externalUploadError={draft.basePhotoUploadError}
           />
         </CardContent>
       </Card>
@@ -817,6 +853,13 @@ function WizardStep4(data: PhoneData) {
   } = data;
   const draft = session.draft!;
   const refusal = useWizardRefusal(refetchRoom);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const lookupIds = useMemo(
     () => (draft.tryItOn ? [...validTicks].sort() : []),
@@ -849,9 +892,10 @@ function WizardStep4(data: PhoneData) {
     if (!selectedBasePhotoId || validTicks.length < 1 || validTicks.length > MAX_TICKED_ITEMS) return;
     if (lookupQuery.isFetching) return;
     if (lookupError) {
-      refusal(lookupError);
+      refusal(lookupError, draft.epoch);
       return;
     }
+    const epoch = draft.epoch;
     setWizardNotice(null);
     const prompt = draft.prompt.trim() || undefined;
     const body: PostVtoGenerationsBody = matchedOutfit
@@ -859,36 +903,47 @@ function WizardStep4(data: PhoneData) {
       : { base_photo_id: selectedBasePhotoId, wearable_item_ids: validTicks, prompt };
     const outcome = await submitPhoneGeneration(body);
     if (outcome.status === 'accepted') {
-      await Promise.all([
+      // The accepted latch and outcome are already installed by
+      // submitPhoneGeneration; invalidations must not delay the Step 5 push.
+      void Promise.all([
         queryClient.invalidateQueries({ queryKey: ['/vto/generations'] as const }),
         queryClient.invalidateQueries({ queryKey: ['/users/me'] as const }),
       ]);
-      navigate('/fitting-room/wizard/5');
+      // If the person already left Compose while the start was in flight, the
+      // accepted outcome stays available from the hub/History; do not yank them.
+      if (mountedRef.current && getFittingRoomSession().draft?.epoch === epoch) {
+        navigate('/fitting-room/wizard/5');
+      }
       return;
     }
     if (outcome.status === 'error') {
-      refusal(outcome.error);
-      patchWizardDraft({ startError: getErrorMessage(outcome.error, 'Failed to start generation') });
+      refusal(outcome.error, epoch);
+      patchWizardDraftIfEpoch(epoch, {
+        startError: getErrorMessage(outcome.error, 'Failed to start generation'),
+      });
     }
   }, [
-    selectedBasePhotoId, validTicks, lookupQuery.isFetching, lookupError, refusal, draft.prompt,
+    selectedBasePhotoId, validTicks, lookupQuery.isFetching, lookupError, refusal, draft.prompt, draft.epoch,
     matchedOutfit, queryClient, navigate,
   ]);
 
   const handleSave = useCallback(async () => {
     if (validTicks.length === 0) return;
+    const epoch = draft.epoch;
     setWizardNotice(null);
     patchWizardDraft({ saving: true });
     try {
       const saved = await saveOutfit({ data: { wearable_item_ids: validTicks } });
       await queryClient.invalidateQueries({ queryKey: ['/outfits'] as const });
-      setWizardNotice(describeSavedOutfitNotice(saved));
+      // A room switch/create/delete may have replaced the draft while the free
+      // Save was in flight: its notice belongs only to the originating draft.
+      patchWizardDraftIfEpoch(epoch, { notice: describeSavedOutfitNotice(saved) });
     } catch (error) {
-      refusal(error);
+      refusal(error, epoch);
     } finally {
-      patchWizardDraft({ saving: false });
+      patchWizardDraftIfEpoch(epoch, { saving: false });
     }
-  }, [validTicks, saveOutfit, queryClient, refusal]);
+  }, [validTicks, saveOutfit, queryClient, refusal, draft.epoch]);
 
   return (
     <>
@@ -983,16 +1038,21 @@ function WizardStep5(data: PhoneData) {
 
   const statusData = statusQuery.data ?? null;
   const handleRetry = async () => {
+    const epoch = getFittingRoomSession().draft?.epoch;
     const outcome = await submitPhoneGeneration(accepted.body, { retry: true });
     if (outcome.status === 'accepted') {
-      await Promise.all([
+      void Promise.all([
         queryClient.invalidateQueries({ queryKey: ['/vto/generations'] as const }),
         queryClient.invalidateQueries({ queryKey: ['/users/me'] as const }),
       ]);
       return;
     }
     if (outcome.status === 'error') {
-      patchWizardDraft({ startError: getErrorMessage(outcome.error, 'Failed to start generation') });
+      if (epoch !== undefined) {
+        patchWizardDraftIfEpoch(epoch, {
+          startError: getErrorMessage(outcome.error, 'Failed to start generation'),
+        });
+      }
     }
   };
 

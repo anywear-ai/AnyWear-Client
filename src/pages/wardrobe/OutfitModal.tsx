@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Item, ItemContent, ItemTitle } from '@/components/ui/item';
 import { useEffect, useRef, useState } from 'react';
 import { AppDialog } from '@/mobile/ResponsiveOverlay';
+import { useProtectedRouteLeave } from '@/mobile/navigationGuard';
 import CachedImage from '../../components/CachedImage';
 import OutfitCoverPlaceholder from '../../components/OutfitCoverPlaceholder';
 import OutfitLookBadge from '../../components/OutfitLookBadge';
@@ -172,6 +173,17 @@ export default function OutfitModal({
 
   const { mutate: updateOutfit, isPending: isUpdating } = usePatchOutfitsId();
   const { mutate: deleteOutfit, isPending: isDeleting } = useDeleteOutfitsId();
+  const isPending = isUpdating || isDeleting;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  // Full-page phone saves/deletes refuse Top Back/links/Android Back until they
+  // settle; desktop Dialog keeps its existing close guard only.
+  useProtectedRouteLeave(surface === 'page' && isPending, 'outfit-page-pending');
 
   // A dismissed confirmation asks the reopened editor to put focus back on the
   // Look action, or on the Look heading when the refreshed state no longer offers
@@ -195,6 +207,7 @@ export default function OutfitModal({
         onSuccess: () => {
           // A rename is only a name save: refresh the row and close. It never
           // opens the look confirmation.
+          if (!mountedRef.current) return;
           onSuccess();
           onClose();
         },
@@ -214,6 +227,7 @@ export default function OutfitModal({
       {
         onSuccess: () => {
           void forgetOutfitLookImage(lookGenerationId);
+          if (!mountedRef.current) return;
           onNotice?.({ deletedOutfit: true });
           onSuccess();
           onClose();
@@ -223,6 +237,7 @@ export default function OutfitModal({
           // A 404 is already deleted; that is a removal, not a failure.
           if (status === 404) {
             void forgetOutfitLookImage(lookGenerationId);
+            if (!mountedRef.current) return;
             onNotice?.({ deletedOutfit: true });
             onSuccess();
             onClose();
@@ -241,7 +256,6 @@ export default function OutfitModal({
 
   if (!outfit) return null;
 
-  const isPending = isUpdating || isDeleting;
   const submitLabel = isUpdating ? 'Saving...' : 'Save Changes';
   const tryOnIsRunning = outfitHasActiveGeneration(outfit);
   const confirmationCopy = deleteConfirmationCopy(outfit);

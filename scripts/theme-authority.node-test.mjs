@@ -80,7 +80,7 @@ function topLevelCssBlocks(text) {
 function mobileCssBody(mobileText) {
   const clean = mobileText.replace(/\/\*[\s\S]*?\*\//g, '').trim();
   const geometry = topLevelCssBlocks(clean).find(
-    (block) => block.prelude === '@media (any-pointer: coarse), (max-width: 767px)',
+    (block) => block.prelude === '@media (any-pointer: coarse), (width < 768px)',
   );
   assert.ok(geometry, 'mobile geometry block is width- and coarse-pointer-scoped (#520)');
   // #520 adds only the app-owned transition/press rules at the top level. Every
@@ -92,7 +92,7 @@ function mobileCssBody(mobileText) {
     '.anywear-screen-forward',
     '.anywear-screen-back',
     '@media (prefers-reduced-motion: reduce)',
-    '@media (any-pointer: coarse), (max-width: 767px)',
+    '@media (any-pointer: coarse), (width < 768px)',
   ]);
   const reduced = topLevelCssBlocks(clean).find(
     (block) => block.prelude === '@media (prefers-reduced-motion: reduce)',

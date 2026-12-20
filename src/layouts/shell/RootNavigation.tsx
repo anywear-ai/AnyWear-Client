@@ -16,7 +16,7 @@ import {
 } from '@/components/ui/sidebar';
 import { useAppMode } from '@/mobile/widthPolicy';
 import AccountCluster from './AccountCluster';
-import { activeShellRoot, isPhoneOwnedRoute, SHELL_ROOTS } from './shellRoutes';
+import { activeShellRoot, isPhonePresentation, SHELL_ROOTS } from './shellRoutes';
 
 const ROOT_ICONS = {
   '/dashboard': LayoutDashboard,
@@ -36,7 +36,7 @@ export default function RootNavigation() {
 
   // Two guards: the app-owned width policy and the vendor's own mobile flag.
   // The second prevents the vendored Sheet from mounting during resize lag.
-  if (appMode !== 'desktop' || isMobile || isPhoneOwnedRoute(pathname)) return null;
+  if (appMode !== 'desktop' || isMobile || isPhonePresentation(pathname, appMode)) return null;
   const active = activeShellRoot(pathname);
 
   return (

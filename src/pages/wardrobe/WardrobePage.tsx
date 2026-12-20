@@ -77,6 +77,14 @@ import {
   clearMyOutfitsArrivalIntent,
   readMyOutfitsArrivalIntent,
 } from '@/mobile/screenReturn';
+import { clearAcceptedOutfitLookHandoffs, peekAcceptedOutfitLookHandoffs } from '@/mobile/outfitLookHandoff';
+import { consumeOutfitReturnFocus, peekOutfitReturnFocus } from '@/mobile/outfitReturnFocus';
+
+function findOutfitCard(region: HTMLElement | null, outfitId: string): HTMLElement | null {
+  if (region === null) return null;
+  return Array.from(region.querySelectorAll<HTMLElement>('[data-outfit-opener]'))
+    .find((element) => element.getAttribute('data-outfit-opener') === outfitId) ?? null;
+}
 
 /** Whether the item still has a tagging task the aggregate stream can advance. */
 function isInFlightItem(item: GetWardrobe200Item): boolean {
@@ -235,7 +243,9 @@ function WardrobePageContent({
   // the confirmation cannot start a second charge while the first one starts.
   const [isStartingLook, setIsStartingLook] = useState(false);
   const [lookAttempts, setLookAttempts] = useState<Record<string, LookAttempt>>({});
-  const [acceptedLooks, setAcceptedLooks] = useState<Record<string, AcceptedLookLatch>>({});
+  const [acceptedLooks, setAcceptedLooks] = useState<Record<string, AcceptedLookLatch>>(
+    () => ({ ...peekAcceptedOutfitLookHandoffs() }),
+  );
   const lookInFlightRef = useRef<string | null>(null);
   // Dismissing an idle confirmation reopens the editor and asks it to put focus
   // back on the Look action (or its heading when the refreshed state omits it).
@@ -262,6 +272,14 @@ function WardrobePageContent({
   const consumedArrivalNonce = useRef<string | null>(null);
 
   const listRegionRef = useRef<HTMLDivElement>(null);
+
+  // A look accepted from the phone Edit Outfit page (or a desktop direct-ID
+  // Dialog) hands its latch off so Wardrobe's polling and authoritative-read
+  // clearing keep running without a gap across the return.
+  const wardrobeLocationPathname = location?.pathname;
+  useEffect(() => {
+    clearAcceptedOutfitLookHandoffs();
+  }, []);
 
   const queryClient = useQueryClient();
 
@@ -565,6 +583,15 @@ function WardrobePageContent({
     if (pendingMyOutfitsFocus.current === null) return;
     const region = outfitsRegionRef.current;
     if (region !== null) {
+      const focus = peekOutfitReturnFocus();
+      const card = focus === null ? null : findOutfitCard(region, focus.outfitId);
+      if (focus !== null && card !== null) {
+        card.scrollIntoView({ block: 'nearest' });
+        card.focus();
+        consumeOutfitReturnFocus(focus.nonce);
+        pendingMyOutfitsFocus.current = null;
+        return;
+      }
       region.scrollIntoView({ block: 'start' });
       region.focus();
       pendingMyOutfitsFocus.current = null;
@@ -575,6 +602,25 @@ function WardrobePageContent({
       pendingMyOutfitsFocus.current = null;
     }
   }, [outfits, outfitsQuery.isLoading]);
+
+  useEffect(() => {
+    if (pendingMyOutfitsFocus.current !== null) return;
+    const focus = peekOutfitReturnFocus();
+    if (focus === null) return;
+    if (wardrobeLocationPathname && wardrobeLocationPathname !== '/wardrobe') return;
+    if (outfitsQuery.isLoading) return;
+    const region = outfitsRegionRef.current;
+    const card = findOutfitCard(region, focus.outfitId);
+    if (card !== null) {
+      card.scrollIntoView({ block: 'nearest' });
+      card.focus();
+    } else {
+      const target = region ?? listRegionRef.current ?? headingRef.current;
+      target?.scrollIntoView?.({ block: 'start' });
+      target?.focus();
+    }
+    consumeOutfitReturnFocus(focus.nonce);
+  }, [outfits, outfitsQuery.isLoading, wardrobeLocationPathname]);
 
   const selectedOutfit = selectedOutfitId === null
     ? null

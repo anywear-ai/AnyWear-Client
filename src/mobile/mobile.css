@@ -46,7 +46,7 @@
  * Width-scoped phone geometry: the 44×44 floor follows the 768px boundary, not
  * the pointer type, so a narrow fine-pointer window keeps the same targets.
  */
-@media (any-pointer: coarse), (max-width: 767px) {
+@media (any-pointer: coarse), (width < 768px) {
   [data-slot="input"],
   [data-slot="textarea"],
   [data-slot="select-trigger"],
@@ -187,6 +187,12 @@
   }
 
   .aui-thread-welcome-suggestion {
+    min-height: 2.75rem;
+  }
+
+  .aui-edit-composer-footer button,
+  .aui-action-bar-more-item {
+    min-width: 2.75rem;
     min-height: 2.75rem;
   }
 

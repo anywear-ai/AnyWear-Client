@@ -35,7 +35,11 @@ export default function RoomDeleteDialog({
     <AppDialog
       open={isOpen}
       onOpenChange={(open) => { if (!open) cancel(); }}
-      title={`Delete ${roomName || 'this room'}?`}
+      title={(
+        <span className="block max-w-full break-words text-left [overflow-wrap:anywhere]">
+          {`Delete ${roomName || 'this room'}?`}
+        </span>
+      )}
       description="The room and the pieces staged in it are removed. The pieces stay in your wardrobe, and your other rooms are untouched. This cannot be undone."
       footer={(
         <>

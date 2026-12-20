@@ -5,10 +5,11 @@ import { Separator } from '@/components/ui/separator';
 import { SidebarTrigger } from '@/components/ui/sidebar';
 import { cn } from '@/lib/utils';
 import { useAppMode } from '@/mobile/widthPolicy';
+import { normalizePathname } from '@/mobile/pathname';
 
 import ChatEntry from './ChatEntry';
 import TopRowBack from './TopRowBack';
-import { isPhoneOwnedRoute, sectionForPath, topRowState, topRowTitle } from './shellRoutes';
+import { isPhonePresentation, sectionForPath, topRowState, topRowTitle } from './shellRoutes';
 
 /**
  * The row above the routed content.
@@ -20,10 +21,11 @@ import { isPhoneOwnedRoute, sectionForPath, topRowState, topRowTitle } from './s
  * separate full-width wrapped strip immediately below the row — links, not tabs.
  */
 export default function ShellTopRow() {
-  const { pathname } = useLocation();
+  const { pathname: rawPathname } = useLocation();
+  const pathname = normalizePathname(rawPathname);
   const state = topRowState(pathname);
   const appMode = useAppMode();
-  const isPhone = appMode === 'phone' || isPhoneOwnedRoute(pathname);
+  const isPhone = isPhonePresentation(pathname, appMode);
   const section = isPhone ? sectionForPath(pathname) : undefined;
 
   const header = (

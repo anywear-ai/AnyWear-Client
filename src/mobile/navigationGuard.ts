@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { registerControlledOverlay } from './overlayRegistry';
 
 let navigationGuards = 0;
 
@@ -48,4 +49,21 @@ export function useRouteLeaveGuard(active: boolean): void {
 
 export function resetNavigationGuardsForTests(): void {
   navigationGuards = 0;
+}
+
+/**
+ * A full-page protected submit holds the same guard as the inline create form:
+ * links and the top-row Back are refused, and a no-op controlled overlay makes
+ * Android Back consume the event without popping the route.
+ */
+export function useProtectedRouteLeave(active: boolean, id: string): void {
+  useRouteLeaveGuard(active);
+  useEffect(() => {
+    if (!active) return undefined;
+    return registerControlledOverlay({
+      id,
+      element: null,
+      dismiss: () => undefined,
+    });
+  }, [active, id]);
 }

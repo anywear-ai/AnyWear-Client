@@ -5,7 +5,7 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { buttonVariants } from '@/mobile/touchButtonVariants';
 import { cn } from '@/lib/utils';
 import { useAppMode } from '@/mobile/widthPolicy';
-import { isPhoneOwnedRoute } from './shellRoutes';
+import { isPhonePresentation } from './shellRoutes';
 
 /**
  * The `Ask Stylist` action at the right end of the top row.
@@ -18,7 +18,7 @@ import { isPhoneOwnedRoute } from './shellRoutes';
 export default function ChatEntry() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const isPhone = useAppMode() === 'phone' || isPhoneOwnedRoute(pathname);
+  const isPhone = isPhonePresentation(pathname, useAppMode());
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

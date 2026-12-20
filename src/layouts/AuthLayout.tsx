@@ -3,10 +3,12 @@ import { Outlet, useLocation, useNavigationType } from 'react-router-dom';
 import RouteErrorBoundary from '../components/RouteErrorBoundary';
 import RouteLoading from '../components/RouteLoading';
 import { routeDestinationName } from '../lib/routeDestination';
+import { useAppMode } from '../mobile/widthPolicy';
 
 export default function AuthLayout() {
   const location = useLocation();
   const navigationType = useNavigationType();
+  const isPhone = useAppMode() === 'phone';
   const transitionRef = useRef<HTMLDivElement>(null);
   const seenKey = useRef(location.key);
 
@@ -18,6 +20,9 @@ export default function AuthLayout() {
     const element = transitionRef.current;
     if (element === null) return undefined;
     element.classList.remove('anywear-screen-forward', 'anywear-screen-back');
+    // The auth directional transition is a phone interaction style rule;
+    // desktop auth rendering and navigation stay unchanged.
+    if (!isPhone) return undefined;
     const kind = navigationType === 'PUSH' ? 'forward' : navigationType === 'POP' ? 'back' : null;
     if (kind === null) return undefined;
     void element.offsetWidth;
@@ -30,7 +35,7 @@ export default function AuthLayout() {
       element.removeEventListener('animationend', clear);
       clear();
     };
-  }, [location.key, navigationType]);
+  }, [location.key, navigationType, isPhone]);
 
   return (
     <main className="flex min-h-svh flex-col items-center justify-start gap-6 bg-muted p-6 md:justify-center md:p-10">

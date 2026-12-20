@@ -9,6 +9,8 @@ export type WizardStepNumber = 1 | 2 | 3 | 4 | 5;
  * it to Step 1 with no ticks, the default base photo, no prompt and try-on on.
  */
 export interface FittingRoomWizardDraft {
+  /** Increments whenever a new draft replaces the previous one (room reset). */
+  epoch: number;
   roomId: string | null;
   tickedIds: string[];
   chosenBasePhotoId: string | null;
@@ -20,6 +22,7 @@ export interface FittingRoomWizardDraft {
   saving: boolean;
   starting: boolean;
   basePhotoUploading: boolean;
+  basePhotoUploadError: string | null;
 }
 
 /**
@@ -41,6 +44,7 @@ export interface FittingRoomSessionState {
 
 function initialDraft(roomId: string | null): FittingRoomWizardDraft {
   return {
+    epoch: nextDraftEpoch(),
     roomId,
     tickedIds: [],
     chosenBasePhotoId: null,
@@ -52,7 +56,21 @@ function initialDraft(roomId: string | null): FittingRoomWizardDraft {
     saving: false,
     starting: false,
     basePhotoUploading: false,
+    basePhotoUploadError: null,
   };
+}
+
+let draftEpochSequence = 0;
+let selectionRevision = 0;
+
+function nextDraftEpoch(): number {
+  draftEpochSequence += 1;
+  return draftEpochSequence;
+}
+
+/** Indicates room selection / draft reset changes without counting draft edits. */
+export function getFittingRoomSessionRevision(): number {
+  return selectionRevision;
 }
 
 function initialState(): FittingRoomSessionState {
@@ -90,10 +108,12 @@ function patchDraft(patch: (draft: FittingRoomWizardDraft) => FittingRoomWizardD
 /** Start or continue: ensure a draft exists for this room and return its step. */
 export function ensureWizardDraft(roomId: string | null): WizardStepNumber {
   if (state.draft === null) {
+    selectionRevision += 1;
     publish({ ...state, draft: initialDraft(roomId), selectedRoomId: roomId ?? state.selectedRoomId });
     return 1;
   }
   if (state.draft.roomId !== roomId && roomId !== null) {
+    selectionRevision += 1;
     publish({ ...state, draft: { ...initialDraft(roomId) }, selectedRoomId: roomId });
     return 1;
   }
@@ -101,11 +121,13 @@ export function ensureWizardDraft(roomId: string | null): WizardStepNumber {
 }
 
 export function setSelectedRoom(roomId: string | null): void {
+  selectionRevision += 1;
   publish({ ...state, selectedRoomId: roomId });
 }
 
 /** Room switch/create/delete resets only the room-bound draft. */
 export function resetDraftForRoom(roomId: string | null): void {
+  selectionRevision += 1;
   publish({
     ...state,
     selectedRoomId: roomId,
@@ -119,6 +141,19 @@ export function setDraftStep(step: WizardStepNumber): void {
 
 export function patchWizardDraft(patch: Partial<FittingRoomWizardDraft>): void {
   patchDraft((draft) => ({ ...draft, ...patch }));
+}
+
+/**
+ * Async room-bound work updates the draft only when the originating draft
+ * epoch is still current: a late result can never write a replacement room.
+ */
+export function patchWizardDraftIfEpoch(
+  epoch: number,
+  patch: Partial<FittingRoomWizardDraft>,
+): boolean {
+  if (state.draft === null || state.draft.epoch !== epoch) return false;
+  patchDraft((draft) => ({ ...draft, ...patch }));
+  return true;
 }
 
 export function setWizardTicks(tickedIds: string[]): void {
@@ -165,4 +200,6 @@ export function resetFittingRoomSession(): void {
 export function resetFittingRoomSessionForTests(): void {
   state = initialState();
   listeners.clear();
+  draftEpochSequence = 0;
+  selectionRevision = 0;
 }

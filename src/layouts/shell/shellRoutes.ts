@@ -1,3 +1,5 @@
+import { normalizePathname } from '@/mobile/pathname';
+
 /**
  * The signed-in shell's destinations, owned once.
  *
@@ -60,22 +62,12 @@ function isUnownedActionRoute(normalized: string): boolean {
     || normalized.startsWith('/wardrobe/add-photo/');
 }
 
-/**
- * Routes that only exist as phone-owned full pages. They keep the phone shell
- * presentation when a phone-width window is widened, so an open full page keeps
- * its one Back, live roots and bounded route-region scroll until it is left.
- */
-export function isPhoneOwnedRoute(pathname: string): boolean {
-  const normalized = pathname === '/' ? '/dashboard' : pathname;
-  return normalized === '/wardrobe/add-photo'
-    || /^\/wardrobe\/items\/[^/]+\/?$/.test(normalized)
-    || /^\/wardrobe\/outfits\/[^/]+\/?$/.test(normalized)
-    || /^\/fitting-room\/wizard\/[^/]+\/?$/.test(normalized);
-}
+export { isPhoneOwnedRoute, isPhonePresentation } from '@/mobile/phoneOwnedPresentation';
 
 /** The active Settings section strip for an exact child route, if any. */
 export function sectionForPath(pathname: string): ShellSection | undefined {
-  const normalized = pathname === '/' ? '/dashboard' : pathname;
+  const base = normalizePathname(pathname);
+  const normalized = base === '/' ? '/dashboard' : base;
   return SHELL_SECTIONS.find((section) => section.tabs.some((tab) => tab.to === normalized));
 }
 
@@ -88,7 +80,7 @@ export function sectionForPath(pathname: string): ShellSection | undefined {
  * `/stylist` sits under no root, so it names itself and marks no root current.
  */
 export function topRowState(pathname: string): TopRowState {
-  const normalized = pathname === '/' ? '/dashboard' : pathname;
+  const normalized = topRowTitleNormalized(pathname);
   const section = sectionForPath(normalized);
   if (section !== undefined && section.tabs.length > 1) {
     return { kind: 'tabs', tabs: section.tabs };
@@ -101,7 +93,7 @@ export function topRowState(pathname: string): TopRowState {
  * section title `Settings` while each page's `h1` carries the specific title.
  */
 export function topRowTitle(pathname: string): string {
-  const normalized = pathname === '/' ? '/dashboard' : pathname;
+  const normalized = topRowTitleNormalized(pathname);
   if (normalized === '/settings' || normalized.startsWith('/settings/')) return 'Settings';
   if (normalized === '/stylist') return 'Stylist';
   const root = SHELL_ROOTS.find(
@@ -112,10 +104,15 @@ export function topRowTitle(pathname: string): string {
 
 /** The one root-activity rule: a root or its descendant; `/stylist` matches none. */
 export function activeShellRoot(pathname: string): ShellRoot | undefined {
-  const normalized = pathname === '/' ? '/dashboard' : pathname;
+  const normalized = topRowTitleNormalized(pathname);
   if (isUnownedActionRoute(normalized)) return undefined;
   return SHELL_ROOTS.find(
     (candidate) => normalized === candidate.to
       || (candidate.end !== true && normalized.startsWith(`${candidate.to}/`)),
   );
+}
+
+function topRowTitleNormalized(pathname: string): string {
+  const base = normalizePathname(pathname);
+  return base === '/' ? '/dashboard' : base;
 }

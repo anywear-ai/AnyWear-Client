@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
 import { isNavigationBlocked } from '@/mobile/navigationGuard';
+import { normalizePathname } from '@/mobile/pathname';
 import { activeShellRoot, SHELL_ROOTS } from './shellRoutes';
 
 interface RootIcon {
@@ -36,7 +37,8 @@ const CELL_CLASSES =
   'anywear-bar-cell inline-flex h-16 w-full min-w-0 items-center justify-center rounded-none border-0 bg-transparent p-0 text-muted-foreground outline-none transition-[opacity,color] duration-100 select-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:opacity-60 motion-reduce:transition-none motion-reduce:active:opacity-100';
 
 export default function MobileBottomBar() {
-  const { pathname } = useLocation();
+  const { pathname: rawPathname } = useLocation();
+  const pathname = normalizePathname(rawPathname);
   const navigate = useNavigate();
   const active = activeShellRoot(pathname);
 

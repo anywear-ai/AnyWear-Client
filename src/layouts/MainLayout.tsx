@@ -18,7 +18,9 @@ import { routeDestinationName } from '../lib/routeDestination';
 import MobileBottomBar from './shell/MobileBottomBar';
 import RootNavigation from './shell/RootNavigation';
 import ShellTopRow from './shell/ShellTopRow';
-import { isPhoneOwnedRoute } from './shell/shellRoutes';
+import { isPhonePresentation } from './shell/shellRoutes';
+import { normalizePathname } from '@/mobile/pathname';
+import { consumeOutfitReturnFocusLandingSkip } from '@/mobile/outfitReturnFocus';
 
 /**
  * The signed-in shell: desktop keeps the official shadcn Sidebar and document
@@ -28,8 +30,9 @@ import { isPhoneOwnedRoute } from './shell/shellRoutes';
 export default function MainLayout() {
   const location = useLocation();
   const appMode = useAppMode();
-  const isPhone = appMode === 'phone' || isPhoneOwnedRoute(location.pathname);
-  const isStylist = location.pathname === '/stylist';
+  const pathname = normalizePathname(location.pathname);
+  const isPhone = isPhonePresentation(pathname, appMode);
+  const isStylist = pathname === '/stylist';
   const routeRegionRef = useRef<HTMLDivElement>(null);
   const modeRef = useRef(appMode);
   const transition = useRouteTransition();
@@ -65,6 +68,10 @@ export default function MainLayout() {
     const region = routeRegionRef.current;
     if (region === null) return;
     region.classList.remove('anywear-screen-forward', 'anywear-screen-back');
+    // Component modes §6: the app-owned directional animations and phone
+    // landing focus are phone-only. Desktop navigation stays exactly as before:
+    // the ledger still records screens, but nothing animates or takes focus.
+    if (!isPhone) return;
     if (transition.kind !== 'none') {
       // Restart the keyframe even when two consecutive pushes share a kind.
       void region.offsetWidth;
@@ -73,7 +80,10 @@ export default function MainLayout() {
       );
     }
 
-    const landing = transition.kind === 'back' || consumeLandingFocus();
+    // A post-accept look return hands its own card/list focus to Wardrobe; the
+    // generic heading landing must not override that explicit destination.
+    const explicitOutfitLanding = consumeOutfitReturnFocusLandingSkip();
+    const landing = !explicitOutfitLanding && (transition.kind === 'back' || consumeLandingFocus());
     let cancelled = false;
     let frame = 0;
     let attempts = 0;
@@ -98,7 +108,7 @@ export default function MainLayout() {
       region.removeEventListener('animationend', clear);
       clear();
     };
-  }, [transition.token, transition.kind]);
+  }, [transition.token, transition.kind, isPhone]);
 
   return (
     <TooltipProvider>

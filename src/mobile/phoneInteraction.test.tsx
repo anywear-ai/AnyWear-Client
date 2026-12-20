@@ -41,8 +41,10 @@ import {
   acceptWizardGeneration,
   ensureWizardDraft,
   getFittingRoomSession,
+  getFittingRoomSessionRevision,
   markAcceptedViewed,
   patchWizardDraft,
+  patchWizardDraftIfEpoch,
   replaceAcceptedGeneration,
   resetDraftForRoom,
   resetFittingRoomSessionForTests,
@@ -56,6 +58,25 @@ import { submitPhoneGeneration } from './fittingRoomGeneration';
 import { postVtoGenerations } from '@/api/endpoints/vto/vto';
 import { resetWidthPolicyForTests, useAppMode } from './widthPolicy';
 import { resetNavigationGuardsForTests } from './navigationGuard';
+import {
+  getPhoneOwnedPresentation,
+  isPhonePresentation,
+  observePhoneOwnedRouteChange,
+  resetPhoneOwnedPresentationForTests,
+} from './phoneOwnedPresentation';
+import { normalizePathname } from './pathname';
+import {
+  consumeOutfitReturnFocus,
+  consumeOutfitReturnFocusLandingSkip,
+  peekOutfitReturnFocus,
+  requestOutfitReturnFocus,
+  resetOutfitReturnFocusForTests,
+} from './outfitReturnFocus';
+import {
+  clearAcceptedOutfitLookHandoffs,
+  handoffAcceptedOutfitLook,
+  peekAcceptedOutfitLookHandoffs,
+} from './outfitLookHandoff';
 
 vi.mock('@/api/endpoints/vto/vto', () => ({ postVtoGenerations: vi.fn() }));
 
@@ -67,6 +88,9 @@ beforeEach(() => {
   resetLandingFocusForTests();
   resetFittingRoomSessionForTests();
   resetNavigationGuardsForTests();
+  resetPhoneOwnedPresentationForTests();
+  resetOutfitReturnFocusForTests();
+  clearAcceptedOutfitLookHandoffs();
 });
 
 afterEach(() => {
@@ -76,6 +100,9 @@ afterEach(() => {
   resetLandingFocusForTests();
   resetFittingRoomSessionForTests();
   resetNavigationGuardsForTests();
+  resetPhoneOwnedPresentationForTests();
+  resetOutfitReturnFocusForTests();
+  clearAcceptedOutfitLookHandoffs();
   resetWidthPolicyForTests();
   setTestViewportWidth(1024);
   vi.clearAllMocks();
@@ -210,6 +237,32 @@ describe('shell route helpers', () => {
       ],
     });
     expect(sectionForPath('/settings')).toBeUndefined();
+  });
+});
+
+describe('phone-owned route presentation latch', () => {
+  it('latches the opening width, keeps it across owned routes and clears after leaving', () => {
+    expect(getPhoneOwnedPresentation()).toBeNull();
+    observePhoneOwnedRouteChange('/wardrobe', '/wardrobe/items/1');
+    expect(getPhoneOwnedPresentation()).toBe('phone');
+    // Widened after opening on phone: the open cycle stays phone.
+    expect(isPhonePresentation('/wardrobe/items/1', 'desktop')).toBe(true);
+    expect(isPhonePresentation('/wardrobe/items/2', 'desktop')).toBe(true);
+    observePhoneOwnedRouteChange('/wardrobe/items/1', '/wardrobe/items/2');
+    expect(getPhoneOwnedPresentation()).toBe('phone');
+    observePhoneOwnedRouteChange('/wardrobe/items/2', '/wardrobe');
+    expect(getPhoneOwnedPresentation()).toBeNull();
+    expect(isPhonePresentation('/wardrobe', 'desktop')).toBe(false);
+
+    // A cold desktop direct load latches desktop, so it does not get phone chrome.
+    resetPhoneOwnedPresentationForTests();
+    setTestViewportWidth(1440);
+    observePhoneOwnedRouteChange(null, '/wardrobe/outfits/1');
+    expect(getPhoneOwnedPresentation()).toBe('desktop');
+    expect(isPhonePresentation('/wardrobe/outfits/1', 'desktop')).toBe(false);
+    expect(isPhonePresentation('/wardrobe/outfits/1', 'phone')).toBe(true);
+    observePhoneOwnedRouteChange('/wardrobe/outfits/1', '/wardrobe');
+    expect(getPhoneOwnedPresentation()).toBeNull();
   });
 });
 
@@ -471,5 +524,70 @@ describe('in-memory Fitting Room wizard session', () => {
     expect(screen.getByTestId('step')).toHaveTextContent('3:room-9');
     expect(window.localStorage.length).toBe(0);
     expect(window.sessionStorage.length).toBe(0);
+  });
+});
+
+describe('audit fixes: path normalization, draft epochs and return handoffs', () => {
+  it('normalizes trailing slashes consistently in shell titles, strips and root cues', () => {
+    expect(normalizePathname('/settings/account/')).toBe('/settings/account');
+    expect(normalizePathname('///')).toBe('/');
+    expect(activeShellRoot('/wardrobe/')?.to).toBe('/wardrobe');
+    expect(activeShellRoot('/settings/account/')?.to).toBe('/settings');
+    expect(topRowTitle('/settings/account/')).toBe('Settings');
+    expect(sectionForPath('/settings/account/')?.tabs).toHaveLength(3);
+    expect(topRowState('/settings/account/')).toMatchObject({ kind: 'tabs' });
+    expect(isPhoneOwnedRoute('/wardrobe/add-photo/')).toBe(true);
+    expect(isPhoneOwnedRoute('/wardrobe/items/1/')).toBe(true);
+    expect(isPhonePresentation('/wardrobe/items/1/', 'desktop')).toBe(false);
+  });
+
+  it('binds late async draft writes to the originating epoch across room resets', () => {
+    const revision = getFittingRoomSessionRevision();
+    ensureWizardDraft('room-1');
+    const firstEpoch = getFittingRoomSession().draft!.epoch;
+    setWizardTicks(['item-1']);
+    patchWizardDraft({ prompt: 'first room', tryItOn: false, saving: true });
+    expect(patchWizardDraftIfEpoch(firstEpoch, { saving: false, notice: 'old notice' })).toBe(true);
+    expect(getFittingRoomSession().draft).toMatchObject({ prompt: 'first room', saving: false, notice: 'old notice' });
+
+    resetDraftForRoom('room-2');
+    const secondEpoch = getFittingRoomSession().draft!.epoch;
+    expect(secondEpoch).not.toBe(firstEpoch);
+    expect(getFittingRoomSessionRevision()).toBeGreaterThan(revision);
+    // A late completion from the first draft is ignored completely.
+    expect(patchWizardDraftIfEpoch(firstEpoch, {
+      notice: 'leaked save notice', saving: false, prompt: 'leaked',
+    })).toBe(false);
+    expect(getFittingRoomSession().draft).toMatchObject({
+      roomId: 'room-2',
+      prompt: '',
+      tryItOn: true,
+      tickedIds: [],
+      chosenBasePhotoId: null,
+      basePhotoUploading: false,
+      basePhotoUploadError: null,
+      notice: null,
+      saving: false,
+    });
+    expect(getFittingRoomSession().draft!.epoch).toBe(secondEpoch);
+    expect(patchWizardDraftIfEpoch(secondEpoch, { notice: 'new notice' })).toBe(true);
+    expect(getFittingRoomSession().draft?.notice).toBe('new notice');
+  });
+
+  it('keeps the one-shot outfit return focus, landing-skip and accepted-look handoff', () => {
+    expect(peekOutfitReturnFocus()).toBeNull();
+    requestOutfitReturnFocus('outfit-1');
+    expect(peekOutfitReturnFocus()?.outfitId).toBe('outfit-1');
+    expect(consumeOutfitReturnFocusLandingSkip()).toBe(true);
+    expect(consumeOutfitReturnFocusLandingSkip()).toBe(false);
+    consumeOutfitReturnFocus();
+    expect(peekOutfitReturnFocus()).toBeNull();
+
+    handoffAcceptedOutfitLook('outfit-1', { generationId: 'generation-1', baselineLatestGenerationId: null });
+    expect(peekAcceptedOutfitLookHandoffs()).toEqual({
+      'outfit-1': { generationId: 'generation-1', baselineLatestGenerationId: null },
+    });
+    clearAcceptedOutfitLookHandoffs();
+    expect(peekAcceptedOutfitLookHandoffs()).toEqual({});
   });
 });

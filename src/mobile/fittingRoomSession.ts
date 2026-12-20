@@ -47,10 +47,10 @@ export interface AcceptedGenerationRetryState {
 export type PhoneGenerationKind = 'compose' | 'retry';
 
 /**
- * The controller's one generation attempt, shared by Compose, the terminal
- * Retry and hub History Retry. `submitting` is the single-flight latch for all
- * of them. An ambiguous failure leaves the same key/body in `unresolved` so
- * the next explicit tap is a same-key replay; definitive refusals clear it.
+ * The controller's active generation attempt, shared by Compose, the terminal
+ * Retry and hub History Retry. There is exactly one `submitting` attempt (the
+ * single-flight latch). Ambiguous failures move their original key/body into
+ * the per-scope unresolved map so no later scope can overwrite them.
  */
 export interface PhoneGenerationAttempt {
   idempotencyKey: string;
@@ -69,7 +69,10 @@ export interface FittingRoomSessionState {
   draft: FittingRoomWizardDraft | null;
   accepted: AcceptedGeneration | null;
   acceptedRetry: AcceptedGenerationRetryState;
+  /** The one active (`submitting`) attempt; null when no POST is in flight. */
   generationAttempt: PhoneGenerationAttempt | null;
+  /** Ambiguous attempts kept per scope until that same scope resolves them. */
+  unresolvedGenerationAttempts: Record<string, PhoneGenerationAttempt>;
 }
 
 function initialDraft(roomId: string | null): FittingRoomWizardDraft {
@@ -135,6 +138,7 @@ function initialState(): FittingRoomSessionState {
     accepted: null,
     acceptedRetry: { pending: false, error: null },
     generationAttempt: null,
+    unresolvedGenerationAttempts: {},
   };
 }
 
@@ -264,11 +268,10 @@ export interface BeginPhoneGenerationInput {
 }
 
 export function beginPhoneGenerationAttempt(input: BeginPhoneGenerationInput): PhoneGenerationAttempt | null {
-  const existing = state.generationAttempt;
-  if (existing?.phase === 'submitting') return null;
-  const reuse = existing?.phase === 'unresolved' && existing.scopeKey === input.scopeKey
-    ? existing
-    : null;
+  if (state.generationAttempt?.phase === 'submitting') return null;
+  const reuse = state.unresolvedGenerationAttempts[input.scopeKey] ?? null;
+  const unresolvedAfterStart = { ...state.unresolvedGenerationAttempts };
+  delete unresolvedAfterStart[input.scopeKey];
   const attempt: PhoneGenerationAttempt = reuse === null
     ? {
       idempotencyKey: crypto.randomUUID(),
@@ -299,6 +302,7 @@ export function beginPhoneGenerationAttempt(input: BeginPhoneGenerationInput): P
       ? { pending: true, error: null }
       : { pending: false, error: null },
     generationAttempt: attempt,
+    unresolvedGenerationAttempts: unresolvedAfterStart,
   });
   return attempt;
 }
@@ -323,6 +327,14 @@ export function finishPhoneGenerationAttempt(
     accepted: { generationId, body: attempt.body, viewed: false },
     acceptedRetry: { pending: false, error: null },
     generationAttempt: null,
+    unresolvedGenerationAttempts: (() => {
+      if (state.unresolvedGenerationAttempts[attempt.scopeKey] === undefined) {
+        return state.unresolvedGenerationAttempts;
+      }
+      const next = { ...state.unresolvedGenerationAttempts };
+      delete next[attempt.scopeKey];
+      return next;
+    })(),
   });
   return true;
 }
@@ -337,6 +349,24 @@ export function failPhoneGenerationAttempt(
   }
   const draft = state.draft;
   const draftBound = draft !== null && attempt.draftEpoch !== null && draft.epoch === attempt.draftEpoch;
+  const unresolvedAttempt: PhoneGenerationAttempt = {
+    ...attempt,
+    phase: 'unresolved',
+    errorMessage: failure.errorMessage,
+  };
+  const unresolvedGenerationAttempts: Record<string, PhoneGenerationAttempt> = failure.definitive
+    ? (() => {
+      if (state.unresolvedGenerationAttempts[attempt.scopeKey] === undefined) {
+        return state.unresolvedGenerationAttempts;
+      }
+      const next = { ...state.unresolvedGenerationAttempts };
+      delete next[attempt.scopeKey];
+      return next;
+    })()
+    : {
+      ...state.unresolvedGenerationAttempts,
+      [attempt.scopeKey]: unresolvedAttempt,
+    };
   publish({
     ...state,
     draft: draftBound
@@ -345,9 +375,8 @@ export function failPhoneGenerationAttempt(
     acceptedRetry: attempt.draftEpoch === null
       ? { pending: false, error: failure.errorMessage }
       : { pending: false, error: null },
-    generationAttempt: failure.definitive
-      ? null
-      : { ...attempt, phase: 'unresolved', errorMessage: failure.errorMessage },
+    generationAttempt: null,
+    unresolvedGenerationAttempts,
   });
   return true;
 }

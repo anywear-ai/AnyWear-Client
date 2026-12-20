@@ -20,8 +20,12 @@ import RootNavigation from './shell/RootNavigation';
 import ShellTopRow from './shell/ShellTopRow';
 import { isPhonePresentation } from './shell/shellRoutes';
 import { normalizePathname } from '@/mobile/pathname';
-import { consumeOutfitReturnFocusLandingSkip } from '@/mobile/outfitReturnFocus';
+import {
+  clearOutfitReturnFocusState,
+  consumeOutfitReturnFocusLandingSkip,
+} from '@/mobile/outfitReturnFocus';
 import { clearOutfitLookAttempts } from '@/mobile/outfitLookAttemptStore';
+import { clearAcceptedOutfitLookHandoffs } from '@/mobile/outfitLookHandoff';
 
 /**
  * The signed-in shell: desktop keeps the official shadcn Sidebar and document
@@ -59,6 +63,8 @@ export default function MainLayout() {
   useEffect(() => () => {
     resetFittingRoomSession();
     clearOutfitLookAttempts();
+    clearAcceptedOutfitLookHandoffs();
+    clearOutfitReturnFocusState();
   }, []);
 
   // Directional page transitions are driven by the observed ledger: PUSH enters

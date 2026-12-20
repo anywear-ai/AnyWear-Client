@@ -752,9 +752,11 @@ describe('independent review: one generation controller', () => {
     }));
     const originalBody = { base_photo_id: 'photo-1', wearable_item_ids: ['item-1'] };
     await expect(submitPhoneGeneration(originalBody)).resolves.toMatchObject({ status: 'error' });
-    expect(getFittingRoomSession().generationAttempt).toMatchObject({
+    const scope = `compose:${getFittingRoomSession().draft!.epoch}`;
+    expect(getFittingRoomSession().unresolvedGenerationAttempts[scope]).toMatchObject({
       phase: 'unresolved', body: originalBody, errorMessage: 'Look request could not be confirmed',
     });
+    expect(getFittingRoomSession().generationAttempt).toBeNull();
     expect(getFittingRoomSession().draft?.starting).toBe(false);
     expect(getFittingRoomSession().draft?.startError).toBe('Look request could not be confirmed');
     const firstOptions = post.mock.calls[0]?.[1] as { headers?: Record<string, string> } | undefined;
@@ -772,6 +774,7 @@ describe('independent review: one generation controller', () => {
     expect((post.mock.calls[1]?.[1] as { headers?: Record<string, string> })?.headers?.['Idempotency-Key'])
       .toBe(firstKey);
     expect(getFittingRoomSession().generationAttempt).toBeNull();
+    expect(getFittingRoomSession().unresolvedGenerationAttempts[scope]).toBeUndefined();
     expect(getFittingRoomSession().accepted?.body).toEqual(originalBody);
   });
 
@@ -859,6 +862,10 @@ describe('focused final remediation: handoff race and retry scope identity', () 
     await expect(submitPhoneGeneration(composeBody)).resolves.toMatchObject({ status: 'error' });
     const composeKey = (post.mock.calls[0]?.[1] as { headers?: Record<string, string> })?.headers?.['Idempotency-Key'];
     expect(composeKey).toBeTruthy();
+    const composeScope = `compose:${getFittingRoomSession().draft!.epoch}`;
+    expect(getFittingRoomSession().unresolvedGenerationAttempts[composeScope]).toMatchObject({
+      idempotencyKey: composeKey, body: composeBody,
+    });
 
     const historyBody = { base_photo_id: 'photo-Y', wearable_item_ids: ['item-Y'] };
     post.mockRejectedValueOnce(Object.assign(new Error('Request failed'), {
@@ -872,6 +879,13 @@ describe('focused final remediation: handoff race and retry scope identity', () 
     expect(historyKey).toBeTruthy();
     expect(historyKey).not.toBe(composeKey);
     expect(post.mock.calls[1]?.[0]).toEqual(historyBody);
+    // The different scope must not replace or clear Compose X's unresolved record.
+    expect(getFittingRoomSession().unresolvedGenerationAttempts[composeScope]).toMatchObject({
+      idempotencyKey: composeKey, body: composeBody,
+    });
+    expect(getFittingRoomSession().unresolvedGenerationAttempts['retry:generation-Y']).toMatchObject({
+      idempotencyKey: historyKey, body: historyBody,
+    });
 
     // Repeating that same explicit History Retry after its ambiguous failure
     // replays the same key/body rather than minting another UUID.
@@ -883,5 +897,96 @@ describe('focused final remediation: handoff race and retry scope identity', () 
     expect((post.mock.calls[2]?.[1] as { headers?: Record<string, string> })?.headers?.['Idempotency-Key'])
       .toBe(historyKey);
     expect(post.mock.calls[2]?.[0]).toEqual(historyBody);
+    expect(getFittingRoomSession().unresolvedGenerationAttempts['retry:generation-Y']).toBeUndefined();
+    expect(getFittingRoomSession().unresolvedGenerationAttempts[composeScope]).toMatchObject({
+      idempotencyKey: composeKey, body: composeBody,
+    });
+  });
+});
+
+describe('final re-review: per-scope unresolved generation attempts', () => {
+  it('retains each scope across other starts/failures and replays only its own original key/body', async () => {
+    const post = vi.mocked(postVtoGenerations);
+    post.mockReset();
+    ensureWizardDraft('room-1');
+    setDraftStep(4);
+    const composeScope = `compose:${getFittingRoomSession().draft!.epoch}`;
+    const header = (call: number) => (
+      post.mock.calls[call]?.[1] as { headers?: Record<string, string> } | undefined
+    )?.headers?.['Idempotency-Key'];
+
+    const bodyX = { base_photo_id: 'photo-X', wearable_item_ids: ['item-X'] };
+    post.mockRejectedValueOnce(Object.assign(new Error('Request failed'), {
+      response: { status: 503, data: { message: 'Compose outcome unknown' } },
+    }));
+    await expect(submitPhoneGeneration(bodyX)).resolves.toMatchObject({ status: 'error' });
+    const keyX = header(0);
+    expect(keyX).toBeTruthy();
+
+    const bodyY = { base_photo_id: 'photo-Y', wearable_item_ids: ['item-Y'] };
+    post.mockRejectedValueOnce(Object.assign(new Error('Request failed'), {
+      response: { status: 503, data: { message: 'History retry outcome unknown' } },
+    }));
+    await expect(submitPhoneGeneration(bodyY, { retrySourceGenerationId: 'generation-Y' }))
+      .resolves.toMatchObject({ status: 'error' });
+    const keyY = header(1);
+    expect(keyY).toBeTruthy();
+    expect(keyY).not.toBe(keyX);
+    expect(getFittingRoomSession().unresolvedGenerationAttempts['retry:generation-Y']).toMatchObject({
+      idempotencyKey: keyY, body: bodyY,
+    });
+    expect(getFittingRoomSession().unresolvedGenerationAttempts[composeScope]).toMatchObject({
+      idempotencyKey: keyX, body: bodyX,
+    });
+
+    // A different scope's success removes only itself.
+    const bodyZ = { base_photo_id: 'photo-Z', wearable_item_ids: ['item-Z'] };
+    post.mockResolvedValueOnce({ generation_id: 'generation-Z', outfit_id: 'outfit-Z' } as never);
+    await expect(submitPhoneGeneration(bodyZ, { retrySourceGenerationId: 'generation-Z' }))
+      .resolves.toMatchObject({ status: 'accepted', generationId: 'generation-Z' });
+    expect(post.mock.calls[2]?.[0]).toEqual(bodyZ);
+    expect(getFittingRoomSession().unresolvedGenerationAttempts['retry:generation-Z']).toBeUndefined();
+    expect(getFittingRoomSession().unresolvedGenerationAttempts[composeScope]).toMatchObject({
+      idempotencyKey: keyX, body: bodyX,
+    });
+    expect(getFittingRoomSession().unresolvedGenerationAttempts['retry:generation-Y']).toMatchObject({
+      idempotencyKey: keyY, body: bodyY,
+    });
+
+    // A different scope's definitive 4xx clears only its own scope.
+    const bodyW = { base_photo_id: 'photo-W', wearable_item_ids: ['item-W'] };
+    post.mockRejectedValueOnce(Object.assign(new Error('Invalid request'), {
+      response: { status: 400, data: { message: 'Invalid request' } },
+    }));
+    await expect(submitPhoneGeneration(bodyW, { retrySourceGenerationId: 'generation-W' }))
+      .resolves.toMatchObject({ status: 'error' });
+    expect(getFittingRoomSession().unresolvedGenerationAttempts['retry:generation-W']).toBeUndefined();
+    expect(getFittingRoomSession().unresolvedGenerationAttempts[composeScope]).toMatchObject({
+      idempotencyKey: keyX, body: bodyX,
+    });
+    expect(getFittingRoomSession().unresolvedGenerationAttempts['retry:generation-Y']).toMatchObject({
+      idempotencyKey: keyY, body: bodyY,
+    });
+
+    // Returning to Compose X after all those scopes still replays its own key/body.
+    post.mockResolvedValueOnce({ generation_id: 'generation-X', outfit_id: 'outfit-X' } as never);
+    await expect(submitPhoneGeneration({
+      base_photo_id: 'photo-different', wearable_item_ids: ['item-different'],
+    })).resolves.toMatchObject({ status: 'accepted', generationId: 'generation-X' });
+    expect(post.mock.calls[4]?.[0]).toEqual(bodyX);
+    expect(header(4)).toBe(keyX);
+    expect(getFittingRoomSession().unresolvedGenerationAttempts[composeScope]).toBeUndefined();
+    expect(getFittingRoomSession().unresolvedGenerationAttempts['retry:generation-Y']).toMatchObject({
+      idempotencyKey: keyY, body: bodyY,
+    });
+
+    // Y's replay is also still the original key/body, not the newer scope's data.
+    post.mockResolvedValueOnce({ generation_id: 'generation-Y-final', outfit_id: 'outfit-Y' } as never);
+    await expect(submitPhoneGeneration({
+      base_photo_id: 'photo-other', wearable_item_ids: ['item-other'],
+    }, { retrySourceGenerationId: 'generation-Y' })).resolves.toMatchObject({ status: 'accepted' });
+    expect(post.mock.calls[5]?.[0]).toEqual(bodyY);
+    expect(header(5)).toBe(keyY);
+    expect(getFittingRoomSession().unresolvedGenerationAttempts['retry:generation-Y']).toBeUndefined();
   });
 });

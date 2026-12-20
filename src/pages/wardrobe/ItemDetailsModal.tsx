@@ -196,12 +196,15 @@ export function ItemDetailsEditor({
   // Android Back consume) until it settles; the desktop Dialog keeps its own
   // close guard and does not change behavior here.
   useProtectedRouteLeave(surface === 'page' && pendingWrite, 'item-details-page-pending');
+  // The phone full page refuses every pending write; the desktop Dialog keeps
+  // its original narrower contract (only archive/restore block dismissal).
+  const closeBlocked = surface === 'page' ? pendingWrite : (isArchiving || isRestoring);
 
   // Every close path — Escape, the backdrop, the close control and Cancel — runs
   // through this guard, so any in-flight write keeps its surface and its outcome
   // always has somewhere to land.
   const requestClose = () => {
-    if (pendingWrite) return;
+    if (closeBlocked) return;
     onClose();
   };
 
@@ -607,7 +610,7 @@ export function ItemDetailsEditor({
                     Cancel
                   </Button>
                 ) : (
-                  <DialogClose disabled={pendingWrite} render={<Button type="button" variant="outline" />}>
+                  <DialogClose disabled={isArchiving || isRestoring} render={<Button type="button" variant="outline" />}>
                     Cancel
                   </DialogClose>
                 )}

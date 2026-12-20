@@ -2032,6 +2032,7 @@ test.describe('post-audit fixes', () => {
     state.archiveWait = archiveGate.promise;
     await page.getByTestId('item-lifecycle-action').click();
     await expect(page.getByRole('button', { name: 'Archiving...', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled();
 
     // Both the one top-row Back and a root link are refused while pending.
     await page.getByTestId('top-row-back').click();
@@ -2958,6 +2959,18 @@ test.describe('focused final remediation', () => {
     expect(posts[1]?.body).not.toEqual(composePost?.body);
     gate.resolve();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
+    const retained = await page.evaluate(async () => {
+      const session = await import('/src/mobile/fittingRoomSession.ts');
+      return Object.values(session.getFittingRoomSession().unresolvedGenerationAttempts)
+        .map((attempt) => ({
+          idempotencyKey: attempt.idempotencyKey,
+          body: attempt.body,
+          scopeKey: attempt.scopeKey,
+        }));
+    });
+    const original = retained.find((attempt) => attempt.idempotencyKey === composePost?.idempotencyKey);
+    expect(original?.body).toEqual(composePost?.body);
+    expect(original?.scopeKey).toMatch(/^compose:/);
   });
 
   test('browser Forward to Compose while the base-photo upload is unresolved refuses Generate until the confirmed photo is selected', async ({ page }) => {
@@ -3020,5 +3033,150 @@ test.describe('focused final remediation', () => {
     expect(state.mutations.find((entry) => entry.path === '/vto/generations')?.body).toMatchObject({
       base_photo_id: 'uploaded-base-photo',
     });
+  });
+});
+
+test.describe('final re-review: session boundary and desktop dialog contract', () => {
+  test('logout clears pending accepted-look handoff, return-focus intent and shared attempts before the next session', async ({ page }) => {
+    const state = await setupPhone(page, makeState({ outfits: [structuredClone(outfit)] }));
+    await page.goto('/wardrobe');
+    await page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
+    await page.getByTestId('outfit-look-action').click();
+    const confirmation = page.getByRole('dialog', { name: 'Generate a look?', exact: true });
+    const gate = deferred();
+    state.generationWait = gate.promise;
+    await confirmation.getByRole('button', { name: 'Generate look (1 credit)', exact: true }).click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    gate.resolve();
+    await expect.poll(() => state.generationIds.length).toBe(1);
+    await expect(page.getByTestId(`outfit-status-row-${OUTFIT_ID}`)).toContainText('Generating');
+
+    const pending = await page.evaluate(async () => {
+      const handoff = await import('/src/mobile/outfitLookHandoff.ts');
+      const focus = await import('/src/mobile/outfitReturnFocus.ts');
+      const attempts = await import('/src/mobile/outfitLookAttemptStore.ts');
+      focus.requestOutfitReturnFocus('outfit-1');
+      attempts.rememberOutfitLookAttempt({
+        outfitId: 'outfit-other',
+        idempotencyKey: 'key-other',
+        body: { outfit_id: 'outfit-other' },
+        phase: 'unresolved',
+        baselineLatestGenerationId: null,
+      });
+      return {
+        handoffs: Object.keys(handoff.peekAcceptedOutfitLookHandoffs()),
+        focus: focus.peekOutfitReturnFocus()?.outfitId ?? null,
+        attempts: Object.keys(attempts.peekOutfitLookAttempts()),
+      };
+    });
+    expect(pending.handoffs).toContain(OUTFIT_ID);
+    expect(pending.focus).toBe('outfit-1');
+    expect(pending.attempts).toContain('outfit-other');
+
+    await bar(page).getByRole('link', { name: 'Settings', exact: true }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+    await page.getByRole('button', { name: 'Log out', exact: true }).click();
+    await expect(page).toHaveURL(/\/login$/);
+    const cleared = await page.evaluate(async () => {
+      const handoff = await import('/src/mobile/outfitLookHandoff.ts');
+      const focus = await import('/src/mobile/outfitReturnFocus.ts');
+      const attempts = await import('/src/mobile/outfitLookAttemptStore.ts');
+      return {
+        handoffs: Object.keys(handoff.peekAcceptedOutfitLookHandoffs()),
+        focus: focus.peekOutfitReturnFocus(),
+        attempts: Object.keys(attempts.peekOutfitLookAttempts()),
+      };
+    });
+    expect(cleared).toEqual({ handoffs: [], focus: null, attempts: [] });
+
+    await page.evaluate(async () => {
+      const mod = await import('/src/store/authStore.ts');
+      mod.useAuthStore.getState().setAuthenticated(true);
+    });
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+    await bar(page).getByRole('link', { name: 'Wardrobe', exact: true }).click();
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    await expect(page.getByRole('button', { name: 'Edit Weekend Casual', exact: true })).toBeVisible();
+    await expect(page.getByTestId(`outfit-status-row-${OUTFIT_ID}`)).toHaveCount(0);
+  });
+
+  test('desktop Item Details Dialog Cancel still closes during a held save', async ({ page }) => {
+    const state = await setupPhone(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/wardrobe');
+    await expect(page.getByRole('heading', { level: 1, name: 'Wardrobe', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'View T-Shirt details', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Item Details', exact: true });
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel('Name', { exact: true }).fill('Desktop held rename');
+    const gate = deferred();
+    state.itemPatchWait = gate.promise;
+    await dialog.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await expect.poll(() => state.mutations.some(
+      (entry) => entry.method === 'PATCH' && entry.path === `/wardrobe/items/${ITEM_ID}`,
+    )).toBe(true);
+    await expect(dialog.getByRole('button', { name: 'Saving...', exact: true })).toBeDisabled();
+    const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+    await expect(cancel).toBeEnabled();
+    await cancel.click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    gate.resolve();
+    await expect.poll(() => state.items.find((item) => item.id === ITEM_ID)?.name).toBe('Desktop held rename');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page).toHaveURL(/\/wardrobe$/);
+  });
+
+  test('desktop Item Details Dialog Escape still closes during a held re-tag', async ({ page }) => {
+    const state = await setupPhone(page);
+    state.retagStatus = 'ready';
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/wardrobe');
+    await expect(page.getByRole('heading', { level: 1, name: 'Wardrobe', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'View T-Shirt details', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Item Details', exact: true });
+    await expect(dialog).toBeVisible();
+    const gate = deferred();
+    state.retagWait = gate.promise;
+    await dialog.getByRole('button', { name: 'Re-tag', exact: true }).click();
+    await expect.poll(() => state.mutations.some((entry) => entry.path.endsWith('/retag'))).toBe(true);
+    await expect(dialog.getByRole('button', { name: 'Re-tagging...', exact: true })).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    gate.resolve();
+    await expect.poll(() => state.items.find((item) => item.id === ITEM_ID)?.taggingStatus).toBe('ready');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page).toHaveURL(/\/wardrobe$/);
+  });
+
+  test('desktop Item Details Dialog close control still closes during a held add-image upload', async ({ page }) => {
+    const state = await setupPhone(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/wardrobe');
+    await expect(page.getByRole('heading', { level: 1, name: 'Wardrobe', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'View T-Shirt details', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Item Details', exact: true });
+    await expect(dialog).toBeVisible();
+    const gate = deferred();
+    state.itemImageUploadUrlWait = gate.promise;
+    const fileInput = dialog.locator('input[type="file"][accept="image/jpeg,image/png,image/webp"]');
+    await fileInput.setInputFiles([{ name: 'desktop-extra.png', mimeType: 'image/png', buffer: TINY_PNG }]);
+    await expect(dialog.getByRole('button', { name: 'Add image', exact: true })).toBeDisabled();
+    await expect.poll(() => state.mutations.some(
+      (entry) => entry.path === `/wardrobe/items/${ITEM_ID}/upload-url`,
+    )).toBe(true);
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    gate.resolve();
+    await expect.poll(() => state.mutations.some(
+      (entry) => entry.path === `/wardrobe/items/${ITEM_ID}/upload`,
+    )).toBe(true);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page).toHaveURL(/\/wardrobe$/);
   });
 });

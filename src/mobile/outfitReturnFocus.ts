@@ -38,7 +38,12 @@ export function consumeOutfitReturnFocusLandingSkip(): boolean {
   return skip;
 }
 
-export function resetOutfitReturnFocusForTests(): void {
+/** Signed-in-session boundary: no previous screen's one-shot intent may survive. */
+export function clearOutfitReturnFocusState(): void {
   pending = null;
   skipNextLandingFocus = false;
+}
+
+export function resetOutfitReturnFocusForTests(): void {
+  clearOutfitReturnFocusState();
 }

@@ -14,7 +14,7 @@ the vendored files and the generated theme tokens stay pinned.
 | Generated helpers | `src/hooks/use-mobile.ts`, `src/lib/utils.ts` | same pinned generator output |
 | assistant-ui | `src/components/assistant-ui/**` plus `src/hooks/use-attachment-src.ts`, `src/hooks/use-copy-to-clipboard.ts` | `@assistant-ui/react@0.15.40`, source commit `49576871e4c83e55296ea9513da8532d8b50f76b`, `base-nova` registry closure: 19 registry items, 22 file entries, 21 unique files (the pinned `thread` closure extended with `elements-task-card`) |
 | Theme | `src/index.css` | the default `base-nova` / neutral token blocks from the pinned generator; the app's touch stylesheet and password reveal rules sit outside the generated blocks |
-| Mobile layer | `src/mobile/**`, `src/mobile/mobile.css` | app-owned width store, shell, overlay coordination, scroll owner, and Android Back; the stylesheet is imported after `src/index.css` and only holds `@media (any-pointer: coarse)` geometry anchored on existing official hooks |
+| Mobile layer | `src/mobile/**`, `src/mobile/mobile.css` | app-owned width store, shell, route-ledger transitions, overlay coordination, scroll owner, Android Back, and width-scoped 44×44 target classes; the stylesheet is imported after `src/index.css` and holds the app-owned screen-transition keyframes/classes, reduced-motion overrides, and one phone geometry block under `@media (any-pointer: coarse), (width < 768px)` anchored on existing official hooks (plus the pinned `Close zoomed image` button inside `image-zoom-overlay`) |
 
 The superseded `elements/approval-card` registry item is deliberately not
 vendored. The `/stylist` page mounts the official `Thread` from
@@ -57,14 +57,19 @@ vendored. The `/stylist` page mounts the official `Thread` from
    their look. Application error banners compose official `Alert` with
    `AlertTitle`/`AlertDescription` and an official `Button`. The blocking
    update-required region is layout-only around an official `Card` and `Field`.
-5. **Overlays are official `Dialog` or the three pinned phone Drawer tasks.**
+5. **Overlays are official `Dialog` or the two phone Drawer tasks.**
    Desktop uses official `Dialog`; phone uses the official Base UI `Drawer` only
-   for `AddItemModal`, `RoomNameDialog`, and `PasswordChangeDialog`, through the
-   controlled `ResponsiveOverlay` API. Every other app-owned overlay is
-   `AppDialog` (official `Dialog` with bounded phone geometry and one internal
-   scroll body). `ResponsiveOverlay` latches its chosen primitive for the open
-   cycle. The official assistant-ui attachment-preview Dialog and `ImageZoom`
-   portal overlay are not wrapped or modified.
+   for room rename (`RoomNameDialog`) and password change
+   (`PasswordChangeDialog`), through the controlled `ResponsiveOverlay` API.
+   Phone room creation uses the page-owned inline New room form (not a Drawer
+   or Dialog). Phone Add uses the dedicated protected `/wardrobe/add-photo`
+   page pushed from both the centre `Add wardrobe photo` action and Wardrobe's
+   `Add Item`; `AddItemModal` is the desktop-only Add dialog. Every other
+   app-owned overlay is `AppDialog` (official `Dialog` with bounded phone
+   geometry and one internal scroll body). `ResponsiveOverlay` latches its
+   chosen primitive for the open cycle. The official assistant-ui
+   attachment-preview Dialog and `ImageZoom` portal overlay are not wrapped or
+   modified.
 6. **The shell swaps by width without remounting the route.** At 768 CSS px and
    above, the official `Sidebar` renders only when the app width policy is
    desktop and the Sidebar's own `isMobile` is false. Below 768, the signed-in
@@ -73,8 +78,22 @@ vendored. The `/stylist` page mounts the official `Thread` from
    `Settings`) and no `SidebarTrigger`, separator or Sheet. Ask Stylist remains
    the top-row action at both widths. Phone ordinary routes scroll inside the
    bounded route region; `/stylist` leaves scrolling to the official Thread
-   viewport. Root and Settings lateral links replace; task entries push through
-   the observed route ledger.
+   viewport. Signed-in screens use one native top-row Back control in a reserved
+   leading slot: a warm screen with an observed same-session predecessor shows
+   `Back` and pops chronologically with reverse motion, taking precedence over
+   parentage. A cold child with no predecessor uses the same slot and visible
+   label with an accessible destination name (`Back to Wardrobe`,
+   `Back to My outfits`, or `Back to All settings`) and replaces to that parent;
+   fresh roots, cold `/stylist` and cold `/wardrobe/add-photo` show no Back.
+   Navigation uses one in-memory same-session ledger: pushes append, Back pops
+   one, replace-class navigation creates no predecessor and never animates, and
+   no separate lower parent-link row exists. A different bottom root or
+   Settings section link pushes a new screen; activating a cued root is a
+   strict no-op, whether it is the exact page or a descendant. Settings keeps
+   the stable top-row title `Settings`; on its child routes the Account,
+   Location and Device links move out of the tabs into a separate full-width
+   wrapped route-link strip below the top row, while the Settings hub has no
+   strip.
 7. **Approval is the official assistant-ui `ToolFallback`.** `/stylist` renders
    Allow/Deny through the official `ToolFallback`; the #487 delivery added no
    app-owned approval card, interrupt card or wrapper around it. The app
@@ -88,9 +107,12 @@ vendored. The `/stylist` page mounts the official `Thread` from
    approvals are re-read and the history is reset/repainted rather than keeping
    an optimistic receipt or stale gate.
 8. **Official controls stay available.** The official composer, message, tool
-   and attachment controls remain the base. Coarse-pointer call-site classes
-   provide 44×44 CSS px hit geometry, and `src/mobile/mobile.css` sizes only
-   official internals with no className seam. It never unhides non-last
+   and attachment controls remain the base. Width-scoped call-site classes
+   (phone `< 768px`, including `max-md`) and coarse-pointer classes provide
+   44×44 CSS px hit geometry, and the phone geometry block in
+   `src/mobile/mobile.css` sizes only official internals with no className seam.
+   The stylesheet also carries the app-owned screen-transition classes/keyframes
+   and their `prefers-reduced-motion: reduce` overrides. It never unhides non-last
    `autohide="not-last"` message action bars; final-message sizing is scoped to
    the last rendered message root. The official attachment preview and
    `ImageZoom` stay in place, with `Close zoomed image` allowed only inside its

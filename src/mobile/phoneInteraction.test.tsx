@@ -41,7 +41,9 @@ import {
   acceptWizardGeneration,
   ensureWizardDraft,
   getFittingRoomSession,
+  getFittingRoomSessionEpoch,
   getFittingRoomSessionRevision,
+  isPhoneGenerationInFlight,
   markAcceptedViewed,
   patchWizardDraft,
   patchWizardDraftIfEpoch,
@@ -695,5 +697,97 @@ describe('final re-audit: surface latch, attempts and outcome retry', () => {
       pending: false, error: 'Look request could not be confirmed',
     });
     expect(getFittingRoomSession().draft).toBe(before);
+  });
+});
+
+describe('independent review: one generation controller', () => {
+  it('shares one single-flight latch across view-only Retry and Compose even after a draft reset', async () => {
+    const post = vi.mocked(postVtoGenerations);
+    post.mockReset();
+    ensureWizardDraft('room-1');
+    acceptWizardGeneration('generation-1', { outfit_id: 'outfit-1' });
+    resetDraftForRoom('room-2');
+    setDraftStep(4);
+    let resolve!: (value: { generation_id: string; outfit_id: string }) => void;
+    post.mockImplementationOnce(() => new Promise((done) => { resolve = done; }) as never);
+
+    const pendingRetry = submitPhoneGeneration(
+      { outfit_id: 'outfit-1' },
+      { retry: true, outcomeOnly: true },
+    );
+    expect(isPhoneGenerationInFlight(getFittingRoomSession())).toBe(true);
+    // Even if a room reset replaces the draft while the attempt is open, the
+    // same shared latch still refuses an ordinary Compose start and another Retry.
+    resetDraftForRoom('room-3');
+    await expect(submitPhoneGeneration(
+      { base_photo_id: 'photo-2', wearable_item_ids: ['item-2'] },
+    )).resolves.toEqual({ status: 'skipped' });
+    await expect(submitPhoneGeneration(
+      { outfit_id: 'outfit-1' },
+      { retry: true, outcomeOnly: true },
+    )).resolves.toEqual({ status: 'skipped' });
+    expect(post).toHaveBeenCalledTimes(1);
+
+    resolve({ generation_id: 'generation-2', outfit_id: 'outfit-1' });
+    await expect(pendingRetry).resolves.toEqual({ status: 'accepted', generationId: 'generation-2' });
+    expect(getFittingRoomSession().accepted?.generationId).toBe('generation-2');
+    expect(getFittingRoomSession().generationAttempt).toBeNull();
+    expect(getFittingRoomSession().draft).toMatchObject({
+      roomId: 'room-3', step: 1, starting: false, startError: null,
+    });
+    expect(getFittingRoomSession().acceptedRetry).toEqual({ pending: false, error: null });
+  });
+
+  it('keeps the original explicit Idempotency-Key and body for the tap after an ambiguous failure', async () => {
+    const post = vi.mocked(postVtoGenerations);
+    post.mockReset();
+    ensureWizardDraft('room-1');
+    setDraftStep(4);
+    post.mockRejectedValueOnce(Object.assign(new Error('Request failed'), {
+      response: { status: 503, data: { message: 'Look request could not be confirmed' } },
+    }));
+    const originalBody = { base_photo_id: 'photo-1', wearable_item_ids: ['item-1'] };
+    await expect(submitPhoneGeneration(originalBody)).resolves.toMatchObject({ status: 'error' });
+    expect(getFittingRoomSession().generationAttempt).toMatchObject({
+      phase: 'unresolved', body: originalBody, errorMessage: 'Look request could not be confirmed',
+    });
+    expect(getFittingRoomSession().draft?.starting).toBe(false);
+    expect(getFittingRoomSession().draft?.startError).toBe('Look request could not be confirmed');
+    const firstOptions = post.mock.calls[0]?.[1] as { headers?: Record<string, string> } | undefined;
+    const firstKey = firstOptions?.headers?.['Idempotency-Key'];
+    expect(firstKey).toBeTruthy();
+
+    post.mockResolvedValueOnce({ generation_id: 'generation-1', outfit_id: 'outfit-1' } as never);
+    // A new tap after the ambiguous failure replays the original key and body,
+    // not whatever the editable fields currently contain.
+    await expect(submitPhoneGeneration({
+      base_photo_id: 'photo-other', wearable_item_ids: ['item-other'],
+    })).resolves.toMatchObject({ status: 'accepted', generationId: 'generation-1' });
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[1]?.[0]).toEqual(originalBody);
+    expect((post.mock.calls[1]?.[1] as { headers?: Record<string, string> })?.headers?.['Idempotency-Key'])
+      .toBe(firstKey);
+    expect(getFittingRoomSession().generationAttempt).toBeNull();
+    expect(getFittingRoomSession().accepted?.body).toEqual(originalBody);
+  });
+
+  it('drops a late 202 after the session reset epoch changes', async () => {
+    const post = vi.mocked(postVtoGenerations);
+    post.mockReset();
+    ensureWizardDraft('room-1');
+    setDraftStep(4);
+    let resolve!: (value: { generation_id: string; outfit_id: string }) => void;
+    post.mockImplementationOnce(() => new Promise((done) => { resolve = done; }) as never);
+    const pending = submitPhoneGeneration({
+      base_photo_id: 'photo-1', wearable_item_ids: ['item-1'],
+    });
+    const beforeEpoch = getFittingRoomSessionEpoch();
+    resetFittingRoomSessionForTests();
+    expect(getFittingRoomSessionEpoch()).not.toBe(beforeEpoch);
+    resolve({ generation_id: 'generation-late', outfit_id: 'outfit-1' });
+    await expect(pending).resolves.toEqual({ status: 'skipped' });
+    expect(getFittingRoomSession().accepted).toBeNull();
+    expect(getFittingRoomSession().draft).toBeNull();
+    expect(getFittingRoomSession().generationAttempt).toBeNull();
   });
 });

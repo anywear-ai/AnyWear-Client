@@ -198,10 +198,10 @@ export function ItemDetailsEditor({
   useProtectedRouteLeave(surface === 'page' && pendingWrite, 'item-details-page-pending');
 
   // Every close path — Escape, the backdrop, the close control and Cancel — runs
-  // through this guard, so an in-flight lifecycle change keeps its surface and its
-  // outcome always has somewhere to land.
+  // through this guard, so any in-flight write keeps its surface and its outcome
+  // always has somewhere to land.
   const requestClose = () => {
-    if (isArchiving || isRestoring) return;
+    if (pendingWrite) return;
     onClose();
   };
 
@@ -603,11 +603,11 @@ export function ItemDetailsEditor({
                   </Alert>
                 )}
                 {surface === 'page' ? (
-                  <Button type="button" variant="outline" onClick={requestClose} disabled={isArchiving || isRestoring}>
+                  <Button type="button" variant="outline" onClick={requestClose} disabled={pendingWrite}>
                     Cancel
                   </Button>
                 ) : (
-                  <DialogClose disabled={isArchiving || isRestoring} render={<Button type="button" variant="outline" />}>
+                  <DialogClose disabled={pendingWrite} render={<Button type="button" variant="outline" />}>
                     Cancel
                   </DialogClose>
                 )}

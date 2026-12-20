@@ -1,4 +1,5 @@
 import { postVtoBasePhotosUpload, postVtoBasePhotosUploadUrl } from '@/api/endpoints/vto/vto';
+import type { GetVtoBasePhotos200Item } from '@/api/model/getVtoBasePhotos200Item';
 import {
   resolveImageContentType,
   uploadImageWithSignedPost,
@@ -36,15 +37,23 @@ export async function startPhoneBasePhotoUpload(file: File): Promise<void> {
     await uploadImageWithSignedPost(reservation.upload, prepared);
     const photo = await postVtoBasePhotosUpload({ reservationId: reservation.reservationId });
 
-    // The confirmed photo belongs to the user-level gallery, not to the room
-    // draft that initiated the upload. Refresh it even when a room switch has
-    // replaced the draft; only draft fields/selection stay epoch-bound.
-    void queryClient.invalidateQueries({ queryKey: ['/vto/base-photos'] as const });
+    // Keep the upload unresolved until the confirmed record is actually in the
+    // gallery the selection reads. Wait for the refetch, then insert the
+    // confirmed record if an incomplete/stale read omitted it. The photo is
+    // user-level, so this cache repair also helps a replacement room's Step 3;
+    // only the draft fields/selection below stay epoch-bound.
+    await queryClient.invalidateQueries({ queryKey: ['/vto/base-photos'] as const });
+    queryClient.setQueryData<GetVtoBasePhotos200Item[]>(['/vto/base-photos'], (cached) => {
+      const list = Array.isArray(cached) ? cached : [];
+      if (list.some((entry) => entry.id === photo.id)) return list;
+      return [...list, photo];
+    });
     const current = getFittingRoomSession().draft;
     if (current === null || current.epoch !== epoch) return;
     patchWizardDraftIfEpoch(epoch, {
       basePhotoUploading: false,
       basePhotoUploadError: null,
+      confirmedBasePhotoId: photo.id,
       // An explicit choice made while the upload was in flight wins; otherwise
       // the confirmed photo is adopted when it lands.
       ...(current.chosenBasePhotoId === null && photo.id ? { chosenBasePhotoId: photo.id } : {}),

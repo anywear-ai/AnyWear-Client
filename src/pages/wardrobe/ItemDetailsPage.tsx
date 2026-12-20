@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -8,6 +8,8 @@ import { Spinner } from '@/components/ui/spinner';
 import { AppDialog } from '@/mobile/ResponsiveOverlay';
 import { useGetWardrobeItemsId } from '@/api/endpoints/wardrobe/wardrobe';
 import { getErrorMessage, getHttpStatus } from '@/lib/errors';
+import type { SseConnectionState } from '@/lib/sse';
+import { useWardrobeTaggingStream } from '@/hooks/useWardrobeTaggingStream';
 import { observedRoutePredecessor, popObservedRoute, useRouteHistoryVersion } from '@/mobile/routeHistory';
 import { isPhoneSurface } from '@/mobile/phoneOwnedPresentation';
 import { useAppMode } from '@/mobile/widthPolicy';
@@ -51,6 +53,35 @@ function PhoneItemDetailsPage() {
   const queryClient = useQueryClient();
   const [retagNotice, setRetagNotice] = useState(false);
   const query = useGetWardrobeItemsId(itemId, { query: { enabled: itemId.length > 0, retry: false } });
+  const detailRefetchRef = useRef(query.refetch);
+  useEffect(() => {
+    detailRefetchRef.current = query.refetch;
+  });
+  const streamState = useRef({ opened: false, reconnecting: false });
+  const notifyStreamState = useCallback((state: SseConnectionState) => {
+    if (state === 'reconnecting') {
+      streamState.current.reconnecting = true;
+      return;
+    }
+    if (state === 'open') {
+      const recovered = streamState.current.reconnecting;
+      streamState.current.reconnecting = false;
+      if (recovered || streamState.current.opened) void detailRefetchRef.current();
+      streamState.current.opened = true;
+      return;
+    }
+    if (state === 'closed') {
+      streamState.current.opened = false;
+      streamState.current.reconnecting = false;
+    }
+  }, []);
+  // Phone Item Details keeps the desktop live tagging authority: the aggregate
+  // stream advances this detail query through processing -> ready without reload.
+  useWardrobeTaggingStream({
+    items: query.data ? [query.data] : [],
+    refetch: query.refetch,
+    notifyStreamState,
+  });
 
   const leave = () => {
     if (observedRoutePredecessor() !== null && popObservedRoute()) return;

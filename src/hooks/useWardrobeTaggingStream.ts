@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
 import type { GetWardrobe200Item } from '@/api/model/getWardrobe200Item';
+import type { GetWardrobeItemsId200 } from '@/api/model/getWardrobeItemsId200';
 import type { TaggingStatusResponse } from '@/api/model/taggingStatusResponse';
+import { getGetWardrobeItemsIdQueryKey } from '@/api/endpoints/wardrobe/wardrobe';
 import { connectSse, type SseConnectionState } from '@/lib/sse';
 import { mergeWardrobeStatus } from '@/lib/status-arbitration';
 
@@ -48,6 +50,18 @@ export function useWardrobeTaggingStream({
       });
       return changed ? next : cached;
     });
+
+    // A phone Item Details read lives under its own key rather than the list,
+    // so the same aggregate frame also advances that cached detail.
+    queryClient.setQueryData<GetWardrobeItemsId200 | undefined>(
+      getGetWardrobeItemsIdQueryKey(frame.item_id),
+      (cached) => {
+        if (cached === undefined) return cached;
+        if (frame.state_version > cached.taggingStateVersion) advanced = true;
+        const merged = mergeWardrobeStatus(cached, frame);
+        return merged === cached ? cached : merged;
+      },
+    );
 
     if (!advanced || !isTerminalTaggingStatus(frame.tagging_status)) return;
     const scheduled = lastTerminalReadVersion.current.get(frame.item_id);

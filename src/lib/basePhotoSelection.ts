@@ -24,6 +24,7 @@ export interface BasePhotoSelection {
 export function resolveBasePhotoSelection(
   photos: readonly GetVtoBasePhotos200Item[] | null | undefined,
   chosenId: string | null,
+  confirmedUploadId: string | null = null,
 ): BasePhotoSelection {
   const list = Array.isArray(photos) ? photos : [];
 
@@ -31,6 +32,12 @@ export function resolveBasePhotoSelection(
     const chosen = list.find((photo) => photo.id === chosenId);
     if (chosen) {
       return { photoId: chosen.id, source: 'chosen' };
+    }
+    // A confirmed phone upload is user-level fact even while a later gallery
+    // read is stale/incomplete and temporarily omits the new record. Falling
+    // back to the previous default here would charge a different base photo.
+    if (confirmedUploadId !== null && chosenId === confirmedUploadId) {
+      return { photoId: chosenId, source: 'chosen' };
     }
   }
 

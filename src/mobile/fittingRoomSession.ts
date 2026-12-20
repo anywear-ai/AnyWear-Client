@@ -14,6 +14,8 @@ export interface FittingRoomWizardDraft {
   roomId: string | null;
   tickedIds: string[];
   chosenBasePhotoId: string | null;
+  /** The just-confirmed phone upload remains chosen while a gallery read omits it. */
+  confirmedBasePhotoId: string | null;
   prompt: string;
   tryItOn: boolean;
   step: WizardStepNumber;
@@ -42,11 +44,32 @@ export interface AcceptedGenerationRetryState {
   error: string | null;
 }
 
+export type PhoneGenerationKind = 'compose' | 'retry';
+
+/**
+ * The controller's one generation attempt, shared by Compose, the terminal
+ * Retry and hub History Retry. `submitting` is the single-flight latch for all
+ * of them. An ambiguous failure leaves the same key/body in `unresolved` so
+ * the next explicit tap is a same-key replay; definitive refusals clear it.
+ */
+export interface PhoneGenerationAttempt {
+  idempotencyKey: string;
+  body: PostVtoGenerationsBody;
+  phase: 'submitting' | 'unresolved';
+  kind: PhoneGenerationKind;
+  /** `compose:<draftEpoch>` or `retry:<acceptedGenerationId>`. */
+  scopeKey: string;
+  draftEpoch: number | null;
+  retriedGenerationId: string | null;
+  errorMessage: string | null;
+}
+
 export interface FittingRoomSessionState {
   selectedRoomId: string | null;
   draft: FittingRoomWizardDraft | null;
   accepted: AcceptedGeneration | null;
   acceptedRetry: AcceptedGenerationRetryState;
+  generationAttempt: PhoneGenerationAttempt | null;
 }
 
 function initialDraft(roomId: string | null): FittingRoomWizardDraft {
@@ -55,6 +78,7 @@ function initialDraft(roomId: string | null): FittingRoomWizardDraft {
     roomId,
     tickedIds: [],
     chosenBasePhotoId: null,
+    confirmedBasePhotoId: null,
     prompt: '',
     tryItOn: true,
     step: 1,
@@ -69,6 +93,9 @@ function initialDraft(roomId: string | null): FittingRoomWizardDraft {
 
 let draftEpochSequence = 0;
 let selectionRevision = 0;
+let sessionEpoch = 0;
+let reuseClaimSequence = 0;
+let reuseClaim: number | null = null;
 
 function nextDraftEpoch(): number {
   draftEpochSequence += 1;
@@ -80,12 +107,34 @@ export function getFittingRoomSessionRevision(): number {
   return selectionRevision;
 }
 
+/** Increments only at the identity/session boundary and in test teardown. */
+export function getFittingRoomSessionEpoch(): number {
+  return sessionEpoch;
+}
+
+/** Synchronous claim for the hub's History Reuse flow; one in flight at a time. */
+export function claimPhoneHistoryReuse(): number | null {
+  if (reuseClaim !== null) return null;
+  reuseClaimSequence += 1;
+  reuseClaim = reuseClaimSequence;
+  return reuseClaim;
+}
+
+export function isPhoneHistoryReuseClaimActive(claim: number): boolean {
+  return reuseClaim === claim;
+}
+
+export function releasePhoneHistoryReuse(claim: number): void {
+  if (reuseClaim === claim) reuseClaim = null;
+}
+
 function initialState(): FittingRoomSessionState {
   return {
     selectedRoomId: null,
     draft: null,
     accepted: null,
     acceptedRetry: { pending: false, error: null },
+    generationAttempt: null,
   };
 }
 
@@ -110,6 +159,11 @@ export function getFittingRoomSession(): FittingRoomSessionState {
 
 export function useFittingRoomSession(): FittingRoomSessionState {
   return useSyncExternalStore(subscribeFittingRoomSession, getFittingRoomSession, getFittingRoomSession);
+}
+
+/** One shared single-flight latch across ordinary start and both Retry paths. */
+export function isPhoneGenerationInFlight(session: FittingRoomSessionState = state): boolean {
+  return session.generationAttempt?.phase === 'submitting';
 }
 
 function patchDraft(patch: (draft: FittingRoomWizardDraft) => FittingRoomWizardDraft): void {
@@ -201,38 +255,100 @@ export function replaceAcceptedGeneration(generationId: string, body: PostVtoGen
   });
 }
 
-/**
- * A Retry from the hub's View current result is outcome work, not room work:
- * it owns its own single-flight latch and error and never touches a draft.
- */
-export function beginAcceptedGenerationRetry(expectedGenerationId: string): boolean {
-  if (state.accepted?.generationId !== expectedGenerationId || state.acceptedRetry.pending) {
-    return false;
-  }
-  publish({ ...state, acceptedRetry: { pending: true, error: null } });
-  return true;
+export interface BeginPhoneGenerationInput {
+  kind: PhoneGenerationKind;
+  body: PostVtoGenerationsBody;
+  draftEpoch: number | null;
+  retriedGenerationId: string | null;
+  scopeKey: string;
 }
 
-export function finishAcceptedGenerationRetry(
-  expectedGenerationId: string,
-  generationId: string,
-  body: PostVtoGenerationsBody,
-): boolean {
-  if (state.accepted?.generationId !== expectedGenerationId) return false;
+export function beginPhoneGenerationAttempt(input: BeginPhoneGenerationInput): PhoneGenerationAttempt | null {
+  const existing = state.generationAttempt;
+  if (existing?.phase === 'submitting') return null;
+  const reuse = existing?.phase === 'unresolved' && existing.scopeKey === input.scopeKey
+    ? existing
+    : null;
+  const attempt: PhoneGenerationAttempt = reuse === null
+    ? {
+      idempotencyKey: crypto.randomUUID(),
+      body: input.body,
+      phase: 'submitting',
+      kind: input.kind,
+      scopeKey: input.scopeKey,
+      draftEpoch: input.draftEpoch,
+      retriedGenerationId: input.retriedGenerationId,
+      errorMessage: null,
+    }
+    : {
+      ...reuse,
+      phase: 'submitting',
+      kind: input.kind,
+      draftEpoch: input.draftEpoch,
+      retriedGenerationId: input.retriedGenerationId,
+      errorMessage: null,
+    };
+  const draft = state.draft;
+  const draftBound = draft !== null && input.draftEpoch !== null && draft.epoch === input.draftEpoch;
   publish({
     ...state,
-    accepted: { generationId, body, viewed: false },
+    draft: draftBound
+      ? { ...draft, starting: true, startError: null }
+      : draft,
+    acceptedRetry: input.draftEpoch === null
+      ? { pending: true, error: null }
+      : { pending: false, error: null },
+    generationAttempt: attempt,
+  });
+  return attempt;
+}
+
+export function finishPhoneGenerationAttempt(
+  idempotencyKey: string,
+  generationId: string,
+): boolean {
+  const attempt = state.generationAttempt;
+  if (attempt === null || attempt.phase !== 'submitting' || attempt.idempotencyKey !== idempotencyKey) {
+    return false;
+  }
+  const draft = state.draft;
+  const draftBound = draft !== null && attempt.draftEpoch !== null && draft.epoch === attempt.draftEpoch;
+  publish({
+    ...state,
+    draft: draftBound
+      ? attempt.kind === 'compose'
+        ? { ...draft, step: 5, starting: false, startError: null, notice: null }
+        : { ...draft, starting: false, startError: null }
+      : draft,
+    accepted: { generationId, body: attempt.body, viewed: false },
     acceptedRetry: { pending: false, error: null },
+    generationAttempt: null,
   });
   return true;
 }
 
-export function failAcceptedGenerationRetry(
-  expectedGenerationId: string,
-  errorMessage: string,
+export function failPhoneGenerationAttempt(
+  idempotencyKey: string,
+  failure: { definitive: boolean; errorMessage: string },
 ): boolean {
-  if (state.accepted?.generationId !== expectedGenerationId) return false;
-  publish({ ...state, acceptedRetry: { pending: false, error: errorMessage } });
+  const attempt = state.generationAttempt;
+  if (attempt === null || attempt.phase !== 'submitting' || attempt.idempotencyKey !== idempotencyKey) {
+    return false;
+  }
+  const draft = state.draft;
+  const draftBound = draft !== null && attempt.draftEpoch !== null && draft.epoch === attempt.draftEpoch;
+  publish({
+    ...state,
+    draft: draftBound
+      ? { ...draft, starting: false, startError: failure.errorMessage }
+      : draft,
+    acceptedRetry: attempt.draftEpoch === null
+      ? { pending: false, error: failure.errorMessage }
+      : { pending: false, error: null },
+    generationAttempt: failure.definitive
+      ? null
+      : { ...attempt, phase: 'unresolved', errorMessage: failure.errorMessage },
+  });
   return true;
 }
 
@@ -243,10 +359,15 @@ export function markAcceptedViewed(): void {
 
 /** Identity/session boundary or test teardown: nothing survives. */
 export function resetFittingRoomSession(): void {
+  sessionEpoch += 1;
+  reuseClaim = null;
   publish(initialState());
 }
 
 export function resetFittingRoomSessionForTests(): void {
+  sessionEpoch += 1;
+  reuseClaimSequence = 0;
+  reuseClaim = null;
   state = initialState();
   listeners.clear();
   draftEpochSequence = 0;

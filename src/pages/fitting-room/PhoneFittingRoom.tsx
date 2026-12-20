@@ -49,12 +49,17 @@ import { getErrorMessage } from '../../lib/errors';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
 import type { PostVtoGenerationsBody } from '../../api/model/postVtoGenerationsBody';
 import {
+  claimPhoneHistoryReuse,
   getFittingRoomSession,
+  getFittingRoomSessionEpoch,
   getFittingRoomSessionRevision,
   ensureWizardDraft,
+  isPhoneGenerationInFlight,
+  isPhoneHistoryReuseClaimActive,
   markAcceptedViewed,
   patchWizardDraft,
   patchWizardDraftIfEpoch,
+  releasePhoneHistoryReuse,
   resetDraftForRoom,
   setDraftStep,
   setWizardNotice,
@@ -109,7 +114,11 @@ function usePhoneFittingRoomData() {
   const stagedItems = useMemo(() => room?.items ?? [], [room]);
   const stagedIds = useMemo(() => stagedItems.map((item) => item.id), [stagedItems]);
   const { data: basePhotos, isLoading: isLoadingBasePhotos } = useGetVtoBasePhotos();
-  const basePhotoSelection = resolveBasePhotoSelection(basePhotos, session.draft?.chosenBasePhotoId ?? null);
+  const basePhotoSelection = resolveBasePhotoSelection(
+    basePhotos,
+    session.draft?.chosenBasePhotoId ?? null,
+    session.draft?.confirmedBasePhotoId ?? null,
+  );
   const selectedBasePhotoId = basePhotoSelection.photoId;
   const { data: user } = useGetUsersMe();
   const credits = user?.dailyCredits ?? undefined;
@@ -207,7 +216,7 @@ export function PhoneFittingRoomHub() {
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [roomActionError, setRoomActionError] = useState<string | null>(null);
 
-  const roomLocked = session.draft?.starting === true;
+  const roomLocked = isPhoneGenerationInFlight(session);
   const blankRoomName = rooms.length === 0 ? DEFAULT_ROOM_NAME : UNNAMED_ROOM_NAME;
   const createRefusal = roomNameRefusal('create', createName);
 
@@ -308,13 +317,16 @@ export function PhoneFittingRoomHub() {
   const handleReuseOutfit = async (wearableItemIds: string[]) => {
     if (isCreatePending) return;
     if (!activeRoomId || wearableItemIds.length === 0 || roomLocked) return;
+    const claim = claimPhoneHistoryReuse();
+    if (claim === null) return;
     const revision = getFittingRoomSessionRevision();
     setNotice(null);
     try {
       await stageItems({ fittingRoomId: activeRoomId, data: { wearable_item_ids: wearableItemIds } });
       // A room switch/create/delete during the staging await replaces the draft:
       // the old reuse must not tick or navigate the replacement room.
-      if (!mountedRef.current || getFittingRoomSessionRevision() !== revision) return;
+      if (!mountedRef.current || !isPhoneHistoryReuseClaimActive(claim)
+        || getFittingRoomSessionRevision() !== revision) return;
       ensureWizardDraft(activeRoomId);
       const draftEpoch = getFittingRoomSession().draft?.epoch;
       if (draftEpoch === undefined) return;
@@ -322,6 +334,7 @@ export function PhoneFittingRoomHub() {
       setDraftStep(2);
       const stepRevision = getFittingRoomSessionRevision();
       const stillThisReuse = () => mountedRef.current
+        && isPhoneHistoryReuseClaimActive(claim)
         && getFittingRoomSessionRevision() === stepRevision
         && getFittingRoomSession().draft?.epoch === draftEpoch
         && getFittingRoomSession().draft?.step === 2;
@@ -332,7 +345,8 @@ export function PhoneFittingRoomHub() {
       navigate('/fitting-room/wizard/2');
     } catch (error) {
       if (isClientVersionRefused()) return;
-      if (!mountedRef.current || getFittingRoomSessionRevision() !== revision) return;
+      if (!mountedRef.current || !isPhoneHistoryReuseClaimActive(claim)
+        || getFittingRoomSessionRevision() !== revision) return;
       const { untickIds, message } = describeSelectionRefusal(error);
       if (untickIds.length > 0) {
         const draft = getFittingRoomSession().draft;
@@ -344,6 +358,8 @@ export function PhoneFittingRoomHub() {
         void refetchRoom();
       }
       setNotice(message);
+    } finally {
+      releasePhoneHistoryReuse(claim);
     }
   };
 
@@ -352,6 +368,8 @@ export function PhoneFittingRoomHub() {
     if (activeRoomId === null) throw new Error('No fitting room is available.');
     if (roomLocked) return;
     ensureWizardDraft(activeRoomId);
+    const originSessionEpoch = getFittingRoomSessionEpoch();
+    const originDraftEpoch = getFittingRoomSession().draft?.epoch;
     const outcome = await submitPhoneGeneration(body);
     if (outcome.status === 'accepted') {
       // Invalidation is background work: the accepted 202 owns the push to the
@@ -360,10 +378,20 @@ export function PhoneFittingRoomHub() {
         queryClient.invalidateQueries({ queryKey: ['/vto/generations'] as const }),
         queryClient.invalidateQueries({ queryKey: ['/users/me'] as const }),
       ]);
-      navigate('/fitting-room/wizard/5');
+      const current = getFittingRoomSession();
+      // Navigate only from the still-mounted hub of the same session and draft.
+      if (mountedRef.current
+        && getFittingRoomSessionEpoch() === originSessionEpoch
+        && current.draft?.epoch === originDraftEpoch
+        && current.draft?.step === 5) {
+        navigate('/fitting-room/wizard/5');
+      }
       return;
     }
-    if (outcome.status === 'error') throw outcome.error;
+    if (outcome.status === 'error') {
+      if (!mountedRef.current || getFittingRoomSessionEpoch() !== originSessionEpoch) return;
+      throw outcome.error;
+    }
   };
 
   return (
@@ -901,7 +929,7 @@ function WizardStep4(data: PhoneData) {
       || acceptedStatusQuery.data?.status === 'Processing');
 
   const hasTicks = validTicks.length >= 1 && validTicks.length <= MAX_TICKED_ITEMS;
-  const isBusy = draft.starting || draft.saving || acceptedPending;
+  const isBusy = isPhoneGenerationInFlight(session) || draft.saving || acceptedPending;
   const canCompose = hasTicks && !isBusy && !isLookupInFlight && (draft.tryItOn ? !!selectedBasePhotoId : true);
 
   const handleGenerate = useCallback(async () => {
@@ -1084,7 +1112,7 @@ function WizardStep5(data: PhoneData & { viewOnly?: boolean }) {
         vtoId={accepted.generationId}
         result={statusData}
         onRetry={() => { void handleRetry(); }}
-        retryDisabled={viewOnly && outcomeRetryPending}
+        retryDisabled={isPhoneGenerationInFlight(session)}
         onRate={(rating) => saveRating(accepted.generationId, rating)}
         ratingError={ratingFailures[accepted.generationId] ?? null}
         ratingEchoResetToken={ratingEchoResetTokens[accepted.generationId] ?? 0}

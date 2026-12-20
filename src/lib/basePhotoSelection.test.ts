@@ -38,6 +38,20 @@ describe('resolveBasePhotoSelection', () => {
     )).toEqual({ photoId: 'photo-default', source: 'default' });
   });
 
+  it('keeps the just-confirmed upload chosen while a stale gallery read omits it', () => {
+    expect(resolveBasePhotoSelection(
+      [photo({ id: 'photo-default', isDefault: true })],
+      'photo-uploaded',
+      'photo-uploaded',
+    )).toEqual({ photoId: 'photo-uploaded', source: 'chosen' });
+    // A different missing choice still falls back to the default.
+    expect(resolveBasePhotoSelection(
+      [photo({ id: 'photo-default', isDefault: true })],
+      'photo-deleted',
+      'photo-uploaded',
+    )).toEqual({ photoId: 'photo-default', source: 'default' });
+  });
+
   it('selects the flagged shared system photo when nothing was chosen', () => {
     expect(resolveBasePhotoSelection(
       [photo({ id: 'photo-own' }), systemPhoto],

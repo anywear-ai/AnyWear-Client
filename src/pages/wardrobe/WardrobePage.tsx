@@ -77,7 +77,12 @@ import {
   clearMyOutfitsArrivalIntent,
   readMyOutfitsArrivalIntent,
 } from '@/mobile/screenReturn';
-import { clearAcceptedOutfitLookHandoffs, peekAcceptedOutfitLookHandoffs } from '@/mobile/outfitLookHandoff';
+import {
+  clearAcceptedOutfitLookHandoff,
+  clearAcceptedOutfitLookHandoffs,
+  peekAcceptedOutfitLookHandoffs,
+  subscribeAcceptedOutfitLook,
+} from '@/mobile/outfitLookHandoff';
 import { consumeOutfitReturnFocus, peekOutfitReturnFocus } from '@/mobile/outfitReturnFocus';
 import { normalizePathname } from '@/mobile/pathname';
 import { peekOutfitLookAttempts, syncOutfitLookAttempts } from '@/mobile/outfitLookAttemptStore';
@@ -296,6 +301,12 @@ function WardrobePageContent({
   useEffect(() => {
     clearAcceptedOutfitLookHandoffs();
   }, []);
+
+  // A 202 can arrive after the editor unmounted (Back while its POST was held).
+  // The accepted latch still lands here without navigating or taking focus.
+  useEffect(() => subscribeAcceptedOutfitLook((outfitId, latch) => {
+    setAcceptedLooks((previous) => ({ ...previous, [outfitId]: latch }));
+  }), []);
 
   const queryClient = useQueryClient();
 
@@ -673,6 +684,7 @@ function WardrobePageContent({
             && latestId !== latch.generationId
             && latestId !== latch.baselineLatestGenerationId;
           if (reflects || superseded) {
+            clearAcceptedOutfitLookHandoff(outfitId);
             changed = true;
             continue;
           }

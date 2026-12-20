@@ -21,13 +21,21 @@ import { getErrorMessage, getHttpStatus } from '@/lib/errors';
 import { observedRoutePredecessor, popObservedRoute, useRouteHistoryVersion } from '@/mobile/routeHistory';
 import { isPhoneSurface } from '@/mobile/phoneOwnedPresentation';
 import { useAppMode } from '@/mobile/widthPolicy';
-import { handoffAcceptedOutfitLook } from '@/mobile/outfitLookHandoff';
+import {
+  handoffAcceptedOutfitLook,
+  peekAcceptedOutfitLookHandoff,
+  subscribeAcceptedOutfitLook,
+} from '@/mobile/outfitLookHandoff';
 import { requestOutfitReturnFocus } from '@/mobile/outfitReturnFocus';
 import {
   clearOutfitLookAttempt,
+  getOutfitLookAttemptEpoch,
   peekOutfitLookAttempt,
+  rememberOutfitLookAttempt,
   rememberUnresolvedOutfitLookAttempt,
+  subscribeOutfitLookAttempts,
 } from '@/mobile/outfitLookAttemptStore';
+import { routePathnameKey } from '@/mobile/pathname';
 import {
   createMyOutfitsArrivalIntent,
   MY_OUTFITS_ARRIVAL_STATE_KEY,
@@ -98,12 +106,15 @@ export default function OutfitPage() {
 
 function OutfitRouteContent({ desktop }: { desktop: boolean }) {
   const { outfitId = '' } = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [lookAttempt, setLookAttempt] = useState<LookAttempt | null>(
     () => peekOutfitLookAttempt(outfitId),
   );
-  const [acceptedLook, setAcceptedLook] = useState<AcceptedLookLatch | null>(null);
+  const [acceptedLook, setAcceptedLook] = useState<AcceptedLookLatch | null>(
+    () => peekAcceptedOutfitLookHandoff(outfitId),
+  );
   const [lookTarget, setLookTarget] = useState<{ id: string; name?: string | null } | null>(null);
   const [lookError, setLookError] = useState<string | null>(null);
   const [isStartingLook, setIsStartingLook] = useState(false);
@@ -112,6 +123,35 @@ function OutfitRouteContent({ desktop }: { desktop: boolean }) {
   // closes for the one paid confirmation and reopens intact after idle cancel.
   const [isEditorOpen, setIsEditorOpen] = useState(true);
   const lookInFlightRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const currentPathnameRef = useRef(location.pathname);
+  useEffect(() => {
+    currentPathnameRef.current = location.pathname;
+  }, [location.pathname]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const sync = () => setLookAttempt(peekOutfitLookAttempt(outfitId));
+    const unsubscribe = subscribeOutfitLookAttempts(sync);
+    // Catch an outcome that landed between render and subscription.
+    sync();
+    return unsubscribe;
+  }, [outfitId]);
+
+  useEffect(() => {
+    const sync = () => setAcceptedLook(peekAcceptedOutfitLookHandoff(outfitId));
+    const unsubscribe = subscribeAcceptedOutfitLook((id, latch) => {
+      if (id === outfitId) setAcceptedLook(latch);
+    });
+    sync();
+    return unsubscribe;
+  }, [outfitId]);
 
   const hasOutstandingLook = acceptedLook !== null || lookAttempt?.phase === 'unresolved';
   const query = useGetOutfitsId(outfitId, {
@@ -222,6 +262,13 @@ function OutfitRouteContent({ desktop }: { desktop: boolean }) {
     setLookError(null);
     if (desktop) setIsEditorOpen(false);
     setLookAttempt(submittingAttempt);
+    // Persist immediately: leaving while the POST is still held must not
+    // discard the original Idempotency-Key before the outcome is known.
+    rememberOutfitLookAttempt(submittingAttempt);
+    const originEpoch = getOutfitLookAttemptEpoch();
+    const originPathKey = routePathnameKey(currentPathnameRef.current);
+    const stillOnOrigin = () => mountedRef.current
+      && routePathnameKey(currentPathnameRef.current) === originPathKey;
     try {
       const result = await postVtoGenerations(attempt.body, {
         headers: { 'Idempotency-Key': attempt.idempotencyKey },
@@ -232,25 +279,30 @@ function OutfitRouteContent({ desktop }: { desktop: boolean }) {
       if (generationId === null) {
         throw new Error('The Service did not confirm the look request. Check the status before trying again.');
       }
+      if (getOutfitLookAttemptEpoch() !== originEpoch) return;
+      const stillHere = stillOnOrigin();
+      // A late 202 always owns the accepted outcome/latch and refreshes its
+      // observers, but only the origin page may navigate or land focus.
+      clearOutfitLookAttempt(outfit.id);
+      handoffAcceptedOutfitLook(outfit.id, {
+        generationId,
+        baselineLatestGenerationId: attempt.baselineLatestGenerationId,
+      });
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['/outfits'] as const }),
+        queryClient.invalidateQueries({ queryKey: ['/users/me'] as const }),
+      ]);
+      if (!stillHere) return;
       setAcceptedLook({
         generationId,
         baselineLatestGenerationId: attempt.baselineLatestGenerationId,
       });
       setLookAttempt(null);
-      clearOutfitLookAttempt(outfit.id);
       setLookTarget(null);
       setLookError(null);
       setIsStartingLook(false);
       lookInFlightRef.current = null;
-      handoffAcceptedOutfitLook(outfit.id, {
-        generationId,
-        baselineLatestGenerationId: attempt.baselineLatestGenerationId,
-      });
       requestOutfitReturnFocus(outfit.id);
-      void Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['/outfits'] as const }),
-        queryClient.invalidateQueries({ queryKey: ['/users/me'] as const }),
-      ]);
       // Existing post-accept return: phone pops its warm invoker (cold replaces
       // with the My Outfits arrival); desktop direct closes the Dialog and
       // replaces to the Wardrobe list. Wardrobe consumes the handoff latch and
@@ -258,23 +310,31 @@ function OutfitRouteContent({ desktop }: { desktop: boolean }) {
       if (desktop) navigate('/wardrobe', { replace: true });
       else leave();
     } catch (error) {
+      if (getOutfitLookAttemptEpoch() !== originEpoch) return;
       const status = getHttpStatus(error);
       const definitive = typeof status === 'number' && status >= 400 && status < 500;
-      lookInFlightRef.current = null;
-      setIsStartingLook(false);
+      const stillHere = stillOnOrigin();
       if (definitive) {
-        setLookAttempt(null);
         clearOutfitLookAttempt(outfit.id);
-        setLookError(getErrorMessage(error, 'Failed to start the look generation'));
+        if (stillHere) {
+          setLookAttempt(null);
+          setLookError(getErrorMessage(error, 'Failed to start the look generation'));
+        }
       } else {
         const message = getErrorMessage(
           error,
           'We could not confirm whether the look started. Check the status before trying again.',
         );
         const unresolved: LookAttempt = { ...attempt, phase: 'unresolved', errorMessage: message };
-        setLookAttempt(unresolved);
         rememberUnresolvedOutfitLookAttempt(unresolved);
-        setLookError(message);
+        if (stillHere) {
+          setLookAttempt(unresolved);
+          setLookError(message);
+        }
+      }
+      if (stillHere) {
+        lookInFlightRef.current = null;
+        setIsStartingLook(false);
       }
     }
   };

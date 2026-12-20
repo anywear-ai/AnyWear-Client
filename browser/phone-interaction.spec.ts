@@ -105,6 +105,14 @@ interface MockState {
   roomDetailRequests?: number;
   vtoStreamGate?: Promise<void>;
   generationStateVersion?: number;
+  generationReads?: string[];
+  itemPatchWait?: Promise<void>;
+  retagWait?: Promise<void>;
+  retagStatus?: string;
+  itemImageUploadUrlWait?: Promise<void>;
+  basePhotoListWait?: Promise<void>;
+  basePhotoListOmitUploaded?: boolean;
+  basePhotoListRequests?: number;
 }
 
 function makeState(overrides: Partial<MockState> = {}): MockState {
@@ -190,7 +198,6 @@ async function installService(page: Page, state: MockState) {
     if (method === 'GET') {
       if (path === '/wardrobe/status/stream') {
         state.statusStreamRequested = true;
-        if (state.statusStreamGate) await state.statusStreamGate;
         const frames = state.items
           .filter((entry) => entry.taggingStatus === 'processing' || entry.taggingStatus === 'uploading')
           .map((entry) => ({
@@ -202,6 +209,7 @@ async function installService(page: Page, state: MockState) {
             error_message: null,
             images: entry.images,
           }));
+        if (state.statusStreamGate) await state.statusStreamGate;
         return route.fulfill({
           status: 200,
           contentType: 'text/event-stream',
@@ -216,12 +224,20 @@ async function installService(page: Page, state: MockState) {
       if (path === '/wardrobe/categories') return json({ categories: [] });
       if (path === '/outfits') return json({ outfits: state.outfits });
       if (path === '/outfits/lookup') return json({ outfit: state.lookupOutfit });
-      if (path === '/vto/base-photos') return json(state.basePhotos);
+      if (path === '/vto/base-photos') {
+        state.basePhotoListRequests = (state.basePhotoListRequests ?? 0) + 1;
+        if (state.basePhotoListWait) await state.basePhotoListWait;
+        const photos = state.basePhotoListOmitUploaded
+          ? state.basePhotos.filter((photo) => (photo as { id?: string }).id !== 'uploaded-base-photo')
+          : state.basePhotos;
+        return json(photos);
+      }
       if (path === '/vto/generations') {
         return json({ generations: state.generations, total: state.generations.length, page: 1, limit: 12, nextPage: null });
       }
       if (/^\/vto\/generations\/[^/]+\/stream$/.test(path)) {
         const id = path.split('/')[3]!;
+        state.generationReads = [...(state.generationReads ?? []), id];
         if (state.vtoStreamGate) await state.vtoStreamGate;
         return route.fulfill({
           status: 200,
@@ -230,7 +246,9 @@ async function installService(page: Page, state: MockState) {
         });
       }
       if (/^\/vto\/generations\/[^/]+$/.test(path)) {
-        return json(statusBody(state, path.split('/')[3]!));
+        const id = path.split('/')[3]!;
+        state.generationReads = [...(state.generationReads ?? []), id];
+        return json(statusBody(state, id));
       }
       if (path.startsWith('/wardrobe/items/')) {
         if (state.itemReadWait) await state.itemReadWait;
@@ -319,6 +337,37 @@ async function installService(page: Page, state: MockState) {
         state.generationIds.push(id);
         return json({ generation_id: id, outfit_id: OUTFIT_ID }, 202);
       }
+      if (/^\/wardrobe\/items\/[^/]+\/retag$/.test(path)) {
+        if (state.retagWait) await state.retagWait;
+        const id = path.split('/')[3]!;
+        const status = state.retagStatus ?? 'processing';
+        state.items = state.items.map((item) => (
+          item.id === id
+            ? {
+              ...item,
+              taggingStatus: status,
+              taggingStateVersion: item.taggingStateVersion + (status === 'processing' ? 1 : 0),
+              taggingErrorCode: null,
+              taggingErrorMessage: null,
+            }
+            : item
+        ));
+        return json({ itemId: id, taggingStatus: status }, 202);
+      }
+      if (/^\/wardrobe\/items\/[^/]+\/upload-url$/.test(path)) {
+        if (state.itemImageUploadUrlWait) await state.itemImageUploadUrlWait;
+        return json({
+          reservationId: 'item-image-reservation',
+          upload: { url: 'https://upload.example/post', fields: { key: 'value' } },
+        });
+      }
+      if (/^\/wardrobe\/items\/[^/]+\/upload$/.test(path)) {
+        return json({
+          itemId: path.split('/')[3]!,
+          imageId: 'item-added-image',
+          downloadUrl: 'https://example.com/item-added-image.jpg',
+        });
+      }
       if (path === '/outfits') {
         if (state.saveOutfitWait) await state.saveOutfitWait;
         return json({ ...outfit, id: OUTFIT_ID }, 201);
@@ -359,6 +408,13 @@ async function installService(page: Page, state: MockState) {
     }
 
     if (method === 'PATCH') {
+      if (/^\/wardrobe\/items\/[^/]+$/.test(path)) {
+        if (state.itemPatchWait) await state.itemPatchWait;
+        const id = path.split('/')[3]!;
+        const patch = (body as Record<string, unknown> | null) ?? {};
+        state.items = state.items.map((item) => (item.id === id ? { ...item, ...patch } : item));
+        return json(state.items.find((item) => item.id === id) ?? itemOne);
+      }
       if (/^\/fitting-rooms\/[^/]+$/.test(path)) {
         const id = path.split('/')[2];
         const name = (body as { name?: string } | null)?.name ?? '';
@@ -2353,12 +2409,12 @@ test.describe('final re-audit fixes', () => {
     await expect(page.getByText('Starting a new look…')).toBeVisible();
     await expect(retry).toBeDisabled();
 
-    // The pending outcome retry must not hold the replacement room draft:
-    // Continue and room controls stay enabled at the hub.
+    // One shared generation latch locks the hub's room/continue controls while
+    // the retry is pending, and unlocks them when its outcome settles.
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/fitting-room$/);
-    await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeEnabled();
-    await expect(page.getByRole('button', { name: /Second room/ })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: /Second room/ })).toBeDisabled();
     await page.goForward();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
     await expect(page.getByText('Starting a new look…')).toBeVisible();
@@ -2369,6 +2425,7 @@ test.describe('final re-audit fixes', () => {
 
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/fitting-room$/);
+    await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeEnabled();
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
     await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeDisabled();
@@ -2466,5 +2523,320 @@ test.describe('final re-audit fixes', () => {
     await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Mixed-case item');
     await expect(page.getByTestId('top-row-back')).toHaveAccessibleName('Back to Wardrobe');
     await expect(bar(page).getByRole('link', { name: 'Wardrobe', exact: true })).toHaveAttribute('aria-current', 'location');
+  });
+});
+
+test.describe('independent Development review remediation', () => {
+  test('an ambiguous Compose start keeps its Idempotency-Key and body for the explicit retry', async ({ page }) => {
+    const state = await setupPhone(page);
+    await page.goto('/fitting-room');
+    await walkToCompose(page);
+    const firstGate = deferred();
+    state.generationWait = firstGate.promise;
+    state.generationFailuresRemaining = 1;
+    const generate = page.getByRole('button', { name: 'Generate try-on', exact: true });
+    await generate.click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
+    const first = state.mutations.find((entry) => entry.path === '/vto/generations');
+    expect(first?.idempotencyKey).toBeTruthy();
+    firstGate.resolve();
+    await expect(generate).toBeEnabled();
+
+    const secondGate = deferred();
+    state.generationWait = secondGate.promise;
+    await generate.click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(2);
+    const posts = state.mutations.filter((entry) => entry.path === '/vto/generations');
+    expect(posts[1]?.idempotencyKey).toBe(first?.idempotencyKey);
+    expect(posts[1]?.body).toEqual(first?.body);
+    secondGate.resolve();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
+  });
+
+  test('a late 202 after logout and same-document login cannot mutate the new session or poll the old generation', async ({ page }) => {
+    const state = await setupPhone(page);
+    await page.goto('/fitting-room');
+    await walkToCompose(page);
+    const gate = deferred();
+    state.generationWait = gate.promise;
+    await page.getByRole('button', { name: 'Generate try-on', exact: true }).click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
+    for (const step of [3, 2, 1]) {
+      await page.getByTestId('top-row-back').click();
+      await expect(page).toHaveURL(new RegExp(`/fitting-room/wizard/${step}$`));
+    }
+    await page.getByTestId('top-row-back').click();
+    await expect(page).toHaveURL(/\/fitting-room$/);
+
+    await bar(page).getByRole('link', { name: 'Settings', exact: true }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+    await page.getByRole('button', { name: 'Log out', exact: true }).click();
+    await expect(page).toHaveURL(/\/login$/);
+    await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
+
+    // Mocked same-document sign-in: flip the existing auth mirror without a reload.
+    await page.evaluate(async () => {
+      const mod = await import('/src/store/authStore.ts');
+      mod.useAuthStore.getState().setAuthenticated(true);
+    });
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+
+    gate.resolve();
+    await expect.poll(() => state.generationIds.length).toBe(1);
+    await page.waitForTimeout(200);
+    expect(state.generationReads ?? []).toEqual([]);
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await bar(page).getByRole('link', { name: 'Fitting Room', exact: true }).click();
+    await expect(page).toHaveURL(/\/fitting-room$/);
+    await expect(page.getByRole('button', { name: 'Start', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'View current result', exact: true })).toHaveCount(0);
+  });
+
+  test('pending Item Details update refuses Cancel until the write settles', async ({ page }) => {
+    const state = await setupPhone(page);
+    await page.goto('/wardrobe');
+    await page.getByRole('button', { name: 'View T-Shirt details', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/wardrobe/items/${ITEM_ID}$`));
+    await page.getByLabel('Name', { exact: true }).fill('Pending rename');
+    const gate = deferred();
+    state.itemPatchWait = gate.promise;
+    await page.getByRole('button', { name: 'Save Changes', exact: true }).click();
+    await expect.poll(() => state.mutations.some(
+      (entry) => entry.method === 'PATCH' && entry.path === `/wardrobe/items/${ITEM_ID}`,
+    )).toBe(true);
+    await expect(page.getByRole('button', { name: 'Saving...', exact: true })).toBeDisabled();
+    const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+    await expect(cancel).toBeDisabled();
+    await cancel.evaluate((element) => {
+      const button = element as HTMLButtonElement;
+      button.disabled = false;
+      button.click();
+    });
+    await expect(page).toHaveURL(new RegExp(`/wardrobe/items/${ITEM_ID}$`));
+    await expect(page.getByRole('heading', { level: 1, name: 'Item Details', exact: true })).toBeVisible();
+    gate.resolve();
+    await expect(page.getByRole('button', { name: 'Saving...', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled();
+    await expect(page).toHaveURL(new RegExp(`/wardrobe/items/${ITEM_ID}$`));
+  });
+
+  test('pending Item Details re-tag refuses Cancel until the write settles', async ({ page }) => {
+    const state = await setupPhone(page);
+    state.retagStatus = 'ready';
+    await page.goto('/wardrobe');
+    await page.getByRole('button', { name: 'View T-Shirt details', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/wardrobe/items/${ITEM_ID}$`));
+    const gate = deferred();
+    state.retagWait = gate.promise;
+    await page.getByRole('button', { name: 'Re-tag', exact: true }).click();
+    await expect.poll(() => state.mutations.some((entry) => entry.path.endsWith('/retag'))).toBe(true);
+    await expect(page.getByRole('button', { name: 'Re-tagging...', exact: true })).toBeDisabled();
+    const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+    await expect(cancel).toBeDisabled();
+    await cancel.evaluate((element) => {
+      const button = element as HTMLButtonElement;
+      button.disabled = false;
+      button.click();
+    });
+    await expect(page).toHaveURL(new RegExp(`/wardrobe/items/${ITEM_ID}$`));
+    await expect(page.getByRole('heading', { level: 1, name: 'Item Details', exact: true })).toBeVisible();
+    gate.resolve();
+    await expect(page.getByRole('button', { name: 'Re-tagging...', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled();
+    await expect(page).toHaveURL(new RegExp(`/wardrobe/items/${ITEM_ID}$`));
+  });
+
+  test('pending Item Details add-image refuses Cancel until the upload settles', async ({ page }) => {
+    const state = await setupPhone(page);
+    await page.goto('/wardrobe');
+    await page.getByRole('button', { name: 'View T-Shirt details', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/wardrobe/items/${ITEM_ID}$`));
+    const gate = deferred();
+    state.itemImageUploadUrlWait = gate.promise;
+    const fileInput = page.locator('input[type="file"][accept="image/jpeg,image/png,image/webp"]');
+    await fileInput.setInputFiles([{ name: 'item-extra.png', mimeType: 'image/png', buffer: TINY_PNG }]);
+    await expect(page.getByRole('button', { name: 'Add image', exact: true })).toBeDisabled();
+    await expect.poll(() => state.mutations.some(
+      (entry) => entry.path === `/wardrobe/items/${ITEM_ID}/upload-url`,
+    )).toBe(true);
+    const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+    await expect(cancel).toBeDisabled();
+    await cancel.evaluate((element) => {
+      const button = element as HTMLButtonElement;
+      button.disabled = false;
+      button.click();
+    });
+    await expect(page).toHaveURL(new RegExp(`/wardrobe/items/${ITEM_ID}$`));
+    await expect(page.getByRole('heading', { level: 1, name: 'Item Details', exact: true })).toBeVisible();
+    gate.resolve();
+    await expect(page.getByRole('button', { name: 'Add image', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled();
+    await expect(page).toHaveURL(new RegExp(`/wardrobe/items/${ITEM_ID}$`));
+  });
+
+  test('leaving a held Look POST never lets the late 202 hijack the current route or focus', async ({ page }) => {
+    const state = await setupPhone(page, makeState({ outfits: [structuredClone(outfit)] }));
+    await page.goto('/wardrobe');
+    await page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
+    await page.getByTestId('outfit-look-action').click();
+    const confirmation = page.getByRole('dialog', { name: 'Generate a look?', exact: true });
+    const gate = deferred();
+    state.generationWait = gate.promise;
+    await confirmation.getByRole('button', { name: 'Generate look (1 credit)', exact: true }).click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    await bar(page).getByRole('link', { name: 'Dashboard', exact: true }).click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+    gate.resolve();
+    await expect.poll(() => state.generationIds.length).toBe(1);
+    await page.waitForTimeout(150);
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+
+    // The late accepted outcome still reaches Wardrobe without navigating.
+    await bar(page).getByRole('link', { name: 'Wardrobe', exact: true }).click();
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    await expect(page.getByTestId(`outfit-status-row-${OUTFIT_ID}`)).toContainText('Generating');
+    await expect(page.getByRole('button', { name: 'Edit Weekend Casual', exact: true })).not.toBeFocused();
+  });
+
+  test('reopening while a Look POST is held keeps the submitting key and recovery replays it after an ambiguous failure', async ({ page }) => {
+    const state = await setupPhone(page, makeState({ outfits: [structuredClone(outfit)] }));
+    await page.goto('/wardrobe');
+    await page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
+    await page.getByTestId('outfit-look-action').click();
+    const firstDialog = page.getByRole('dialog', { name: 'Generate a look?', exact: true });
+    const gate = deferred();
+    state.generationWait = gate.promise;
+    state.generationFailuresRemaining = 1;
+    await firstDialog.getByRole('button', { name: 'Generate look (1 credit)', exact: true }).click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
+    const firstKey = state.mutations.find((entry) => entry.path === '/vto/generations')?.idempotencyKey;
+    expect(firstKey).toBeTruthy();
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    await page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Edit Outfit', exact: true })).toBeVisible();
+    // The reopened page is still submitting the original key, so no fresh action.
+    await expect(page.getByTestId('outfit-look-action')).toHaveCount(0);
+    expect(state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
+
+    gate.resolve();
+    const recovery = page.getByTestId('outfit-look-recovery');
+    await expect(recovery).toBeVisible();
+    await recovery.click();
+    const secondDialog = page.getByRole('dialog', { name: 'Generate a look?', exact: true });
+    await expect(secondDialog.getByTestId('generate-look-recovery')).toBeVisible();
+    await secondDialog.getByRole('button', { name: 'Generate look (1 credit)', exact: true }).click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(2);
+    const posts = state.mutations.filter((entry) => entry.path === '/vto/generations');
+    expect(posts[1]?.idempotencyKey).toBe(firstKey);
+    expect(posts[1]?.body).toEqual({ outfit_id: OUTFIT_ID });
+    await expect(page).toHaveURL(/\/wardrobe$/);
+  });
+
+  test('hub History Retry navigates only while its originating hub is still mounted', async ({ page }) => {
+    const state = await setupPhone(page, makeState({
+      generations: [{ ...structuredClone(historyRow), status: 'Failed' }],
+    }));
+    await page.goto('/fitting-room');
+    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room', exact: true })).toBeVisible();
+    const gate = deferred();
+    state.generationWait = gate.promise;
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
+    await bar(page).getByRole('link', { name: 'Dashboard', exact: true }).click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+    gate.resolve();
+    await expect.poll(() => state.generationIds.length).toBe(1);
+    await page.waitForTimeout(150);
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+  });
+
+  test('History Reuse is single-flight for a same-tick double tap: one staging POST, one push', async ({ page }) => {
+    const state = makeState({ generations: [structuredClone(historyRow)] });
+    await setupPhone(page, state);
+    await page.goto('/fitting-room');
+    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room', exact: true })).toBeVisible();
+    await expect.poll(() => state.roomDetailRequests ?? 0).toBeGreaterThan(0);
+    const before = await page.evaluate(() => history.length);
+    await page.evaluate(() => {
+      const button = Array.from(document.querySelectorAll('button'))
+        .find((candidate) => candidate.textContent?.trim() === 'Reuse Outfit');
+      if (!(button instanceof HTMLButtonElement)) throw new Error('Reuse Outfit is missing');
+      button.click();
+      button.click();
+    });
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/2$/);
+    await expect.poll(() => state.mutations.filter(
+      (entry) => entry.method === 'POST' && entry.path === `/fitting-rooms/${ROOM_ID}/items`,
+    )).toHaveLength(1);
+    expect(await page.evaluate(() => history.length)).toBe(before + 1);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/fitting-room$/);
+  });
+
+  test('a held incomplete base-photo gallery refetch keeps Next blocked until the confirmed photo is selectable', async ({ page }) => {
+    const state = await setupPhone(page);
+    state.basePhotoListOmitUploaded = true;
+    await page.goto('/fitting-room');
+    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await page.getByRole('button', { name: 'Add T-Shirt to try on', exact: true }).click();
+    await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
+    await page.getByRole('button', { name: 'Select T-Shirt', exact: true }).click();
+    await page.getByRole('button', { name: 'Next: Choose base photo', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Selected base photo 1, default', exact: true })).toBeVisible();
+    await expect.poll(() => state.basePhotoListRequests ?? 0).toBeGreaterThan(0);
+    const requestsBefore = state.basePhotoListRequests ?? 0;
+    const gate = deferred();
+    state.basePhotoListWait = gate.promise;
+    const fileInput = page.locator('input[type="file"][accept="image/jpeg,image/png,image/webp"]');
+    await fileInput.setInputFiles([{ name: 'pending-gallery.png', mimeType: 'image/png', buffer: TINY_PNG }]);
+    await expect.poll(() => state.mutations.some((entry) => entry.path === '/vto/base-photos/upload')).toBe(true);
+    await expect.poll(() => state.basePhotoListRequests ?? 0).toBeGreaterThan(requestsBefore);
+    const next = page.getByRole('button', { name: 'Next: Compose outfit', exact: true });
+    await expect(page.getByText('Wait for the base photo upload to finish')).toBeVisible();
+    await expect(next).toBeDisabled();
+    gate.resolve();
+    await expect(page.getByRole('button', { name: 'Selected base photo 2', exact: true })).toBeVisible();
+    await expect(page.getByText('Wait for the base photo upload to finish')).toHaveCount(0);
+    await expect(next).toBeEnabled();
+    await next.click();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/4$/);
+    await page.getByRole('button', { name: 'Generate try-on', exact: true }).click();
+    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
+    expect(state.mutations.find((entry) => entry.path === '/vto/generations')?.body).toMatchObject({
+      base_photo_id: 'uploaded-base-photo',
+    });
+  });
+
+  test('phone Item Details follows the tagging stream from processing to ready and re-enables actions', async ({ page }) => {
+    const state = await setupPhone(page);
+    const streamGate = deferred();
+    state.statusStreamGate = streamGate.promise;
+    await page.goto('/wardrobe');
+    await page.getByRole('button', { name: 'View T-Shirt details', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/wardrobe/items/${ITEM_ID}$`));
+    await expect(page.getByRole('button', { name: 'Re-tag', exact: true })).toBeEnabled();
+    await page.getByRole('button', { name: 'Re-tag', exact: true }).click();
+    await expect.poll(() => state.mutations.some((entry) => entry.path.endsWith('/retag'))).toBe(true);
+    await expect(page.getByText('Analyzing...', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Re-tag', exact: true })).toBeDisabled();
+    await expect.poll(() => state.statusStreamRequested === true).toBe(true);
+    state.items = state.items.map((item) => (
+      item.id === ITEM_ID ? { ...item, taggingStatus: 'ready', taggingStateVersion: 3 } : item
+    ));
+    streamGate.resolve();
+    await expect(page.getByText('Analyzing...', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Re-tag', exact: true })).toBeEnabled();
   });
 });

@@ -21,6 +21,7 @@ import ShellTopRow from './shell/ShellTopRow';
 import { isPhonePresentation } from './shell/shellRoutes';
 import { normalizePathname } from '@/mobile/pathname';
 import { consumeOutfitReturnFocusLandingSkip } from '@/mobile/outfitReturnFocus';
+import { clearOutfitLookAttempts } from '@/mobile/outfitLookAttemptStore';
 
 /**
  * The signed-in shell: desktop keeps the official shadcn Sidebar and document
@@ -32,7 +33,7 @@ export default function MainLayout() {
   const appMode = useAppMode();
   const pathname = normalizePathname(location.pathname);
   const isPhone = isPhonePresentation(pathname, appMode);
-  const isStylist = pathname === '/stylist';
+  const isStylist = pathname.toLowerCase() === '/stylist';
   const routeRegionRef = useRef<HTMLDivElement>(null);
   const modeRef = useRef(appMode);
   const transition = useRouteTransition();
@@ -57,6 +58,7 @@ export default function MainLayout() {
   // leaving the authenticated shell resets it (logout, 401, refusal, session).
   useEffect(() => () => {
     resetFittingRoomSession();
+    clearOutfitLookAttempts();
   }, []);
 
   // Directional page transitions are driven by the observed ledger: PUSH enters
@@ -66,6 +68,11 @@ export default function MainLayout() {
     if (transition.token === seenTransition.current) return;
     seenTransition.current = transition.token;
     const region = routeRegionRef.current;
+    // Consume the explicit outfit landing skip in every presentation mode and
+    // even before the phone-only early return below: a desktop direct-Dialog
+    // acceptance arms it before its replace, and a stale flag must never
+    // suppress a later phone Back heading landing after resize.
+    const explicitOutfitLanding = consumeOutfitReturnFocusLandingSkip();
     if (region === null) return;
     region.classList.remove('anywear-screen-forward', 'anywear-screen-back');
     // Component modes §6: the app-owned directional animations and phone
@@ -80,9 +87,6 @@ export default function MainLayout() {
       );
     }
 
-    // A post-accept look return hands its own card/list focus to Wardrobe; the
-    // generic heading landing must not override that explicit destination.
-    const explicitOutfitLanding = consumeOutfitReturnFocusLandingSkip();
     const landing = !explicitOutfitLanding && (transition.kind === 'back' || consumeLandingFocus());
     let cancelled = false;
     let frame = 0;

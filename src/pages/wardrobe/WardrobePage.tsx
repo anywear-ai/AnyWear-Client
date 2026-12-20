@@ -79,6 +79,8 @@ import {
 } from '@/mobile/screenReturn';
 import { clearAcceptedOutfitLookHandoffs, peekAcceptedOutfitLookHandoffs } from '@/mobile/outfitLookHandoff';
 import { consumeOutfitReturnFocus, peekOutfitReturnFocus } from '@/mobile/outfitReturnFocus';
+import { normalizePathname } from '@/mobile/pathname';
+import { peekOutfitLookAttempts, syncOutfitLookAttempts } from '@/mobile/outfitLookAttemptStore';
 
 function findOutfitCard(region: HTMLElement | null, outfitId: string): HTMLElement | null {
   if (region === null) return null;
@@ -242,7 +244,21 @@ function WardrobePageContent({
   // Held from the confirm click until the request and its refreshes settle, so
   // the confirmation cannot start a second charge while the first one starts.
   const [isStartingLook, setIsStartingLook] = useState(false);
-  const [lookAttempts, setLookAttempts] = useState<Record<string, LookAttempt>>({});
+  const [lookAttempts, setLookAttempts] = useState<Record<string, LookAttempt>>(
+    () => peekOutfitLookAttempts(),
+  );
+  // The module store is shared with the phone Edit Outfit page's unresolved
+  // attempts so leaving and reopening either surface keeps the original key.
+  const updateLookAttempts = useCallback(
+    (update: (previous: Record<string, LookAttempt>) => Record<string, LookAttempt>) => {
+      setLookAttempts((previous) => {
+        const next = update(previous);
+        if (next !== previous) syncOutfitLookAttempts(next);
+        return next;
+      });
+    },
+    [],
+  );
   const [acceptedLooks, setAcceptedLooks] = useState<Record<string, AcceptedLookLatch>>(
     () => ({ ...peekAcceptedOutfitLookHandoffs() }),
   );
@@ -276,7 +292,7 @@ function WardrobePageContent({
   // A look accepted from the phone Edit Outfit page (or a desktop direct-ID
   // Dialog) hands its latch off so Wardrobe's polling and authoritative-read
   // clearing keep running without a gap across the return.
-  const wardrobeLocationPathname = location?.pathname;
+  const wardrobeLocationPathname = location ? normalizePathname(location.pathname).toLowerCase() : undefined;
   useEffect(() => {
     clearAcceptedOutfitLookHandoffs();
   }, []);
@@ -664,7 +680,7 @@ function WardrobePageContent({
         }
         return changed ? next : previous;
       });
-      setLookAttempts((previous) => {
+      updateLookAttempts((previous) => {
         let changed = false;
         const next: Record<string, LookAttempt> = { ...previous };
         for (const [outfitId, attempt] of Object.entries(previous)) {
@@ -680,7 +696,7 @@ function WardrobePageContent({
       });
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [outfitsResponse]);
+  }, [outfitsResponse, updateLookAttempts]);
 
   // A `202` closes both dialogs; focus returns to the originating card opener,
   // or to the list region when the refreshed list no longer holds that card.
@@ -784,7 +800,7 @@ function WardrobePageContent({
     lookInFlightRef.current = outfitId;
     setIsStartingLook(true);
     setLookError(null);
-    setLookAttempts((previous) => ({ ...previous, [outfitId]: submittingAttempt }));
+    updateLookAttempts((previous) => ({ ...previous, [outfitId]: submittingAttempt }));
     try {
       const result = await postVtoGenerations(attempt.body, {
         headers: { 'Idempotency-Key': attempt.idempotencyKey },
@@ -803,7 +819,7 @@ function WardrobePageContent({
           baselineLatestGenerationId: attempt.baselineLatestGenerationId,
         },
       }));
-      setLookAttempts((previous) => {
+      updateLookAttempts((previous) => {
         const next = { ...previous };
         delete next[outfitId];
         return next;
@@ -825,7 +841,7 @@ function WardrobePageContent({
       if (definitive) {
         // A documented refusal clears the unaccepted attempt: a later deliberate
         // retry is a new explicit confirmation with a fresh key.
-        setLookAttempts((previous) => {
+        updateLookAttempts((previous) => {
           const next = { ...previous };
           delete next[outfitId];
           return next;
@@ -836,7 +852,7 @@ function WardrobePageContent({
           error,
           'We could not confirm whether the look started. Check the status before trying again.',
         );
-        setLookAttempts((previous) => ({
+        updateLookAttempts((previous) => ({
           ...previous,
           [outfitId]: { ...attempt, phase: 'unresolved', errorMessage: message },
         }));

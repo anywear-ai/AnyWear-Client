@@ -36,6 +36,10 @@ export async function startPhoneBasePhotoUpload(file: File): Promise<void> {
     await uploadImageWithSignedPost(reservation.upload, prepared);
     const photo = await postVtoBasePhotosUpload({ reservationId: reservation.reservationId });
 
+    // The confirmed photo belongs to the user-level gallery, not to the room
+    // draft that initiated the upload. Refresh it even when a room switch has
+    // replaced the draft; only draft fields/selection stay epoch-bound.
+    void queryClient.invalidateQueries({ queryKey: ['/vto/base-photos'] as const });
     const current = getFittingRoomSession().draft;
     if (current === null || current.epoch !== epoch) return;
     patchWizardDraftIfEpoch(epoch, {
@@ -45,7 +49,6 @@ export async function startPhoneBasePhotoUpload(file: File): Promise<void> {
       // the confirmed photo is adopted when it lands.
       ...(current.chosenBasePhotoId === null && photo.id ? { chosenBasePhotoId: photo.id } : {}),
     });
-    void queryClient.invalidateQueries({ queryKey: ['/vto/base-photos'] as const });
   } catch (error) {
     if (isClientVersionRefused()) {
       patchWizardDraftIfEpoch(epoch, { basePhotoUploading: false });

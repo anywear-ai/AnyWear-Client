@@ -39,6 +39,7 @@ const CELL_CLASSES =
 export default function MobileBottomBar() {
   const { pathname: rawPathname } = useLocation();
   const pathname = normalizePathname(rawPathname);
+  const pathnameKey = pathname.toLowerCase();
   const navigate = useNavigate();
   const active = activeShellRoot(pathname);
 
@@ -46,7 +47,7 @@ export default function MobileBottomBar() {
     const mapping = ROOT_ICONS[root.to]!;
     const Icon = mapping.Icon;
     const isCurrent = active?.to === root.to;
-    const exactly = pathname === root.to || (root.to === '/dashboard' && pathname === '/');
+    const exactly = pathnameKey === root.to || (root.to === '/dashboard' && pathnameKey === '/');
     return (
       <Link
         key={root.to}

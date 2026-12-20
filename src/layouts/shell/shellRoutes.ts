@@ -1,4 +1,4 @@
-import { normalizePathname } from '@/mobile/pathname';
+import { routePathnameKey } from '@/mobile/pathname';
 
 /**
  * The signed-in shell's destinations, owned once.
@@ -62,11 +62,11 @@ function isUnownedActionRoute(normalized: string): boolean {
     || normalized.startsWith('/wardrobe/add-photo/');
 }
 
-export { isPhoneOwnedRoute, isPhonePresentation } from '@/mobile/phoneOwnedPresentation';
+export { isPhoneOwnedRoute, isPhonePresentation, isPhoneSurface } from '@/mobile/phoneOwnedPresentation';
 
 /** The active Settings section strip for an exact child route, if any. */
 export function sectionForPath(pathname: string): ShellSection | undefined {
-  const base = normalizePathname(pathname);
+  const base = routePathnameKey(pathname);
   const normalized = base === '/' ? '/dashboard' : base;
   return SHELL_SECTIONS.find((section) => section.tabs.some((tab) => tab.to === normalized));
 }
@@ -113,6 +113,6 @@ export function activeShellRoot(pathname: string): ShellRoot | undefined {
 }
 
 function topRowTitleNormalized(pathname: string): string {
-  const base = normalizePathname(pathname);
+  const base = routePathnameKey(pathname);
   return base === '/' ? '/dashboard' : base;
 }

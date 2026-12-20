@@ -36,10 +36,17 @@ export interface AcceptedGeneration {
   viewed: boolean;
 }
 
+/** Outcome-level retry state for the terminal step; never room-draft state. */
+export interface AcceptedGenerationRetryState {
+  pending: boolean;
+  error: string | null;
+}
+
 export interface FittingRoomSessionState {
   selectedRoomId: string | null;
   draft: FittingRoomWizardDraft | null;
   accepted: AcceptedGeneration | null;
+  acceptedRetry: AcceptedGenerationRetryState;
 }
 
 function initialDraft(roomId: string | null): FittingRoomWizardDraft {
@@ -74,7 +81,12 @@ export function getFittingRoomSessionRevision(): number {
 }
 
 function initialState(): FittingRoomSessionState {
-  return { selectedRoomId: null, draft: null, accepted: null };
+  return {
+    selectedRoomId: null,
+    draft: null,
+    accepted: null,
+    acceptedRetry: { pending: false, error: null },
+  };
 }
 
 let state: FittingRoomSessionState = initialState();
@@ -175,6 +187,7 @@ export function acceptWizardGeneration(generationId: string, body: PostVtoGenera
       ? null
       : { ...state.draft, step: 5, starting: false, startError: null, notice: null },
     accepted: { generationId, body, viewed: false },
+    acceptedRetry: { pending: false, error: null },
   });
 }
 
@@ -184,7 +197,43 @@ export function replaceAcceptedGeneration(generationId: string, body: PostVtoGen
     ...state,
     draft: state.draft === null ? null : { ...state.draft, starting: false, startError: null },
     accepted: { generationId, body, viewed: false },
+    acceptedRetry: { pending: false, error: null },
   });
+}
+
+/**
+ * A Retry from the hub's View current result is outcome work, not room work:
+ * it owns its own single-flight latch and error and never touches a draft.
+ */
+export function beginAcceptedGenerationRetry(expectedGenerationId: string): boolean {
+  if (state.accepted?.generationId !== expectedGenerationId || state.acceptedRetry.pending) {
+    return false;
+  }
+  publish({ ...state, acceptedRetry: { pending: true, error: null } });
+  return true;
+}
+
+export function finishAcceptedGenerationRetry(
+  expectedGenerationId: string,
+  generationId: string,
+  body: PostVtoGenerationsBody,
+): boolean {
+  if (state.accepted?.generationId !== expectedGenerationId) return false;
+  publish({
+    ...state,
+    accepted: { generationId, body, viewed: false },
+    acceptedRetry: { pending: false, error: null },
+  });
+  return true;
+}
+
+export function failAcceptedGenerationRetry(
+  expectedGenerationId: string,
+  errorMessage: string,
+): boolean {
+  if (state.accepted?.generationId !== expectedGenerationId) return false;
+  publish({ ...state, acceptedRetry: { pending: false, error: errorMessage } });
+  return true;
 }
 
 export function markAcceptedViewed(): void {

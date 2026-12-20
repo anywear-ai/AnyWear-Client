@@ -9,7 +9,7 @@ import { AppDialog } from '@/mobile/ResponsiveOverlay';
 import { useGetWardrobeItemsId } from '@/api/endpoints/wardrobe/wardrobe';
 import { getErrorMessage, getHttpStatus } from '@/lib/errors';
 import { observedRoutePredecessor, popObservedRoute, useRouteHistoryVersion } from '@/mobile/routeHistory';
-import { isPhonePresentation } from '@/mobile/phoneOwnedPresentation';
+import { isPhoneSurface } from '@/mobile/phoneOwnedPresentation';
 import { useAppMode } from '@/mobile/widthPolicy';
 import ItemDetailsModal, { ItemDetailsEditor } from './ItemDetailsModal';
 import WardrobePage from './WardrobePage';
@@ -35,7 +35,7 @@ export default function ItemDetailsPage() {
   const appMode = useAppMode();
   const { pathname } = useLocation();
   useRouteHistoryVersion();
-  if (isPhonePresentation(pathname, appMode)) return <PhoneItemDetailsPage />;
+  if (isPhoneSurface(pathname, appMode)) return <PhoneItemDetailsPage />;
   return <DesktopItemDetailsPage />;
 }
 
@@ -141,6 +141,17 @@ function DesktopItemDetailsPage() {
   return (
     <>
       <WardrobePage />
+      {!item && query.isLoading && (
+        <AppDialog
+          open
+          onOpenChange={(open) => { if (!open) close(); }}
+          title="Item Details"
+        >
+          <div className="py-8 text-center">
+            <Spinner aria-label="Loading item" />
+          </div>
+        </AppDialog>
+      )}
       {item && (
         <ItemDetailsModal
           key={item.id}

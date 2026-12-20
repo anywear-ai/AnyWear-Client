@@ -1055,7 +1055,8 @@ test('a held resync still shows Reconnecting… (Working) from the first post-dr
   });
   await expect(page.getByText('Connection lost.', { exact: true })).toBeVisible();
   // The resync has not answered yet: this is the immediate post-drop state.
-  expect(resyncHeld).toBe(true);
+  // The resync request follows the connection-lost render by a task tick under load.
+  await expect.poll(() => resyncHeld).toBe(true);
   expect(statusServed).toBe(0);
   await expect(taskHeader(page)).toContainText('Reconnecting…');
   await expect(taskCard(page)).toHaveAttribute('data-state', 'working');

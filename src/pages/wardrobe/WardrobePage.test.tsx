@@ -167,6 +167,7 @@ vi.mock('./OutfitModal', async () => {
 import { useGetOutfits } from '../../api/endpoints/outfits/outfits';
 import { postVtoGenerations } from '../../api/endpoints/vto/vto';
 import { useGetUsersMe } from '../../api/endpoints/users/users';
+import { resetOutfitLookAttemptsForTests } from '@/mobile/outfitLookAttemptStore';
 
 const generateLook = vi.mocked(postVtoGenerations);
 const customInstanceMock = vi.mocked(customInstance);
@@ -420,6 +421,7 @@ beforeEach(() => {
   defaultCategories = [];
   generateLook.mockReset();
   generateLook.mockResolvedValue({ generation_id: 'gen-2', outfit_id: 'outfit-1' });
+  resetOutfitLookAttemptsForTests();
   vi.mocked(useGetUsersMe).mockReturnValue({ data: undefined } as any);
   outfitsRefetchFails = false;
   stubObjectUrls();
@@ -448,6 +450,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  resetOutfitLookAttemptsForTests();
   queryClients.splice(0).forEach((client) => client.clear());
   await waitFor(() => expect(isDocumentScrollLocked()).toBe(false));
   vi.clearAllMocks();

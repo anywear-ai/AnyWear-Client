@@ -61,10 +61,11 @@ import { resetNavigationGuardsForTests } from './navigationGuard';
 import {
   getPhoneOwnedPresentation,
   isPhonePresentation,
+  isPhoneSurface,
   observePhoneOwnedRouteChange,
   resetPhoneOwnedPresentationForTests,
 } from './phoneOwnedPresentation';
-import { normalizePathname } from './pathname';
+import { normalizePathname, routePathnameKey } from './pathname';
 import {
   consumeOutfitReturnFocus,
   consumeOutfitReturnFocusLandingSkip,
@@ -77,6 +78,13 @@ import {
   handoffAcceptedOutfitLook,
   peekAcceptedOutfitLookHandoffs,
 } from './outfitLookHandoff';
+import {
+  clearOutfitLookAttempt,
+  peekOutfitLookAttempt,
+  rememberUnresolvedOutfitLookAttempt,
+  resetOutfitLookAttemptsForTests,
+  syncOutfitLookAttempts,
+} from './outfitLookAttemptStore';
 
 vi.mock('@/api/endpoints/vto/vto', () => ({ postVtoGenerations: vi.fn() }));
 
@@ -91,6 +99,7 @@ beforeEach(() => {
   resetPhoneOwnedPresentationForTests();
   resetOutfitReturnFocusForTests();
   clearAcceptedOutfitLookHandoffs();
+  resetOutfitLookAttemptsForTests();
 });
 
 afterEach(() => {
@@ -103,6 +112,7 @@ afterEach(() => {
   resetPhoneOwnedPresentationForTests();
   resetOutfitReturnFocusForTests();
   clearAcceptedOutfitLookHandoffs();
+  resetOutfitLookAttemptsForTests();
   resetWidthPolicyForTests();
   setTestViewportWidth(1024);
   vi.clearAllMocks();
@@ -589,5 +599,101 @@ describe('audit fixes: path normalization, draft epochs and return handoffs', ()
     });
     clearAcceptedOutfitLookHandoffs();
     expect(peekAcceptedOutfitLookHandoffs()).toEqual({});
+  });
+});
+
+describe('final re-audit: surface latch, attempts and outcome retry', () => {
+  it('keeps a desktop direct page surface while narrowed and a phone-opened surface while widened', () => {
+    setTestViewportWidth(1440);
+    resetWidthPolicyForTests();
+    observePhoneOwnedRouteChange(null, '/wardrobe/items/1');
+    expect(getPhoneOwnedPresentation()).toBe('desktop');
+    expect(isPhoneSurface('/wardrobe/items/1', 'desktop')).toBe(false);
+    // Narrowed: shell chrome is responsive phone, page surface remains Desktop Dialog.
+    expect(isPhonePresentation('/wardrobe/items/1', 'phone')).toBe(true);
+    expect(isPhoneSurface('/wardrobe/items/1', 'phone')).toBe(false);
+    expect(isPhoneSurface('/wardrobe/outfits/1', 'phone')).toBe(false);
+
+    setTestViewportWidth(390);
+    resetWidthPolicyForTests();
+    resetPhoneOwnedPresentationForTests();
+    observePhoneOwnedRouteChange(null, '/wardrobe/outfits/1');
+    expect(getPhoneOwnedPresentation()).toBe('phone');
+    expect(isPhoneSurface('/wardrobe/outfits/1', 'desktop')).toBe(true);
+    expect(isPhoneSurface('/wardrobe/outfits/1', 'phone')).toBe(true);
+  });
+
+  it('normalizes case for static route matching and cold fallbacks without changing :id values', () => {
+    expect(routePathnameKey('/Settings/Account/')).toBe('/settings/account');
+    expect(topRowTitle('/Settings/Account/')).toBe('Settings');
+    expect(sectionForPath('/Settings/Account/')?.to).toBe('/settings');
+    expect(topRowState('/Settings/Account/')).toMatchObject({ kind: 'tabs' });
+    expect(activeShellRoot('/Wardrobe/Items/Item-AbC')?.to).toBe('/wardrobe');
+    expect(isPhoneOwnedRoute('/Wardrobe/Items/Item-AbC/')).toBe(true);
+    expect(coldReturnTarget('/Settings/Account/')).toEqual({
+      to: '/settings', accessibleName: 'Back to All settings',
+    });
+    expect(coldReturnTarget('/Wardrobe/Items/Item-AbC/')).toEqual({
+      to: '/wardrobe', accessibleName: 'Back to Wardrobe',
+    });
+  });
+
+  it('stores unresolved look attempts across swaps and preserves the key while a retry is submitting', () => {
+    const attempt = {
+      outfitId: 'outfit-1',
+      idempotencyKey: 'key-1',
+      body: { outfit_id: 'outfit-1' },
+      phase: 'unresolved' as const,
+      baselineLatestGenerationId: null,
+      errorMessage: 'ambiguous',
+    };
+    rememberUnresolvedOutfitLookAttempt(attempt);
+    expect(peekOutfitLookAttempt('outfit-1')).toMatchObject({ idempotencyKey: 'key-1', errorMessage: 'ambiguous' });
+    // WardrobePage's submitting state keeps the previously stored unresolved key.
+    syncOutfitLookAttempts({
+      'outfit-1': { ...attempt, phase: 'submitting', errorMessage: null },
+    });
+    expect(peekOutfitLookAttempt('outfit-1')?.idempotencyKey).toBe('key-1');
+    expect(peekOutfitLookAttempt('outfit-1')?.phase).toBe('unresolved');
+    // A definitive outcome or authoritative reconcile clears it.
+    syncOutfitLookAttempts({});
+    expect(peekOutfitLookAttempt('outfit-1')).toBeNull();
+    rememberUnresolvedOutfitLookAttempt(attempt);
+    clearOutfitLookAttempt('outfit-1');
+    expect(peekOutfitLookAttempt('outfit-1')).toBeNull();
+  });
+
+  it('keeps View current result retry latch and error outcome-owned without mutating the replacement draft', async () => {
+    const post = vi.mocked(postVtoGenerations);
+    post.mockReset();
+    ensureWizardDraft('room-1');
+    acceptWizardGeneration('generation-1', { outfit_id: 'outfit-1' });
+    resetDraftForRoom('room-2');
+    const before = getFittingRoomSession().draft!;
+    expect(before).toMatchObject({
+      roomId: 'room-2', step: 1, tickedIds: [], prompt: '', starting: false, startError: null,
+    });
+    let resolve!: (value: { generation_id: string; outfit_id: string }) => void;
+    post.mockImplementationOnce(() => new Promise((done) => { resolve = done; }) as never);
+    const pending = submitPhoneGeneration({ outfit_id: 'outfit-1' }, { retry: true, outcomeOnly: true });
+    expect(getFittingRoomSession().draft).toBe(before);
+    expect(getFittingRoomSession().acceptedRetry.pending).toBe(true);
+    await expect(submitPhoneGeneration({ outfit_id: 'outfit-1' }, { retry: true, outcomeOnly: true }))
+      .resolves.toEqual({ status: 'skipped' });
+    resolve({ generation_id: 'generation-2', outfit_id: 'outfit-1' });
+    await expect(pending).resolves.toEqual({ status: 'accepted', generationId: 'generation-2' });
+    expect(getFittingRoomSession().accepted?.generationId).toBe('generation-2');
+    expect(getFittingRoomSession().draft).toBe(before);
+    expect(getFittingRoomSession().acceptedRetry).toEqual({ pending: false, error: null });
+
+    post.mockRejectedValueOnce(Object.assign(new Error('Service unavailable'), {
+      response: { status: 503, data: { message: 'Look request could not be confirmed' } },
+    }));
+    await expect(submitPhoneGeneration({ outfit_id: 'outfit-1' }, { retry: true, outcomeOnly: true }))
+      .resolves.toMatchObject({ status: 'error' });
+    expect(getFittingRoomSession().acceptedRetry).toEqual({
+      pending: false, error: 'Look request could not be confirmed',
+    });
+    expect(getFittingRoomSession().draft).toBe(before);
   });
 });

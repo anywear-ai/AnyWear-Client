@@ -21,8 +21,9 @@ import { useWardrobeTaggingStream } from '@/hooks/useWardrobeTaggingStream';
 import { isAndroidApp } from '@/lib/platform';
 import { observedRoutePredecessor, popObservedRoute } from '@/mobile/routeHistory';
 import { useRouteHistoryVersion } from '@/mobile/routeHistory';
-import { isPhonePresentation } from '@/mobile/phoneOwnedPresentation';
+import { isPhoneSurface } from '@/mobile/phoneOwnedPresentation';
 import { useAppMode } from '@/mobile/widthPolicy';
+import { routePathnameKey } from '@/mobile/pathname';
 
 export const ADD_WARDROBE_PHOTO_PATH = '/wardrobe/add-photo';
 
@@ -52,14 +53,14 @@ function AddPhotoPageContent() {
     refetch: refetchWardrobe,
     notifyStreamState,
   });
-  const pathnameRef = useRef(pathname);
+  const pathnameRef = useRef(routePathnameKey(pathname));
   const mountedRef = useRef(false);
   const libraryInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const [noFileNotice, setNoFileNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    pathnameRef.current = pathname;
+    pathnameRef.current = routePathnameKey(pathname);
   }, [pathname]);
 
   useEffect(() => {
@@ -315,6 +316,6 @@ export default function AddPhotoPage() {
   const appMode = useAppMode();
   const { pathname } = useLocation();
   useRouteHistoryVersion();
-  if (!isPhonePresentation(pathname, appMode)) return <Navigate to="/wardrobe" replace />;
+  if (!isPhoneSurface(pathname, appMode)) return <Navigate to="/wardrobe" replace />;
   return <AddPhotoPageContent />;
 }

@@ -23,6 +23,7 @@ import { isPhonePresentation, sectionForPath, topRowState, topRowTitle } from '.
 export default function ShellTopRow() {
   const { pathname: rawPathname } = useLocation();
   const pathname = normalizePathname(rawPathname);
+  const pathnameKey = pathname.toLowerCase();
   const state = topRowState(pathname);
   const appMode = useAppMode();
   const isPhone = isPhonePresentation(pathname, appMode);
@@ -56,7 +57,7 @@ export default function ShellTopRow() {
               key={tab.to}
               to={tab.to}
               className={cn(buttonVariants({
-                variant: pathname === tab.to ? 'secondary' : 'ghost',
+                variant: pathnameKey === tab.to ? 'secondary' : 'ghost',
                 size: 'sm',
               }))}
             >
@@ -83,7 +84,7 @@ export default function ShellTopRow() {
         className="flex w-full shrink-0 flex-wrap items-center gap-2 px-4 pb-2"
       >
         {section.tabs.map((tab) => {
-          const current = pathname === tab.to;
+          const current = pathnameKey === tab.to;
           return (
             <NavLink
               key={tab.to}

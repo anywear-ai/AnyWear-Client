@@ -182,6 +182,13 @@ function useWizardRefusal(refetchRoom: () => Promise<unknown>) {
 export function PhoneFittingRoomHub() {
   const navigate = useNavigate();
   const location = useLocation();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const data = usePhoneFittingRoomData();
   const {
     session, queryClient, roomsQuery, rooms, activeRoomId, room,
@@ -307,16 +314,25 @@ export function PhoneFittingRoomHub() {
       await stageItems({ fittingRoomId: activeRoomId, data: { wearable_item_ids: wearableItemIds } });
       // A room switch/create/delete during the staging await replaces the draft:
       // the old reuse must not tick or navigate the replacement room.
-      if (getFittingRoomSessionRevision() !== revision) return;
+      if (!mountedRef.current || getFittingRoomSessionRevision() !== revision) return;
       ensureWizardDraft(activeRoomId);
+      const draftEpoch = getFittingRoomSession().draft?.epoch;
+      if (draftEpoch === undefined) return;
       setWizardTicks(wearableItemIds);
       setDraftStep(2);
+      const stepRevision = getFittingRoomSessionRevision();
+      const stillThisReuse = () => mountedRef.current
+        && getFittingRoomSessionRevision() === stepRevision
+        && getFittingRoomSession().draft?.epoch === draftEpoch
+        && getFittingRoomSession().draft?.step === 2;
       await refetchRoom();
+      if (!stillThisReuse()) return;
       await queryClient.invalidateQueries({ queryKey: ['/fitting-rooms'] as const });
+      if (!stillThisReuse()) return;
       navigate('/fitting-room/wizard/2');
     } catch (error) {
       if (isClientVersionRefused()) return;
-      if (getFittingRoomSessionRevision() !== revision) return;
+      if (!mountedRef.current || getFittingRoomSessionRevision() !== revision) return;
       const { untickIds, message } = describeSelectionRefusal(error);
       if (untickIds.length > 0) {
         const draft = getFittingRoomSession().draft;
@@ -616,7 +632,7 @@ function PhoneFittingRoomWizard({ step }: { step: WizardStep }) {
         {step === 2 && <WizardStep2 {...data} />}
         {step === 3 && <WizardStep3 {...data} />}
         {step === 4 && <WizardStep4 {...data} />}
-        {step === 5 && <WizardStep5 {...data} />}
+        {step === 5 && <WizardStep5 {...data} viewOnly={viewOnly} />}
       </div>
     </FittingRoomErrorBoundary>
   );
@@ -1008,9 +1024,11 @@ function WizardStep4(data: PhoneData) {
   );
 }
 
-function WizardStep5(data: PhoneData) {
-  const { session, queryClient } = data;
+function WizardStep5(data: PhoneData & { viewOnly?: boolean }) {
+  const { session, queryClient, viewOnly = false } = data;
   const accepted = session.accepted;
+  const outcomeRetryPending = session.acceptedRetry.pending;
+  const outcomeRetryError = session.acceptedRetry.error;
   const { save: saveRating, failures: ratingFailures, echoResetTokens: ratingEchoResetTokens } = useVtoRating();
   const acceptedId = accepted?.generationId ?? null;
   const statusQuery = useGetVtoGenerationsGenerationId(acceptedId ?? '', {
@@ -1039,7 +1057,10 @@ function WizardStep5(data: PhoneData) {
   const statusData = statusQuery.data ?? null;
   const handleRetry = async () => {
     const epoch = getFittingRoomSession().draft?.epoch;
-    const outcome = await submitPhoneGeneration(accepted.body, { retry: true });
+    const outcome = await submitPhoneGeneration(
+      accepted.body,
+      viewOnly ? { retry: true, outcomeOnly: true } : { retry: true },
+    );
     if (outcome.status === 'accepted') {
       void Promise.all([
         queryClient.invalidateQueries({ queryKey: ['/vto/generations'] as const }),
@@ -1047,7 +1068,7 @@ function WizardStep5(data: PhoneData) {
       ]);
       return;
     }
-    if (outcome.status === 'error') {
+    if (outcome.status === 'error' && !viewOnly) {
       if (epoch !== undefined) {
         patchWizardDraftIfEpoch(epoch, {
           startError: getErrorMessage(outcome.error, 'Failed to start generation'),
@@ -1063,6 +1084,7 @@ function WizardStep5(data: PhoneData) {
         vtoId={accepted.generationId}
         result={statusData}
         onRetry={() => { void handleRetry(); }}
+        retryDisabled={viewOnly && outcomeRetryPending}
         onRate={(rating) => saveRating(accepted.generationId, rating)}
         ratingError={ratingFailures[accepted.generationId] ?? null}
         ratingEchoResetToken={ratingEchoResetTokens[accepted.generationId] ?? 0}
@@ -1073,6 +1095,18 @@ function WizardStep5(data: PhoneData) {
           <Button type="button" variant="outline" onClick={() => { void statusQuery.refetch(); }}>
             Retry
           </Button>
+        </Alert>
+      )}
+      {outcomeRetryPending && (
+        <p role="status" className="text-center text-sm text-muted-foreground">
+          Starting a new look…
+        </p>
+      )}
+      {outcomeRetryError && (
+        <Alert variant="destructive" role="alert">
+          <AlertDescription className="break-words [overflow-wrap:anywhere]">
+            {outcomeRetryError}
+          </AlertDescription>
         </Alert>
       )}
       <NoticeAlerts />

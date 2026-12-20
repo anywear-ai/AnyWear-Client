@@ -4,6 +4,8 @@
  * win; this module only answers the "no predecessor" question.
  */
 
+import { normalizePathname } from './pathname';
+
 export const MY_OUTFITS_ARRIVAL_STATE_KEY = 'anywearWardrobeMyOutfitsArrival';
 
 export interface MyOutfitsArrivalIntent {
@@ -62,13 +64,14 @@ function fallback(to: string, accessibleName: string, landing?: 'my-outfits'): C
  * Wardrobe prefix. `/stylist` and every fresh root have no fallback either.
  */
 export function coldReturnTarget(pathname: string): ColdReturnTarget | null {
-  if (/^\/wardrobe\/items\/[^/]+\/?$/.test(pathname)) {
+  const normalized = normalizePathname(pathname).toLowerCase();
+  if (/^\/wardrobe\/items\/[^/]+$/.test(normalized)) {
     return fallback('/wardrobe', 'Back to Wardrobe');
   }
-  if (/^\/wardrobe\/outfits\/[^/]+\/?$/.test(pathname)) {
+  if (/^\/wardrobe\/outfits\/[^/]+$/.test(normalized)) {
     return fallback('/wardrobe', 'Back to My outfits', 'my-outfits');
   }
-  if (/^\/settings\/(account|location|device)\/?$/.test(pathname)) {
+  if (/^\/settings\/(account|location|device)$/.test(normalized)) {
     return fallback('/settings', 'Back to All settings');
   }
   return null;

@@ -19,10 +19,15 @@ import {
 } from '@/lib/outfit-look';
 import { getErrorMessage, getHttpStatus } from '@/lib/errors';
 import { observedRoutePredecessor, popObservedRoute, useRouteHistoryVersion } from '@/mobile/routeHistory';
-import { isPhonePresentation } from '@/mobile/phoneOwnedPresentation';
+import { isPhoneSurface } from '@/mobile/phoneOwnedPresentation';
 import { useAppMode } from '@/mobile/widthPolicy';
 import { handoffAcceptedOutfitLook } from '@/mobile/outfitLookHandoff';
 import { requestOutfitReturnFocus } from '@/mobile/outfitReturnFocus';
+import {
+  clearOutfitLookAttempt,
+  peekOutfitLookAttempt,
+  rememberUnresolvedOutfitLookAttempt,
+} from '@/mobile/outfitLookAttemptStore';
 import {
   createMyOutfitsArrivalIntent,
   MY_OUTFITS_ARRIVAL_STATE_KEY,
@@ -32,6 +37,7 @@ import GenerateLookDialog from './GenerateLookDialog';
 import WardrobePage from './WardrobePage';
 
 interface LookAttempt {
+  outfitId: string;
   idempotencyKey: string;
   body: { outfit_id: string };
   phase: 'submitting' | 'unresolved';
@@ -86,7 +92,7 @@ export default function OutfitPage() {
   const appMode = useAppMode();
   const { pathname } = useLocation();
   useRouteHistoryVersion();
-  if (isPhonePresentation(pathname, appMode)) return <OutfitRouteContent desktop={false} />;
+  if (isPhoneSurface(pathname, appMode)) return <OutfitRouteContent desktop={false} />;
   return <OutfitRouteContent desktop />;
 }
 
@@ -94,7 +100,9 @@ function OutfitRouteContent({ desktop }: { desktop: boolean }) {
   const { outfitId = '' } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [lookAttempt, setLookAttempt] = useState<LookAttempt | null>(null);
+  const [lookAttempt, setLookAttempt] = useState<LookAttempt | null>(
+    () => peekOutfitLookAttempt(outfitId),
+  );
   const [acceptedLook, setAcceptedLook] = useState<AcceptedLookLatch | null>(null);
   const [lookTarget, setLookTarget] = useState<{ id: string; name?: string | null } | null>(null);
   const [lookError, setLookError] = useState<string | null>(null);
@@ -138,7 +146,10 @@ function OutfitRouteContent({ desktop }: { desktop: boolean }) {
       });
       setLookAttempt((previous) => {
         if (previous === null || previous.phase !== 'unresolved') return previous;
-        if (latestId !== null && latestId !== previous.baselineLatestGenerationId) return null;
+        if (latestId !== null && latestId !== previous.baselineLatestGenerationId) {
+          clearOutfitLookAttempt(previous.outfitId);
+          return null;
+        }
         return previous;
       });
     }, 0);
@@ -199,6 +210,7 @@ function OutfitRouteContent({ desktop }: { desktop: boolean }) {
       }
     }
     const attempt: LookAttempt = reuseAttempt ?? {
+      outfitId: outfit.id,
       idempotencyKey: crypto.randomUUID(),
       body: { outfit_id: outfit.id },
       phase: 'submitting',
@@ -225,6 +237,7 @@ function OutfitRouteContent({ desktop }: { desktop: boolean }) {
         baselineLatestGenerationId: attempt.baselineLatestGenerationId,
       });
       setLookAttempt(null);
+      clearOutfitLookAttempt(outfit.id);
       setLookTarget(null);
       setLookError(null);
       setIsStartingLook(false);
@@ -251,13 +264,16 @@ function OutfitRouteContent({ desktop }: { desktop: boolean }) {
       setIsStartingLook(false);
       if (definitive) {
         setLookAttempt(null);
+        clearOutfitLookAttempt(outfit.id);
         setLookError(getErrorMessage(error, 'Failed to start the look generation'));
       } else {
         const message = getErrorMessage(
           error,
           'We could not confirm whether the look started. Check the status before trying again.',
         );
-        setLookAttempt({ ...attempt, phase: 'unresolved', errorMessage: message });
+        const unresolved: LookAttempt = { ...attempt, phase: 'unresolved', errorMessage: message };
+        setLookAttempt(unresolved);
+        rememberUnresolvedOutfitLookAttempt(unresolved);
         setLookError(message);
       }
     }

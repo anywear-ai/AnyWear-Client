@@ -1,5 +1,5 @@
 import { getAppMode, type AppMode } from './widthPolicy';
-import { normalizePathname } from './pathname';
+import { routePathnameKey } from './pathname';
 
 /**
  * Routes that only exist as phone-owned full pages. They use the phone shell
@@ -7,12 +7,11 @@ import { normalizePathname } from './pathname';
  * being left/entered in phone mode); desktop direct loads keep desktop surfaces.
  */
 export function isPhoneOwnedRoute(pathname: string): boolean {
-  const base = normalizePathname(pathname);
-  const normalized = base === '/' ? '/dashboard' : base;
+  const normalized = routePathnameKey(pathname);
   return normalized === '/wardrobe/add-photo'
-    || /^\/wardrobe\/items\/[^/]+\/?$/.test(normalized)
-    || /^\/wardrobe\/outfits\/[^/]+\/?$/.test(normalized)
-    || /^\/fitting-room\/wizard\/[^/]+\/?$/.test(normalized);
+    || /^\/wardrobe\/items\/[^/]+$/.test(normalized)
+    || /^\/wardrobe\/outfits\/[^/]+$/.test(normalized)
+    || /^\/fitting-room\/wizard\/[^/]+$/.test(normalized);
 }
 
 let latched: 'phone' | 'desktop' | null = null;
@@ -41,9 +40,21 @@ export function observePhoneOwnedRouteChange(
   }
 }
 
-/** True while the current route should present the phone shell/owned page. */
+/** Responsive shell chrome: phone at phone width, and while a phone-opened owned page is widened. */
 export function isPhonePresentation(pathname: string, appMode: AppMode): boolean {
   return appMode === 'phone' || (isPhoneOwnedRoute(pathname) && latched === 'phone');
+}
+
+/**
+ * The page surface follows the open-cycle latch, not just the current width: a
+ * Dialog opened from a desktop direct-ID URL stays that same Dialog when the
+ * window narrows, while a phone-opened full page widened stays the full page.
+ * Shell chrome may still switch responsively around the retained surface.
+ */
+export function isPhoneSurface(pathname: string, appMode: AppMode): boolean {
+  const owned = isPhoneOwnedRoute(pathname);
+  if (owned && latched === 'desktop') return false;
+  return appMode === 'phone' || (owned && latched === 'phone');
 }
 
 /** Test seam and session boundary reset. */

@@ -41,7 +41,8 @@ import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
 import type { PostVtoGenerationsBody } from '../../api/model/postVtoGenerationsBody';
 import { useAppMode } from '../../mobile/widthPolicy';
 import { useRouteHistoryVersion } from '../../mobile/routeHistory';
-import { isPhonePresentation } from '../../mobile/phoneOwnedPresentation';
+import { isPhoneSurface } from '../../mobile/phoneOwnedPresentation';
+import { normalizePathname } from '@/mobile/pathname';
 import { PhoneFittingRoomHub, PhoneFittingRoomWizardRoute } from './PhoneFittingRoom';
 
 /** The sentence a sixth tick shows: refused on the Client, before any request. */
@@ -608,8 +609,9 @@ function FittingRoomRoute() {
   const location = useLocation();
   const appMode = useAppMode();
   useRouteHistoryVersion();
-  const isPhone = isPhonePresentation(location.pathname, appMode);
-  if (location.pathname.startsWith('/fitting-room/wizard/')) {
+  const isPhone = isPhoneSurface(location.pathname, appMode);
+  const pathnameKey = normalizePathname(location.pathname).toLowerCase();
+  if (pathnameKey.startsWith('/fitting-room/wizard/')) {
     if (!isPhone) return <Navigate to="/fitting-room" replace />;
     return <PhoneFittingRoomWizardRoute />;
   }

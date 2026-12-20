@@ -1,10 +1,11 @@
 import { useEffect } from 'react';
 import { MessageSquarePlus } from 'lucide-react';
-import { NavLink, useNavigate } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 
 import { buttonVariants } from '@/mobile/touchButtonVariants';
 import { cn } from '@/lib/utils';
 import { useAppMode } from '@/mobile/widthPolicy';
+import { isPhonePresentation } from './shellRoutes';
 
 /**
  * The `Ask Stylist` action at the right end of the top row.
@@ -16,7 +17,8 @@ import { useAppMode } from '@/mobile/widthPolicy';
  */
 export default function ChatEntry() {
   const navigate = useNavigate();
-  const isPhone = useAppMode() === 'phone';
+  const { pathname } = useLocation();
+  const isPhone = isPhonePresentation(pathname, useAppMode());
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

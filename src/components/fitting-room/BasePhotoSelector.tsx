@@ -37,15 +37,31 @@ interface BasePhotoSelectorProps {
   selectedPhotoId: string | null;
   onSelect: (id: string | null) => void;
   onUploaded: (id: string) => void;
+  /** True while a base-photo upload is unresolved; Step 3 keeps Next disabled until it settles. */
+  onUploadingChange?: (uploading: boolean) => void;
+  /** Phone Step 3 delegates the whole upload lifecycle to the session controller. */
+  onUploadFile?: (file: File) => void;
+  externalUploading?: boolean;
+  externalUploadError?: string | null;
 }
 
-export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploaded }: BasePhotoSelectorProps) {
+export default function BasePhotoSelector({
+  selectedPhotoId,
+  onSelect,
+  onUploaded,
+  onUploadingChange,
+  onUploadFile,
+  externalUploading,
+  externalUploadError,
+}: BasePhotoSelectorProps) {
   const isPhone = useAppMode() === 'phone';
   const queryClient = useQueryClient();
   const libraryInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const uploading = externalUploading ?? isUploading;
+  const errorText = externalUploadError ?? uploadError;
 
   // The delete confirmation is the card's own control, not a browser dialog: a
   // native dialog is never presented on the macOS desktop build and is not part
@@ -111,8 +127,14 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
     // does not fire `change` at all: a chooser that produced nothing leaves the
     // page exactly as it was, with no hint to dismiss.
     if (!file) return;
+    if (onUploadFile) {
+      onUploadFile(file);
+      input.value = '';
+      return;
+    }
 
     setIsUploading(true);
+    onUploadingChange?.(true);
     setUploadError(null);
     try {
       validateImageFile(file);
@@ -143,6 +165,7 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
       setUploadError(err instanceof Error ? err.message : 'Failed to upload base photo');
     } finally {
       setIsUploading(false);
+      onUploadingChange?.(false);
       input.value = '';
     }
   };
@@ -251,16 +274,16 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
                     type="button"
                     className={COARSE_TARGET}
                 onClick={() => libraryInputRef.current?.click()}
-                disabled={isUploading}
+                disabled={uploading}
               >
                 <Plus data-icon="inline-start" />
-                {isUploading ? 'Uploading...' : 'Choose from library'}
+                {uploading ? 'Uploading...' : 'Choose from library'}
               </Button>
               <Button
                 type="button"
                 className={COARSE_TARGET}
                 onClick={() => cameraInputRef.current?.click()}
-                disabled={isUploading}
+                disabled={uploading}
               >
                 <Camera data-icon="inline-start" />
                 Take photo
@@ -292,10 +315,10 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
               type="button"
               className={COARSE_TARGET}
               onClick={() => libraryInputRef.current?.click()}
-              disabled={isUploading}
+              disabled={uploading}
             >
               <Plus data-icon="inline-start" />
-              {isUploading ? 'Uploading...' : 'Upload'}
+              {uploading ? 'Uploading...' : 'Upload'}
             </Button>
             <div className="hidden">
               <Input
@@ -311,9 +334,9 @@ export default function BasePhotoSelector({ selectedPhotoId, onSelect, onUploade
           <span className="text-xs text-muted-foreground">{photoList.length} photo{photoList.length !== 1 ? 's' : ''}</span>
         )}
       </div>
-      {uploadError && (
+      {errorText && (
         <Alert variant="destructive">
-          <AlertDescription>{uploadError}</AlertDescription>
+          <AlertDescription>{errorText}</AlertDescription>
         </Alert>
       )}
 

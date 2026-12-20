@@ -16,6 +16,9 @@ const RegisterPage = lazy(() => import('./pages/auth/RegisterPage'));
 const VerifyEmailPage = lazy(() => import('./pages/auth/VerifyEmailPage'));
 const LoginPage = lazy(() => import('./pages/auth/LoginPage'));
 const WardrobePage = lazy(() => import('./pages/wardrobe/WardrobePage'));
+const AddPhotoPage = lazy(() => import('./pages/wardrobe/AddPhotoPage'));
+const ItemDetailsPage = lazy(() => import('./pages/wardrobe/ItemDetailsPage'));
+const OutfitPage = lazy(() => import('./pages/wardrobe/OutfitPage'));
 const FittingRoomPage = lazy(() => import('./pages/fitting-room/FittingRoomPage'));
 const DashboardPage = lazy(() => import('./pages/dashboard/DashboardPage'));
 const SettingsHubPage = lazy(() => import('./pages/settings/SettingsHubPage'));
@@ -96,7 +99,14 @@ function App() {
                   <Route path="/" element={<Navigate to="/dashboard" replace />} />
                   <Route path="/dashboard" element={<DashboardPage />} />
                   <Route path="/wardrobe" element={<WardrobePage />} />
+                  {/* Phone-only full pages: centre Add / Wardrobe Add Item push the
+                      capture page; phone cards push these two detail routes. The
+                      desktop Dialog entry points keep their local-state behavior. */}
+                  <Route path="/wardrobe/add-photo" element={<AddPhotoPage />} />
+                  <Route path="/wardrobe/items/:itemId" element={<ItemDetailsPage />} />
+                  <Route path="/wardrobe/outfits/:outfitId" element={<OutfitPage />} />
                   <Route path="/fitting-room" element={<FittingRoomPage />} />
+                  <Route path="/fitting-room/wizard/:step" element={<FittingRoomPage />} />
                   {/* Issue 27 — `/settings` is the hub; the content it used to hold
                       is reachable at its own route. `Location` and `Device` are the
                       two panels that moved, and `Account information` is the new page. */}

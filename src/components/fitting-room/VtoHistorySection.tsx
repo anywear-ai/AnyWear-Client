@@ -96,7 +96,7 @@ function retryBlockedReason(
 
 interface VtoHistorySectionProps {
   onReuseOutfit: (wearableItemIds: string[]) => void;
-  onRetryGeneration: (body: PostVtoGenerationsBody) => Promise<void>;
+  onRetryGeneration: (body: PostVtoGenerationsBody, sourceGenerationId?: string) => Promise<void>;
   basePhotoId: string | null;
   /** `null` means the profile read has not produced a balance; retry is blocked. */
   credits: number | null;
@@ -160,7 +160,7 @@ export default function VtoHistorySection({
     setRetryError(null);
     setRetryingId(generation.id);
     try {
-      await onRetryGeneration(buildRetryBody(generation, basePhotoId));
+      await onRetryGeneration(buildRetryBody(generation, basePhotoId), generation.id);
       // The new Pending row is the newest entry: clear the status filter and
       // return to page 1 so it is on screen when the refetch lands.
       setFilters({ ...filters, status: undefined });

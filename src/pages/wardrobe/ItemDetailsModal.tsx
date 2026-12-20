@@ -16,7 +16,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { TrackedSelect as Select } from '@/mobile/TrackedSelect';
-import { useState, useRef } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { usePatchWardrobeItemsId, usePostWardrobeItemsItemIdArchive, usePostWardrobeItemsItemIdRestore, usePostWardrobeItemsItemIdRetag } from '../../api/endpoints/wardrobe/wardrobe';
 import { GetWardrobe200Item } from '../../api/model/getWardrobe200Item';
 import type { PostWardrobeItemsIdUpload200 } from '../../api/model/postWardrobeItemsIdUpload200';
@@ -31,6 +31,7 @@ import { getImageRendition, type ImageUrls } from '../../lib/image-utils';
 import { isAndroidApp } from '../../lib/platform';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
 import { AppDialog } from '@/mobile/ResponsiveOverlay';
+import { useProtectedRouteLeave } from '@/mobile/navigationGuard';
 
 /** #140's terminal code: the provider cannot decode the stored image format. */
 const INPUT_IMAGE_UNSUPPORTED_FORMAT_CODE = 'input_image_unsupported_format';
@@ -140,9 +141,19 @@ interface ItemDetailsEditorProps {
   onSuccess: () => void;
   onDeleted: (outcome: 'deleted' | 'already-gone') => void;
   onRetagStarted: () => void;
+  /** The desktop Dialog, or the phone full-page route surface reusing the same editor. */
+  surface?: 'dialog' | 'page';
 }
 
-function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onRetagStarted }: ItemDetailsEditorProps) {
+export function ItemDetailsEditor({
+  item,
+  isOpen,
+  onClose,
+  onSuccess,
+  onDeleted,
+  onRetagStarted,
+  surface = 'dialog',
+}: ItemDetailsEditorProps) {
   const [name, setName] = useState(item.name || '');
   const [category, setCategory] = useState(item.category || '');
   const [attrs, setAttrs] = useState<StyleAttributeFields>(() => parseStyleAttributes(item.styleAttributes));
@@ -173,12 +184,27 @@ function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onReta
   const { mutateAsync: archiveItem, isPending: isArchiving } = usePostWardrobeItemsItemIdArchive();
   const { mutateAsync: restoreItem, isPending: isRestoring } = usePostWardrobeItemsItemIdRestore();
   const { mutateAsync: retagItem, isPending: isRetagging } = usePostWardrobeItemsItemIdRetag();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const pendingWrite = isUpdating || isArchiving || isRestoring || isRetagging || isAddingImage;
+  // A full-page protected submit refuses route-leaving (Top Back, links and
+  // Android Back consume) until it settles; the desktop Dialog keeps its own
+  // close guard and does not change behavior here.
+  useProtectedRouteLeave(surface === 'page' && pendingWrite, 'item-details-page-pending');
+  // The phone full page refuses every pending write; the desktop Dialog keeps
+  // its original narrower contract (only archive/restore block dismissal).
+  const closeBlocked = surface === 'page' ? pendingWrite : (isArchiving || isRestoring);
 
   // Every close path — Escape, the backdrop, the close control and Cancel — runs
-  // through this guard, so an in-flight lifecycle change keeps its surface and its
-  // outcome always has somewhere to land.
+  // through this guard, so any in-flight write keeps its surface and its outcome
+  // always has somewhere to land.
   const requestClose = () => {
-    if (isArchiving || isRestoring) return;
+    if (closeBlocked) return;
     onClose();
   };
 
@@ -218,7 +244,7 @@ function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onReta
           weatherTags: tags.length > 0 ? tags : undefined,
         },
       });
-      onSuccess();
+      if (mountedRef.current) onSuccess();
     } catch (error) {
       console.error('Failed to update item:', error);
       // A sentence written after the shell is replaced would paint over the
@@ -247,14 +273,14 @@ function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onReta
       return;
     }
     // The item leaves the view it was in, so the dialog closes and the page re-reads.
-    onDeleted('deleted');
+    if (mountedRef.current) onDeleted('deleted');
   };
   const handleRetag = async () => {
     if (!item.id) return;
     setActionError(null);
     try {
       await retagItem({ itemId: item.id });
-      onRetagStarted();
+      if (mountedRef.current) onRetagStarted();
     } catch (error) {
       console.error('Failed to re-tag item:', error);
       if (isClientVersionRefused()) return;
@@ -347,14 +373,8 @@ function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onReta
   // offers the Android pair or the web build's one `+` tile.
   const android = isAndroidApp();
 
-  return (
-    <AppDialog
-      open={isOpen}
-      onOpenChange={(open) => { if (!open) requestClose(); }}
-      title="Item Details"
-      maxWidthClassName="sm:max-w-xl md:max-w-2xl lg:max-w-4xl"
-      bodyClassName="flex flex-col gap-4"
-    >
+  const body = (
+    <>
           <div className="flex flex-wrap items-center gap-2">
             {item.taggingStatus === 'failed' && (
               <Badge variant="destructive">Tagging Failed</Badge>
@@ -585,12 +605,42 @@ function ItemDetailsEditor({ item, isOpen, onClose, onSuccess, onDeleted, onReta
                     <AlertDescription>{lifecycleFailure}</AlertDescription>
                   </Alert>
                 )}
-                <DialogClose disabled={isArchiving || isRestoring} render={<Button type="button" variant="outline" />}>
-                  Cancel
-                </DialogClose>
+                {surface === 'page' ? (
+                  <Button type="button" variant="outline" onClick={requestClose} disabled={pendingWrite}>
+                    Cancel
+                  </Button>
+                ) : (
+                  <DialogClose disabled={isArchiving || isRestoring} render={<Button type="button" variant="outline" />}>
+                    Cancel
+                  </DialogClose>
+                )}
               </div>
             </form>
           </div>
+    </>
+  );
+
+  if (surface === 'page') {
+    return (
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+        <div>
+          <p className="text-sm font-medium text-primary">Wardrobe</p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">Item Details</h1>
+        </div>
+        {body}
+      </div>
+    );
+  }
+
+  return (
+    <AppDialog
+      open={isOpen}
+      onOpenChange={(open) => { if (!open) requestClose(); }}
+      title="Item Details"
+      maxWidthClassName="sm:max-w-xl md:max-w-2xl lg:max-w-4xl"
+      bodyClassName="flex flex-col gap-4"
+    >
+      {body}
     </AppDialog>
   );
 }

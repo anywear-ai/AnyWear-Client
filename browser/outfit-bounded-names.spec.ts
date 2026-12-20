@@ -235,6 +235,16 @@ async function setupGeometryMocks(page: Page) {
     if (method === 'GET' && path === '/vto/generations') {
       return json({ generations: [], total: 0, page: 1, limit: 12, nextPage: null });
     }
+    if (method === 'GET' && /^\/wardrobe\/items\/[^/]+$/.test(path)) {
+      const id = path.split('/')[3];
+      const found = [...ACTIVE_ITEMS, ...ARCHIVED_ITEMS].find((entry) => entry.id === id);
+      return found ? json(found) : json({ message: 'Not found' }, 404);
+    }
+    if (method === 'GET' && /^\/outfits\/[^/]+$/.test(path)) {
+      const id = path.split('/')[2];
+      const found = OUTFITS.find((entry) => entry.id === id);
+      return found ? json(found) : json({ message: 'Not found' }, 404);
+    }
     const dependent = path.match(/^\/wardrobe\/items\/([^/]+)\/dependent-outfits$/);
     if (method === 'GET' && dependent) {
       return json({
@@ -756,11 +766,124 @@ async function runBoundedNameGate(page: Page) {
   expectOnlyMockedCalls(page);
 }
 
+/**
+ * Phone widths use the #520 surfaces: Item Details and Edit Outfit are full
+ * pages, Add is the dedicated capture page, and the Fitting Room is the hub +
+ * five pushed steps. The long-name assertions stay on every surface reachable
+ * there; only the container changed.
+ */
+async function runPhoneBoundedNameGate(page: Page) {
+  test.setTimeout(180_000);
+  // Measure settled layout: reduced motion keeps the same history, focus and
+  // states but skips the 220ms transform that would skew geometry readings.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await setupGeometryMocks(page);
+  await page.goto('/wardrobe');
+  await expect(page.getByRole('heading', { name: 'My Outfits', exact: true })).toBeVisible();
+  await expectNoDocumentOverflow(page);
+
+  for (const [index, entry] of LONG_NAMES.entries()) {
+    const title = page.getByTestId(`wardrobe-item-title-item-active-${index}`);
+    await expect(title).toHaveText(entry.name);
+    const article = title.locator('xpath=ancestor::article[1]');
+    const measured = await expectBoundedTitle(title, article, `phone wardrobe item ${entry.key}`);
+    expect(measured.width, `phone wardrobe item ${entry.key}: positive width`).toBeGreaterThan(0);
+    await expect(page.getByRole('button', { name: `View ${entry.name} details`, exact: true })).toHaveCount(1);
+    const refTitle = page.getByTestId(`outfit-title-outfit-ref-${index}`);
+    await expectBoundedTitle(refTitle, refTitle.locator('xpath=ancestor::article[1]'), `phone outfit ref ${entry.key}`);
+    await expect(page.getByRole('button', { name: `Edit ${entry.name}`, exact: true })).toHaveCount(6);
+  }
+  await expectNoDocumentOverflow(page);
+
+  // Phone Edit Outfit is a non-modal full page; its long-name rows stay bounded.
+  await page.locator('[data-outfit-opener="outfit-ref-0"]').click();
+  await expect(page).toHaveURL(/\/wardrobe\/outfits\/outfit-ref-0$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Edit Outfit' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Edit Outfit' })).toHaveCount(0);
+  const members = page.locator('[data-testid="outfit-member"]');
+  await expect(members).toHaveCount(5);
+  for (let index = 0; index < 5; index += 1) {
+    const row = members.nth(index);
+    const title = row.locator('[data-bounded-title]');
+    await expectBoundedTitle(title, row, `phone Edit Outfit member ${index}`);
+    expect(await title.evaluate((element) => element.textContent), `phone Edit Outfit member ${index}: whole name`)
+      .toBe(LONG_NAMES[index].name);
+  }
+  await expectNoDocumentOverflow(page);
+  await page.getByTestId('top-row-back').click();
+  await expect(page).toHaveURL(/\/wardrobe$/);
+  await expect(page.getByTestId('top-row-back')).toHaveCount(0);
+
+  // Add Item is the dedicated phone page; long filenames stay bounded per row.
+  await page.getByRole('button', { name: 'Add Item', exact: true }).click();
+  await expect(page).toHaveURL(/\/wardrobe\/add-photo$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'Add wardrobe photo' })).toBeVisible();
+  await page.locator('#add-photo-image').setInputFiles(LONG_NAMES.map((entry) => ({
+    name: `${entry.name}.png`,
+    mimeType: 'image/png',
+    buffer: TINY_PNG,
+  })));
+  const filenameTitles = page.locator('[data-bounded-title]');
+  await expect(filenameTitles).toHaveCount(5);
+  for (let index = 0; index < 5; index += 1) {
+    const title = filenameTitles.nth(index);
+    const row = title.locator('xpath=ancestor::li[1]');
+    const titleBox = await expectBoundedTitle(title, row, `phone Add Item filename ${index}`);
+    expect(await title.evaluate((element) => element.textContent), `phone Add Item filename ${index}: whole name`)
+      .toBe(`${LONG_NAMES[index].name}.png`);
+    const removeBox = await boxOf(row.getByRole('button'));
+    expect(overlaps(titleBox, removeBox), `phone Add Item filename ${index}: remove disjoint`).toBe(false);
+  }
+  await expectNoDocumentOverflow(page);
+  await page.getByTestId('top-row-back').click();
+  await expect(page).toHaveURL(/\/wardrobe$/);
+
+  // Phone Fitting Room: hub -> wizard Step 1 pick list -> Step 2 rows -> Compose lookup.
+  await page.goto('/fitting-room');
+  await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Start', exact: true }).click();
+  await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
+  await expect(page.getByText('Step 1 of 5')).toBeVisible();
+  const pickGrid = page.getByTestId('room-wardrobe-grid');
+  await expect(pickGrid).toBeVisible();
+  const pickTiles = pickGrid.locator('[role="button"]');
+  await expect(pickTiles).toHaveCount(5);
+  for (let index = 0; index < 5; index += 1) {
+    const tile = pickTiles.nth(index);
+    const title = tile.locator('[data-bounded-title]');
+    await expectBoundedTitle(title, tile, `phone pick tile ${index}`);
+  }
+  await expectNoDocumentOverflow(page);
+  await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
+  await expect(page.getByText('Step 2 of 5')).toBeVisible();
+  const toTryOnRows = page.locator('[data-testid="to-try-on-row"]');
+  await expect(toTryOnRows).toHaveCount(6);
+  for (let index = 0; index < 6; index += 1) {
+    const row = toTryOnRows.nth(index);
+    await expectBoundedTitle(row.locator('[data-bounded-title]'), row, `phone To try on row ${index}`);
+  }
+  await expect(toTryOnRows.nth(1).getByTestId('to-try-on-archived')).toBeVisible();
+  await expectNoDocumentOverflow(page);
+  await page.getByRole('button', { name: `Select ${LONG_NAMES[0].name}`, exact: true }).click();
+  await expect(page.getByRole('button', { name: `Selected ${LONG_NAMES[0].name}`, exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Next: Choose base photo', exact: true }).click();
+  await expect(page.getByText('Step 3 of 5')).toBeVisible();
+  await page.getByRole('button', { name: 'Next: Compose outfit', exact: true }).click();
+  await expect(page.getByText('Step 4 of 5')).toBeVisible();
+  const lookupNotice = page.getByTestId('outfit-lookup-hit');
+  await expect(lookupNotice).toBeVisible();
+  await expectBoundedTitle(lookupNotice.locator('[data-bounded-title]'), lookupNotice, 'phone saved-outfit lookup notice');
+  await expectWrapperBounded(lookupNotice.getByText('These items already make up a saved outfit.', { exact: false }), 'phone lookup copy');
+  await expectNoDocumentOverflow(page);
+
+  expectOnlyMockedCalls(page);
+}
+
 test.describe('bounded names and Look geometry at 360x480 dsf 1 (mandatory gate)', () => {
   test.use({ viewport: { width: 360, height: 480 }, deviceScaleFactor: 1 });
 
   test('keeps every in-scope name bounded and the Look section usable at the mobile gate', async ({ page }) => {
-    await runBoundedNameGate(page);
+    await runPhoneBoundedNameGate(page);
   });
 });
 
@@ -773,7 +896,8 @@ for (const viewport of [
     test.use({ viewport: { width: viewport.width, height: viewport.height }, deviceScaleFactor: 1 });
 
     test('keeps every in-scope name bounded and the Look section usable', async ({ page }) => {
-      await runBoundedNameGate(page);
+      if (viewport.width < 768) await runPhoneBoundedNameGate(page);
+      else await runBoundedNameGate(page);
     });
   });
 }

@@ -20,7 +20,7 @@ export const TRY_IT_ON_NOW_LABEL = 'Try it on now (1 credit)';
  */
 export default function TryItOnSwitch({ checked, onChange, disabled = false }: TryItOnSwitchProps) {
   return (
-    <label className="flex cursor-pointer items-center justify-between gap-3 [@media(any-pointer:coarse)]:min-h-11">
+    <label className="flex cursor-pointer items-center justify-between gap-3 [@media(any-pointer:coarse)]:min-h-11 max-md:min-h-11">
       <Switch
         checked={checked}
         aria-labelledby="try-it-on-now-label"

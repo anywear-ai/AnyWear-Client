@@ -52,6 +52,9 @@ async function setupWardrobeMocks(page: Page, state: MockState) {
       body: JSON.stringify(body),
     });
     if (method === 'GET' && path === '/wardrobe') return json(state.archived ? [] : [mockItem]);
+    if (method === 'GET' && path === `/wardrobe/items/${ITEM_ID}`) {
+      return json(state.archived ? { ...mockItem, archivedAt: '2026-12-15T12:00:00.000Z' } : mockItem);
+    }
     if (method === 'GET' && path === '/wardrobe/categories') return json({ categories: ['Top', 'Outerwear'] });
     if (method === 'GET' && path === '/outfits') return json({ outfits: [] });
     if (method === 'POST' && path === `/wardrobe/items/${ITEM_ID}/archive`) {
@@ -162,6 +165,47 @@ for (const viewport of viewports) {
     const state: MockState = { archiveRequests: [], archived: false };
     await setupWardrobeMocks(page, state);
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    if (viewport.width < 768) {
+      // Phone: Item Details is the non-modal full page; the desktop Dialog
+      // geometry below remains unchanged at >=768.
+      await page.goto('/wardrobe');
+      await page.getByRole('button', { name: 'View Wool Coat details', exact: true }).click();
+      await expect(page).toHaveURL(new RegExp(`/wardrobe/items/${ITEM_ID}$`));
+      await expect(page.getByRole('heading', { level: 1, name: 'Item Details', exact: true })).toBeVisible();
+      await expect(page.getByRole('dialog', { name: 'Item Details', exact: true })).toHaveCount(0);
+      const image = page.locator('img[alt="Item"]');
+      await expect(image).toBeVisible();
+      await expect.poll(() => image.evaluate((element) => element.naturalWidth > 0)).toBe(true);
+      const measured = await page.evaluate(() => {
+        const region = document.querySelector('[data-testid="route-region"]') as HTMLElement;
+        const box = (element: Element) => {
+          const rect = element.getBoundingClientRect();
+          return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, right: rect.right, bottom: rect.bottom };
+        };
+        return {
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+          region: { ...box(region), scrollHeight: region.scrollHeight, clientHeight: region.clientHeight, scrollTop: region.scrollTop, overflowY: getComputedStyle(region).overflowY },
+          image: box(document.querySelector('img[alt="Item"]')!),
+        };
+      });
+      expect(measured.scrollWidth).toBeLessThanOrEqual(measured.clientWidth);
+      expect(measured.region.overflowY).toBe('auto');
+      expect(measured.region.scrollHeight).toBeGreaterThan(measured.region.clientHeight);
+      expect(measured.image.width).toBeGreaterThan(0);
+      await page.getByTestId('route-region').evaluate((element) => { element.scrollTop = element.scrollHeight; });
+      for (const name of ['Save Changes', 'Re-tag', 'Archive', 'Cancel']) {
+        const action = page.getByRole('button', { name, exact: true });
+        await expect(action, `${name} in viewport after scrolling to end`).toBeInViewport({ ratio: 0.99 });
+        const box = await action.boundingBox();
+        expect(box!.x).toBeGreaterThanOrEqual(-1);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width + 1);
+      }
+      await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(page).toHaveURL(/\/wardrobe$/);
+      expect(state.archiveRequests).toEqual([]);
+      return;
+    }
     const dialog = await openItemDetails(page);
     const image = dialog.locator('img[alt="Item"]');
     await expect(image).toBeVisible();

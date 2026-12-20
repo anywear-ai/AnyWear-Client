@@ -111,6 +111,18 @@ async function setupOutfitMocks(page: Page, state: MockState) {
     if (method === 'GET' && path === '/wardrobe') return json(mockWardrobeItems);
     if (method === 'GET' && path === '/wardrobe/categories') return json({ categories: ['Top', 'Bottom'] });
     if (method === 'GET' && path === '/outfits') return json({ outfits: state.outfits });
+    const requestedItemId = path.match(/^\/wardrobe\/items\/([^/]+)$/)?.[1];
+    if (method === 'GET' && requestedItemId) {
+      const found = mockWardrobeItems.find((item) => item.id === requestedItemId);
+      return found ? json({ ...found, archivedAt: null }) : json({ message: 'Not found' }, 404);
+    }
+    const requestedOutfitId = path === '/outfits/lookup'
+      ? undefined
+      : path.match(/^\/outfits\/([^/]+)$/)?.[1];
+    if (method === 'GET' && requestedOutfitId) {
+      const found = state.outfits.find((entry) => entry.id === requestedOutfitId);
+      return found ? json(found) : json({ message: 'Not found' }, 404);
+    }
     // Issue 313 — the Fitting Room's room read and its staging area. The list read
     // is the one that creates the default room; the detail read returns its rows.
     if (method === 'GET' && path === '/fitting-rooms') return json({ fittingRooms: [fittingRoomSummary(state)] });
@@ -620,14 +632,32 @@ test.describe('Outfit Management (mocked Client integration)', () => {
       }
 
       await itemButton.locator('img').click();
-      await expect(page.getByRole('dialog', { name: 'Item Details', exact: true })).toBeVisible();
-      await page.keyboard.press('Escape');
-      await expect(page.getByRole('dialog', { name: 'Item Details', exact: true })).not.toBeVisible();
+      if (viewport.width < 768) {
+        // Phone: non-modal full pages; desktop keeps the local-state Dialog below.
+        await expect(page).toHaveURL(new RegExp(`/wardrobe/items/${ITEM_ID_1}$`));
+        await expect(page.getByRole('heading', { level: 1, name: 'Item Details', exact: true })).toBeVisible();
+        await expect(page.getByRole('dialog', { name: 'Item Details', exact: true })).toHaveCount(0);
+        await page.getByTestId('top-row-back').click();
+        await expect(page).toHaveURL(/\/wardrobe$/);
+        await expect(page.getByTestId('top-row-back')).toHaveCount(0);
 
-      await outfitButton.locator('img').click();
-      await expect(page.getByRole('dialog', { name: 'Edit Outfit', exact: true })).toBeVisible();
-      await page.keyboard.press('Escape');
-      await expect(page.getByRole('dialog', { name: 'Edit Outfit', exact: true })).not.toBeVisible();
+        await outfitButton.locator('img').click();
+        await expect(page).toHaveURL(new RegExp(`/wardrobe/outfits/${OUTFIT_ID}$`));
+        await expect(page.getByRole('heading', { level: 1, name: 'Edit Outfit', exact: true })).toBeVisible();
+        await expect(page.getByRole('dialog', { name: 'Edit Outfit', exact: true })).toHaveCount(0);
+        await page.getByTestId('top-row-back').click();
+        await expect(page).toHaveURL(/\/wardrobe$/);
+        await expect(page.getByTestId('top-row-back')).toHaveCount(0);
+      } else {
+        await expect(page.getByRole('dialog', { name: 'Item Details', exact: true })).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('dialog', { name: 'Item Details', exact: true })).not.toBeVisible();
+
+        await outfitButton.locator('img').click();
+        await expect(page.getByRole('dialog', { name: 'Edit Outfit', exact: true })).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('dialog', { name: 'Edit Outfit', exact: true })).not.toBeVisible();
+      }
     }
 
     expect(state.mutations).toEqual([]);

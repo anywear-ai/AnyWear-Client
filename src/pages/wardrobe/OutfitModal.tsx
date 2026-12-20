@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Item, ItemContent, ItemTitle } from '@/components/ui/item';
 import { useEffect, useRef, useState } from 'react';
 import { AppDialog } from '@/mobile/ResponsiveOverlay';
+import { useProtectedRouteLeave } from '@/mobile/navigationGuard';
 import CachedImage from '../../components/CachedImage';
 import OutfitCoverPlaceholder from '../../components/OutfitCoverPlaceholder';
 import OutfitLookBadge from '../../components/OutfitLookBadge';
@@ -134,6 +135,8 @@ interface OutfitModalProps {
   onRecoverLook?: (outfitId: string) => void;
   /** Bumped when an idle confirmation is dismissed and this editor reopens. */
   returnFocusToken?: number;
+  /** The desktop Dialog, or the phone full-page route surface reusing the same editor. */
+  surface?: 'dialog' | 'page';
 }
 
 /**
@@ -156,6 +159,7 @@ export default function OutfitModal({
   onRequestLook,
   onRecoverLook,
   returnFocusToken = 0,
+  surface = 'dialog',
 }: OutfitModalProps) {
   const [name, setName] = useState(outfit?.name ?? '');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -169,6 +173,17 @@ export default function OutfitModal({
 
   const { mutate: updateOutfit, isPending: isUpdating } = usePatchOutfitsId();
   const { mutate: deleteOutfit, isPending: isDeleting } = useDeleteOutfitsId();
+  const isPending = isUpdating || isDeleting;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  // Full-page phone saves/deletes refuse Top Back/links/Android Back until they
+  // settle; desktop Dialog keeps its existing close guard only.
+  useProtectedRouteLeave(surface === 'page' && isPending, 'outfit-page-pending');
 
   // A dismissed confirmation asks the reopened editor to put focus back on the
   // Look action, or on the Look heading when the refreshed state no longer offers
@@ -192,6 +207,7 @@ export default function OutfitModal({
         onSuccess: () => {
           // A rename is only a name save: refresh the row and close. It never
           // opens the look confirmation.
+          if (!mountedRef.current) return;
           onSuccess();
           onClose();
         },
@@ -211,6 +227,7 @@ export default function OutfitModal({
       {
         onSuccess: () => {
           void forgetOutfitLookImage(lookGenerationId);
+          if (!mountedRef.current) return;
           onNotice?.({ deletedOutfit: true });
           onSuccess();
           onClose();
@@ -220,6 +237,7 @@ export default function OutfitModal({
           // A 404 is already deleted; that is a removal, not a failure.
           if (status === 404) {
             void forgetOutfitLookImage(lookGenerationId);
+            if (!mountedRef.current) return;
             onNotice?.({ deletedOutfit: true });
             onSuccess();
             onClose();
@@ -238,7 +256,6 @@ export default function OutfitModal({
 
   if (!outfit) return null;
 
-  const isPending = isUpdating || isDeleting;
   const submitLabel = isUpdating ? 'Saving...' : 'Save Changes';
   const tryOnIsRunning = outfitHasActiveGeneration(outfit);
   const confirmationCopy = deleteConfirmationCopy(outfit);
@@ -267,13 +284,7 @@ export default function OutfitModal({
   const showActiveBadge = decision.state === 'active'
     && (decision.latestStatus === 'Pending' || decision.latestStatus === 'Processing');
 
-  return (
-    <AppDialog
-      open={isOpen}
-      onOpenChange={(open) => { if (!open && !isPending) onClose(); }}
-      title="Edit Outfit"
-      description="Rename this outfit, review its items, or delete it."
-      footer={(
+  const footer = (
         <div className="flex w-full flex-wrap items-start justify-between gap-3">
           {showDeleteConfirm ? (
             <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -308,9 +319,15 @@ export default function OutfitModal({
             </Button>
           )}
           <div className="flex shrink-0 flex-wrap gap-3">
-            <DialogClose disabled={isPending} render={<Button variant="outline" />}>
-              Cancel
-            </DialogClose>
+            {surface === 'page' ? (
+              <Button variant="outline" disabled={isPending} onClick={() => { if (!isPending) onClose(); }}>
+                Cancel
+              </Button>
+            ) : (
+              <DialogClose disabled={isPending} render={<Button variant="outline" />}>
+                Cancel
+              </DialogClose>
+            )}
             <Button
               onClick={handleSubmit}
               disabled={isPending}
@@ -319,8 +336,10 @@ export default function OutfitModal({
             </Button>
           </div>
         </div>
-      )}
-    >
+  );
+
+  const body = (
+    <>
           <Field>
             <FieldLabel htmlFor="outfit-dialog-name">Outfit Name (optional)</FieldLabel>
             <Input
@@ -485,6 +504,34 @@ export default function OutfitModal({
               <AlertDescription>{saveFailure}</AlertDescription>
             </Alert>
           )}
+    </>
+  );
+
+  if (surface === 'page') {
+    return (
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+        <div>
+          <p className="text-sm font-medium text-primary">Wardrobe</p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">Edit Outfit</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Rename this outfit, review its items, or delete it.
+          </p>
+        </div>
+        {body}
+        <div className="border-t pt-4">{footer}</div>
+      </div>
+    );
+  }
+
+  return (
+    <AppDialog
+      open={isOpen}
+      onOpenChange={(open) => { if (!open && !isPending) onClose(); }}
+      title="Edit Outfit"
+      description="Rename this outfit, review its items, or delete it."
+      footer={footer}
+    >
+      {body}
     </AppDialog>
   );
 }

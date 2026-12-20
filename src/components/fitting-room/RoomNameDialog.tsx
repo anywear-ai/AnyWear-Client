@@ -6,9 +6,9 @@ import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { ResponsiveOverlay } from '@/mobile/ResponsiveOverlay';
 import { COARSE_TARGET } from '@/mobile/touch';
+import { ROOM_NAME_MAX_LENGTH, roomNameRefusal } from './roomNameRefusal';
 
-/** The Service's name bound, in UTF-16 code units, after trimming. */
-export const ROOM_NAME_MAX_LENGTH = 200;
+export { ROOM_NAME_MAX_LENGTH };
 
 /** The Service's name for the default room it creates. */
 export const DEFAULT_ROOM_NAME = 'Default Fitting Room';
@@ -36,22 +36,6 @@ interface RoomNameDialogProps {
   onCancel: () => void;
 }
 
-/** Why the submit is held, or null when the typed name is acceptable. */
-function nameRefusal(mode: 'create' | 'rename', rawName: string): string | null {
-  const name = rawName.trim();
-  // A create with no name is not an error: the Service stores the blank-name
-  // default this dialog states and returns that row. A rename has to name
-  // something, so a blank one is refused on the Client rather than by a round
-  // trip that writes nothing.
-  if (name.length === 0) {
-    return mode === 'create' ? null : `Enter a name of 1 to ${ROOM_NAME_MAX_LENGTH} characters.`;
-  }
-  if (name.length > ROOM_NAME_MAX_LENGTH) {
-    return `A room name is at most ${ROOM_NAME_MAX_LENGTH} characters. Shorten it to save.`;
-  }
-  return null;
-}
-
 /**
  * Issue 313 — create and rename share one dialog. Issue 351 made the blank-name
  * hint state what the Service will actually store.
@@ -77,7 +61,7 @@ export default function RoomNameDialog({
 }: RoomNameDialogProps) {
   const [name, setName] = useState(initialName);
 
-  const refusal = nameRefusal(mode, name);
+  const refusal = roomNameRefusal(mode, name);
   const title = mode === 'create' ? 'New fitting room' : 'Rename fitting room';
   const submitLabel = isSubmitting
     ? (mode === 'create' ? 'Creating...' : 'Saving...')

@@ -36,7 +36,7 @@ export default function VerifyEmailPage() {
       });
 
       if (isSignUpComplete) {
-        navigate('/login');
+        navigate('/login', { replace: true });
       }
     } catch (err) {
       setAuthError(getErrorMessage(err, 'Invalid verification code.'));

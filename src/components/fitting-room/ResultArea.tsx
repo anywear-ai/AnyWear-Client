@@ -18,13 +18,16 @@ interface ResultAreaProps {
   onRate: (rating: number) => void;
   ratingError: string | null;
   ratingEchoResetToken?: number;
+  retryDisabled?: boolean;
 }
 
 export default function ResultArea(props: ResultAreaProps) {
   return <ResultAreaContent key={props.vtoId ?? 'empty'} {...props} />;
 }
 
-function ResultAreaContent({ vtoId, result, onRetry, onRate, ratingError, ratingEchoResetToken }: ResultAreaProps) {
+function ResultAreaContent({
+  vtoId, result, onRetry, onRate, ratingError, ratingEchoResetToken, retryDisabled = false,
+}: ResultAreaProps) {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const status = result?.status;
   // The result area is detail-sized: the generation's display rendition, or its
@@ -83,7 +86,7 @@ function ResultAreaContent({ vtoId, result, onRetry, onRate, ratingError, rating
       <Alert variant="destructive" role="alert">
         <AlertTitle>Generation Failed</AlertTitle>
         <AlertDescription>{errorMessage || 'An unknown error occurred.'}</AlertDescription>
-        <Button variant="outline" size="sm" onClick={onRetry}>
+        <Button variant="outline" size="sm" onClick={onRetry} disabled={retryDisabled}>
           Retry
         </Button>
       </Alert>
@@ -107,7 +110,7 @@ function ResultAreaContent({ vtoId, result, onRetry, onRate, ratingError, rating
                 onChange={onRate}
                 echoResetToken={ratingEchoResetToken}
               />
-              <Button variant="outline" size="sm" onClick={onRetry}>
+              <Button variant="outline" size="sm" onClick={onRetry} disabled={retryDisabled}>
                 <RotateCcw data-icon="inline-start" />
                 Retry
               </Button>

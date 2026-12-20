@@ -57,7 +57,7 @@ export default function LoginPage() {
       if (!mounted.current || invalidated) return;
       if (token) {
         setAuthenticated(true);
-        navigate('/dashboard');
+        navigate('/dashboard', { replace: true });
       } else {
         setAuthError('Authentication successful, but could not retrieve session tokens.');
       }

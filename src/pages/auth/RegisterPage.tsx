@@ -51,7 +51,7 @@ export default function RegisterPage() {
       if (nextStep?.signUpStep === 'CONFIRM_SIGN_UP') {
         navigate(`/verify?email=${encodeURIComponent(email)}`);
       } else if (isSignUpComplete) {
-        navigate('/login');
+        navigate('/login', { replace: true });
       }
     } catch (err) {
       setAuthError(getErrorMessage(err, 'Failed to register. Please check your details.'));

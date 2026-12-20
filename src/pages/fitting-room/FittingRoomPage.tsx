@@ -1,5 +1,6 @@
 import { useState, useCallback, useMemo, useLayoutEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { Navigate, useInRouterContext, useLocation } from 'react-router-dom';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Card, CardContent } from '@/components/ui/card';
 import FittingRoomErrorBoundary from '../../components/fitting-room/FittingRoomErrorBoundary';
@@ -38,6 +39,11 @@ import { describeSavedOutfitNotice } from '../../lib/outfitCover';
 import { getErrorMessage } from '../../lib/errors';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
 import type { PostVtoGenerationsBody } from '../../api/model/postVtoGenerationsBody';
+import { useAppMode } from '../../mobile/widthPolicy';
+import { useRouteHistoryVersion } from '../../mobile/routeHistory';
+import { isPhoneSurface } from '../../mobile/phoneOwnedPresentation';
+import { normalizePathname } from '@/mobile/pathname';
+import { PhoneFittingRoomHub, PhoneFittingRoomWizardRoute } from './PhoneFittingRoom';
 
 /** The sentence a sixth tick shows: refused on the Client, before any request. */
 const TOO_MANY_SELECTED = `You can try on up to ${MAX_TICKED_ITEMS} at a time. Unselect one to add another.`;
@@ -61,7 +67,7 @@ const TOO_MANY_SELECTED = `You can try on up to ${MAX_TICKED_ITEMS} at a time. U
  * asks the user to try again. It never shrinks the request behind the user's back,
  * because a smaller set would compose a different outfit than the one selected.
  */
-export default function FittingRoomPage() {
+export function FittingRoomDesktopPage() {
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
   const [tickedIds, setTickedIds] = useState<string[]>([]);
   const [tryItOnNow, setTryItOnNow] = useState(true);
@@ -597,4 +603,29 @@ export default function FittingRoomPage() {
       </div>
     </FittingRoomErrorBoundary>
   );
+}
+
+function FittingRoomRoute() {
+  const location = useLocation();
+  const appMode = useAppMode();
+  useRouteHistoryVersion();
+  const isPhone = isPhoneSurface(location.pathname, appMode);
+  const pathnameKey = normalizePathname(location.pathname).toLowerCase();
+  if (pathnameKey.startsWith('/fitting-room/wizard/')) {
+    if (!isPhone) return <Navigate to="/fitting-room" replace />;
+    return <PhoneFittingRoomWizardRoute />;
+  }
+  if (isPhone) return <PhoneFittingRoomHub />;
+  return <FittingRoomDesktopPage />;
+}
+
+/**
+ * Desktop keeps the existing stacked Fitting Room page. Phone `/fitting-room`
+ * is the hub and `/fitting-room/wizard/1..5` are the five pushed full pages.
+ * A router-less unit mount keeps the desktop page, as before.
+ */
+export default function FittingRoomPage() {
+  const inRouter = useInRouterContext();
+  if (!inRouter) return <FittingRoomDesktopPage />;
+  return <FittingRoomRoute />;
 }

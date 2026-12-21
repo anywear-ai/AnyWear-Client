@@ -26,7 +26,7 @@ import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-ic
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { useAppMode } from "@/mobile/widthPolicy";
+import { DESKTOP_MEDIA_QUERY, useAppMode } from "@/mobile/widthPolicy";
 import {
   ActionBarMorePrimitive,
   ActionBarPrimitive,
@@ -753,6 +753,13 @@ const ThreadReplyStatus: FC = () => {
 const AssistantMessage: FC = () => {
   const isPhone = useAppMode() === "phone";
   const [actionBarFocusWithin, setActionBarFocusWithin] = useState(false);
+  useLayoutEffect(() => {
+    if (!actionBarFocusWithin) return undefined;
+    const desktop = window.matchMedia(DESKTOP_MEDIA_QUERY);
+    const clearOnPhone = () => { if (!desktop.matches) setActionBarFocusWithin(false); };
+    desktop.addEventListener("change", clearOnPhone);
+    return () => desktop.removeEventListener("change", clearOnPhone);
+  }, [actionBarFocusWithin]);
   const {
     Indicator,
     ToolFallback: ToolFallbackComponent = ToolFallback,
@@ -771,9 +778,9 @@ const AssistantMessage: FC = () => {
       data-slot="aui_assistant-message-root"
       data-role="assistant"
       tabIndex={isPhone ? undefined : 0}
-      onFocusCapture={() => { if (!isPhone) setActionBarFocusWithin(true); }}
+      onFocusCapture={() => setActionBarFocusWithin(true)}
       onBlurCapture={(event) => {
-        if (!isPhone && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
           setActionBarFocusWithin(false);
         }
       }}
@@ -972,13 +979,20 @@ const UserImagePart: ImageMessagePartComponent = (part) => (
 const UserMessage: FC = () => {
   const isPhone = useAppMode() === "phone";
   const [actionBarFocusWithin, setActionBarFocusWithin] = useState(false);
+  useLayoutEffect(() => {
+    if (!actionBarFocusWithin) return undefined;
+    const desktop = window.matchMedia(DESKTOP_MEDIA_QUERY);
+    const clearOnPhone = () => { if (!desktop.matches) setActionBarFocusWithin(false); };
+    desktop.addEventListener("change", clearOnPhone);
+    return () => desktop.removeEventListener("change", clearOnPhone);
+  }, [actionBarFocusWithin]);
   return (
     <MessagePrimitive.Root
       data-slot="aui_user-message-root"
       tabIndex={isPhone ? undefined : 0}
-      onFocusCapture={() => { if (!isPhone) setActionBarFocusWithin(true); }}
+      onFocusCapture={() => setActionBarFocusWithin(true)}
       onBlurCapture={(event) => {
-        if (!isPhone && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
           setActionBarFocusWithin(false);
         }
       }}

@@ -342,22 +342,32 @@ test('[c2] the transcript is the official vendored Thread, not an app-drawn fold
   const officialThread = read(join(sourceRoot, 'components', 'assistant-ui', 'elements', 'thread.aui.tsx'));
   const focusBlock = [
     '      tabIndex={isPhone ? undefined : 0}',
-    '      onFocusCapture={() => { if (!isPhone) setActionBarFocusWithin(true); }}',
+    '      onFocusCapture={() => setActionBarFocusWithin(true)}',
     '      onBlurCapture={(event) => {',
-    '        if (!isPhone && !event.currentTarget.contains(event.relatedTarget as Node | null)) {',
+    '        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {',
     '          setActionBarFocusWithin(false);',
     '        }',
     '      }}',
     '',
   ].join('\n');
   const normalizedAppThread = appThread
-    .replace('import { useAppMode } from "@/mobile/widthPolicy";\n', '')
+    .replace('import { DESKTOP_MEDIA_QUERY, useAppMode } from "@/mobile/widthPolicy";\n', '')
     .replaceAll(/^[ \t]*\/\/ #521:.*\n/gm, '')
     .replaceAll(/^[ \t]*\/\/ Desktop keeps the official hover\/focus reveal.*\n/gm, '')
     .replaceAll(/^[ \t]*\/\/ Earlier-user Edit is reached.*\n/gm, '')
     .replaceAll(/^[ \t]*\/\/ with phone `autohide="never"`; desktop keeps.*\n/gm, '')
     .replaceAll(/^[ \t]*const isPhone = useAppMode\(\) === "phone";\n/gm, '')
     .split('  const [actionBarFocusWithin, setActionBarFocusWithin] = useState(false);\n').join('')
+    .split([
+      '  useLayoutEffect(() => {',
+      '    if (!actionBarFocusWithin) return undefined;',
+      '    const desktop = window.matchMedia(DESKTOP_MEDIA_QUERY);',
+      '    const clearOnPhone = () => { if (!desktop.matches) setActionBarFocusWithin(false); };',
+      '    desktop.addEventListener("change", clearOnPhone);',
+      '    return () => desktop.removeEventListener("change", clearOnPhone);',
+      '  }, [actionBarFocusWithin]);',
+      '',
+    ].join('\n')).join('')
     .split(focusBlock).join('')
     .split(' focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background').join('')
     .split('<AssistantActionBar focusWithin={actionBarFocusWithin} />').join('<AssistantActionBar />')

@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext, useState, type FC, type PropsWithChildren } from 'react';
+import { useContext, useLayoutEffect, useState, type FC, type PropsWithChildren } from 'react';
 import {
   ActionBarMorePrimitive,
   ActionBarPrimitive,
@@ -48,7 +48,7 @@ import { TooltipIconButton } from '@/components/assistant-ui/elements/tooltip-ic
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { COARSE_TARGET } from '@/mobile/touch';
-import { useAppMode } from '@/mobile/widthPolicy';
+import { DESKTOP_MEDIA_QUERY, useAppMode } from '@/mobile/widthPolicy';
 import type { FileMessagePartComponent, ImageMessagePartComponent } from '@assistant-ui/react';
 import { verifiedReloadRunConfig, visibleReplyAnchor } from '@/lib/chat/reply-refresh';
 import { useReplyRefreshControls } from './reply-refresh-context';
@@ -447,6 +447,13 @@ export const PENDING_REPLACEMENT_NOTICE = 'The original reply and any later repl
 const AssistantMessageFrame: FC<{ readonly pending: boolean }> = ({ pending }) => {
   const isPhone = useAppMode() === 'phone';
   const [actionBarFocusWithin, setActionBarFocusWithin] = useState(false);
+  useLayoutEffect(() => {
+    if (!actionBarFocusWithin) return undefined;
+    const desktop = window.matchMedia(DESKTOP_MEDIA_QUERY);
+    const clearOnPhone = () => { if (!desktop.matches) setActionBarFocusWithin(false); };
+    desktop.addEventListener('change', clearOnPhone);
+    return () => desktop.removeEventListener('change', clearOnPhone);
+  }, [actionBarFocusWithin]);
   const pendingDisplay = usePendingReplyDisplay();
   const ACTION_BAR_PT = 'pt-1.5';
   const ACTION_BAR_HEIGHT = `min-h-7.5 ${ACTION_BAR_PT}`;
@@ -465,9 +472,9 @@ const AssistantMessageFrame: FC<{ readonly pending: boolean }> = ({ pending }) =
       data-role="assistant"
       data-pending-kind={pending ? identity : undefined}
       tabIndex={!pending && !isPhone ? 0 : undefined}
-      onFocusCapture={() => { if (!pending && !isPhone) setActionBarFocusWithin(true); }}
+      onFocusCapture={() => { if (!pending) setActionBarFocusWithin(true); }}
       onBlurCapture={(event) => {
-        if (!pending && !isPhone && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        if (!pending && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
           setActionBarFocusWithin(false);
         }
       }}

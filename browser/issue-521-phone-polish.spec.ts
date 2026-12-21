@@ -1387,6 +1387,55 @@ test.describe('desktop /stylist ActionBar parity', () => {
     // Focus is the only thing holding it open: leaving the message hides it.
     await input.focus();
     await expect(firstBar).toBeHidden();
+
+    // Dynamic-width regression: focus tracking is width-independent. A focus
+    // acquired on desktop and blurred after narrowing to phone must clear, or
+    // widening back would leave earlier bars revealed at rest.
+    await firstUser.focus();
+    await expect(firstUser).toBeFocused();
+    await expect(firstUser.locator('.aui-user-action-edit')).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await input.focus();
+    await expect(input).toBeFocused();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.mouse.move(1, 1);
+    await expect(firstUser.locator('.aui-user-action-edit')).toBeHidden();
+    await expect(page.locator('.aui-user-action-edit:visible')).toHaveCount(0);
+    await expect(page.locator('.aui-assistant-action-bar-root:visible')).toHaveCount(1);
+
+    await firstAssistant.focus();
+    await expect(firstAssistant).toBeFocused();
+    await expect(firstAssistant.locator('.aui-assistant-action-bar-root')).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await input.focus();
+    await expect(input).toBeFocused();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.mouse.move(1, 1);
+    await expect(firstAssistant.locator('.aui-assistant-action-bar-root')).toBeHidden();
+    await expect(page.locator('.aui-assistant-action-bar-root:visible')).toHaveCount(1);
+
+    // The reverse direction keeps a genuinely focused bar through a phone→desktop
+    // widen; blur after the widen still hides it again.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const phoneEdit = firstUser.locator('.aui-user-action-edit');
+    await expect(phoneEdit).toBeVisible();
+    await phoneEdit.focus();
+    await expect(phoneEdit).toBeFocused();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(phoneEdit).toBeVisible();
+    await expect(phoneEdit).toBeFocused();
+    await input.focus();
+    await expect(phoneEdit).toBeHidden();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const phoneCopy = firstAssistant.locator('.aui-assistant-action-bar-root').getByRole('button', { name: 'Copy', exact: true });
+    await phoneCopy.focus();
+    await expect(phoneCopy).toBeFocused();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(firstAssistant.locator('.aui-assistant-action-bar-root')).toBeVisible();
+    await expect(phoneCopy).toBeFocused();
+    await input.focus();
+    await expect(firstAssistant.locator('.aui-assistant-action-bar-root')).toBeHidden();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 });

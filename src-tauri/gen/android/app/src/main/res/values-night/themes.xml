@@ -2,7 +2,7 @@
     <!-- Base application theme. -->
     <style name="Theme.anywear" parent="Theme.Material3.Light.NoActionBar">
         <!-- #521: the app supports one light theme, also when Android is in night
-             mode. Pin the native window surface to the CSS --background white. -->
+             mode. Pin the native window surface to the CSS background white. -->
         <item name="android:windowBackground">@color/anywear_window_background</item>
         <item name="android:colorBackground">@color/anywear_window_background</item>
     </style>

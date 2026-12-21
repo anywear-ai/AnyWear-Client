@@ -41,7 +41,9 @@ export default function AddFromOutfitChooser({
   committing,
   errorMessage,
 }: AddFromOutfitChooserProps) {
-  const { data, isLoading, isError, isFetching, refetch } = useGetOutfits();
+  // A failed read is shown immediately with its own Try again; do not hide the
+  // failure behind automatic retry backoff.
+  const { data, isLoading, isError, isFetching, refetch } = useGetOutfits({ query: { retry: false } });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const idPrefix = useId();
   const outfits = data?.outfits ?? [];

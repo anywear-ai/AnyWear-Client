@@ -336,6 +336,22 @@ test('[c2] the transcript is the official vendored Thread, not an app-drawn fold
   assert.match(appThread, /ThreadPrimitive\.Messages/, 'the app-owned Thread uses official Messages');
   assert.match(appThread, /ActionBarPrimitive\.Edit asChild/, 'earlier-user Edit is the official action');
   assert.match(appThread, /autohide=\{isPhone \? "never" : "not-last"\}/, 'phone ActionBars use the official autohide prop');
+  // Parity guard: apart from that documented phone prop and its useAppMode read,
+  // the app-owned composition is byte-for-byte the official Thread.
+  const officialThread = read(join(sourceRoot, 'components', 'assistant-ui', 'elements', 'thread.aui.tsx'));
+  const normalizedAppThread = appThread
+    .replace('import { useAppMode } from "@/mobile/widthPolicy";\n', '')
+    .replaceAll(/^[ \t]*\/\/ #521:.*\n/gm, '')
+    .replaceAll(/^[ \t]*\/\/ Desktop keeps the official hover\/focus reveal.*\n/gm, '')
+    .replaceAll(/^[ \t]*\/\/ Earlier-user Edit is reached.*\n/gm, '')
+    .replaceAll(/^[ \t]*\/\/ with phone `autohide="never"`; desktop keeps.*\n/gm, '')
+    .replaceAll(/^[ \t]*const isPhone = useAppMode\(\) === "phone";\n/gm, '')
+    .replaceAll('autohide={isPhone ? "never" : "not-last"}', 'autohide="not-last"');
+  assert.equal(
+    normalizedAppThread,
+    officialThread,
+    'the app-owned Thread differs from the official composition only in the phone autohide seam',
+  );
   // #500 registers the attachment adapter and the app-owned data renderer.
   // #508 uses the documented `AssistantMessage` composition prop so the
   // Refresh action can carry the validated whole-reply reloadTarget through

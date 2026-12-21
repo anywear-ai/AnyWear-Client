@@ -1,4 +1,4 @@
-// @vitest-environment jsdom
+﻿// @vitest-environment jsdom
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { act, render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react';
@@ -178,6 +178,8 @@ let wardrobeItems: GetWardrobe200Item[] = [];
 let wardrobeHandler: ((items: GetWardrobe200Item[]) => Promise<GetWardrobe200Item[]>) | null = null;
 /** The mocked `DELETE /wardrobe/items/{id}`; a test replaces it with its own outcome. */
 let deleteHandler: (config: Record<string, any>) => Promise<unknown> = () => Promise.resolve({});
+/** The mocked `POST /wardrobe/items/{id}/restore`; a test may hold it pending. */
+let restoreHandler: ((config: Record<string, any>) => Promise<unknown>) | null = null;
 let defaultCategories: string[] = [];
 /** The outfits re-read the page issues after a delete. */
 let outfitsRefetch: ReturnType<typeof vi.fn> = vi.fn(async () => ({ data: undefined, isError: false }));
@@ -424,6 +426,7 @@ beforeEach(() => {
   wardrobeItems = [];
   wardrobeHandler = null;
   deleteHandler = () => Promise.resolve({});
+  restoreHandler = null;
   defaultCategories = [];
   generateLook.mockReset();
   generateLook.mockResolvedValue({ generation_id: 'gen-2', outfit_id: 'outfit-1' });
@@ -447,6 +450,9 @@ beforeEach(() => {
     }
     if (config.method === 'DELETE' && typeof config.url === 'string' && config.url.startsWith('/wardrobe/items/')) {
       return deleteHandler(config);
+    }
+    if (config.method === 'POST' && typeof config.url === 'string' && config.url.endsWith('/restore')) {
+      return restoreHandler ? restoreHandler(config) : Promise.resolve(undefined);
     }
     return Promise.resolve(undefined);
   }) as any);
@@ -2371,6 +2377,78 @@ describe('WardrobePage Storage Box lifecycle', () => {
       && String((config as Record<string, any>).url).endsWith('/restore'))).toBe(true));
 
     expect(await cacheStore.read('image-1')).not.toBeNull();
+  });
+
+  it('keeps every tab panel body mounted and returns to the identical Active subtree after switches', () => {
+    renderPage({ seed: [wardrobeItem()] });
+    const activeTab = screen.getByRole('tab', { name: 'Active' });
+    const storageTab = screen.getByRole('tab', { name: 'Storage Box' });
+    const outfitsTab = screen.getByRole('tab', { name: 'My Outfits' });
+    expect(document.querySelectorAll('[role="tabpanel"]')).toHaveLength(3);
+    const activePanel = document.getElementById(activeTab.getAttribute('aria-controls')!)!;
+    const storagePanel = document.getElementById(storageTab.getAttribute('aria-controls')!)!;
+    const outfitsPanel = document.getElementById(outfitsTab.getAttribute('aria-controls')!)!;
+    expect(activePanel).not.toHaveAttribute('hidden');
+    expect(storagePanel).toHaveAttribute('hidden');
+    expect(outfitsPanel).toHaveAttribute('hidden');
+    expect(within(outfitsPanel).getByRole('heading', { name: 'My Outfits', hidden: true })).toBeInTheDocument();
+    const activeRow = activePanel.querySelector('[aria-label="View Coat details"]');
+    expect(activeRow).not.toBeNull();
+    expect(activePanel.querySelector('[aria-label="Wardrobe items"]')).not.toBeNull();
+    expect(storagePanel.querySelector('[aria-label="Wardrobe items"]')).not.toBeNull();
+
+    fireEvent.click(storageTab);
+    expect(activePanel).toHaveAttribute('hidden');
+    expect(activePanel.querySelector('[aria-label="View Coat details"]')).toBe(activeRow);
+    expect(storagePanel).not.toHaveAttribute('hidden');
+    expect(storagePanel.querySelector('[aria-label="Wardrobe items"]')).not.toBeNull();
+
+    fireEvent.click(outfitsTab);
+    expect(storagePanel).toHaveAttribute('hidden');
+    expect(activePanel).toHaveAttribute('hidden');
+    expect(activePanel.querySelector('[aria-label="View Coat details"]')).toBe(activeRow);
+
+    fireEvent.click(activeTab);
+    expect(activePanel).not.toHaveAttribute('hidden');
+    expect(screen.getByRole('button', { name: 'View Coat details' })).toBe(activeRow);
+    expect(screen.queryByText('Loading wardrobe')).toBeNull();
+  });
+
+  it('keeps a pending restore alive across tab switches without discarding the mounted Storage Box subtree', async () => {
+    await openStorageBox([archivedItem()]);
+    let releaseRestore!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseRestore = resolve; });
+    restoreHandler = async () => {
+      await gate;
+      wardrobeItems = [];
+    };
+    const restoreRequests = () => customInstanceMock.mock.calls.filter(([config]) =>
+      (config as Record<string, any>).method === 'POST'
+      && String((config as Record<string, any>).url).endsWith('/restore')).length;
+    fireEvent.click(screen.getByRole('button', { name: 'Restore Coat' }));
+    await waitFor(() => expect(restoreRequests()).toBe(1));
+    expect(screen.getByRole('button', { name: 'Restore Coat' })).toBeDisabled();
+
+    const activeTab = screen.getByRole('tab', { name: 'Active' });
+    const storageTab = screen.getByRole('tab', { name: 'Storage Box' });
+    const storagePanel = document.getElementById(storageTab.getAttribute('aria-controls')!)!;
+    fireEvent.click(activeTab);
+    expect(activeTab).toHaveAttribute('aria-selected', 'true');
+    expect(storagePanel).toHaveAttribute('hidden');
+    expect(within(storagePanel).getByRole('button', { name: 'Restore Coat', hidden: true })).toBeInTheDocument();
+    expect(restoreRequests()).toBe(1);
+
+    fireEvent.click(storageTab);
+    expect(storageTab).toHaveAttribute('aria-selected', 'true');
+    expect(restoreRequests()).toBe(1);
+    await act(async () => {
+      releaseRestore();
+      await gate;
+      await flush();
+    });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Restore Coat' })).toBeNull());
+    expect(restoreRequests()).toBe(1);
+    expect(storagePanel).not.toHaveAttribute('hidden');
   });
 });
 

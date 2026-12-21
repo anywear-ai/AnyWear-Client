@@ -40,14 +40,18 @@ import {
 } from './screenReturn';
 import {
   acceptWizardGeneration,
+  claimAddFromOutfit,
   ensureWizardDraft,
   getFittingRoomSession,
   getFittingRoomSessionEpoch,
   getFittingRoomSessionRevision,
+  getFittingRoomTickRevision,
+  isAddFromOutfitClaimActive,
   isPhoneGenerationInFlight,
   markAcceptedViewed,
   patchWizardDraft,
   patchWizardDraftIfEpoch,
+  releaseAddFromOutfitClaim,
   replaceAcceptedGeneration,
   resetDraftForRoom,
   resetFittingRoomSessionForTests,
@@ -521,6 +525,61 @@ describe('in-memory Fitting Room wizard session', () => {
     resetFittingRoomSessionForTests();
     expect(getFittingRoomSession().accepted).toBeNull();
     expect(getFittingRoomSession().draft).toBeNull();
+  });
+
+  it('keeps one synchronous Add from Outfit claim and revisions for ticks, A→B→A selection and session resets', () => {
+    ensureWizardDraft('room-a');
+    const firstClaim = claimAddFromOutfit();
+    expect(firstClaim).not.toBeNull();
+    expect(isAddFromOutfitClaimActive(firstClaim!)).toBe(true);
+    // Same-tick duplicate Add / a second chooser gets nothing until release.
+    expect(claimAddFromOutfit()).toBeNull();
+    releaseAddFromOutfitClaim(firstClaim!);
+    expect(isAddFromOutfitClaimActive(firstClaim!)).toBe(false);
+    const secondClaim = claimAddFromOutfit();
+    expect(secondClaim).not.toBeNull();
+    expect(secondClaim).not.toBe(firstClaim);
+    // A foreign token never releases the active claim.
+    releaseAddFromOutfitClaim(firstClaim!);
+    expect(isAddFromOutfitClaimActive(secondClaim!)).toBe(true);
+    releaseAddFromOutfitClaim(secondClaim!);
+
+    const beforeTicks = getFittingRoomTickRevision();
+    setWizardTicks(['item-1', 'item-2']);
+    const afterFirstTicks = getFittingRoomTickRevision();
+    expect(afterFirstTicks).toBeGreaterThan(beforeTicks);
+    // A patch that does not change the tick set does not count as a tick edit.
+    patchWizardDraft({ prompt: 'warmer' });
+    expect(getFittingRoomTickRevision()).toBe(afterFirstTicks);
+    setWizardTicks(['item-1', 'item-2']);
+    expect(getFittingRoomTickRevision()).toBe(afterFirstTicks);
+    setWizardTicks(['item-1']);
+    expect(getFittingRoomTickRevision()).toBeGreaterThan(afterFirstTicks);
+    // A draft reset changes ticks (and selection) too.
+    const beforeReset = getFittingRoomTickRevision();
+    resetDraftForRoom('room-b');
+    expect(getFittingRoomTickRevision()).toBeGreaterThan(beforeReset);
+    expect(getFittingRoomSession().draft?.roomId).toBe('room-b');
+
+    // A→B→A advances the selection revision twice, so a stale claim cannot match
+    // a later draft that happens to be back on the same room id.
+    const revA1 = getFittingRoomSessionRevision();
+    resetDraftForRoom('room-a');
+    const revA2 = getFittingRoomSessionRevision();
+    expect(revA2).toBeGreaterThan(revA1);
+    resetDraftForRoom('room-b');
+    resetDraftForRoom('room-a');
+    expect(getFittingRoomSessionRevision()).toBeGreaterThan(revA2);
+    expect(getFittingRoomSessionRevision()).toBeGreaterThanOrEqual(revA2 + 2);
+
+    // A signed-in session boundary clears the claim latch and tick revision for the next session.
+    const live = claimAddFromOutfit();
+    expect(live).not.toBeNull();
+    resetFittingRoomSessionForTests();
+    expect(getFittingRoomTickRevision()).toBe(0);
+    expect(getFittingRoomSessionRevision()).toBe(0);
+    expect(isAddFromOutfitClaimActive(live!)).toBe(false);
+    expect(claimAddFromOutfit()).not.toBeNull();
   });
 
   it('keeps one start request in flight and only a response carrying a generation id enters the terminal step', async () => {

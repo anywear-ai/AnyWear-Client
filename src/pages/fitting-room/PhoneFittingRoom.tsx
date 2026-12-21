@@ -342,9 +342,14 @@ export function PhoneFittingRoomHub() {
     body: PostVtoGenerationsBody,
     sourceGenerationId?: string,
   ) => {
-    if (isCreatePending) return;
+    // A callback that resolves means "the Service accepted a generation". A
+    // page guard or a skipped attempt must reject so the section never treats
+    // it as acceptance (no filter reset, Dialog close, or success path).
+    if (isCreatePending) {
+      throw new Error('A room is being saved — wait for it to finish before retrying.');
+    }
     if (activeRoomId === null) throw new Error('No fitting room is available.');
-    if (roomLocked) return;
+    if (roomLocked) throw new Error('A generation is already running — wait for it to finish.');
     ensureWizardDraft(activeRoomId);
     const originSessionEpoch = getFittingRoomSessionEpoch();
     const originDraftEpoch = getFittingRoomSession().draft?.epoch;
@@ -370,9 +375,9 @@ export function PhoneFittingRoomHub() {
       return;
     }
     if (outcome.status === 'error') {
-      if (!mountedRef.current || getFittingRoomSessionEpoch() !== originSessionEpoch) return;
       throw outcome.error;
     }
+    throw new Error('The try-on request could not be started. Wait for the current action to finish and try again.');
   };
 
   return (
@@ -597,6 +602,7 @@ export function PhoneFittingRoomHub() {
               basePhotoId={selectedBasePhotoId}
               credits={credits ?? null}
               isGenerating={roomLocked || acceptedPending}
+              isRoomCreatePending={isCreatePending}
               settledStatus={
                 acceptedStatusData !== null && (acceptedStatus === 'Complete' || acceptedStatus === 'Failed')
                   ? acceptedStatusData
@@ -798,20 +804,37 @@ export function PhoneAddFromOutfitPage() {
       if (isClientVersionRefused()) return;
       const status = getHttpStatus(error);
       const definitive = typeof status === 'number' && status >= 400 && status < 500;
-      if (stillCurrent()) {
-        setFeedback(
-          definitive
-            ? addFromOutfitRefusalMessage(
-              error,
-              'This outfit could not be added. Your staged pieces and current selection are unchanged.',
-            )
-            : 'We could not confirm whether this outfit was added. Check your staged pieces before trying again.',
-        );
+      if (definitive) {
+        if (stillCurrent()) {
+          setFeedback(addFromOutfitRefusalMessage(
+            error,
+            'This outfit could not be added. Your staged pieces and current selection are unchanged.',
+          ));
+        }
+        void queryClient.invalidateQueries({
+          queryKey: getGetFittingRoomsFittingRoomIdQueryKey(capturedRoomId),
+        });
+        void queryClient.invalidateQueries({ queryKey: ['/outfits'] as const });
+        return;
       }
-      void queryClient.invalidateQueries({
-        queryKey: getGetFittingRoomsFittingRoomIdQueryKey(capturedRoomId),
-      });
-      void queryClient.invalidateQueries({ queryKey: ['/outfits'] as const });
+      // Unknown/lost outcome: never success and never replace ticks. Keep the
+      // claim, Adding… and the disabled controls until the authoritative
+      // captured-room and outfits reconciliation has settled; only then may the
+      // person deliberately retry.
+      if (stillCurrent()) {
+        setFeedback('We could not confirm whether this outfit was added. Check your staged pieces before trying again.');
+      }
+      try {
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: getGetFittingRoomsFittingRoomIdQueryKey(capturedRoomId),
+          }),
+          queryClient.invalidateQueries({ queryKey: ['/outfits'] as const }),
+        ]);
+      } catch {
+        // The reconciliation attempt has settled; the claim still releases in
+        // finally and the uncertainty feedback stays readable.
+      }
     } finally {
       releaseAddFromOutfitClaim(claim);
       if (mountedRef.current) setCommitting(false);

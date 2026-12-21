@@ -1305,6 +1305,18 @@ test.describe('three-way Wardrobe tabs fit at phone width', () => {
       await expect(storage).toBeFocused();
       await page.keyboard.press('Enter');
       await expect(storage).toHaveAttribute('aria-selected', 'true');
+      // End/Home and ArrowLeft follow the same official composite; Enter activates.
+      await page.keyboard.press('End');
+      await expect(outfits).toBeFocused();
+      await expect(outfits).toHaveAttribute('aria-selected', 'false');
+      await page.keyboard.press('Enter');
+      await expect(outfits).toHaveAttribute('aria-selected', 'true');
+      await page.keyboard.press('ArrowLeft');
+      await expect(storage).toBeFocused();
+      await page.keyboard.press('Home');
+      await expect(active).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(active).toHaveAttribute('aria-selected', 'true');
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
       // Reduced motion makes the selected indicator transition instant.

@@ -462,20 +462,36 @@ export function FittingRoomDesktopPage() {
       if (isClientVersionRefused()) return;
       const status = getHttpStatus(error);
       const definitive = typeof status === 'number' && status >= 400 && status < 500;
-      if (stillCurrent()) {
-        setAddFromOutfitError(
-          definitive
-            ? addFromOutfitRefusalMessage(
-              error,
-              'This outfit could not be added. Your staged pieces and current selection are unchanged.',
-            )
-            : 'We could not confirm whether this outfit was added. Check your staged pieces before trying again.',
-        );
+      if (definitive) {
+        if (stillCurrent()) {
+          setAddFromOutfitError(addFromOutfitRefusalMessage(
+            error,
+            'This outfit could not be added. Your staged pieces and current selection are unchanged.',
+          ));
+        }
+        void queryClient.invalidateQueries({
+          queryKey: getGetFittingRoomsFittingRoomIdQueryKey(capturedRoomId),
+        });
+        void queryClient.invalidateQueries({ queryKey: ['/outfits'] as const });
+        return;
       }
-      void queryClient.invalidateQueries({
-        queryKey: getGetFittingRoomsFittingRoomIdQueryKey(capturedRoomId),
-      });
-      void queryClient.invalidateQueries({ queryKey: ['/outfits'] as const });
+      // Unknown/lost outcome: keep the claim and the Adding…/disabled state
+      // until the captured-room and outfits reconciliation settles, then let a
+      // deliberate retry through the finally release.
+      if (stillCurrent()) {
+        setAddFromOutfitError('We could not confirm whether this outfit was added. Check your staged pieces before trying again.');
+      }
+      try {
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: getGetFittingRoomsFittingRoomIdQueryKey(capturedRoomId),
+          }),
+          queryClient.invalidateQueries({ queryKey: ['/outfits'] as const }),
+        ]);
+      } catch {
+        // The reconciliation attempt has settled; the claim still releases in
+        // finally and the uncertainty feedback stays readable.
+      }
     } finally {
       releaseAddFromOutfitClaim(claim);
       if (desktopMountedRef.current) setAddFromOutfitCommitting(false);

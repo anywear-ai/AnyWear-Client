@@ -16,7 +16,7 @@ export interface AddFromOutfitInfo {
 
 export function addFromOutfitInfo(outfit: GetOutfits200OutfitsItem): AddFromOutfitInfo {
   const rawName = typeof outfit.name === 'string' ? outfit.name.trim() : '';
-  const name = rawName.length > 0 ? outfit.name as string : 'Untitled Outfit';
+  const name = rawName.length > 0 ? rawName : 'Untitled Outfit';
   const raw = (outfit as { wearableItems?: unknown }).wearableItems;
   if (!Array.isArray(raw)) {
     return {

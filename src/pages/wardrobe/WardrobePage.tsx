@@ -63,7 +63,7 @@ import {
   ITEM_ALREADY_GONE_MESSAGE,
   ITEM_CLEANUP_PENDING_MESSAGE,
 } from '../../lib/wardrobeItemDeleteFailure';
-import { connectSse } from '../../lib/sse';
+import { connectSse, type SseConnectionState } from '../../lib/sse';
 import { mergeWardrobeStatus } from '../../lib/status-arbitration';
 import { useWardrobeList } from '../../hooks/useWardrobeList';
 import { useDependentOutfitPreview } from '../../hooks/useDependentOutfitPreview';
@@ -244,6 +244,10 @@ function WardrobePageContent({
   // that offers a permanent delete; the active view exposes no lifecycle action on
   // its cards (archiving lives inside Item Details).
   const [view, setView] = useState<WardrobeView>('active');
+  // The Storage Box list query starts only after the first Storage Box visit.
+  // Once mounted it stays mounted beside Active and Outfits, so switching away
+  // hides rather than unmounts the panel's real subtree and its last list state.
+  const [hasVisitedStorage, setHasVisitedStorage] = useState(false);
   const [lifecycleFailure, setLifecycleFailure] = useState<string | null>(null);
   const [lookTarget, setLookTarget] = useState<{ id: string; name?: string | null } | null>(null);
   const [lookError, setLookError] = useState<string | null>(null);
@@ -289,7 +293,8 @@ function WardrobePageContent({
   const pendingMyOutfitsFocus = useRef<string | null>(null);
   const consumedArrivalNonce = useRef<string | null>(null);
 
-  const listRegionRef = useRef<HTMLDivElement>(null);
+  const activeListRegionRef = useRef<HTMLDivElement>(null);
+  const storageListRegionRef = useRef<HTMLDivElement>(null);
 
   // A look accepted from the phone Edit Outfit page (or a desktop direct-ID
   // Dialog) hands its latch off so Wardrobe's polling and authoritative-read
@@ -313,20 +318,38 @@ function WardrobePageContent({
 
   const queryClient = useQueryClient();
 
-  // One merged list read on mount and on each recovery trigger; no interval.
-  // The view's `archive_status` is part of the filters the Service filters on, and
-  // the object identity is memoised because the list hook derives its query key
-  // from it.
-  const listFilters: GetWardrobeParams = useMemo(
-    () => (view === 'storage' ? { ...filters, archive_status: 'archived' } : filters),
-    [view, filters],
+  // Active always reads the live list; Storage Box has its own `archive_status`
+  // query so both peer panels keep their own mounted rows while the other is
+  // hidden. The object identities are memoised because the list hook derives
+  // its query key from them.
+  const activeListFilters: GetWardrobeParams = useMemo(() => filters, [filters]);
+  const storageListFilters: GetWardrobeParams = useMemo(
+    () => ({ ...filters, archive_status: 'archived' }),
+    [filters],
   );
   const {
-    items: wardrobeData,
-    isLoading,
-    refetch,
-    notifyStreamState,
-  } = useWardrobeList(listFilters);
+    items: activeWardrobeData,
+    isLoading: isActiveListLoading,
+    refetch: refetchActiveList,
+    notifyStreamState: notifyActiveStreamState,
+  } = useWardrobeList(activeListFilters);
+  const {
+    items: storageWardrobeData,
+    isLoading: isStorageListLoading,
+    refetch: refetchStorageList,
+    notifyStreamState: notifyStorageStreamState,
+  } = useWardrobeList(storageListFilters, {
+    enabled: hasVisitedStorage || view === 'storage',
+  });
+  const refetch = useCallback(async () => {
+    const reads: Promise<unknown>[] = [refetchActiveList()];
+    if (hasVisitedStorage) reads.push(refetchStorageList());
+    await Promise.all(reads);
+  }, [hasVisitedStorage, refetchActiveList, refetchStorageList]);
+  const notifyStreamState = useCallback((state: SseConnectionState) => {
+    notifyActiveStreamState(state);
+    if (hasVisitedStorage) notifyStorageStreamState(state);
+  }, [hasVisitedStorage, notifyActiveStreamState, notifyStorageStreamState]);
 
   const { data: categoriesResponse } = useGetWardrobeCategories();
   // The delete is awaited in the panel's handler: the outcome has to be known to
@@ -408,7 +431,8 @@ function WardrobePageContent({
     void refetch();
   }, [queryClient, refetch]);
 
-  const hasInFlightItem = wardrobeData.some(isInFlightItem);
+  const hasInFlightItem = activeWardrobeData.some(isInFlightItem)
+    || storageWardrobeData.some(isInFlightItem);
 
   useEffect(() => {
     if (!hasInFlightItem) return;
@@ -573,8 +597,9 @@ function WardrobePageContent({
   useEffect(() => {
     if (!restoreFocusToList.current) return;
     restoreFocusToList.current = false;
-    listRegionRef.current?.focus();
-  }, [deleteTarget, selectedItem]);
+    const region = view === 'storage' ? storageListRegionRef.current : activeListRegionRef.current;
+    region?.focus();
+  }, [deleteTarget, selectedItem, view]);
 
   const handleCategoryFilter = (category: string) => {
     if (category === 'all') {
@@ -652,7 +677,7 @@ function WardrobePageContent({
       card.scrollIntoView({ block: 'nearest' });
       card.focus();
     } else {
-      const target = region ?? listRegionRef.current ?? headingRef.current;
+      const target = region ?? headingRef.current;
       target?.scrollIntoView?.({ block: 'start' });
       target?.focus();
     }
@@ -728,7 +753,7 @@ function WardrobePageContent({
     if (lookTarget !== null || isOutfitModalOpen) return;
     const opener = document.querySelector(`[data-outfit-opener="${outfitId}"]`);
     if (opener instanceof HTMLElement) opener.focus();
-    else (outfitsRegionRef.current ?? listRegionRef.current)?.focus();
+    else outfitsRegionRef.current?.focus();
     pendingCardFocusRef.current = null;
   }, [lookTarget, isOutfitModalOpen, outfits]);
 
@@ -903,9 +928,13 @@ function WardrobePageContent({
     </TabsList>
   );
 
-  const renderItemPanel = (panelView: 'active' | 'storage') => (
+  const renderItemPanel = (
+    panelView: 'active' | 'storage',
+    items: GetWardrobe200Item[],
+    isLoading: boolean,
+  ) => (
     <>
-          {lifecycleFailure && (
+          {panelView === 'storage' && lifecycleFailure && (
             <Alert variant="destructive">
               <AlertDescription>{lifecycleFailure}</AlertDescription>
             </Alert>
@@ -945,7 +974,7 @@ function WardrobePageContent({
               whatever cards remain, including the empty state. It is programmatically
               focusable only, so it adds no tab stop. */}
           <div
-            ref={listRegionRef}
+            ref={panelView === 'active' ? activeListRegionRef : storageListRegionRef}
             tabIndex={-1}
             aria-label="Wardrobe items"
             role="region"
@@ -955,7 +984,7 @@ function WardrobePageContent({
               <div className="py-12 text-center">
                 <Spinner aria-label="Loading wardrobe" />
               </div>
-            ) : wardrobeData.length === 0 ? (
+            ) : items.length === 0 ? (
               <Card>
                 <CardContent>
                   <div className="text-center">
@@ -969,7 +998,7 @@ function WardrobePageContent({
               </Card>
             ) : (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5">
-                {(wardrobeData as GetWardrobe200Item[]).map((item) => {
+                {items.map((item) => {
                   const color = getColorFromAttributes(item.styleAttributes);
                   const material = getMaterialFromAttributes(item.styleAttributes);
                   const statusBadge = getTagStatusBadge(item.taggingStatus);
@@ -1240,6 +1269,7 @@ function WardrobePageContent({
           if (nextView === 'active' || nextView === 'storage' || nextView === 'outfits') {
             setView(nextView);
             setLifecycleFailure(null);
+            if (nextView === 'storage') setHasVisitedStorage(true);
           }
         }}
       >
@@ -1247,10 +1277,10 @@ function WardrobePageContent({
           ? createPortal(wardrobeTabList, topRowOutletElement)
           : wardrobeTabList}
         <TabsContent value="active" keepMounted className="min-w-0">
-          {view === 'active' && renderItemPanel('active')}
+          {renderItemPanel('active', activeWardrobeData, isActiveListLoading)}
         </TabsContent>
         <TabsContent value="storage" keepMounted className="min-w-0">
-          {view === 'storage' && renderItemPanel('storage')}
+          {renderItemPanel('storage', storageWardrobeData, isStorageListLoading)}
         </TabsContent>
         <TabsContent value="outfits" keepMounted className="min-w-0">
           {outfitsPanel}
@@ -1282,7 +1312,7 @@ function WardrobePageContent({
           // A confirmed photo is an ordinary item: refreshing puts it in front of
           // the page's aggregate status stream, and the live list lets each created
           // row show that item's tagging status without a new endpoint.
-          items={wardrobeData}
+          items={activeWardrobeData}
           onItemsCreated={() => {
             // The Service creates the item with category 'pending', which an active
             // category filter excludes; clearing it keeps the new item in front of

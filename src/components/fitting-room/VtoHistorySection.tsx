@@ -102,10 +102,12 @@ function buildRetryBody(
  */
 function retryBlockedReason(
   isGenerating: boolean,
+  isRoomCreatePending: boolean,
   basePhotoId: string | null,
   credits: number | null,
 ): string | null {
   if (isGenerating) return 'A generation is already running — wait for it to finish.';
+  if (isRoomCreatePending) return 'A room is being saved — wait for it to finish before retrying.';
   if (basePhotoId === null) return 'Select a base photo in Step 3 to retry.';
   if (credits === null) return 'Your credit balance is unavailable.';
   if (credits <= 0) return 'Out of daily credits. Credits reset at midnight.';
@@ -118,6 +120,8 @@ interface VtoHistorySectionProps {
   /** `null` means the profile read has not produced a balance; retry is blocked. */
   credits: number | null;
   isGenerating: boolean;
+  /** Phone inline room creation is submitting; the page guard also refuses Retry. */
+  isRoomCreatePending?: boolean;
   /**
    * The terminal status Step 4 is showing for the generation under test, or
    * `null` while the page holds none. The section forwards it to
@@ -131,6 +135,7 @@ export default function VtoHistorySection({
   basePhotoId,
   credits,
   isGenerating,
+  isRoomCreatePending = false,
   settledStatus = null,
 }: VtoHistorySectionProps) {
   const {
@@ -289,7 +294,7 @@ export default function VtoHistorySection({
     setDetailId(generationId);
   };
 
-  const blockedReason = retryBlockedReason(isGenerating, basePhotoId, credits);
+  const blockedReason = retryBlockedReason(isGenerating, isRoomCreatePending, basePhotoId, credits);
 
   const handleRetry = async (generation: GetVtoGenerations200GenerationsItem) => {
     if (blockedReason || retryingId) return;

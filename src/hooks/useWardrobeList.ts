@@ -47,7 +47,11 @@ export interface WardrobeList {
   notifyStreamState: (state: SseConnectionState) => void;
 }
 
-export function useWardrobeList(filters: GetWardrobeParams): WardrobeList {
+export function useWardrobeList(
+  filters: GetWardrobeParams,
+  options: { enabled?: boolean } = {},
+): WardrobeList {
+  const enabled = options.enabled ?? true;
   const queryClient = useQueryClient();
   const queryKey = getGetWardrobeQueryKey(filters);
   const inFlight = useRef<Promise<unknown> | null>(null);
@@ -57,6 +61,7 @@ export function useWardrobeList(filters: GetWardrobeParams): WardrobeList {
 
   const wardrobeQuery = useGetWardrobe(filters, {
     query: {
+      enabled,
       // The aggregate stream is the status source; a steady-state interval would
       // read the whole wardrobe and re-sign every URL it already knows.
       refetchOnWindowFocus: false,
@@ -107,6 +112,7 @@ export function useWardrobeList(filters: GetWardrobeParams): WardrobeList {
   }, []);
 
   useEffect(() => {
+    if (!enabled) return undefined;
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') void refetch();
     };
@@ -123,9 +129,10 @@ export function useWardrobeList(filters: GetWardrobeParams): WardrobeList {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('focus', onFocus);
     };
-  }, [refetch]);
+  }, [enabled, refetch]);
 
   const notifyStreamState = useCallback((state: SseConnectionState) => {
+    if (!enabled) return;
     if (state === 'reconnecting') {
       // The stream dropped or never opened. An `open` after this is a recovery
       // even when no open was seen before it: no stream was carrying frames
@@ -150,7 +157,7 @@ export function useWardrobeList(filters: GetWardrobeParams): WardrobeList {
       streamOpened.current = false;
       streamReconnecting.current = false;
     }
-  }, [refetch]);
+  }, [enabled, refetch]);
 
   const items = useMemo<GetWardrobe200Item[]>(
     () => (Array.isArray(wardrobeQuery.data) ? wardrobeQuery.data : []),

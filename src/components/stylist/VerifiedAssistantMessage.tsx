@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext, useLayoutEffect, useState, type FC, type PropsWithChildren } from 'react';
+import { useContext, useLayoutEffect, useRef, useState, type FC, type PropsWithChildren } from 'react';
 import {
   ActionBarMorePrimitive,
   ActionBarPrimitive,
@@ -447,12 +447,26 @@ export const PENDING_REPLACEMENT_NOTICE = 'The original reply and any later repl
 const AssistantMessageFrame: FC<{ readonly pending: boolean }> = ({ pending }) => {
   const isPhone = useAppMode() === 'phone';
   const [actionBarFocusWithin, setActionBarFocusWithin] = useState(false);
+  const messageRootRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (!actionBarFocusWithin) return undefined;
     const desktop = window.matchMedia(DESKTOP_MEDIA_QUERY);
-    const clearOnPhone = () => { if (!desktop.matches) setActionBarFocusWithin(false); };
+    const clearIfFocusLeft = () => {
+      const root = messageRootRef.current;
+      if (root && !root.contains(document.activeElement)) setActionBarFocusWithin(false);
+    };
+    let timer: number | undefined;
+    const clearOnPhone = () => {
+      if (desktop.matches) return;
+      clearIfFocusLeft();
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(clearIfFocusLeft, 0);
+    };
     desktop.addEventListener('change', clearOnPhone);
-    return () => desktop.removeEventListener('change', clearOnPhone);
+    return () => {
+      desktop.removeEventListener('change', clearOnPhone);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, [actionBarFocusWithin]);
   const pendingDisplay = usePendingReplyDisplay();
   const ACTION_BAR_PT = 'pt-1.5';
@@ -468,6 +482,7 @@ const AssistantMessageFrame: FC<{ readonly pending: boolean }> = ({ pending }) =
 
   return (
     <MessagePrimitive.Root
+      ref={messageRootRef}
       data-slot={pending ? 'aui_assistant-message-pending' : 'aui_assistant-message-root'}
       data-role="assistant"
       data-pending-kind={pending ? identity : undefined}

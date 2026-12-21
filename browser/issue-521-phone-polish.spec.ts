@@ -1436,6 +1436,44 @@ test.describe('desktop /stylist ActionBar parity', () => {
     await expect(phoneCopy).toBeFocused();
     await input.focus();
     await expect(firstAssistant.locator('.aui-assistant-action-bar-root')).toBeHidden();
+
+    // Focused-button round-trip without blur: once focus is on the earlier-user
+    // Edit or the earlier assistant Copy button, narrowing to phone and widening
+    // back must keep the same element focused and its bar mounted/visible.
+    await firstUser.focus();
+    await expect(firstUser).toBeFocused();
+    await page.keyboard.press('Tab');
+    const focusedEdit = firstUser.locator('.aui-user-action-edit');
+    await expect(focusedEdit).toBeFocused();
+    await expect(focusedEdit).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(focusedEdit).toBeFocused();
+    await expect(focusedEdit).toBeVisible();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.mouse.move(1, 1);
+    await expect(focusedEdit).toBeFocused();
+    await expect(focusedEdit).toBeVisible();
+    await expect(page.locator('.aui-user-action-edit:visible')).toHaveCount(1);
+    await input.focus();
+    await expect(focusedEdit).toBeHidden();
+
+    await firstAssistant.focus();
+    await expect(firstAssistant).toBeFocused();
+    const assistantCopy = firstAssistant.locator('.aui-assistant-action-bar-root').getByRole('button', { name: 'Copy', exact: true });
+    await page.keyboard.press('Tab');
+    await expect(assistantCopy).toBeFocused();
+    await expect(assistantCopy).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(assistantCopy).toBeFocused();
+    await expect(assistantCopy).toBeVisible();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.mouse.move(1, 1);
+    await expect(assistantCopy).toBeFocused();
+    await expect(assistantCopy).toBeVisible();
+    await expect(firstAssistant.locator('.aui-assistant-action-bar-root')).toBeVisible();
+    await expect(page.locator('.aui-assistant-action-bar-root:visible')).toHaveCount(2);
+    await input.focus();
+    await expect(firstAssistant.locator('.aui-assistant-action-bar-root')).toBeHidden();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 });

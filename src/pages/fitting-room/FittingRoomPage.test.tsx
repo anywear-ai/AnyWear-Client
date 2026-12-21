@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { checkDialogDismissal, checkPendingDialog } from '@/components/dialogTestSupport';
 
@@ -52,15 +52,10 @@ vi.mock('../../api/endpoints/vto/vto', async (importOriginal) => {
 
 vi.mock('../../hooks/useVtoGeneration', () => ({ default: vi.fn() }));
 
-// Captures the props the page gives the history section, so the Reuse Outfit
-// wiring can be driven without rendering the whole history grid.
-const sectionProps = vi.hoisted(() => ({ latest: null as Record<string, any> | null }));
-
+// Stub the history grid: the page-level compose and room wiring is this file's
+// subject; the history actions have their own hook, component and browser suites.
 vi.mock('../../components/fitting-room/VtoHistorySection', () => ({
-  default: (props: Record<string, any>) => {
-    sectionProps.latest = props;
-    return null;
-  },
+  default: () => null,
 }));
 vi.mock('../../components/fitting-room/CreditDisplay', () => ({ default: () => <span>5/10 today</span> }));
 
@@ -238,7 +233,6 @@ describe('a seventh tick is refused', () => {
 beforeEach(() => {
   cleanup();
   vi.clearAllMocks();
-  sectionProps.latest = null;
   vi.mocked(useGetUsersMe).mockReturnValue({ data: { dailyCredits: 5 } } as never);
   vi.mocked(useGetVtoBasePhotos).mockReturnValue({
     data: [{ id: 'photo-own', userId: 'user-1', imageId: 'image-own', url: 'https://example.com/base.jpg', isDefault: true, source: 'user', createdAt: '2026-06-01T00:00:00.000Z' }],
@@ -292,7 +286,7 @@ beforeEach(() => {
     isLoading: false,
   } as never);
   vi.mocked(useGetWardrobeCategories).mockReturnValue({ data: { categories: ['Top'] } } as never);
-  // jsdom has no scrolling implementation; the Reuse Outfit path asks for one.
+  // jsdom has no scrolling implementation; some page paths ask for one.
   Object.defineProperty(window, 'scrollTo', { value: vi.fn(), writable: true, configurable: true });
   refetchRoom.mockResolvedValue({});
   stageItems.mockImplementation(async () => currentRoom);
@@ -771,21 +765,6 @@ describe('FittingRoomPage compose paths', () => {
     expect(generate).not.toHaveBeenCalled();
   });
 
-  it('reuses a history record by staging its items in the current room and ticking them', async () => {
-    renderPage();
-
-    const onReuseOutfit = sectionProps.latest!.onReuseOutfit as (ids: string[]) => void;
-    await act(async () => {
-      onReuseOutfit(['item-1', 'item-2']);
-    });
-
-    expect(stageItems).toHaveBeenCalledWith({
-      fittingRoomId: ROOM_ID,
-      data: { wearable_item_ids: ['item-1', 'item-2'] },
-    });
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Selected T-Shirt' })).toBeInTheDocument());
-    expect(screen.getByRole('button', { name: 'Selected Jeans' })).toBeInTheDocument();
-  });
 });
 
 describe('FittingRoomPage room actions', () => {

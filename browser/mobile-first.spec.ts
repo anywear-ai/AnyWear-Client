@@ -192,7 +192,10 @@ test('all five bar controls are keyboard reachable in sequence with visible focu
   await bar.getByRole('link', { name: 'Wardrobe', exact: true }).focus();
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/wardrobe$/);
-  await expect(page.getByTestId('top-row-back')).toHaveAccessibleName('Back');
+  // #521: a top-level root reached from another root shows no Back or slot.
+  await expect(page.getByTestId('top-row-back')).toHaveCount(0);
+  await expect(page.getByTestId('top-row-back-slot')).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: 'Active', exact: true })).toBeVisible();
 
   const add = bar.getByRole('button', { name: 'Add wardrobe photo', exact: true });
   await add.focus();

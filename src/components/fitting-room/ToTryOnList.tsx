@@ -24,6 +24,8 @@ interface ToTryOnListProps {
   onToggle: (itemId: string) => void;
   onRemove: (itemId: string) => void;
   isRemoving?: boolean;
+  /** The empty state's guidance; desktop keeps the Wardrobe-above copy. */
+  emptyMessage?: string;
 }
 
 function itemLabel(item: GetFittingRoomsFittingRoomId200ItemsItem): string {
@@ -51,6 +53,7 @@ export default function ToTryOnList({
   onToggle,
   onRemove,
   isRemoving = false,
+  emptyMessage = 'Nothing is staged yet. Click pieces in Wardrobe above to keep them here for this room.',
 }: ToTryOnListProps) {
   const counter = `${Math.min(selectedIds.length, MAX_TICKED_ITEMS)} / ${MAX_TICKED_ITEMS}`;
 
@@ -60,7 +63,7 @@ export default function ToTryOnList({
         <CardContent>
           <div className="text-center">
             <p className="text-sm text-muted-foreground">
-              Nothing is staged yet. Click pieces in Wardrobe above to keep them here for this room.
+              {emptyMessage}
             </p>
           </div>
         </CardContent>

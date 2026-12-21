@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { observePhoneOwnedRouteChange } from './phoneOwnedPresentation';
+import { isTopLevelRoot } from '@/layouts/shell/shellRoutes';
 
 export interface ObservedRoute {
   key: string;
@@ -12,6 +13,12 @@ export type ScreenTransitionKind = 'forward' | 'back' | 'none';
 export interface ScreenTransition {
   token: number;
   kind: ScreenTransitionKind;
+  /**
+   * True when both the actually displayed source and the destination are exact
+   * top-level roots: the ledger still records the PUSH/POP as `forward`/`back`,
+   * but the presenter applies no directional slide. Presentation only.
+   */
+  suppressDirectional: boolean;
 }
 
 let entries: ObservedRoute[] = [];
@@ -19,7 +26,7 @@ let index = -1;
 let popHandler: (() => void) | null = null;
 let version = 0;
 let pendingPopAnimation = false;
-let transition: ScreenTransition = { token: 0, kind: 'none' };
+let transition: ScreenTransition = { token: 0, kind: 'none', suppressDirectional: false };
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -27,8 +34,13 @@ function emit(): void {
   for (const listener of [...listeners]) listener();
 }
 
-function setTransition(kind: ScreenTransitionKind): void {
-  transition = { token: transition.token + 1, kind };
+function setTransition(kind: ScreenTransitionKind, suppressDirectional = false): void {
+  transition = { token: transition.token + 1, kind, suppressDirectional };
+}
+
+function isRootPair(from: string | null | undefined, to: string | null | undefined): boolean {
+  return typeof from === 'string' && typeof to === 'string'
+    && isTopLevelRoot(from) && isTopLevelRoot(to);
 }
 
 export function subscribeRouteHistory(listener: () => void): () => void {
@@ -93,7 +105,7 @@ export function observeRouteChange(
     entries.push({ key: location.key, pathname: location.pathname });
     index = entries.length - 1;
     pendingPopAnimation = false;
-    setTransition('forward');
+    setTransition('forward', isRootPair(previousPathname, location.pathname));
     observePhoneOwnedRouteChange(previousPathname, location.pathname);
     emit();
     return;
@@ -106,13 +118,20 @@ export function observeRouteChange(
     index = found;
     // The top-row Back consumes its predecessor before asking React Router to
     // pop, so the cursor is already at the destination when the POP arrives.
-    const kind: ScreenTransitionKind = pendingPopAnimation || found < previousIndex
+    const wasPendingPopAnimation = pendingPopAnimation;
+    // The top-row Back consumes its predecessor before asking React Router to
+    // pop, so `previousPathname` is already the destination for that path. The
+    // actually displayed source is the entry one step forward in that case.
+    const displayedSource = wasPendingPopAnimation
+      ? entries[previousIndex + 1]?.pathname ?? previousPathname
+      : previousPathname;
+    const kind: ScreenTransitionKind = wasPendingPopAnimation || found < previousIndex
       ? 'back'
       : found > previousIndex
         ? 'forward'
         : 'none';
     pendingPopAnimation = false;
-    setTransition(kind);
+    setTransition(kind, kind !== 'none' && isRootPair(displayedSource, location.pathname));
     observePhoneOwnedRouteChange(previousPathname, location.pathname);
     emit();
     return;

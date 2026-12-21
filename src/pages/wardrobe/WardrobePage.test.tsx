@@ -389,6 +389,12 @@ function openItemDetailsDialog(itemName = 'Coat') {
   return props!;
 }
 
+function renderOutfitsPage(options: { seed?: GetWardrobe200Item[]; categories?: string[]; retry?: number } = {}) {
+  const rendered = renderPage(options);
+  fireEvent.click(screen.getByRole('tab', { name: 'My Outfits' }));
+  return rendered;
+}
+
 async function flush() {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -511,7 +517,7 @@ describe('WardrobePage saved outfit look cards', () => {
       },
     })));
 
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     const image = screen.getByTestId('outfit-thumbnail-outfit-1');
     expect(image).toHaveAttribute('src', LOOK_THUMB_URL);
@@ -540,7 +546,7 @@ describe('WardrobePage saved outfit look cards', () => {
       ],
     });
 
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     expect(screen.getByRole('heading', { name: 'Untitled Outfit' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Edit outfit' })).toBeInTheDocument();
@@ -555,7 +561,7 @@ describe('WardrobePage saved outfit look cards', () => {
    * request. The look action now lives only inside Edit Outfit.
    */
   it('never derives the image from wearable items: no generation shows the placeholder', () => {
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     expect(screen.queryByTestId('outfit-thumbnail-outfit-1')).toBeNull();
     expect(screen.getByTestId('outfit-cover-placeholder')).toBeInTheDocument();
@@ -574,7 +580,7 @@ describe('WardrobePage saved outfit look cards', () => {
       latestGeneration: { id: 'gen-2', status: 'Pending', errorCode: null, createdAt: '2026-06-02T00:00:00.000Z' },
     })));
 
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     const badge = screen.getByTestId('outfit-look-badge-pending');
     expect(badge).toHaveTextContent('Pending');
@@ -608,7 +614,7 @@ describe('WardrobePage saved outfit look cards', () => {
       latestGeneration: { id: 'gen-2', status: 'Processing', errorCode: null, createdAt: '2026-06-02T00:00:00.000Z' },
     })));
 
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     const badge = screen.getByTestId('outfit-look-badge-processing');
     expect(badge).toHaveTextContent('Processing');
@@ -625,7 +631,7 @@ describe('WardrobePage saved outfit look cards', () => {
       latestGeneration: { id: 'gen-2', status: 'Failed', errorCode: 'base_photo_unavailable', createdAt: '2026-06-02T00:00:00.000Z' },
     })));
 
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     expect(screen.getByText('Last try-on failed')).toBeInTheDocument();
     expect(screen.queryByText('No look yet')).toBeNull();
@@ -649,7 +655,7 @@ describe('WardrobePage saved outfit look cards', () => {
       look: { generationId: 'gen-1', url: null, createdAt: '2026-06-01T00:00:00.000Z' },
     })));
 
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     expect(screen.getByText('Image unavailable')).toBeInTheDocument();
     expect(screen.queryByText('No look yet')).toBeNull();
@@ -664,7 +670,7 @@ describe('WardrobePage saved outfit look cards', () => {
       look: { generationId: 'gen-1', url: null, createdAt: '2026-06-01T00:00:00.000Z' },
     })));
 
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     expect(screen.getByTestId('outfit-cover-skeleton-outfit-1')).toHaveAttribute('aria-busy', 'true');
     expect(screen.queryByText('Image unavailable')).toBeNull();
@@ -678,7 +684,7 @@ describe('WardrobePage saved outfit look cards', () => {
       look: { generationId: 'gen-1', url: LOOK_URL, createdAt: '2026-06-01T00:00:00.000Z' },
     })));
 
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     expect(screen.getByTestId('outfit-look-badge-failed')).toHaveTextContent('Failed');
     expect(screen.getByTestId('outfit-thumbnail-outfit-1')).toHaveAttribute('src', LOOK_URL);
@@ -711,7 +717,7 @@ describe('WardrobePage saved outfit look cards', () => {
       outfit({ id: 'outfit-missing', name: 'Missing', latestGeneration: undefined, look: null }),
     ];
     mockOutfits({ outfits: fixtures });
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     for (const fixture of fixtures) {
       expect(screen.queryByTestId(`outfit-status-row-${fixture.id}`)).toBeNull();
@@ -780,7 +786,7 @@ describe('WardrobePage saved outfit look cards', () => {
       }),
     ];
     mockOutfits({ outfits: fixtures });
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     const articles = screen.getAllByRole('article');
     expect(articles).toHaveLength(fixtures.length);
@@ -797,7 +803,7 @@ describe('WardrobePage saved outfit look cards', () => {
   it('renders no look action on locally submitting and accepted cards', async () => {
     let resolveLook!: (value: { generation_id: string; outfit_id: string }) => void;
     generateLook.mockReturnValueOnce(new Promise((resolve) => { resolveLook = resolve; }));
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     openOutfitEditor();
     requestLookFromEditor();
@@ -825,7 +831,7 @@ describe('WardrobePage saved outfit look cards', () => {
 
   it('renders no look action on a locally unresolved card after the ambiguous outcome is dismissed', async () => {
     generateLook.mockRejectedValueOnce(new Error('Network Error'));
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
     openOutfitEditor();
     requestLookFromEditor();
     fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
@@ -840,7 +846,7 @@ describe('WardrobePage saved outfit look cards', () => {
   });
 
   it('starts nothing on card open; the Look hand-off closes the editor and opens the standalone confirmation', () => {
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
     expect(generateLook).not.toHaveBeenCalled();
 
     const props = openOutfitEditor();
@@ -859,7 +865,7 @@ describe('WardrobePage saved outfit look cards', () => {
   it.each(['Cancel', 'Escape', 'overlay', 'Close'] as const)(
     'dismissing an idle confirmation via %s sends nothing and reopens the editor with the same selection',
     async (method) => {
-      renderPage({ seed: [] });
+      renderOutfitsPage({ seed: [] });
       openOutfitEditor();
       const dialog = requestLookFromEditor();
       if (method === 'Cancel') {
@@ -883,7 +889,7 @@ describe('WardrobePage saved outfit look cards', () => {
   );
 
   it('confirms once with Mode A body and an idempotency key, installing the accepted latch and returning focus to the card', async () => {
-    const { queryClient } = renderPage({ seed: [] });
+    const { queryClient } = renderOutfitsPage({ seed: [] });
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockReturnValue(new Promise(() => {}));
 
     openOutfitEditor();
@@ -910,7 +916,7 @@ describe('WardrobePage saved outfit look cards', () => {
   });
 
   it('does not dispatch a fresh confirmation when the live row no longer offers a look action', async () => {
-    const { rerender, queryClient } = renderPage({ seed: [] });
+    const { rerender, queryClient } = renderOutfitsPage({ seed: [] });
     openOutfitEditor();
     requestLookFromEditor();
 
@@ -931,7 +937,7 @@ describe('WardrobePage saved outfit look cards', () => {
   it('cannot dispatch a second generation while the first confirm is in flight', async () => {
     let resolveLook!: (value: { generation_id: string; outfit_id: string }) => void;
     generateLook.mockReturnValueOnce(new Promise((resolve) => { resolveLook = resolve; }));
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     openOutfitEditor();
     requestLookFromEditor();
@@ -958,7 +964,7 @@ describe('WardrobePage saved outfit look cards', () => {
         data: { error: 'daily_credits_exhausted', message: 'Daily AI credits exhausted. Resets tomorrow.' },
       },
     });
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     openOutfitEditor();
     requestLookFromEditor();
@@ -979,7 +985,7 @@ describe('WardrobePage saved outfit look cards', () => {
 
   it('keeps the original key and body for a manual retry of the same unresolved confirmation', async () => {
     generateLook.mockRejectedValueOnce(new Error('Network Error'));
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     openOutfitEditor();
     requestLookFromEditor();
@@ -1004,7 +1010,7 @@ describe('WardrobePage saved outfit look cards', () => {
 
   it('keeps an unresolved attempt across dismissal, offers recovery, and reopens the same-key confirmation', async () => {
     generateLook.mockRejectedValueOnce(new Error('Network Error'));
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     openOutfitEditor();
     requestLookFromEditor();
@@ -1035,7 +1041,7 @@ describe('WardrobePage saved outfit look cards', () => {
 
   it('keeps polling outfits and credits while an unresolved attempt exists even with a stale non-active row', async () => {
     generateLook.mockRejectedValueOnce(new Error('Network Error'));
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     openOutfitEditor();
     requestLookFromEditor();
@@ -1061,7 +1067,7 @@ describe('WardrobePage saved outfit look cards', () => {
       look: { generationId: 'gen-1', url: LOOK_URL, createdAt: 'x' },
     });
     mockOutfits(outfitResponse(staleComplete));
-    const { rerender, queryClient } = renderPage({ seed: [] });
+    const { rerender, queryClient } = renderOutfitsPage({ seed: [] });
     openOutfitEditor();
     requestLookFromEditor();
     fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
@@ -1101,7 +1107,7 @@ describe('WardrobePage saved outfit look cards', () => {
   });
 
   it('clears an accepted latch when a newer authoritative latest generation supersedes it', async () => {
-    const { rerender, queryClient } = renderPage({ seed: [] });
+    const { rerender, queryClient } = renderOutfitsPage({ seed: [] });
     openOutfitEditor();
     requestLookFromEditor();
     fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
@@ -1117,7 +1123,7 @@ describe('WardrobePage saved outfit look cards', () => {
 
   it('treats a later authoritative terminal Failed as a new confirmation with a new key', async () => {
     generateLook.mockRejectedValueOnce(new Error('Network Error'));
-    const { rerender, queryClient } = renderPage({ seed: [] });
+    const { rerender, queryClient } = renderOutfitsPage({ seed: [] });
     openOutfitEditor();
     requestLookFromEditor();
     fireEvent.click(screen.getByRole('button', { name: 'Generate look (1 credit)' }));
@@ -1146,7 +1152,7 @@ describe('WardrobePage saved outfit look cards', () => {
 });
 describe('WardrobePage outfit creation entry', () => {
   it('offers no create entry on a page that already has outfits', () => {
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     expect(screen.queryByRole('button', { name: /Create Outfit/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /\+ Create Outfit/ })).toBeNull();
@@ -1156,7 +1162,7 @@ describe('WardrobePage outfit creation entry', () => {
 
   it('offers no create entry in the empty state and points at the Fitting Room instead', () => {
     mockOutfits({ outfits: [] });
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     expect(screen.getByText('No outfits yet')).toBeInTheDocument();
     expect(screen.getByText(/Outfits are composed in the Fitting Room/)).toBeInTheDocument();
@@ -1169,7 +1175,7 @@ describe('WardrobePage outfit creation entry', () => {
         { id: 'item-1', name: 'Coat', category: 'Outerwear', images: [], archivedAt: '2026-03-01T09:00:00.000Z' },
       ],
     })));
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     const opener = screen.getByRole('button', { name: 'Edit Rainy Day' });
     expect(opener).toBeInTheDocument();
@@ -1195,7 +1201,7 @@ describe('WardrobePage outfit cleanup notice', () => {
    * of the outfits list so the card leaves.
    */
   it('refreshes the outfits list when the dialog reports a completed delete', async () => {
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
     const dialog = await openOutfitDialog();
 
     await act(async () => {
@@ -1221,7 +1227,7 @@ describe('WardrobePage outfit cleanup notice', () => {
     expect(await cacheStore.read(fencedKey)).toBeNull();
 
     outfitsRefetchFails = true;
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
     const dialog = await openOutfitDialog();
     await act(async () => {
       dialog.onSuccess?.();
@@ -1241,7 +1247,7 @@ describe('WardrobePage outfit cleanup notice', () => {
     await seedCachedImage(fencedKey);
     await fenceUnknownDelete([fencedKey]);
 
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
     const dialog = await openOutfitDialog();
     await act(async () => {
       dialog.onSuccess?.();
@@ -1256,20 +1262,20 @@ describe('WardrobePage outfit cleanup notice', () => {
   });
 
   it('paints no "still cleaning up" notice, because nothing is deleted but the row', () => {
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
     expect(screen.queryByText(/still being cleaned up/)).toBeNull();
   });});
 
 describe('WardrobePage dialog scroll lock', () => {
   it('does not lock while the look dialog is mounted but closed', () => {
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(isDocumentScrollLocked()).toBe(false);
   });
 
   it('locks from the look dialog open until Cancel and uses official buttons', async () => {
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
     expect(isDocumentScrollLocked()).toBe(false);
 
     openOutfitEditor();
@@ -1293,7 +1299,7 @@ describe('WardrobePage dialog scroll lock', () => {
   });
 
   it('keeps one modal and one scroll lock through the sequential editor-to-confirmation handoff', async () => {
-    renderPage({ seed: [] });
+    renderOutfitsPage({ seed: [] });
 
     openOutfitEditor();
     await waitFor(() => expect(isDocumentScrollLocked()).toBe(true));

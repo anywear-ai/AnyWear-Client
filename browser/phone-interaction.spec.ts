@@ -523,7 +523,10 @@ test.describe('phone bottom bar — Option B, final icons and ledger navigation'
     const wardrobe = nav.getByRole('link', { name: 'Wardrobe', exact: true });
     await expect(dashboard).toHaveAttribute('aria-current', 'page');
     await expect(wardrobe).not.toHaveAttribute('aria-current');
-    expect(await dashboard.locator('svg').getAttribute('fill')).toBe('currentColor');
+    // #521: the phone Dashboard is Lucide House, heavier-stroke-only, no fill.
+    expect(await dashboard.locator('svg').getAttribute('class')).toContain('lucide-house');
+    expect(await dashboard.locator('svg').getAttribute('fill')).toBe('none');
+    expect(await dashboard.locator('svg').getAttribute('stroke-width')).toBe('2.75');
     expect(await wardrobe.locator('svg').getAttribute('fill')).toBe('none');
     expect(await dashboard.evaluate((element) => getComputedStyle(element).color))
       .not.toBe(await wardrobe.evaluate((element) => getComputedStyle(element).color));
@@ -532,7 +535,9 @@ test.describe('phone bottom bar — Option B, final icons and ledger navigation'
     const before = await page.evaluate(() => history.length);
     await wardrobe.click();
     await expect(page).toHaveURL(/\/wardrobe$/);
-    await expect(page.getByTestId('top-row-back')).toHaveAccessibleName('Back');
+    // A top-level root reached from another root shows no Back or leading slot.
+    await expect(page.getByTestId('top-row-back')).toHaveCount(0);
+    await expect(page.getByTestId('top-row-back-slot')).toHaveCount(0);
     expect(await page.evaluate(() => history.length)).toBe(before + 1);
     await expect(wardrobe).toHaveAttribute('aria-current', 'page');
 
@@ -542,7 +547,7 @@ test.describe('phone bottom bar — Option B, final icons and ledger navigation'
     await wardrobe.click();
     expect(page.url()).toBe(urlBefore);
     expect(await page.evaluate(() => history.length)).toBe(historyBefore);
-    await expect(page.getByTestId('top-row-back')).toBeVisible();
+    await expect(page.getByTestId('top-row-back')).toHaveCount(0);
 
     // Fitting Room selected cue is heavier-stroke-only, no fill.
     await nav.getByRole('link', { name: 'Fitting Room', exact: true }).click();
@@ -662,75 +667,97 @@ test.describe('phone bottom bar — Option B, final icons and ledger navigation'
 });
 
 test.describe('unified top-row Back — reserved slot, chronology and cold fallbacks', () => {
-  test('keeps 72×44 slot, 52px row, 16px gutters and 8px gaps stable when Back appears', async ({ page }) => {
+  test('keeps the fixed 44×44 non-root slot, 52px row, 16px gutters and 8px gaps, and no root slot', async ({ page }) => {
     await setupPhone(page);
     await page.goto('/dashboard');
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
     const header = page.getByTestId('shell-top-row');
 
     const measure = () => header.evaluate((element) => {
-      const kids = Array.from(element.children) as HTMLElement[];
-      const rect = (target: HTMLElement) => {
+      const rect = (target: Element | null | undefined) => {
+        if (!target) return null;
         const box = target.getBoundingClientRect();
         return { x: box.x, y: box.y, width: box.width, height: box.height, right: box.right, bottom: box.bottom };
       };
+      const slot = element.querySelector('[data-testid="top-row-back-slot"]');
+      const title = element.querySelector(':scope > span');
+      const ask = element.querySelector('a[href="/stylist"]');
+      const tablist = element.querySelector('[role="tablist"]');
+      const back = element.querySelector('[data-testid="top-row-back"]');
       return {
         header: rect(element),
-        slot: rect(kids[0]!),
-        title: rect(kids[1]!),
-        ask: rect(kids[2]!),
-        slotChildren: kids[0]!.children.length,
-        back: element.querySelector('[data-testid="top-row-back"]') !== null,
+        slot: rect(slot),
+        title: rect(title),
+        ask: rect(ask),
+        tablist: rect(tablist),
+        slotChildren: slot?.children.length ?? null,
+        back: back !== null,
       };
     });
 
     const cold = await measure();
     expect(Math.round(cold.header.height)).toBe(52);
-    expect(Math.round(cold.slot.width)).toBe(72);
-    expect(Math.round(cold.slot.height)).toBe(44);
-    expect(Math.round(cold.title.x)).toBe(96);
-    expect(Math.round(cold.ask.right)).toBe(374);
-    expect(Math.round(cold.ask.height)).toBe(44);
-    expect(Math.round(cold.title.x - cold.slot.right)).toBe(8);
-    expect(Math.round(cold.ask.x - cold.title.right)).toBe(8);
+    expect(cold.slot).toBeNull();
+    expect(Math.round(cold.title!.x)).toBe(16);
+    expect(Math.round(cold.ask!.right)).toBe(374);
+    expect(Math.round(cold.ask!.height)).toBe(44);
+    expect(Math.round(cold.ask!.x - cold.title!.right)).toBe(8);
     expect(cold.back).toBe(false);
-    // The empty slot is absent from the accessibility tree and focus order.
+    // A top-level root has no leading return slot, focus stop or AT node.
     expect(await page.getByRole('button', { name: 'Back', exact: true }).count()).toBe(0);
-    expect(await page.getByTestId('top-row-back-slot').getByRole('button').count()).toBe(0);
-    expect(await page.getByTestId('top-row-back-slot').getAttribute('aria-hidden')).toBeNull();
 
     await bar(page).getByRole('link', { name: 'Wardrobe', exact: true }).click();
     await expect(page).toHaveURL(/\/wardrobe$/);
-    const warm = await measure();
-    expect(warm.back).toBe(true);
-    expect(Math.round(warm.header.height)).toBe(52);
-    expect(Math.round(warm.slot.width)).toBe(72);
-    expect(Math.round(warm.slot.height)).toBe(44);
-    expect(warm.title.x).toBe(cold.title.x);
-    expect(warm.ask.x).toBe(cold.ask.x);
-    expect(warm.ask.width).toBe(cold.ask.width);
+    await expect(page.getByRole('tab', { name: 'Active', exact: true })).toBeVisible();
+    const warmRoot = await measure();
+    expect(warmRoot.back).toBe(false);
+    expect(warmRoot.slot).toBeNull();
+    expect(warmRoot.title).toBeNull();
+    expect(warmRoot.tablist).not.toBeNull();
+    expect(Math.round(warmRoot.tablist!.x)).toBe(16);
+    expect(Math.round(warmRoot.tablist!.height)).toBe(44);
+    expect(Math.round(warmRoot.ask!.right)).toBe(374);
+    expect(Math.round(warmRoot.ask!.height)).toBe(44);
+    expect(Math.round(warmRoot.ask!.x - warmRoot.tablist!.right)).toBe(8);
+
+    await bar(page).getByRole('button', { name: 'Add wardrobe photo', exact: true }).click();
+    await expect(page).toHaveURL(/\/wardrobe\/add-photo$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Add wardrobe photo' })).toBeVisible();
+    const child = await measure();
+    expect(child.back).toBe(true);
+    expect(Math.round(child.header.height)).toBe(52);
+    expect(Math.round(child.slot!.width)).toBe(44);
+    expect(Math.round(child.slot!.height)).toBe(44);
+    expect(child.slotChildren).toBe(1);
+    expect(Math.round(child.title!.x)).toBe(68);
+    expect(Math.round(child.ask!.right)).toBe(374);
+    expect(Math.round(child.ask!.height)).toBe(44);
+    expect(Math.round(child.title!.x - child.slot!.right)).toBe(8);
+    expect(Math.round(child.ask!.x - child.title!.right)).toBe(8);
+
     const back = page.getByTestId('top-row-back');
     await expect(back).toBeVisible();
     await expect(back).toHaveAccessibleName('Back');
-    await expect(back).toHaveText('Back');
+    await expect(back).toHaveText('');
     const backBox = await back.boundingBox();
-    expect(Math.round(backBox!.width)).toBe(72);
+    expect(Math.round(backBox!.width)).toBe(44);
     expect(Math.round(backBox!.height)).toBe(44);
     expect(await back.locator('svg').getAttribute('aria-hidden')).toBe('true');
+    await expect(back.locator('svg')).toHaveCount(1);
     await expect(back).not.toHaveAttribute('aria-current');
     await expect(back).not.toHaveAttribute('aria-pressed');
     await expect(back).not.toHaveAttribute('aria-selected');
 
     await back.click();
-    await expect(page).toHaveURL(/\/dashboard$/);
-    expect((await measure()).back).toBe(false);
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    const returned = await measure();
+    expect(returned.back).toBe(false);
+    expect(returned.slot).toBeNull();
+    expect(returned.tablist).not.toBeNull();
   });
 
-  test('pops chronologically to the actually displayed predecessor, even across roots and stylist', async ({ page }) => {
+  test('pops chronologically to the actually displayed predecessor across roots, stylist and the camera page', async ({ page }) => {
     await setupPhone(page);
-    // Mounting /stylist twice can race a first-mount thread history read. It is
-    // not this navigation test's subject: answer the thread read with empty
-    // history so timing can never turn it into an unmocked Service call.
     await page.route('http://localhost:3000/chat/threads/**', (route) => {
       const threadId = new URL(route.request().url()).pathname.split('/')[3] ?? 'unknown';
       return route.fulfill({
@@ -747,15 +774,18 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     await nav.getByRole('link', { name: 'Settings', exact: true }).click();
     await nav.getByRole('link', { name: 'Fitting Room', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room$/);
-
-    // Warm Fitting Room root Back returns to Settings, not to Dashboard.
-    await page.getByTestId('top-row-back').click();
+    // Every root is free of Back, but each root-to-root entry is still observed history.
+    await expect(page.getByTestId('top-row-back')).toHaveCount(0);
+    await expect(page.getByTestId('top-row-back-slot')).toHaveCount(0);
+    await page.goBack();
     await expect(page).toHaveURL(/\/settings$/);
-    await page.getByTestId('top-row-back').click();
+    await expect(page.getByTestId('top-row-back')).toHaveCount(0);
+    await page.goBack();
     await expect(page).toHaveURL(/\/wardrobe$/);
-    await page.getByTestId('top-row-back').click();
+    await expect(page.getByTestId('top-row-back')).toHaveCount(0);
+    await page.goBack();
     await expect(page).toHaveURL(/\/dashboard$/);
-    expect(await page.getByTestId('top-row-back').count()).toBe(0);
+    expect(await page.getByTestId('top-row-back-slot').count()).toBe(0);
 
     // Warm /stylist and warm camera page both pop back to the actual invoker.
     await page.getByRole('link', { name: 'Ask Stylist', exact: true }).click();
@@ -774,7 +804,6 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/dashboard$/);
   });
-
   test('cold children replace to their parent with exact names, no predecessor and heading focus', async ({ page }) => {
     const state = await setupPhone(page);
     state.outfits = [structuredClone(outfit)];
@@ -782,7 +811,7 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     await expect(page.getByRole('heading', { level: 1, name: 'Item Details' })).toBeVisible();
     const itemBack = page.getByRole('button', { name: 'Back to Wardrobe', exact: true });
     await expect(itemBack).toBeVisible();
-    await expect(itemBack).toHaveText('Back');
+    await expect(itemBack).toHaveText('');
     await expect(page.getByRole('button', { name: 'Back', exact: true })).toHaveCount(0);
     expect(await page.locator('a, button').filter({ hasText: /Back to/ }).count()).toBe(0);
 
@@ -812,7 +841,7 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     await expect(page.getByRole('heading', { level: 1, name: 'Edit Outfit' })).toBeVisible();
     const outfitBack = page.getByRole('button', { name: 'Back to My outfits', exact: true });
     await expect(outfitBack).toBeVisible();
-    await expect(outfitBack).toHaveText('Back');
+    await expect(outfitBack).toHaveText('');
     await installLog();
     const outfitHistory = await page.evaluate(() => history.length);
     await outfitBack.click();
@@ -838,7 +867,7 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     await expect(page.getByRole('heading', { level: 1, name: 'Account information' })).toBeVisible();
     const settingsBack = page.getByRole('button', { name: 'Back to All settings', exact: true });
     await expect(settingsBack).toBeVisible();
-    await expect(settingsBack).toHaveText('Back');
+    await expect(settingsBack).toHaveText('');
     const settingsHistory = await page.evaluate(() => history.length);
     await installLog();
     await settingsBack.click();
@@ -849,16 +878,22 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement | null)?.textContent)).toBe('Settings');
   });
 
-  test('fresh roots, cold /stylist and cold /wardrobe/add-photo have no Back; auth has no bar', async ({ page }) => {
+  test('fresh roots and cold non-root routes have no Back; roots have no slot and non-roots keep the empty 44px slot', async ({ page }) => {
     await setupPhone(page);
-    for (const path of ['/dashboard', '/wardrobe', '/fitting-room', '/settings', '/stylist', '/wardrobe/add-photo']) {
+    for (const path of ['/dashboard', '/wardrobe', '/fitting-room', '/settings']) {
+      await page.goto(path);
+      expect(await page.getByTestId('top-row-back').count(), `${path} has no Back`).toBe(0);
+      expect(await page.getByTestId('top-row-back-slot').count(), `${path} has no leading return slot`).toBe(0);
+    }
+    for (const path of ['/stylist', '/wardrobe/add-photo']) {
       await page.goto(path);
       await expect(page.getByTestId('top-row-back-slot')).toBeVisible();
+      const box = await page.getByTestId('top-row-back-slot').boundingBox();
+      expect(Math.round(box!.width)).toBe(44);
+      expect(Math.round(box!.height)).toBe(44);
       expect(await page.getByTestId('top-row-back').count(), `${path} has no Back`).toBe(0);
     }
-
   });
-
   test('phone auth pages keep directional transitions with no bar, Back slot or Android coordinator', async ({ page }) => {
     await mockClientBoundaries(page);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -888,7 +923,7 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     await expect.poll(() => page.evaluate(() => Reflect.get(window, '__authPhoneLog'))).toContain('anywear-screen-back');
   });
 
-  test('warm push and pop animate directionally; reduced motion makes them instant with same history', async ({ page }) => {
+  test('root-to-root travel has no directional class; other pushes and pops animate, reduced motion is instant', async ({ page }) => {
     await setupPhone(page);
     await page.goto('/dashboard');
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
@@ -908,8 +943,14 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
       content: '[data-testid="route-region"].anywear-screen-forward, [data-testid="route-region"].anywear-screen-back { animation-duration: 3s !important; }',
     });
 
+    // Root-to-root: PUSH in the ledger, but no directional class or animation.
     await bar(page).getByRole('link', { name: 'Wardrobe', exact: true }).click();
     await expect(page).toHaveURL(/\/wardrobe$/);
+    expect(await page.evaluate(() => Reflect.get(window, '__transitionLog'))).toEqual([]);
+
+    // A non-root push still enters from the right.
+    await page.getByRole('link', { name: 'Ask Stylist', exact: true }).click();
+    await expect(page).toHaveURL(/\/stylist$/);
     await expect.poll(() => page.evaluate(() => Reflect.get(window, '__transitionLog'))).toContain('anywear-screen-forward');
     const animation = await page.getByTestId('route-region').evaluate((element) => ({
       name: getComputedStyle(element).animationName,
@@ -919,14 +960,26 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     expect(animation.duration).not.toBe('0s');
 
     await page.getByTestId('top-row-back').click();
-    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    await expect.poll(() => page.evaluate(() => Reflect.get(window, '__transitionLog'))).toContain('anywear-screen-back');
+
+    // Reset the log: the next root pair is still lateral, the following non-root is not.
+    await page.evaluate(() => Reflect.set(window, '__transitionLog', [] as string[]));
+    await bar(page).getByRole('link', { name: 'Settings', exact: true }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+    expect(await page.evaluate(() => Reflect.get(window, '__transitionLog'))).toEqual([]);
+    await page.getByRole('link', { name: 'Ask Stylist', exact: true }).click();
+    await expect(page).toHaveURL(/\/stylist$/);
+    await expect.poll(() => page.evaluate(() => Reflect.get(window, '__transitionLog'))).toContain('anywear-screen-forward');
+    await page.getByTestId('top-row-back').click();
+    await expect(page).toHaveURL(/\/settings$/);
     await expect.poll(() => page.evaluate(() => Reflect.get(window, '__transitionLog'))).toContain('anywear-screen-back');
 
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto('/dashboard');
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
-    await bar(page).getByRole('link', { name: 'Wardrobe', exact: true }).click();
-    await expect(page).toHaveURL(/\/wardrobe$/);
+    await page.getByRole('link', { name: 'Ask Stylist', exact: true }).click();
+    await expect(page).toHaveURL(/\/stylist$/);
     const reduced = await page.getByTestId('route-region').evaluate((element) => ({
       name: getComputedStyle(element).animationName,
       duration: getComputedStyle(element).animationDuration,
@@ -1049,8 +1102,9 @@ test.describe('dedicated phone Add wardrobe photo page', () => {
     await expect(page).toHaveURL(/\/wardrobe$/);
     expect(state.mutations.filter((entry) => entry.path === '/wardrobe/upload-url')).toHaveLength(1);
     expect(state.mutations.filter((entry) => entry.path === '/wardrobe/upload')).toHaveLength(1);
-    // Wardrobe itself was pushed from Dashboard, so its own chronological Back stays.
-    await expect(page.getByTestId('top-row-back')).toHaveAccessibleName('Back');
+    // #521: Wardrobe is an exact root, so even the warm Dashboard→Wardrobe entry has no Back.
+    await expect(page.getByTestId('top-row-back')).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: 'Active', exact: true })).toBeVisible();
   });
 
   test('cold direct single success replaces to /wardrobe; multi stays with summary and retry', async ({ page }) => {
@@ -1104,34 +1158,48 @@ test.describe('dedicated phone Add wardrobe photo page', () => {
   });
 });
 
-test.describe('Active / Storage Box tabs fit at phone width', () => {
-  for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 640 }]) {
-    test(`keeps both labels inside equal controls with official tab semantics at ${viewport.width}`, async ({ page }) => {
+test.describe('three-way Wardrobe tabs fit at phone width', () => {
+  for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 568 }]) {
+    test(`keeps all three labels inside the top-row equal controls with real tab treatment at ${viewport.width}`, async ({ page }) => {
       await setupPhone(page);
       await page.setViewportSize(viewport);
       await page.goto('/wardrobe');
       await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible();
 
       const tablist = page.getByRole('tablist');
+      await expect(tablist).toHaveCount(1);
       await expect(tablist).toBeVisible();
+      await expect(page.getByTestId('shell-top-row').getByRole('tablist')).toHaveCount(1);
+      await expect(page.getByTestId('top-row-back')).toHaveCount(0);
+      await expect(page.getByTestId('top-row-back-slot')).toHaveCount(0);
+      await expect(page.getByText('Ask Stylist', { exact: true })).toBeVisible();
+      const askBox = await page.getByRole('link', { name: 'Ask Stylist', exact: true }).boundingBox();
+      expect(askBox!.height).toBeGreaterThanOrEqual(44);
+      const headerBox = await page.getByTestId('shell-top-row').boundingBox();
+      expect(Math.round(headerBox!.height)).toBe(52);
+
       const active = page.getByRole('tab', { name: 'Active', exact: true });
       const storage = page.getByRole('tab', { name: 'Storage Box', exact: true });
+      const outfits = page.getByRole('tab', { name: 'My Outfits', exact: true });
       await expect(active).toHaveAttribute('aria-selected', 'true');
       await expect(storage).toHaveAttribute('aria-selected', 'false');
-      await expect(page.getByRole('tabpanel')).toHaveCount(1);
+      await expect(outfits).toHaveAttribute('aria-selected', 'false');
+      expect(await page.locator('[role="tabpanel"]').count()).toBe(3);
+      expect(await page.locator('[role="tabpanel"]:not([hidden])').count()).toBe(1);
 
       const measured = await tablist.evaluate((element) => {
         const tabs = Array.from(element.querySelectorAll('[role="tab"]')) as HTMLElement[];
         const box = (target: HTMLElement) => {
           const rect = target.getBoundingClientRect();
-          return { x: rect.x, width: rect.width, height: rect.height, right: rect.right };
+          return { x: rect.x, width: rect.width, height: rect.height, right: rect.right, bottom: rect.bottom };
         };
         return {
           list: {
-            width: element.getBoundingClientRect().width,
+            ...box(element),
             scrollWidth: element.scrollWidth,
             clientWidth: element.clientWidth,
             overflowX: getComputedStyle(element).overflowX,
+            background: getComputedStyle(element).backgroundColor,
           },
           tabs: tabs.map((tab) => ({
             ...box(tab),
@@ -1142,36 +1210,112 @@ test.describe('Active / Storage Box tabs fit at phone width', () => {
             clientHeight: tab.clientHeight,
             textOverflow: getComputedStyle(tab).textOverflow,
             whiteSpace: getComputedStyle(tab).whiteSpace,
-            fontWeight: getComputedStyle(tab).fontWeight,
-            decoration: getComputedStyle(tab).textDecorationLine,
           })),
         };
       });
       expect(measured.list.overflowX).not.toBe('auto');
       expect(measured.list.scrollWidth).toBeLessThanOrEqual(measured.list.clientWidth + 1);
-      expect(measured.tabs).toHaveLength(2);
-      expect(Math.abs(measured.tabs[0]!.width - measured.tabs[1]!.width)).toBeLessThan(1);
+      expect(measured.list.height).toBe(44);
+      expect(measured.list.background).toBe('rgba(0, 0, 0, 0)');
+      expect(measured.tabs).toHaveLength(3);
+      expect(measured.tabs.map((tab) => tab.text)).toEqual(['Active', 'Storage Box', 'My Outfits']);
       for (const tab of measured.tabs) {
+        expect(Math.abs(tab.width - measured.tabs[0]!.width)).toBeLessThan(1);
         expect(tab.height).toBeGreaterThanOrEqual(44);
         expect(tab.width).toBeGreaterThanOrEqual(44);
         expect(tab.scrollWidth).toBeLessThanOrEqual(tab.clientWidth + 1);
         expect(tab.scrollHeight).toBeLessThanOrEqual(tab.clientHeight + 1);
         expect(tab.textOverflow).not.toBe('ellipsis');
         expect(tab.whiteSpace).not.toBe('nowrap');
+        expect(tab.right).toBeLessThanOrEqual(askBox!.x - 8 + 0.5);
       }
-      expect(measured.tabs[0]!.fontWeight).not.toBe(measured.tabs[1]!.fontWeight);
-      expect(measured.tabs[0]!.decoration).toContain('underline');
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
+      const styles = (tab: import('@playwright/test').Locator) => tab.evaluate((element) => {
+        const style = getComputedStyle(element);
+        const after = getComputedStyle(element, '::after');
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const ink = range.getBoundingClientRect();
+        const box = element.getBoundingClientRect();
+        return {
+          weight: style.fontWeight,
+          decoration: style.textDecorationLine,
+          background: style.backgroundColor,
+          shadow: style.boxShadow,
+          border: style.borderTopWidth,
+          afterOpacity: after.opacity,
+          afterHeight: after.height,
+          afterWidth: after.width,
+          afterBottom: after.bottom,
+          afterLeft: after.left,
+          afterRight: after.right,
+          afterRadius: after.borderRadius,
+          afterBackground: after.backgroundColor,
+          afterTransition: after.transitionDuration,
+          afterTransitionProperty: after.transitionProperty,
+          tabWidth: box.width,
+          clearance: box.bottom - 3 - ink.bottom,
+          color: style.color,
+        };
+      });
+
+      for (const selected of [active, storage, outfits]) {
+        await selected.click();
+        await expect(selected).toHaveAttribute('aria-selected', 'true');
+        await expect.poll(async () => (await styles(selected)).afterOpacity).toBe('1');
+        const selectedStyle = await styles(selected);
+        expect(selectedStyle.weight).toBe('700');
+        expect(selectedStyle.afterHeight).toBe('3px');
+        expect(Math.abs(parseFloat(selectedStyle.afterWidth) - selectedStyle.tabWidth)).toBeLessThan(1);
+        expect(selectedStyle.afterBottom).toBe('0px');
+        expect(selectedStyle.afterLeft).toBe('0px');
+        expect(selectedStyle.afterRight).toBe('0px');
+        expect(selectedStyle.afterRadius).toBe('0px');
+        expect(selectedStyle.afterBackground).toBe(selectedStyle.color);
+        expect(selectedStyle.clearance).toBeGreaterThanOrEqual(2);
+        expect(selectedStyle.decoration).toBe('none');
+        expect(selectedStyle.background).toBe('rgba(0, 0, 0, 0)');
+        expect(selectedStyle.border).toBe('0px');
+        expect(selectedStyle.shadow === 'none' || /^(?:rgba\(0, 0, 0, 0\) 0px 0px 0px 0px(?:, )?)+$/.test(selectedStyle.shadow)).toBe(true);
+        for (const other of [active, storage, outfits].filter((tab) => tab !== selected)) {
+          await expect(other).toHaveAttribute('aria-selected', 'false');
+          await expect.poll(async () => (await styles(other)).afterOpacity).toBe('0');
+          const otherStyle = await styles(other);
+          expect(otherStyle.weight).toBe('500');
+          expect(otherStyle.decoration).toBe('none');
+        }
+        await expect(page).toHaveURL(/\/wardrobe$/);
+      }
+
+      await active.click();
+      await expect(page.getByRole('button', { name: 'View T-Shirt details', exact: true })).toBeVisible();
       await storage.click();
-      await expect(storage).toHaveAttribute('aria-selected', 'true');
-      await expect(active).toHaveAttribute('aria-selected', 'false');
       await expect(page.getByRole('button', { name: 'Restore T-Shirt', exact: true })).toBeVisible();
+      await outfits.click();
+      await expect(page.getByRole('heading', { name: 'My Outfits', exact: true })).toBeVisible();
+      expect(await page.evaluate(() => window.location.search)).toBe('');
+      expect(await page.evaluate(() => window.location.hash)).toBe('');
+
+      // The official primitive's roving keyboard behaviour selects the next tab.
+      await active.click();
+      await expect(active).toHaveAttribute('aria-selected', 'true');
+      await active.focus();
+      await page.keyboard.press('ArrowRight');
+      await expect(storage).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(storage).toHaveAttribute('aria-selected', 'true');
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+
+      // Reduced motion makes the selected indicator transition instant.
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await active.click();
+      await expect(active).toHaveAttribute('aria-selected', 'true');
+      await expect.poll(async () => (await styles(active)).afterOpacity).toBe('1');
+      expect((await styles(active)).afterTransitionProperty).toBe('none');
     });
   }
 });
-
 test.describe('width-scoped phone target floor at a narrow fine pointer', () => {
   test('key phone routes keep real >=44×44 controls without relying on coarse-pointer media', async ({ page }) => {
     const state = await setupPhone(page);
@@ -1242,8 +1386,8 @@ test.describe('Fitting Room phone hub and five-step wizard', () => {
     await expect(bar(page).getByRole('link', { name: 'Fitting Room', exact: true })).toHaveAttribute('aria-current', 'location');
     await expect(page.getByTestId('top-row-back')).toHaveAccessibleName('Back');
     const next1 = page.getByRole('button', { name: 'Next: To try on', exact: true });
-    await expect(next1).toBeDisabled();
-    await expect(page.getByText('Stage at least one available piece to continue.')).toBeVisible();
+    await expect(next1).toBeEnabled();
+    await expect(page.getByText('Stage pieces here, or choose a saved outfit in the next step.')).toBeVisible();
 
     await page.getByRole('button', { name: 'Add T-Shirt to try on', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Remove T-Shirt from try on', exact: true })).toBeVisible();
@@ -1253,6 +1397,7 @@ test.describe('Fitting Room phone hub and five-step wizard', () => {
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/2$/);
     await expect(page.getByText('Step 2 of 5')).toBeVisible();
     await expect(page.getByRole('heading', { level: 1, name: 'To try on' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Add from Outfit', exact: true })).toBeVisible();
     const next2 = page.getByRole('button', { name: 'Next: Choose base photo', exact: true });
     await expect(next2).toBeDisabled();
     await expect(page.getByText('Select 1 to 5 pieces to continue.')).toBeVisible();
@@ -1317,20 +1462,6 @@ test.describe('Fitting Room phone hub and five-step wizard', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room', exact: true })).toBeVisible();
     await expect(page.getByText('Start a try-on from the Fitting Room hub to continue.')).toBeVisible();
     await expect(page.getByTestId('top-row-back')).toHaveCount(0);
-  });
-
-  test('History Reuse stages and ticks, then pushes Step 2 instead of generating', async ({ page }) => {
-    const state = makeState({ generations: [structuredClone(historyRow)] });
-    await setupPhone(page, state);
-    await page.goto('/fitting-room');
-    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room', exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Reuse Outfit', exact: true }).click();
-    await expect(page).toHaveURL(/\/fitting-room\/wizard\/2$/);
-    await expect(page.getByText('Step 2 of 5')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Selected T-Shirt', exact: true })).toBeVisible();
-    expect(state.stagedIds).toContain(ITEM_ID);
-    expect(state.mutations.some((entry) => entry.method === 'POST' && entry.path === `/fitting-rooms/${ROOM_ID}/items`)).toBe(true);
-    expect(state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(0);
   });
 
   test('Step 3 Next stays enabled without a photo; Save stays on Compose and a 400 stays on Step 4', async ({ page }) => {
@@ -1443,6 +1574,7 @@ test.describe('phone full-page Edit Outfit and Dialog register', () => {
     const state = await setupPhone(page);
     state.outfits = [structuredClone(outfit)];
     await page.goto('/wardrobe');
+    await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
     await page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/wardrobe/outfits/${OUTFIT_ID}$`));
     await expect(page.getByRole('heading', { level: 1, name: 'Edit Outfit', exact: true })).toBeVisible();
@@ -1539,7 +1671,7 @@ test.describe('desktop direct-ID surfaces stay desktop and keep Dialog-over-Ward
     await expect(page).toHaveURL(/\/wardrobe$/);
     await expect(page.getByRole('dialog', { name: 'Edit Outfit', exact: true })).toHaveCount(0);
     await expect(page.getByRole('heading', { level: 1, name: 'Wardrobe', exact: true })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'My Outfits', exact: true })).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Active', exact: true })).toHaveAttribute('aria-selected', 'true');
     expect(await page.evaluate(() => history.length)).toBe(beforeOutfitClose);
     await expect(page.getByTestId('top-row-back')).toHaveCount(0);
   });
@@ -1718,7 +1850,7 @@ test.describe('phone wizard review fixes', () => {
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
     await expect(page.getByText('Step 1 of 5')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeEnabled();
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/fitting-room$/);
 
@@ -1732,7 +1864,7 @@ test.describe('phone wizard review fixes', () => {
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
     await expect(page.getByText('Step 1 of 5')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeEnabled();
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/fitting-room$/);
 
@@ -1793,7 +1925,7 @@ test.describe('phone wizard review fixes', () => {
     await page.getByRole('button', { name: /Second room/ }).click();
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
-    await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeEnabled();
     await page.getByRole('button', { name: 'Add T-Shirt to try on', exact: true }).click();
     await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
     await page.getByRole('button', { name: 'Select T-Shirt', exact: true }).click();
@@ -1922,9 +2054,8 @@ test.describe('phone wizard review fixes', () => {
     await page.getByRole('button', { name: 'Create room', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Creating...', exact: true })).toBeVisible();
 
-    // Button-driven route changes are refused while the protected create is pending.
-    const reuse = page.getByRole('button', { name: 'Reuse Outfit', exact: true });
-    await reuse.click();
+    // Button/link-driven route changes are refused while the protected create is pending.
+    await page.getByRole('link', { name: 'Ask Stylist', exact: true }).click();
     await page.waitForTimeout(200);
     await expect(page).toHaveURL(/\/fitting-room$/);
     expect(state.mutations.filter((entry) => /\/items$/.test(entry.path))).toHaveLength(0);
@@ -1937,10 +2068,10 @@ test.describe('phone wizard review fixes', () => {
     createGate.resolve();
     await expect(page.getByRole('button', { name: /Guarded room/ })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('button', { name: 'Creating...', exact: true })).toHaveCount(0);
-    // Resolution restores normal navigation: History Reuse now stages and pushes Step 2.
-    await reuse.click();
-    await expect(page).toHaveURL(/\/fitting-room\/wizard\/2$/);
-    await expect(page.getByText('Step 2 of 5')).toBeVisible();
+    // Resolution restores normal navigation: the wizard entry pushes Step 1.
+    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
+    await expect(page.getByText('Step 1 of 5')).toBeVisible();
   });
 });
 
@@ -2080,7 +2211,7 @@ test.describe('post-audit fixes', () => {
     await expect(savedNotice).toHaveCount(0);
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
     await expect(page.getByText('Step 1 of 5')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeEnabled();
   });
 
   for (const width of [360, 390]) {
@@ -2317,6 +2448,7 @@ test.describe('final re-audit fixes', () => {
     state.generationWait = gate.promise;
     state.generationFailuresRemaining = 1;
     await page.goto('/wardrobe');
+    await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
     await page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
     const lookAction = page.getByTestId('outfit-look-action');
     await expect(lookAction).toHaveText('Generate look');
@@ -2333,6 +2465,7 @@ test.describe('final re-audit fixes', () => {
     await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/wardrobe$/);
+    await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
 
     // Reopening the same outfit offers the unresolved request again, with the
     // original key/body preserved through the page swap.
@@ -2368,9 +2501,12 @@ test.describe('final re-audit fixes', () => {
       .getByRole('link', { name: 'Settings', exact: true }).click();
     await expect(page).toHaveURL(/\/settings$/);
     await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByTestId('top-row-back')).toHaveCount(0);
+    await page.getByRole('link', { name: /^Account information/ }).click();
+    await expect(page).toHaveURL(/\/settings\/account$/);
     await page.getByTestId('top-row-back').click();
-    await expect(page).toHaveURL(/\/wardrobe$/);
-    await expect(page.getByRole('heading', { level: 1, name: 'Wardrobe', exact: true })).toBeFocused();
+    await expect(page).toHaveURL(/\/settings$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Settings', exact: true })).toBeFocused();
   });
 
   test('view-only Step 5 Retry keeps its latch/error outcome-owned and leaves the replacement room draft at Step 1', async ({ page }) => {
@@ -2432,34 +2568,8 @@ test.describe('final re-audit fixes', () => {
     await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeEnabled();
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
-    await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeEnabled();
     await expect(page.getByText('Look request could not be confirmed')).toHaveCount(0);
-  });
-
-  test('History Reuse holds its origin through a held refetch and a room switch', async ({ page }) => {
-    const state = makeState({ generations: [structuredClone(historyRow)] });
-    state.rooms.push({ id: ROOM_ID_2, name: 'Second room' });
-    await setupPhone(page, state);
-    await page.goto('/fitting-room');
-    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room', exact: true })).toBeVisible();
-    await expect.poll(() => state.roomDetailRequests ?? 0).toBeGreaterThan(0);
-    const gate = deferred();
-    state.roomDetailWait = gate.promise;
-    await page.getByRole('button', { name: 'Reuse Outfit', exact: true }).click();
-    await expect.poll(() => state.mutations.some(
-      (entry) => entry.method === 'POST' && entry.path === `/fitting-rooms/${ROOM_ID}/items`,
-    )).toBe(true);
-    await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeVisible();
-    await page.getByRole('button', { name: /Second room/ }).click();
-    await expect(page.getByRole('button', { name: /Second room/ })).toHaveAttribute('aria-pressed', 'true');
-    gate.resolve();
-    await page.waitForTimeout(500);
-    // The stale reuse could not push its origin room's Step 2.
-    await expect(page).toHaveURL(/\/fitting-room$/);
-    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room', exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Continue', exact: true }).click();
-    await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
-    await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeDisabled();
   });
 
   test('desktop direct Item Details shows a modal loading Dialog and blocks another dialog while the read is held', async ({ page }) => {
@@ -2494,6 +2604,7 @@ test.describe('final re-audit fixes', () => {
     const state = await setupPhone(page, makeState({ outfits: [structuredClone(outfit)] }));
     await page.goto('/wardrobe/');
     await expect(page.getByRole('heading', { level: 1, name: 'Wardrobe', exact: true })).toBeVisible();
+    await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
     await page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
     await page.getByTestId('outfit-look-action').click();
     const confirmation = page.getByRole('dialog', { name: 'Generate a look?', exact: true });
@@ -2682,6 +2793,7 @@ test.describe('independent Development review remediation', () => {
   test('leaving a held Look POST never lets the late 202 hijack the current route or focus', async ({ page }) => {
     const state = await setupPhone(page, makeState({ outfits: [structuredClone(outfit)] }));
     await page.goto('/wardrobe');
+    await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
     await page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
     await page.getByTestId('outfit-look-action').click();
     const confirmation = page.getByRole('dialog', { name: 'Generate a look?', exact: true });
@@ -2704,6 +2816,7 @@ test.describe('independent Development review remediation', () => {
     // The late accepted outcome still reaches Wardrobe without navigating.
     await bar(page).getByRole('link', { name: 'Wardrobe', exact: true }).click();
     await expect(page).toHaveURL(/\/wardrobe$/);
+    await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
     await expect(page.getByTestId(`outfit-status-row-${OUTFIT_ID}`)).toContainText('Generating');
     await expect(page.getByRole('button', { name: 'Edit Weekend Casual', exact: true })).not.toBeFocused();
   });
@@ -2711,6 +2824,7 @@ test.describe('independent Development review remediation', () => {
   test('reopening while a Look POST is held keeps the submitting key and recovery replays it after an ambiguous failure', async ({ page }) => {
     const state = await setupPhone(page, makeState({ outfits: [structuredClone(outfit)] }));
     await page.goto('/wardrobe');
+    await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
     await page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
     await page.getByTestId('outfit-look-action').click();
     const firstDialog = page.getByRole('dialog', { name: 'Generate a look?', exact: true });
@@ -2724,6 +2838,7 @@ test.describe('independent Development review remediation', () => {
 
     await page.goBack();
     await expect(page).toHaveURL(/\/wardrobe$/);
+    await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
     await page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Edit Outfit', exact: true })).toBeVisible();
     // The reopened page is still submitting the original key, so no fresh action.
@@ -2744,7 +2859,7 @@ test.describe('independent Development review remediation', () => {
     await expect(page).toHaveURL(/\/wardrobe$/);
   });
 
-  test('hub History Retry navigates only while its originating hub is still mounted', async ({ page }) => {
+  test('phone Try-on details Retry is single-flight, guards dismissal while pending and navigates on acceptance', async ({ page }) => {
     const state = await setupPhone(page, makeState({
       generations: [{ ...structuredClone(historyRow), status: 'Failed' }],
     }));
@@ -2752,39 +2867,21 @@ test.describe('independent Development review remediation', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room', exact: true })).toBeVisible();
     const gate = deferred();
     state.generationWait = gate.promise;
-    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await page.getByRole('button', { name: /^Open try-on details/ }).first().click();
+    const details = page.getByRole('dialog', { name: 'Try-on details', exact: true });
+    await details.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
-    await bar(page).getByRole('link', { name: 'Dashboard', exact: true }).click();
-    await expect(page).toHaveURL(/\/dashboard$/);
-    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
-    gate.resolve();
-    await expect.poll(() => state.generationIds.length).toBe(1);
-    await page.waitForTimeout(150);
-    await expect(page).toHaveURL(/\/dashboard$/);
-    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
-  });
-
-  test('History Reuse is single-flight for a same-tick double tap: one staging POST, one push', async ({ page }) => {
-    const state = makeState({ generations: [structuredClone(historyRow)] });
-    await setupPhone(page, state);
-    await page.goto('/fitting-room');
-    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room', exact: true })).toBeVisible();
-    await expect.poll(() => state.roomDetailRequests ?? 0).toBeGreaterThan(0);
-    const before = await page.evaluate(() => history.length);
-    await page.evaluate(() => {
-      const button = Array.from(document.querySelectorAll('button'))
-        .find((candidate) => candidate.textContent?.trim() === 'Reuse Outfit');
-      if (!(button instanceof HTMLButtonElement)) throw new Error('Reuse Outfit is missing');
-      button.click();
-      button.click();
-    });
-    await expect(page).toHaveURL(/\/fitting-room\/wizard\/2$/);
-    await expect.poll(() => state.mutations.filter(
-      (entry) => entry.method === 'POST' && entry.path === `/fitting-rooms/${ROOM_ID}/items`,
-    )).toHaveLength(1);
-    expect(await page.evaluate(() => history.length)).toBe(before + 1);
-    await page.goBack();
+    await expect(details.getByRole('button', { name: 'Retrying…', exact: true })).toHaveAttribute('aria-disabled', 'true');
+    // A second attempt while the first is in flight sends nothing.
+    await details.getByRole('button', { name: 'Retrying…', exact: true }).dispatchEvent('click');
+    expect(state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
+    // Dismissal is guarded only while the finite submission is pending.
+    await page.keyboard.press('Escape');
+    await expect(details).toBeVisible();
     await expect(page).toHaveURL(/\/fitting-room$/);
+    gate.resolve();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
+    await expect(page.getByText('Step 5 of 5')).toBeVisible();
   });
 
   test('a held incomplete base-photo gallery refetch keeps Next blocked until the confirmed photo is selectable', async ({ page }) => {
@@ -2849,6 +2946,7 @@ test.describe('focused final remediation', () => {
   test('a held phone Look POST is visible to a widened desktop Wardrobe dialog and its recovery reuses the key', async ({ page }) => {
     const state = await setupPhone(page, makeState({ outfits: [structuredClone(outfit)] }));
     await page.goto('/wardrobe');
+    await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
     await page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
     await page.getByTestId('outfit-look-action').click();
     const confirmation = page.getByRole('dialog', { name: 'Generate a look?', exact: true });
@@ -2864,6 +2962,7 @@ test.describe('focused final remediation', () => {
     await expect(page).toHaveURL(/\/wardrobe$/);
     await page.setViewportSize({ width: 1440, height: 900 });
     await expect(page.getByRole('heading', { level: 1, name: 'Wardrobe', exact: true })).toBeVisible();
+    await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
     await page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
     const editor = page.getByRole('dialog', { name: 'Edit Outfit', exact: true });
     await expect(editor).toBeVisible();
@@ -2917,7 +3016,9 @@ test.describe('focused final remediation', () => {
     await expect(page).toHaveURL(/\/fitting-room$/);
     const secondGate = deferred();
     state.generationWait = secondGate.promise;
-    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await page.getByRole('button', { name: /^Open try-on details/ }).first().click();
+    const secondDetails = page.getByRole('dialog', { name: 'Try-on details', exact: true });
+    await secondDetails.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(3);
     const posts = state.mutations.filter((entry) => entry.path === '/vto/generations');
     expect(posts[2]?.idempotencyKey).toBe(firstRetry?.idempotencyKey);
@@ -2950,7 +3051,9 @@ test.describe('focused final remediation', () => {
 
     const gate = deferred();
     state.generationWait = gate.promise;
-    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await page.getByRole('button', { name: /^Open try-on details/ }).first().click();
+    const hubDetails = page.getByRole('dialog', { name: 'Try-on details', exact: true });
+    await hubDetails.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(2);
     const posts = state.mutations.filter((entry) => entry.path === '/vto/generations');
     expect(posts[1]?.idempotencyKey).toBeTruthy();
@@ -3040,6 +3143,7 @@ test.describe('final re-review: session boundary and desktop dialog contract', (
   test('logout clears pending accepted-look handoff, return-focus intent and shared attempts before the next session', async ({ page }) => {
     const state = await setupPhone(page, makeState({ outfits: [structuredClone(outfit)] }));
     await page.goto('/wardrobe');
+    await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
     await page.getByRole('button', { name: 'Edit Weekend Casual', exact: true }).click();
     await page.getByTestId('outfit-look-action').click();
     const confirmation = page.getByRole('dialog', { name: 'Generate a look?', exact: true });
@@ -3049,6 +3153,7 @@ test.describe('final re-review: session boundary and desktop dialog contract', (
     await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
     await page.goBack();
     await expect(page).toHaveURL(/\/wardrobe$/);
+    await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
     gate.resolve();
     await expect.poll(() => state.generationIds.length).toBe(1);
     await expect(page.getByTestId(`outfit-status-row-${OUTFIT_ID}`)).toContainText('Generating');
@@ -3099,6 +3204,7 @@ test.describe('final re-review: session boundary and desktop dialog contract', (
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
     await bar(page).getByRole('link', { name: 'Wardrobe', exact: true }).click();
     await expect(page).toHaveURL(/\/wardrobe$/);
+    await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Edit Weekend Casual', exact: true })).toBeVisible();
     await expect(page.getByTestId(`outfit-status-row-${OUTFIT_ID}`)).toHaveCount(0);
   });

@@ -19,12 +19,7 @@ import { createWebImageCacheStore } from '../lib/imageCacheStore.web';
 import { seedCachedImage, stubObjectUrls } from '../lib/imageCacheTestSupport';
 import type { ImageCacheStore } from '../lib/imageCacheStore';
 
-interface MutationOptions {
-  onSuccess?: () => void;
-  onError?: (error: unknown) => void;
-}
-
-const mutate = vi.fn<(variables: { generationId: string }, options: MutationOptions) => void>();
+const mutateAsync = vi.fn<(variables: { generationId: string }) => Promise<unknown>>();
 const refetch = vi.fn();
 /** The session cache the delete cleanup removes entries from. */
 let cacheStore: ImageCacheStore;
@@ -43,15 +38,9 @@ function incompleteBody(details: unknown) {
   };
 }
 
-function lastOptions(): MutationOptions {
-  const call = mutate.mock.calls[mutate.mock.calls.length - 1];
-  if (!call) throw new Error('The delete mutation was never called');
-  return call[1];
-}
-
 describe('useVtoHistory generation delete', () => {
   beforeEach(() => {
-    mutate.mockReset();
+    mutateAsync.mockReset();
     refetch.mockReset();
     vi.mocked(useGetVtoGenerations).mockReturnValue({
       data: undefined,
@@ -59,7 +48,7 @@ describe('useVtoHistory generation delete', () => {
       refetch,
     } as unknown as ReturnType<typeof useGetVtoGenerations>);
     vi.mocked(useDeleteVtoGenerationsGenerationId).mockReturnValue({
-      mutate,
+      mutateAsync,
     } as unknown as ReturnType<typeof useDeleteVtoGenerationsGenerationId>);
     vi.mocked(useVtoRating).mockReturnValue({
       save: vi.fn(),
@@ -77,33 +66,62 @@ describe('useVtoHistory generation delete', () => {
     vi.clearAllMocks();
   });
 
-  it('reports the count and re-reads the list for a 502 incomplete delete', () => {
+  it('reports and closes a retained-key 502 as committed-with-cleanup-debt', async () => {
+    mutateAsync.mockRejectedValueOnce(
+      rejection(502, incompleteBody({ manifest_id: '5f0c', retained_key_count: 3 })),
+    );
     const { result } = renderHook(() => useVtoHistory());
 
-    act(() => result.current.deleteGeneration('gen-1'));
-    expect(result.current.deleteRetainedKeyCount).toBeNull();
-    expect(mutate).toHaveBeenCalledWith({ generationId: 'gen-1' }, expect.anything());
-
-    act(() => lastOptions().onError?.(rejection(502, incompleteBody({ manifest_id: '5f0c', retained_key_count: 3 }))));
-
+    let outcome: Awaited<ReturnType<typeof result.current.deleteGeneration>> | undefined;
+    await act(async () => {
+      outcome = await result.current.deleteGeneration('gen-1');
+    });
+    expect(mutateAsync).toHaveBeenCalledWith({ generationId: 'gen-1' });
+    expect(outcome).toEqual({ kind: 'cleanup-pending', retainedKeyCount: 3 });
     expect(result.current.deleteRetainedKeyCount).toBe(3);
+    expect(result.current.deleteStates['gen-1']).toEqual({ phase: 'cleanup-pending', error: null });
     // The rows are committed as deleted, so the stale row leaves with the read.
     expect(refetch).toHaveBeenCalledTimes(1);
   });
 
-  it('clears the reported count when a new delete attempt starts', () => {
+  it('tracks per-ID pending and settlement and clears the retained count for a new attempt', async () => {
+    let rejectFirst!: (error: unknown) => void;
+    const first = new Promise<unknown>((_resolve, reject) => { rejectFirst = reject; });
+    mutateAsync.mockReturnValueOnce(first).mockResolvedValueOnce(undefined);
     const { result } = renderHook(() => useVtoHistory());
 
-    act(() => result.current.deleteGeneration('gen-1'));
-    act(() => lastOptions().onError?.(rejection(502, incompleteBody({ manifest_id: '5f0c', retained_key_count: 2 }))));
+    let firstOutcome: Promise<unknown>;
+    act(() => {
+      firstOutcome = result.current.deleteGeneration('gen-1');
+    });
+    expect(result.current.deleteStates['gen-1']?.phase).toBe('deleting');
+    await act(async () => {
+      rejectFirst(rejection(502, incompleteBody({ manifest_id: '5f0c', retained_key_count: 2 })));
+      await firstOutcome!;
+    });
+    expect(result.current.deleteStates['gen-1']).toEqual({ phase: 'cleanup-pending', error: null });
     expect(result.current.deleteRetainedKeyCount).toBe(2);
 
-    act(() => result.current.deleteGeneration('gen-2'));
+    await act(async () => {
+      await result.current.deleteGeneration('gen-2');
+    });
     expect(result.current.deleteRetainedKeyCount).toBeNull();
+    expect(result.current.deleteStates['gen-2']).toEqual({ phase: 'deleted', error: null });
+  });
 
-    act(() => lastOptions().onSuccess?.());
+  it('keeps a transport failure as an unknown outcome, fences the cache, and reconciles', async () => {
+    mutateAsync.mockRejectedValueOnce(new Error('Network Error'));
+    const { result } = renderHook(() => useVtoHistory());
+
+    let outcome: Awaited<ReturnType<typeof result.current.deleteGeneration>> | undefined;
+    await act(async () => {
+      outcome = await result.current.deleteGeneration('gen-1');
+    });
+    expect(outcome?.kind).toBe('unknown');
     expect(result.current.deleteRetainedKeyCount).toBeNull();
-    expect(refetch).toHaveBeenCalledTimes(2);
+    expect(result.current.deleteStates['gen-1']?.phase).toBe('unknown');
+    expect(result.current.deleteStates['gen-1']?.error).toMatch(/could not confirm/i);
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
 
   it.each<[string, unknown]>([
@@ -126,25 +144,58 @@ describe('useVtoHistory generation delete', () => {
       'a non-502 carrying the incomplete-delete body',
       rejection(500, incompleteBody({ manifest_id: '5f0c', retained_key_count: 3 })),
     ],
-    ['a transport failure', new Error('Network Error')],
-  ])('reports nothing and re-reads nothing for %s', (_label, error) => {
+    ['a 409 refusal', rejection(409, { error: 'CONFLICT', message: 'No longer deletable' })],
+  ])('keeps an ordinary refusal in place with a retryable error for %s', async (_label, error) => {
+    mutateAsync.mockRejectedValueOnce(error);
     const { result } = renderHook(() => useVtoHistory());
 
-    act(() => result.current.deleteGeneration('gen-1'));
-    act(() => lastOptions().onError?.(error));
-
+    let outcome: Awaited<ReturnType<typeof result.current.deleteGeneration>> | undefined;
+    await act(async () => {
+      outcome = await result.current.deleteGeneration('gen-1');
+    });
+    expect(outcome?.kind).toBe('refused');
     expect(result.current.deleteRetainedKeyCount).toBeNull();
+    expect(result.current.deleteStates['gen-1']?.phase).toBe('refused');
+    expect(result.current.deleteStates['gen-1']?.error).toBeTruthy();
     expect(refetch).not.toHaveBeenCalled();
   });
 
-  it('still re-reads the list after a successful delete', () => {
+  it('treats a 404 as already deleted and still re-reads after a 204 success', async () => {
+    mutateAsync
+      .mockRejectedValueOnce(rejection(404, { error: 'NOT_FOUND' }))
+      .mockResolvedValueOnce(undefined);
     const { result } = renderHook(() => useVtoHistory());
 
-    act(() => result.current.deleteGeneration('gen-1'));
-    act(() => lastOptions().onSuccess?.());
-
+    await act(async () => {
+      expect(await result.current.deleteGeneration('gen-1')).toEqual({ kind: 'deleted' });
+    });
+    await act(async () => {
+      expect(await result.current.deleteGeneration('gen-2')).toEqual({ kind: 'deleted' });
+    });
     expect(result.current.deleteRetainedKeyCount).toBeNull();
-    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(result.current.deleteStates['gen-1']?.phase).toBe('deleted');
+    expect(result.current.deleteStates['gen-2']?.phase).toBe('deleted');
+    expect(refetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns the same in-flight promise for a duplicate delete of one id', async () => {
+    let resolve!: () => void;
+    const pending = new Promise<void>((done) => { resolve = done; });
+    mutateAsync.mockReturnValueOnce(pending);
+    const { result } = renderHook(() => useVtoHistory());
+
+    let first!: Promise<unknown>;
+    let second!: Promise<unknown>;
+    act(() => {
+      first = result.current.deleteGeneration('gen-1');
+      second = result.current.deleteGeneration('gen-1');
+    });
+    expect(mutateAsync).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolve();
+      await Promise.all([first, second]);
+    });
+    expect(result.current.deleteStates['gen-1']?.phase).toBe('deleted');
   });
 
   /**
@@ -176,10 +227,12 @@ describe('useVtoHistory generation delete', () => {
     for (const key of ['vto-hist-image-9', 'vto-result-image-9', 'outfit-look-gen-1', 'vto-result-gen-1']) {
       await seedCachedImage(key);
     }
+    mutateAsync.mockResolvedValueOnce(undefined);
 
     const { result } = renderHook(() => useVtoHistory());
-    act(() => result.current.deleteGeneration('gen-1'));
-    act(() => lastOptions().onSuccess?.());
+    await act(async () => {
+      await result.current.deleteGeneration('gen-1');
+    });
 
     await waitFor(async () => expect(await cacheStore.read('vto-hist-image-9')).toBeNull());
     expect(await cacheStore.read('vto-result-image-9')).toBeNull();
@@ -208,10 +261,12 @@ describe('useVtoHistory generation delete', () => {
       refetch,
     } as unknown as ReturnType<typeof useGetVtoGenerations>);
     await seedCachedImage('outfit-look-gen-1');
+    mutateAsync.mockResolvedValueOnce(undefined);
 
     const { result } = renderHook(() => useVtoHistory());
-    act(() => result.current.deleteGeneration('gen-1'));
-    act(() => lastOptions().onSuccess?.());
+    await act(async () => {
+      await result.current.deleteGeneration('gen-1');
+    });
 
     await waitFor(async () => expect(await cacheStore.read('outfit-look-gen-1')).toBeNull());
     // No `vto-hist-null` key is ever built or removed.

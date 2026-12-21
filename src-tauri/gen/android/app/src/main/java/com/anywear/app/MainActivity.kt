@@ -1,6 +1,8 @@
 package com.anywear.app
 
+import android.graphics.Color
 import android.os.Bundle
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -8,7 +10,13 @@ import androidx.core.view.updatePadding
 
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
-    enableEdgeToEdge()
+    // #521: the app renders only its default light theme. Request explicit light
+    // system-bar styles (dark, legible icons on the transparent bars) in both OS
+    // appearances; the window background below matches the CSS app background.
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+      navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+    )
     super.onCreate(savedInstanceState)
 
     // Android 15+ forces edge-to-edge for targetSdk 35+, and WebView's support for

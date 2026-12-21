@@ -24,7 +24,7 @@ import {
 } from '@assistant-ui/react-ag-ui';
 import { EventType, type AssistantMessage, type Interrupt, type Message } from '@ag-ui/client';
 
-import { Thread } from '../../components/assistant-ui/elements/thread.aui';
+import { Thread } from '../../components/stylist/StylistThread';
 import ChatErrorBanner from '../../components/stylist/ChatErrorBanner';
 import StopRequestNotice from '../../components/stylist/StopRequestNotice';
 import StylistComposerStatus from '../../components/stylist/StylistComposerStatus';

@@ -1,4 +1,4 @@
-import { LayoutDashboard, Plus, Settings, Shirt, SquareUserRound, type LucideIcon } from 'lucide-react';
+import { House, Plus, Settings, Shirt, SquareUserRound, type LucideIcon } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
@@ -15,12 +15,13 @@ interface RootIcon {
 /**
  * Final mappings: Fitting Room is `SquareUserRound` (heavier stroke 2.75, never
  * a solid fill — a fill erases the user cut-out); centre Add is the plain
- * `Plus`. Dashboard/Wardrobe keep filled selected forms; Settings stays
- * heavier-stroke only. These are phone-bar mappings: the desktop Sidebar keeps
- * its own icons.
+ * `Plus`. Dashboard uses the open-door-bearing `House` with a heavier stroke
+ * only (a solid fill merges its door); Wardrobe keeps its filled selected form;
+ * Settings stays heavier-stroke only. These are phone-bar mappings: the desktop
+ * Sidebar keeps its own icons, including `LayoutDashboard`.
  */
 const ROOT_ICONS: Record<string, RootIcon> = {
-  '/dashboard': { Icon: LayoutDashboard, selected: { fill: 'currentColor' } },
+  '/dashboard': { Icon: House, selected: { strokeWidth: 2.75, fill: 'none' } },
   '/wardrobe': { Icon: Shirt, selected: { fill: 'currentColor' } },
   '/fitting-room': { Icon: SquareUserRound, selected: { strokeWidth: 2.75, fill: 'none' } },
   '/settings': { Icon: Settings, selected: { strokeWidth: 2.75, fill: 'none' } },

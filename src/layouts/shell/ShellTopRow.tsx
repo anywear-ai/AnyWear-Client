@@ -10,15 +10,19 @@ import { normalizePathname } from '@/mobile/pathname';
 import ChatEntry from './ChatEntry';
 import TopRowBack from './TopRowBack';
 import { isPhonePresentation, sectionForPath, topRowState, topRowTitle } from './shellRoutes';
+import { setPhoneTopRowOutlet } from '@/mobile/phoneTopRowOutlet';
 
 /**
  * The row above the routed content.
  *
  * Desktop keeps the official `SidebarTrigger` and the section/title row exactly
- * as it was. On phone the row is always `[reserved 72×44 Back slot] [title]
- * [Ask Stylist]`, 52px tall with 16px gutters and 8px gaps. Settings children
- * carry the stable `Settings` title and their three route links move into a
- * separate full-width wrapped strip immediately below the row — links, not tabs.
+ * as it was. On phone a non-root screen is `[fixed 44×44 slot] [title]
+ * [Ask Stylist]`; a top-level root owns no slot. The exact phone `/wardrobe`
+ * root is `[TabsList outlet] [Ask Stylist]`, where the page's one official
+ * TabsList is portalled into the slot so the page keeps the Tabs context.
+ * Settings children carry the stable `Settings` title and their three route
+ * links move into a separate full-width wrapped strip immediately below the
+ * row — links, not tabs.
  */
 export default function ShellTopRow() {
   const { pathname: rawPathname } = useLocation();
@@ -28,6 +32,7 @@ export default function ShellTopRow() {
   const appMode = useAppMode();
   const isPhone = isPhonePresentation(pathname, appMode);
   const section = isPhone ? sectionForPath(pathname) : undefined;
+  const isWardrobeRoot = pathnameKey === '/wardrobe';
 
   const header = (
     <header
@@ -46,7 +51,7 @@ export default function ShellTopRow() {
           </div>
         </>
       )}
-      {isPhone ? <TopRowBack /> : null}
+      {isPhone && !isWardrobeRoot ? <TopRowBack /> : null}
       {!isPhone && state.kind === 'tabs' ? (
         <nav
           aria-label="Section navigation"
@@ -65,6 +70,12 @@ export default function ShellTopRow() {
             </NavLink>
           ))}
         </nav>
+      ) : isPhone && isWardrobeRoot ? (
+        <div
+          ref={setPhoneTopRowOutlet}
+          data-testid="phone-top-row-outlet"
+          className="min-w-0 flex-1"
+        />
       ) : (
         <span className="min-w-0 flex-1 truncate text-left text-sm font-medium">
           {isPhone ? topRowTitle(pathname) : state.kind === 'tabs' ? '' : state.label}

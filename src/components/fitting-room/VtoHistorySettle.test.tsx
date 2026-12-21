@@ -152,7 +152,6 @@ function FittingRoomSurfaces() {
       </section>
       <section aria-label="History">
         <VtoHistorySection
-          onReuseOutfit={() => {}}
           onRetryGeneration={async () => {}}
           basePhotoId="photo-1"
           credits={5}

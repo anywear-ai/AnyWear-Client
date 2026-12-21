@@ -48,6 +48,7 @@ import { TooltipIconButton } from '@/components/assistant-ui/elements/tooltip-ic
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { COARSE_TARGET } from '@/mobile/touch';
+import { useAppMode } from '@/mobile/widthPolicy';
 import type { FileMessagePartComponent, ImageMessagePartComponent } from '@assistant-ui/react';
 import { verifiedReloadRunConfig, visibleReplyAnchor } from '@/lib/chat/reply-refresh';
 import { useReplyRefreshControls } from './reply-refresh-context';
@@ -258,12 +259,14 @@ const FilePart: FileMessagePartComponent = (part) => (
   </div>
 );
 
-const AssistantActionBar: FC = () => (
-  <ActionBarPrimitive.Root
-    hideWhenRunning
-    autohide="not-last"
-    className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in col-start-3 row-start-2 -ms-1 flex gap-1 duration-200 motion-reduce:animate-none"
-  >
+const AssistantActionBar: FC = () => {
+  const isPhone = useAppMode() === 'phone';
+  return (
+    <ActionBarPrimitive.Root
+      hideWhenRunning
+      autohide={isPhone ? 'never' : 'not-last'}
+      className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in col-start-3 row-start-2 -ms-1 flex gap-1 duration-200 motion-reduce:animate-none"
+    >
     <ActionBarPrimitive.Copy asChild>
       <TooltipIconButton tooltip="Copy">
         <AuiIf condition={(state) => state.message.isCopied}>
@@ -316,8 +319,9 @@ const AssistantActionBar: FC = () => (
         </ActionBarPrimitive.ExportMarkdown>
       </ActionBarMorePrimitive.Content>
     </ActionBarMorePrimitive.Root>
-  </ActionBarPrimitive.Root>
-);
+    </ActionBarPrimitive.Root>
+  );
+};
 
 const BranchPicker: FC<BranchPickerPrimitive.Root.Props> = ({
   className,

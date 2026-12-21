@@ -9,6 +9,7 @@ import MobileBottomBar from '@/layouts/shell/MobileBottomBar';
 import ShellTopRow from '@/layouts/shell/ShellTopRow';
 import {
   activeShellRoot,
+  isTopLevelRoot,
   isPhoneOwnedRoute,
   sectionForPath,
   topRowState,
@@ -240,6 +241,7 @@ describe('shell route helpers', () => {
     expect(isPhoneOwnedRoute('/wardrobe/items/1')).toBe(true);
     expect(isPhoneOwnedRoute('/wardrobe/outfits/1')).toBe(true);
     expect(isPhoneOwnedRoute('/fitting-room/wizard/3')).toBe(true);
+    expect(isPhoneOwnedRoute('/fitting-room/wizard/2/add-from-outfit')).toBe(true);
     expect(isPhoneOwnedRoute('/wardrobe')).toBe(false);
     expect(isPhoneOwnedRoute('/fitting-room')).toBe(false);
     expect(isPhoneOwnedRoute('/stylist')).toBe(false);
@@ -252,6 +254,18 @@ describe('shell route helpers', () => {
       ],
     });
     expect(sectionForPath('/settings')).toBeUndefined();
+
+    // #521: the exact-normalized root matrix only.
+    for (const root of ['/dashboard', '/wardrobe', '/fitting-room', '/settings', '/', '/wardrobe/', '/DASHBOARD', '/settings//']) {
+      expect(isTopLevelRoot(root)).toBe(true);
+    }
+    for (const nonRoot of [
+      '/stylist', '/wardrobe/add-photo', '/wardrobe/items/1', '/wardrobe/outfits/1',
+      '/fitting-room/wizard/1', '/fitting-room/wizard/2/add-from-outfit', '/settings/account',
+      '/dashboard/extra', '/wardrobe-extra', '/settingsfoo',
+    ]) {
+      expect(isTopLevelRoot(nonRoot)).toBe(false);
+    }
   });
 });
 
@@ -303,7 +317,10 @@ describe('phone shell component behavior', () => {
     const wardrobe = screen.getByRole('link', { name: 'Wardrobe' });
     expect(dashboard).toHaveAttribute('aria-current', 'page');
     expect(wardrobe).not.toHaveAttribute('aria-current');
-    expect(dashboard.querySelector('svg')?.getAttribute('fill')).toBe('currentColor');
+    // #521: Dashboard is the installed Lucide House, heavier-stroke-only.
+    expect(dashboard.querySelector('svg')?.getAttribute('class')).toContain('lucide-house');
+    expect(dashboard.querySelector('svg')?.getAttribute('fill')).toBe('none');
+    expect(dashboard.querySelector('svg')?.getAttribute('stroke-width')).toBe('2.75');
     expect(wardrobe.querySelector('svg')?.getAttribute('fill')).toBe('none');
 
     // Every cell still exists as a full-size layout target without a painted box.
@@ -320,7 +337,8 @@ describe('phone shell component behavior', () => {
     render(<ShellHarness initial="/settings/account" />);
     expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('aria-current', 'location');
     expect(screen.getByTestId('top-row-back')).toHaveAccessibleName('Back to All settings');
-    expect(screen.getByTestId('top-row-back')).toHaveTextContent('Back');
+    expect(screen.getByTestId('top-row-back')).toHaveTextContent('');
+    expect(screen.getByTestId('top-row-back-slot')).toHaveClass('h-11', 'w-11');
     expect(screen.getByRole('navigation', { name: 'Mobile navigation' }).querySelector('[aria-current]'))
       .toHaveAttribute('aria-label', 'Settings');
 
@@ -348,16 +366,18 @@ describe('phone shell component behavior', () => {
     expect(svg.getAttribute('stroke-width')).toBe('2.75');
   });
 
-  it('navigates roots with PUSH, shows one chronological Back and makes a cued root a strict no-op', async () => {
+  it('keeps root switches as PUSH entries without Back or directional motion and makes a cued root a strict no-op', async () => {
     render(<ShellHarness initial="/dashboard" />);
     expect(screen.queryByTestId('top-row-back')).toBeNull();
-    expect(screen.getByTestId('top-row-back-slot')).toBeInTheDocument();
+    expect(screen.queryByTestId('top-row-back-slot')).toBeNull();
 
     fireEvent.click(screen.getByRole('link', { name: 'Wardrobe' }));
     await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/wardrobe'));
-    expect(screen.getByTestId('top-row-back')).toHaveAccessibleName('Back');
+    expect(screen.queryByTestId('top-row-back')).toBeNull();
+    expect(screen.queryByTestId('top-row-back-slot')).toBeNull();
     expect(observedRouteHistory().map((entry) => entry.pathname)).toEqual(['/dashboard', '/wardrobe']);
     expect(getRouteTransition().kind).toBe('forward');
+    expect(getRouteTransition().suppressDirectional).toBe(true);
 
     // Cued root: no navigation, no history entry, no new transition token.
     const token = getRouteTransition().token;
@@ -369,13 +389,41 @@ describe('phone shell component behavior', () => {
 
     fireEvent.click(screen.getByRole('link', { name: 'Settings' }));
     await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/settings'));
-    fireEvent.click(screen.getByTestId('top-row-back'));
-    await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/wardrobe'));
-    expect(screen.getByTestId('top-row-back')).toHaveAccessibleName('Back');
-    expect(getRouteTransition().kind).toBe('back');
-    fireEvent.click(screen.getByTestId('top-row-back'));
-    await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/dashboard'));
     expect(screen.queryByTestId('top-row-back')).toBeNull();
+    expect(screen.queryByTestId('top-row-back-slot')).toBeNull();
+    expect(observedRouteHistory().map((entry) => entry.pathname)).toEqual(['/dashboard', '/wardrobe', '/settings']);
+    expect(getRouteTransition().kind).toBe('forward');
+    expect(getRouteTransition().suppressDirectional).toBe(true);
+
+    // The ledger's observed root→root POP is still chronological, but gains no
+    // directional motion. The global system Back is what consumes it.
+    act(() => { expect(popObservedRoute()).toBe(true); });
+    await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/wardrobe'));
+    expect(getRouteTransition().kind).toBe('back');
+    expect(getRouteTransition().suppressDirectional).toBe(true);
+
+    // A non-root still shows the one arrow-only chronological Back with motion.
+    fireEvent.click(screen.getByRole('button', { name: 'Add wardrobe photo' }));
+    await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/wardrobe/add-photo'));
+    const back = screen.getByTestId('top-row-back');
+    expect(back).toHaveAccessibleName('Back');
+    expect(back).toHaveTextContent('');
+    expect(back).toHaveAttribute('type', 'button');
+    expect(back.querySelectorAll('svg')).toHaveLength(1);
+    expect(back.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(back).not.toHaveAttribute('aria-current');
+    expect(back).not.toHaveAttribute('aria-pressed');
+    expect(back).not.toHaveAttribute('aria-selected');
+    expect(back).not.toBeDisabled();
+    expect(screen.getByTestId('top-row-back-slot')).toHaveClass('h-11', 'w-11');
+    expect(getRouteTransition().kind).toBe('forward');
+    expect(getRouteTransition().suppressDirectional).toBe(false);
+
+    fireEvent.click(back);
+    await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/wardrobe'));
+    expect(screen.queryByTestId('top-row-back')).toBeNull();
+    expect(getRouteTransition().kind).toBe('back');
+    expect(getRouteTransition().suppressDirectional).toBe(false);
   });
 
   it('cold children replace with exact names and leave no predecessor; stylist and add-photo have no Back', async () => {
@@ -383,17 +431,18 @@ describe('phone shell component behavior', () => {
     await screen.findByTestId('path');
     const back = screen.getByTestId('top-row-back');
     expect(back).toHaveAccessibleName('Back to Wardrobe');
-    expect(back).toHaveTextContent('Back');
+    expect(back).toHaveTextContent('');
     fireEvent.click(back);
     await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/wardrobe'));
     expect(observedRouteHistory()).toEqual([expect.objectContaining({ pathname: '/wardrobe' })]);
     expect(observedRoutePredecessor()).toBeNull();
     expect(screen.queryByTestId('top-row-back')).toBeNull();
+    expect(screen.queryByTestId('top-row-back-slot')).toBeNull();
     view.unmount();
 
     render(<ShellHarness initial="/wardrobe/outfits/abc" />);
     expect(screen.getByTestId('top-row-back')).toHaveAccessibleName('Back to My outfits');
-    expect(screen.getByTestId('top-row-back')).toHaveTextContent('Back');
+    expect(screen.getByTestId('top-row-back')).toHaveTextContent('');
     cleanup();
 
     render(<ShellHarness initial="/stylist" />);

@@ -325,9 +325,17 @@ test('[c2] the transcript is the official vendored Thread, not an app-drawn fold
   assert.match(page, /AssistantRuntimeProvider/, 'the page supplies the runtime to the primitives');
   assert.match(
     page,
-    /from '\.\.\/\.\.\/components\/assistant-ui\/elements\/thread\.aui'/,
-    'the page mounts the official Thread from its vendored declared path',
+    /from '\.\.\/\.\.\/components\/stylist\/StylistThread'/,
+    'the page mounts the app-owned official-primitive Thread composition (#521)',
   );
+  // #521: the phone ActionBars come from the official documented `autohide`
+  // prop on an app-owned composition of the same official primitives, never a
+  // CSS-unhidden bar or a vendor edit. Desktop keeps `not-last`; phone `never`.
+  const appThread = read(join(sourceRoot, 'components', 'stylist', 'StylistThread.tsx'));
+  assert.match(appThread, /ThreadPrimitive\.Root/, 'the app-owned Thread uses the official root');
+  assert.match(appThread, /ThreadPrimitive\.Messages/, 'the app-owned Thread uses official Messages');
+  assert.match(appThread, /ActionBarPrimitive\.Edit asChild/, 'earlier-user Edit is the official action');
+  assert.match(appThread, /autohide=\{isPhone \? "never" : "not-last"\}/, 'phone ActionBars use the official autohide prop');
   // #500 registers the attachment adapter and the app-owned data renderer.
   // #508 uses the documented `AssistantMessage` composition prop so the
   // Refresh action can carry the validated whole-reply reloadTarget through

@@ -14,20 +14,26 @@ import {
   popObservedRoute,
   useRouteHistoryVersion,
 } from '@/mobile/routeHistory';
+import { isTopLevelRoot } from './shellRoutes';
 
 /**
- * The single top-row Back control inside the always-reserved 72×44 slot.
+ * The single arrow-only top-row Back control inside the fixed 44×44 leading slot.
  *
- * A horizontal sizer with the same content always occupies the slot, so the
- * title and Ask Stylist never shift when Back appears. It is invisible,
- * `aria-hidden`, non-interactive and outside focus order; the occupied state
- * overlays the same box with one native button. At larger text scaling the
- * sizer grows to keep `Back` whole in both states.
+ * A top-level root renders neither a button nor a slot. Every other phone
+ * screen keeps the same 44×44 box whether it holds the button or not: the empty
+ * box has no content, no role, no tab stop and no accessibility-tree node. The
+ * button fills the slot and shows only the decorative ArrowLeft glyph; its
+ * accessible name is exactly `Back` for a chronological return and the existing
+ * destination-specific fallback name for a cold child.
  */
 export default function TopRowBack() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   useRouteHistoryVersion();
+
+  // An exact top-level root never offers a return, cold or warm. Root→root
+  // switches remain chronological ledger pushes; only this affordance is absent.
+  if (isTopLevelRoot(pathname)) return null;
 
   const hasPredecessor = observedRoutePredecessor() !== null;
   const fallback = hasPredecessor ? null : coldReturnTarget(pathname);
@@ -59,28 +65,19 @@ export default function TopRowBack() {
   return (
     <div
       data-testid="top-row-back-slot"
-      className="relative flex h-11 shrink-0 items-stretch"
+      className="flex h-11 w-11 shrink-0 items-stretch"
     >
-      <span
-        aria-hidden="true"
-        data-testid="top-row-back-sizer"
-        className="invisible flex h-11 min-w-[72px] items-center gap-1 whitespace-nowrap px-1.5 text-sm font-medium"
-      >
-        <ArrowLeft className="size-5 shrink-0" />
-        <span>Back</span>
-      </span>
       {show ? (
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          aria-label={fallback?.accessibleName}
+          aria-label={hasPredecessor ? 'Back' : fallback?.accessibleName}
           onClick={onBack}
           data-testid="top-row-back"
-          className="absolute inset-0 flex h-11 w-full min-w-0 items-center justify-start gap-1 whitespace-nowrap rounded-md px-1.5 text-sm font-medium"
+          className="flex h-11 w-11 min-w-0 items-center justify-center rounded-md p-0"
         >
           <ArrowLeft aria-hidden="true" className="size-5 shrink-0" />
-          <span>Back</span>
         </Button>
       ) : null}
     </div>

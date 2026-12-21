@@ -294,8 +294,13 @@ test('every mobile coarse-pointer anchor exists in the pinned official sources',
   assert.deepEqual(missingMobileAnchors(mobile, source), []);
   const selectors = mobileSelectors(mobileCssBody(mobile));
   assert.ok(selectors.includes('[data-slot="image-zoom-overlay"] button[aria-label="Close zoomed image"]'));
-  assert.ok(selectors.some((selector) => selector.includes('[data-slot="aui_message-group"]')
-    && selector.includes(':last-child')), 'final-message action bar is scoped to the last rendered root');
+  assert.ok(selectors.some((selector) => selector.includes('.aui-assistant-action-bar-root')
+    && selector.includes('button')), 'every visible phone assistant action-bar button is sized');
+  assert.ok(selectors.some((selector) => selector.includes('.aui-user-action-bar-root')
+    && selector.includes('button')), 'every visible phone earlier-user action is sized');
+  assert.ok(!selectors.some((selector) => selector.includes(':last-child')
+    && (selector.includes('aui-button-icon') || selector.includes('aui-user-action-edit'))),
+  'action-bar sizing does not depend on a last-child position');
   assert.ok(!selectors.some((selector) => selector.includes('reply-status')), 'no reply-status selector dependency');
   // Anchor regression: a rename in upstream makes the guard name the missing hook.
   const tampered = source.replaceAll('aui-image-zoom-trigger', 'aui-image-zoom-renamed');

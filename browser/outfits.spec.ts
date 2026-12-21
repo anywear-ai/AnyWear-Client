@@ -247,10 +247,16 @@ function outfitArticle(page: Page, name: string) {
 
 function wardrobeDialogs(page: Page, outfitName: string) {
   return [
-    { name: 'Add Wardrobe Item', opener: page.getByRole('button', { name: 'Add Item', exact: true }) },
-    { name: 'Item Details', opener: page.getByRole('button', { name: 'View T-Shirt details', exact: true }) },
-    { name: 'Edit Outfit', opener: page.getByRole('button', { name: `Edit ${outfitName}`, exact: true }) },
+    { name: 'Add Wardrobe Item', tab: 'Active', opener: page.getByRole('button', { name: 'Add Item', exact: true }) },
+    { name: 'Item Details', tab: 'Active', opener: page.getByRole('button', { name: 'View T-Shirt details', exact: true }) },
+    { name: 'Edit Outfit', tab: 'My Outfits', opener: page.getByRole('button', { name: `Edit ${outfitName}`, exact: true }) },
   ];
+}
+
+async function ensureWardrobeTab(page: Page, name: string) {
+  const tab = page.getByRole('tab', { name, exact: true });
+  if (await tab.getAttribute('aria-selected') !== 'true') await tab.click();
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
 }
 
 /** The dialogs' focusable stops. */
@@ -409,6 +415,12 @@ async function backdropPaint(backdrop: Locator) {
   });
 }
 
+/** #521: the outfits cards live in the My Outfits tab, not stacked below Active. */
+async function showMyOutfits(page: Page) {
+  await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'My Outfits', exact: true })).toBeVisible();
+}
+
 test.describe('Outfit Management (mocked Client integration)', () => {
   test.beforeEach(async ({ page }) => {
     await mockAmplifySession(page);
@@ -456,6 +468,7 @@ test.describe('Outfit Management (mocked Client integration)', () => {
 
     const name = derivedOutfitName([ITEM_ID_1]);
     await page.goto('/wardrobe');
+    await showMyOutfits(page);
     // Scoped by the card's own Edit opener, because a wardrobe item can share the
     // outfit's derived name (`T-Shirt`) and is a different article.
     const card = page.getByRole('article').filter({
@@ -484,6 +497,7 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     const state: MockState = { outfits: [structuredClone(mockOutfit)], mutations: [] };
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
+    await showMyOutfits(page);
     const card = page.getByRole('article').filter({ hasText: 'Weekend Casual' });
     const confirmation = page.getByRole('dialog', { name: 'Generate a look?', exact: true });
     const editor = page.getByRole('dialog', { name: 'Edit Outfit', exact: true });
@@ -581,6 +595,25 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     const state: MockState = { outfits: [structuredClone(mockOutfit)], mutations: [] };
     await setupOutfitMocks(page, state);
 
+    const expectCardSized = async (kind: string, button: Locator, article: Locator, viewport: string) => {
+      const b = await button.boundingBox();
+      const a = await article.boundingBox();
+      const img = await button.locator('img').boundingBox();
+      const title = await button.locator('h3').boundingBox();
+      expect(b, `${viewport} ${kind} button box`).not.toBeNull();
+      expect(a, `${viewport} ${kind} article box`).not.toBeNull();
+      expect(img, `${viewport} ${kind} thumbnail box`).not.toBeNull();
+      expect(title, `${viewport} ${kind} title box`).not.toBeNull();
+      expect(b!.height, `${viewport} ${kind} click target height`).toBeGreaterThanOrEqual(44);
+      expect(b!.width, `${viewport} ${kind} button spans its card`).toBeGreaterThanOrEqual(a!.width - 1);
+      expect(b!.y + b!.height, `${viewport} ${kind} button contains its thumbnail`)
+        .toBeGreaterThanOrEqual(img!.y + img!.height - 1);
+      expect(b!.y + b!.height, `${viewport} ${kind} button contains its title`)
+        .toBeGreaterThanOrEqual(title!.y + title!.height - 1);
+      expect(await button.locator('h3').evaluate((element) => getComputedStyle(element).textOverflow))
+        .toBe('ellipsis');
+    };
+
     for (const viewport of [
       { name: 'mobile', width: 390, height: 844 },
       { name: 'desktop', width: 1280, height: 720 },
@@ -589,47 +622,9 @@ test.describe('Outfit Management (mocked Client integration)', () => {
       await page.goto('/wardrobe');
 
       const itemButton = page.getByRole('button', { name: 'View T-Shirt details', exact: true });
-      const outfitArticleLocator = outfitArticle(page, 'Weekend Casual');
-      const outfitButton = outfitArticleLocator.getByRole('button', { name: 'Edit Weekend Casual', exact: true });
+      const itemArticle = page.getByRole('article').filter({ has: itemButton });
       await expect(itemButton.locator('img')).toBeVisible();
-      await expect(outfitButton.locator('img')).toBeVisible();
-      const measurements = await page.evaluate(() => {
-        const measureCard = (button: HTMLElement, article: HTMLElement) => {
-          const image = button.querySelector('img');
-          const title = button.querySelector('h3');
-          if (!image || !title) throw new Error('Card image or title is missing');
-          const rect = (element: Element) => {
-            const box = element.getBoundingClientRect();
-            return { x: box.x, y: box.y, width: box.width, height: box.height, right: box.right, bottom: box.bottom };
-          };
-          return {
-            button: rect(button),
-            article: rect(article),
-            thumbnail: rect(image),
-            title: rect(title),
-            titleTextOverflow: getComputedStyle(title).textOverflow,
-          };
-        };
-        const item = Array.from(document.querySelectorAll('article')).find((article) =>
-          article.querySelector('[role="button"][aria-label="View T-Shirt details"]'));
-        const outfit = Array.from(document.querySelectorAll('article')).find((article) =>
-          Array.from(article.querySelectorAll('h3')).some((heading) => heading.textContent === 'Weekend Casual'));
-        const itemControl = item?.querySelector('[role="button"][aria-label="View T-Shirt details"]');
-        const outfitControl = outfit?.querySelector('[role="button"][aria-label="Edit Weekend Casual"]');
-        if (!(item instanceof HTMLElement) || !(itemControl instanceof HTMLElement)
-          || !(outfit instanceof HTMLElement) || !(outfitControl instanceof HTMLElement)) {
-          throw new Error('Wardrobe item or outfit card did not render');
-        }
-        return { item: measureCard(itemControl, item), outfit: measureCard(outfitControl, outfit) };
-      });
-      console.info(`Card dimensions at ${viewport.name} ${viewport.width}x${viewport.height}:`, measurements);
-
-      for (const [kind, measurement] of Object.entries(measurements)) {
-        expect(measurement.button.height, `${viewport.name} ${kind} click target height`).toBeGreaterThanOrEqual(44);
-        expect(measurement.button.width, `${viewport.name} ${kind} button spans its card`).toBeGreaterThanOrEqual(measurement.article.width - 1);
-        expect(measurement.button.bottom, `${viewport.name} ${kind} button contains its thumbnail`).toBeGreaterThanOrEqual(measurement.thumbnail.bottom - 1);
-        expect(measurement.button.bottom, `${viewport.name} ${kind} button contains its title`).toBeGreaterThanOrEqual(measurement.title.bottom - 1);
-      }
+      await expectCardSized('item', itemButton, itemArticle, viewport.name);
 
       await itemButton.locator('img').click();
       if (viewport.width < 768) {
@@ -640,8 +635,21 @@ test.describe('Outfit Management (mocked Client integration)', () => {
         await page.getByTestId('top-row-back').click();
         await expect(page).toHaveURL(/\/wardrobe$/);
         await expect(page.getByTestId('top-row-back')).toHaveCount(0);
+      } else {
+        await expect(page.getByRole('dialog', { name: 'Item Details', exact: true })).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('dialog', { name: 'Item Details', exact: true })).not.toBeVisible();
+      }
 
-        await outfitButton.locator('img').click();
+      // #521: the outfit cards live in the peer My Outfits tab.
+      await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
+      const outfitArticleLocator = outfitArticle(page, 'Weekend Casual');
+      const outfitButton = outfitArticleLocator.getByRole('button', { name: 'Edit Weekend Casual', exact: true });
+      await expect(outfitButton.locator('img')).toBeVisible();
+      await expectCardSized('outfit', outfitButton, outfitArticleLocator, viewport.name);
+
+      await outfitButton.locator('img').click();
+      if (viewport.width < 768) {
         await expect(page).toHaveURL(new RegExp(`/wardrobe/outfits/${OUTFIT_ID}$`));
         await expect(page.getByRole('heading', { level: 1, name: 'Edit Outfit', exact: true })).toBeVisible();
         await expect(page.getByRole('dialog', { name: 'Edit Outfit', exact: true })).toHaveCount(0);
@@ -649,11 +657,6 @@ test.describe('Outfit Management (mocked Client integration)', () => {
         await expect(page).toHaveURL(/\/wardrobe$/);
         await expect(page.getByTestId('top-row-back')).toHaveCount(0);
       } else {
-        await expect(page.getByRole('dialog', { name: 'Item Details', exact: true })).toBeVisible();
-        await page.keyboard.press('Escape');
-        await expect(page.getByRole('dialog', { name: 'Item Details', exact: true })).not.toBeVisible();
-
-        await outfitButton.locator('img').click();
         await expect(page.getByRole('dialog', { name: 'Edit Outfit', exact: true })).toBeVisible();
         await page.keyboard.press('Escape');
         await expect(page.getByRole('dialog', { name: 'Edit Outfit', exact: true })).not.toBeVisible();
@@ -699,6 +702,7 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     const state: MockState = { outfits: [structuredClone(mockOutfit)], mutations: [] };
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
+    await showMyOutfits(page);
 
     const opener = page.getByRole('button', { name: 'Edit Weekend Casual', exact: true });
     await opener.click();
@@ -717,11 +721,13 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     const state: MockState = { outfits: [structuredClone(mockOutfit)], mutations: [] };
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
+    await showMyOutfits(page);
 
     const paints: Array<{ name: string; color: string; alpha: number }> = [];
     const backdrop = page.locator('[data-slot="dialog-overlay"]');
     for (const dialog of wardrobeDialogs(page, 'Weekend Casual')) {
       const panel = page.getByRole('dialog', { name: dialog.name, exact: true });
+      await ensureWardrobeTab(page, dialog.tab);
       await dialog.opener.click();
       await expect(panel).toBeVisible();
       await expect(backdrop).toBeVisible();
@@ -745,6 +751,7 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     const state: MockState = { outfits: [{ ...structuredClone(mockOutfit), name: 'Old Name' }], mutations: [] };
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
+    await showMyOutfits(page);
     await page.getByRole('heading', { name: 'Old Name', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Edit Outfit' })).toBeVisible();
     await expect(page.getByPlaceholder('e.g. Weekend Casual')).toHaveValue('Old Name');
@@ -766,6 +773,7 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     };
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
+    await showMyOutfits(page);
     await page.getByRole('heading', { name: 'Weekend Casual', exact: true }).click();
     const editor = page.getByRole('dialog', { name: 'Edit Outfit', exact: true });
     await editor.getByRole('button', { name: 'Delete Outfit', exact: true }).click();
@@ -795,6 +803,7 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     };
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
+    await showMyOutfits(page);
     await page.getByRole('heading', { name: 'Weekend Casual', exact: true }).click();
     const editor = page.getByRole('dialog', { name: 'Edit Outfit', exact: true });
     await editor.getByRole('button', { name: 'Delete Outfit', exact: true }).click();
@@ -824,6 +833,7 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     };
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
+    await showMyOutfits(page);
     const saved = outfitCard(page, 'Weekend Casual');
     await expect(saved.getByText('2 items', { exact: true })).toBeVisible();
     // Issue 366 - the web build tries the session cache first. This suite's image
@@ -881,6 +891,7 @@ test.describe('Outfit Management (mocked Client integration)', () => {
     };
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
+    await showMyOutfits(page);
 
     const openEditorFor = async (name: string) => {
       const article = outfitArticle(page, name);
@@ -965,13 +976,15 @@ test.describe('Wardrobe dialog scroll lock and focus rings (mocked Client integr
   test.afterEach(({ page }) => expectOnlyMockedCalls(page));
 
   test('holds a pre-scrolled offset through all four dialogs and rings every tab stop', async ({ page }) => {
-    await page.setViewportSize({ width: 900, height: 520 });
+    await page.setViewportSize({ width: 900, height: 420 });
     const state: MockState = { outfits: scrollingOutfits(6), mutations: [] };
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
     await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible();
+    await showMyOutfits(page);
 
     for (const dialog of wardrobeDialogs(page, 'Outfit 1')) {
+      await ensureWardrobeTab(page, dialog.tab);
       const before = await scrollOpenerIntoView(page, dialog.opener);
       expect(before, `${dialog.name}: the mocked page did not scroll`).toBeGreaterThan(0);
 
@@ -996,18 +1009,22 @@ test.describe('Wardrobe dialog scroll lock and focus rings (mocked Client integr
       }).toBe('');
       expect(await page.evaluate(() => window.scrollY), `${dialog.name}: closing moved the page`).toBe(before);
 
+      // The short Active panel may already be at its scroll end: start from the
+      // top so the post-close wheel proves the lock released.
+      await page.evaluate(() => window.scrollTo(0, 0));
       await wheelOutsidePanel(page);
-      expect(await page.evaluate(() => window.scrollY), `${dialog.name}: the page did not scroll after close`).toBeGreaterThan(before);
+      expect(await page.evaluate(() => window.scrollY), `${dialog.name}: the page did not scroll after close`).toBeGreaterThan(0);
     }
 
     expect(state.mutations).toEqual([]);
   });
 
   test('stays locked through the sequential Edit Outfit to look-confirmation handoff', async ({ page }) => {
-    await page.setViewportSize({ width: 900, height: 520 });
+    await page.setViewportSize({ width: 900, height: 420 });
     const state: MockState = { outfits: scrollingOutfits(6), mutations: [] };
     await setupOutfitMocks(page, state);
     await page.goto('/wardrobe');
+    await showMyOutfits(page);
 
     const editButton = page.getByRole('button', { name: 'Edit Outfit 1', exact: true });
     const before = await scrollOpenerIntoView(page, editButton);

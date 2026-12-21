@@ -38,6 +38,17 @@ export const SHELL_ROOTS: readonly ShellRoot[] = [
 ];
 
 /**
+ * Exact identity of a shell root, normalized the same way as the title and
+ * destination-cue rules: trailing slashes are ignored, matching is
+ * case-insensitive, and `/` names the Dashboard root. Children, wizard steps,
+ * Settings sections, `/stylist` and `/wardrobe/add-photo` are never roots.
+ */
+export function isTopLevelRoot(pathname: string): boolean {
+  const normalized = topRowTitleNormalized(pathname);
+  return SHELL_ROOTS.some((root) => root.to === normalized);
+}
+
+/**
  * The roots that have a second level. `/settings` is the only one today, and
  * its strip is exactly the three routes the hub's registry links to.
  */

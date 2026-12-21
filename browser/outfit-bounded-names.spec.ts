@@ -353,7 +353,7 @@ async function runBoundedNameGate(page: Page) {
   test.setTimeout(180_000);
   await setupGeometryMocks(page);
   await page.goto('/wardrobe');
-  await expect(page.getByRole('heading', { name: 'My Outfits', exact: true })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'My Outfits', exact: true })).toBeVisible();
   await expectNoDocumentOverflow(page);
 
   // ---------------------------------------------------------------------
@@ -388,6 +388,10 @@ async function runBoundedNameGate(page: Page) {
     expect(await inner.evaluate((element) => getComputedStyle(element).textOverflow)).toBe('ellipsis');
   }
   await expectNoDocumentOverflow(page);
+
+  // #521: the three Wardrobe areas are peer tabs; My Outfits is now its own panel.
+  await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'My Outfits', exact: true })).toBeVisible();
 
   // ---------------------------------------------------------------------
   // My Outfits grid: title only, passive trailing footer/status row
@@ -779,7 +783,7 @@ async function runPhoneBoundedNameGate(page: Page) {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await setupGeometryMocks(page);
   await page.goto('/wardrobe');
-  await expect(page.getByRole('heading', { name: 'My Outfits', exact: true })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Active', exact: true })).toBeVisible();
   await expectNoDocumentOverflow(page);
 
   for (const [index, entry] of LONG_NAMES.entries()) {
@@ -789,6 +793,12 @@ async function runPhoneBoundedNameGate(page: Page) {
     const measured = await expectBoundedTitle(title, article, `phone wardrobe item ${entry.key}`);
     expect(measured.width, `phone wardrobe item ${entry.key}: positive width`).toBeGreaterThan(0);
     await expect(page.getByRole('button', { name: `View ${entry.name} details`, exact: true })).toHaveCount(1);
+  }
+  await expectNoDocumentOverflow(page);
+
+  await page.getByRole('tab', { name: 'My Outfits', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'My Outfits', exact: true })).toBeVisible();
+  for (const [index, entry] of LONG_NAMES.entries()) {
     const refTitle = page.getByTestId(`outfit-title-outfit-ref-${index}`);
     await expectBoundedTitle(refTitle, refTitle.locator('xpath=ancestor::article[1]'), `phone outfit ref ${entry.key}`);
     await expect(page.getByRole('button', { name: `Edit ${entry.name}`, exact: true })).toHaveCount(6);

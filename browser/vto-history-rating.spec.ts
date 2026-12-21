@@ -25,7 +25,7 @@ const CARD_ROOT = 'xpath=../..';
 
 /**
  * Four history rows, in render order: the unrated `Complete` row carries both a
- * `url` and items, so `View Full` and `Reuse Outfit` co-render; the second row is
+ * `url` and items, so `View Full` and `Delete` co-render; the second row is
  * saved with rating 4; the `Failed` row carries no image, so `Retry` renders and
  * `View Full` cannot; the last row is stored with rating 0. The list is the order
  * the mock returns, so index 0/1/2/3 are these rows.
@@ -223,6 +223,11 @@ function rowCard(page: Page, index: number): Locator {
 /** The media wrapper of the card at `index`. */
 function rowMedia(page: Page, index: number): Locator {
   return page.getByTestId('vto-history-media').nth(index);
+}
+
+/** The card root of the card at `index`, derived from its media wrapper. */
+function cardAt(page: Page, index: number): Locator {
+  return rowMedia(page, index).locator('xpath=..');
 }
 
 async function overlayOpacity(overlay: Locator): Promise<string> {
@@ -439,8 +444,8 @@ test.describe('VTO history rating overlay (mocked Client integration)', () => {
     // Every available action stays in the DOM, focusable and unblocked while
     // hidden; focusing it with the pointer away reveals its card's overlay.
     const actionChecks: [number, string[]][] = [
-      [0, ['View Full', 'Reuse Outfit', 'Delete']],
-      [2, ['Reuse Outfit', 'Retry', 'Delete']],
+      [0, ['View Full', 'Delete']],
+      [2, ['Retry', 'Delete']],
     ];
     for (const [index, names] of actionChecks) {
       for (const name of names) {
@@ -785,40 +790,57 @@ test.describe('VTO history rating overlay (mocked Client integration)', () => {
       await setupFittingRoom(page, state);
       await page.goto('/fitting-room');
 
-      const expectedActions = [
-        ['View Full', 'Reuse Outfit', 'Delete'],
-        ['View Full', 'Reuse Outfit', 'Delete'],
-        ['Reuse Outfit', 'Retry', 'Delete'],
-      ];
-
-      for (const index of [0, 1, 2]) {
-        const overlay = rowOverlay(page, index);
-        const media = rowMedia(page, index);
-        await expect(overlay).toBeAttached();
-        await expect(media).toBeAttached();
-
-        const labels = (await overlay.locator('button').allTextContents()).map((label) => label.trim());
-        expect(labels, `row ${index} actions`).toEqual(expectedActions[index]);
-        expect(labels.length, `row ${index} never holds four actions`).toBeLessThan(4);
-
-        const overlayBox = await overlay.boundingBox();
-        const mediaBox = await media.boundingBox();
-        expect(overlayBox, `row ${index} overlay has no layout box`).not.toBeNull();
-        expect(mediaBox, `row ${index} media has no layout box`).not.toBeNull();
-        if (width < 768) {
-          // On phone the actions are normal-flow touch cells below the image.
-          await expect(overlay).toBeVisible();
-          expect(overlayBox!.y, `row ${index} actions follow the image`).toBeGreaterThanOrEqual(mediaBox!.y);
-          expect(overlayBox!.y + overlayBox!.height, `row ${index} actions end within the media wrapper`)
-            .toBeLessThanOrEqual(mediaBox!.y + mediaBox!.height + 1);
-          for (const button of await overlay.locator('button').all()) {
-            const box = await button.boundingBox();
-            expect(box, `row ${index} action has a real layout box`).not.toBeNull();
-            expect(box!.width, `row ${index} action width`).toBeGreaterThanOrEqual(44);
-            expect(box!.height, `row ${index} action height`).toBeGreaterThanOrEqual(44);
+      if (width < 768) {
+        // #521: phone History shows no action buttons at rest. The whole media
+        // region is one native button that opens the Try-on details Dialog.
+        await expect(page.getByTestId('vto-history-actions')).toHaveCount(0);
+        await expect(page.getByRole('button', { name: 'Reuse Outfit', exact: true })).toHaveCount(0);
+        for (const index of [0, 1, 2]) {
+          const card = cardAt(page, index);
+          const media = rowMedia(page, index);
+          await expect(media).toBeVisible();
+          expect(await media.evaluate((element) => element.tagName)).toBe('BUTTON');
+          await expect(media).toHaveAttribute('aria-haspopup', 'dialog');
+          await expect(media).toHaveAttribute('aria-label', /Open try-on details/);
+          const box = await media.boundingBox();
+          expect(box, `row ${index} media trigger box`).not.toBeNull();
+          expect(box!.width, `row ${index} media trigger width`).toBeGreaterThanOrEqual(44);
+          expect(box!.height, `row ${index} media trigger height`).toBeGreaterThanOrEqual(44);
+          for (const name of ['View Full', 'Delete', 'Retry', 'Reuse Outfit']) {
+            await expect(card.getByRole('button', { name, exact: true })).toHaveCount(0);
           }
-          expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-        } else {
+          await expect(media.locator('[role="radio"]')).toHaveCount(0);
+        }
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+        await rowMedia(page, 0).click();
+        const dialog = page.getByRole('dialog', { name: 'Try-on details', exact: true });
+        await expect(dialog).toBeVisible();
+        await expect(page.getByRole('dialog')).toHaveCount(1);
+        await page.keyboard.press('Escape');
+        await expect(dialog).not.toBeVisible();
+      } else {
+        const expectedActions = [
+          ['View Full', 'Delete'],
+          ['View Full', 'Delete'],
+          ['Retry', 'Delete'],
+        ];
+
+        for (const index of [0, 1, 2]) {
+          const overlay = rowOverlay(page, index);
+          const media = rowMedia(page, index);
+          await expect(overlay).toBeAttached();
+          await expect(media).toBeAttached();
+
+          const labels = (await overlay.locator('button').allTextContents()).map((label) => label.trim());
+          expect(labels, `row ${index} actions`).toEqual(expectedActions[index]);
+          expect(labels.length, `row ${index} never holds four actions`).toBeLessThan(4);
+          await expect(overlay.getByRole('button', { name: 'Reuse Outfit', exact: true })).toHaveCount(0);
+
+          const overlayBox = await overlay.boundingBox();
+          const mediaBox = await media.boundingBox();
+          expect(overlayBox, `row ${index} overlay has no layout box`).not.toBeNull();
+          expect(mediaBox, `row ${index} media has no layout box`).not.toBeNull();
           for (const edge of ['x', 'y', 'width', 'height'] as const) {
             expect(overlayBox![edge], `row ${index} overlay ${edge} matches the media ${edge}`)
               .toBeCloseTo(mediaBox![edge], 2);
@@ -828,11 +850,11 @@ test.describe('VTO history rating overlay (mocked Client integration)', () => {
           expect(lowest!.y + lowest!.height, `row ${index} lowest action sits above the media box's bottom`)
             .toBeLessThan(mediaBox!.y + mediaBox!.height);
         }
-      }
 
-      // The failed row renders no star, so its geometry is not an artefact of the
-      // complete rows' rating control.
-      await expect(rowMedia(page, 2).locator('[role="radio"]')).toHaveCount(0);
+        // The failed row renders no star, so its geometry is not an artefact of the
+        // complete rows' rating control.
+        await expect(rowMedia(page, 2).locator('[role="radio"]')).toHaveCount(0);
+      }
       });
     });
   }
@@ -845,7 +867,7 @@ test.describe('VTO history rating overlay (mocked Client integration)', () => {
     await setupFittingRoom(page, state);
     await page.goto('/fitting-room');
 
-    const card = rowCard(page, 0);
+    const card = cardAt(page, 0);
     const fifthStar = card.getByRole('radio', { name: '5 stars', exact: true });
     await expect(fifthStar).toBeVisible();
     await card.evaluate((element) => element.scrollIntoView({ block: 'center' }));

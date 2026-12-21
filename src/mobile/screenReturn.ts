@@ -22,6 +22,8 @@ export interface ColdReturnTarget {
 }
 
 let landingFocusRequests = 0;
+let addFromOutfitFocusRequests = 0;
+let routeLandingFocusSkips = 0;
 
 /** Ask the destination screen to take focus after the next replace navigation. */
 export function requestLandingFocus(): void {
@@ -37,6 +39,33 @@ export function consumeLandingFocus(): boolean {
 
 export function resetLandingFocusForTests(): void {
   landingFocusRequests = 0;
+  addFromOutfitFocusRequests = 0;
+  routeLandingFocusSkips = 0;
+}
+
+/** The next Step-2 mount restores focus and scroll to its `Add from Outfit` button. */
+export function requestAddFromOutfitFocus(): void {
+  addFromOutfitFocusRequests += 1;
+}
+
+export function consumeAddFromOutfitFocus(): boolean {
+  if (addFromOutfitFocusRequests <= 0) return false;
+  addFromOutfitFocusRequests = 0;
+  return true;
+}
+
+/**
+ * An explicit landing focus (for example Step 2's `Add from Outfit` success)
+ * owns focus for the next replace/pop, so the shell's heading landing skips it.
+ */
+export function requestRouteLandingFocusSkip(): void {
+  routeLandingFocusSkips += 1;
+}
+
+export function consumeRouteLandingFocusSkip(): boolean {
+  if (routeLandingFocusSkips <= 0) return false;
+  routeLandingFocusSkips = 0;
+  return true;
 }
 
 /**

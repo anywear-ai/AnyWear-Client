@@ -112,9 +112,14 @@ vendored. The `/stylist` page mounts the official `Thread` from
    44×44 CSS px hit geometry, and the phone geometry block in
    `src/mobile/mobile.css` sizes only official internals with no className seam.
    The stylesheet also carries the app-owned screen-transition classes/keyframes
-   and their `prefers-reduced-motion: reduce` overrides. It never unhides non-last
-   `autohide="not-last"` message action bars; final-message sizing is scoped to
-   the last rendered message root. The official attachment preview and
+   and their `prefers-reduced-motion: reduce` overrides. It never unhides a bar
+   the dependency did not mount: phone message-action visibility comes from the
+   official documented `autohide` prop. The app-owned assistant action bar
+   passes `autohide="never"` on phone and keeps `autohide="not-last"` on desktop;
+   the app-owned `StylistThread` composition uses the official primitives and
+   passes the same phone-only `never` for earlier-user Edit, so desktop keeps
+   its hover/focus reveal. The phone geometry block gives every visible action-bar
+   button a real 44×44 target and lets the bar and its footer wrap. The official attachment preview and
    `ImageZoom` stay in place, with `Close zoomed image` allowed only inside its
    pinned `data-slot="image-zoom-overlay"` anchor. The generated theme token
    block and all vendored bytes stay pinned.

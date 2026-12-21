@@ -5,7 +5,11 @@ import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { RouteHistoryObserver, useRouteTransition } from '@/mobile/routeHistory';
-import { consumeLandingFocus, focusRouteLanding } from '@/mobile/screenReturn';
+import {
+  consumeLandingFocus,
+  consumeRouteLandingFocusSkip,
+  focusRouteLanding,
+} from '@/mobile/screenReturn';
 import { resetRouteScroll, setRouteScrollRegion } from '@/mobile/scrollOwner';
 import { AndroidBackCoordinator } from '@/mobile/useAndroidBack';
 import { useAppMode } from '@/mobile/widthPolicy';
@@ -79,13 +83,14 @@ export default function MainLayout() {
     // acceptance arms it before its replace, and a stale flag must never
     // suppress a later phone Back heading landing after resize.
     const explicitOutfitLanding = consumeOutfitReturnFocusLandingSkip();
+    const explicitAddFromOutfitLanding = consumeRouteLandingFocusSkip();
     if (region === null) return;
     region.classList.remove('anywear-screen-forward', 'anywear-screen-back');
     // Component modes §6: the app-owned directional animations and phone
     // landing focus are phone-only. Desktop navigation stays exactly as before:
     // the ledger still records screens, but nothing animates or takes focus.
     if (!isPhone) return;
-    if (transition.kind !== 'none') {
+    if (transition.kind !== 'none' && !transition.suppressDirectional) {
       // Restart the keyframe even when two consecutive pushes share a kind.
       void region.offsetWidth;
       region.classList.add(
@@ -93,7 +98,8 @@ export default function MainLayout() {
       );
     }
 
-    const landing = !explicitOutfitLanding && (transition.kind === 'back' || consumeLandingFocus());
+    const landing = !explicitOutfitLanding && !explicitAddFromOutfitLanding
+      && (transition.kind === 'back' || consumeLandingFocus());
     let cancelled = false;
     let frame = 0;
     let attempts = 0;
@@ -118,7 +124,7 @@ export default function MainLayout() {
       region.removeEventListener('animationend', clear);
       clear();
     };
-  }, [transition.token, transition.kind, isPhone]);
+  }, [transition.token, transition.kind, transition.suppressDirectional, isPhone]);
 
   return (
     <TooltipProvider>

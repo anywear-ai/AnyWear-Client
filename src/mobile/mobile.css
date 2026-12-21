@@ -206,9 +206,19 @@
     min-height: 2.75rem;
   }
 
-  [data-slot="aui_message-group"] > [data-slot="aui_assistant-message-root"]:last-child .aui-assistant-action-bar-root .aui-button-icon,
-  [data-slot="aui_message-group"] > [data-slot="aui_user-message-root"]:last-child .aui-user-action-edit {
+  /* Issue 521: every visible phone action-bar button is a real 44×44 target. The
+     bar is shown by the official `autohide="never"` prop, never by CSS. */
+  .aui-assistant-action-bar-root button,
+  .aui-user-action-bar-root button {
     min-width: 2.75rem;
     min-height: 2.75rem;
+  }
+
+  .aui-assistant-action-bar-root {
+    flex-wrap: wrap;
+  }
+
+  [data-slot="aui_assistant-message-footer"] {
+    flex-wrap: wrap;
   }
 }

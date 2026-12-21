@@ -13,6 +13,7 @@ import {
 import { Spinner } from '@/components/ui/spinner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   useInRouterContext,
   useLocation,
@@ -62,7 +63,7 @@ import {
   ITEM_ALREADY_GONE_MESSAGE,
   ITEM_CLEANUP_PENDING_MESSAGE,
 } from '../../lib/wardrobeItemDeleteFailure';
-import { connectSse } from '../../lib/sse';
+import { connectSse, type SseConnectionState } from '../../lib/sse';
 import { mergeWardrobeStatus } from '../../lib/status-arbitration';
 import { useWardrobeList } from '../../hooks/useWardrobeList';
 import { useDependentOutfitPreview } from '../../hooks/useDependentOutfitPreview';
@@ -84,6 +85,7 @@ import {
 } from '@/mobile/outfitLookHandoff';
 import { consumeOutfitReturnFocus, peekOutfitReturnFocus } from '@/mobile/outfitReturnFocus';
 import { normalizePathname } from '@/mobile/pathname';
+import { usePhoneTopRowOutletElement } from '@/mobile/phoneTopRowOutlet';
 import { updateOutfitLookAttempts, useOutfitLookAttempts } from '@/mobile/outfitLookAttemptStore';
 
 function findOutfitCard(region: HTMLElement | null, outfitId: string): HTMLElement | null {
@@ -174,7 +176,7 @@ interface DeleteTarget {
  * which an item can be deleted permanently. The archived flag travels to the
  * Service as `archive_status`, so the list read is one query either way.
  */
-type WardrobeView = 'active' | 'storage';
+type WardrobeView = 'active' | 'storage' | 'outfits';
 
 /**
  * The page-owned, in-session attempt for one outfit's look request. It keeps the
@@ -242,6 +244,10 @@ function WardrobePageContent({
   // that offers a permanent delete; the active view exposes no lifecycle action on
   // its cards (archiving lives inside Item Details).
   const [view, setView] = useState<WardrobeView>('active');
+  // The Storage Box list query starts only after the first Storage Box visit.
+  // Once mounted it stays mounted beside Active and Outfits, so switching away
+  // hides rather than unmounts the panel's real subtree and its last list state.
+  const [hasVisitedStorage, setHasVisitedStorage] = useState(false);
   const [lifecycleFailure, setLifecycleFailure] = useState<string | null>(null);
   const [lookTarget, setLookTarget] = useState<{ id: string; name?: string | null } | null>(null);
   const [lookError, setLookError] = useState<string | null>(null);
@@ -282,11 +288,13 @@ function WardrobePageContent({
   // being cleaned up).
   const [notice, setNotice] = useState<PageNotice | null>(null);
   const isPhone = useAppMode() === 'phone';
+  const topRowOutletElement = usePhoneTopRowOutletElement();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const pendingMyOutfitsFocus = useRef<string | null>(null);
   const consumedArrivalNonce = useRef<string | null>(null);
 
-  const listRegionRef = useRef<HTMLDivElement>(null);
+  const activeListRegionRef = useRef<HTMLDivElement>(null);
+  const storageListRegionRef = useRef<HTMLDivElement>(null);
 
   // A look accepted from the phone Edit Outfit page (or a desktop direct-ID
   // Dialog) hands its latch off so Wardrobe's polling and authoritative-read
@@ -310,20 +318,38 @@ function WardrobePageContent({
 
   const queryClient = useQueryClient();
 
-  // One merged list read on mount and on each recovery trigger; no interval.
-  // The view's `archive_status` is part of the filters the Service filters on, and
-  // the object identity is memoised because the list hook derives its query key
-  // from it.
-  const listFilters: GetWardrobeParams = useMemo(
-    () => (view === 'storage' ? { ...filters, archive_status: 'archived' } : filters),
-    [view, filters],
+  // Active always reads the live list; Storage Box has its own `archive_status`
+  // query so both peer panels keep their own mounted rows while the other is
+  // hidden. The object identities are memoised because the list hook derives
+  // its query key from them.
+  const activeListFilters: GetWardrobeParams = useMemo(() => filters, [filters]);
+  const storageListFilters: GetWardrobeParams = useMemo(
+    () => ({ ...filters, archive_status: 'archived' }),
+    [filters],
   );
   const {
-    items: wardrobeData,
-    isLoading,
-    refetch,
-    notifyStreamState,
-  } = useWardrobeList(listFilters);
+    items: activeWardrobeData,
+    isLoading: isActiveListLoading,
+    refetch: refetchActiveList,
+    notifyStreamState: notifyActiveStreamState,
+  } = useWardrobeList(activeListFilters);
+  const {
+    items: storageWardrobeData,
+    isLoading: isStorageListLoading,
+    refetch: refetchStorageList,
+    notifyStreamState: notifyStorageStreamState,
+  } = useWardrobeList(storageListFilters, {
+    enabled: hasVisitedStorage || view === 'storage',
+  });
+  const refetch = useCallback(async () => {
+    const reads: Promise<unknown>[] = [refetchActiveList()];
+    if (hasVisitedStorage) reads.push(refetchStorageList());
+    await Promise.all(reads);
+  }, [hasVisitedStorage, refetchActiveList, refetchStorageList]);
+  const notifyStreamState = useCallback((state: SseConnectionState) => {
+    notifyActiveStreamState(state);
+    if (hasVisitedStorage) notifyStorageStreamState(state);
+  }, [hasVisitedStorage, notifyActiveStreamState, notifyStorageStreamState]);
 
   const { data: categoriesResponse } = useGetWardrobeCategories();
   // The delete is awaited in the panel's handler: the outcome has to be known to
@@ -405,7 +431,8 @@ function WardrobePageContent({
     void refetch();
   }, [queryClient, refetch]);
 
-  const hasInFlightItem = wardrobeData.some(isInFlightItem);
+  const hasInFlightItem = activeWardrobeData.some(isInFlightItem)
+    || storageWardrobeData.some(isInFlightItem);
 
   useEffect(() => {
     if (!hasInFlightItem) return;
@@ -570,8 +597,9 @@ function WardrobePageContent({
   useEffect(() => {
     if (!restoreFocusToList.current) return;
     restoreFocusToList.current = false;
-    listRegionRef.current?.focus();
-  }, [deleteTarget, selectedItem]);
+    const region = view === 'storage' ? storageListRegionRef.current : activeListRegionRef.current;
+    region?.focus();
+  }, [deleteTarget, selectedItem, view]);
 
   const handleCategoryFilter = (category: string) => {
     if (category === 'all') {
@@ -600,6 +628,7 @@ function WardrobePageContent({
     if (intent === null || consumedArrivalNonce.current === intent.nonce) return;
     consumedArrivalNonce.current = intent.nonce;
     pendingMyOutfitsFocus.current = intent.nonce;
+    setView('outfits');
     navigate(
       { pathname: location.pathname, search: location.search, hash: location.hash },
       { replace: true, state: clearMyOutfitsArrivalIntent(location.state) },
@@ -608,6 +637,7 @@ function WardrobePageContent({
 
   useEffect(() => {
     if (pendingMyOutfitsFocus.current === null) return;
+    if (view !== 'outfits') return;
     const region = outfitsRegionRef.current;
     if (region !== null) {
       const focus = peekOutfitReturnFocus();
@@ -628,13 +658,18 @@ function WardrobePageContent({
       headingRef.current?.focus();
       pendingMyOutfitsFocus.current = null;
     }
-  }, [outfits, outfitsQuery.isLoading]);
+  }, [outfits, outfitsQuery.isLoading, view]);
 
   useEffect(() => {
     if (pendingMyOutfitsFocus.current !== null) return;
     const focus = peekOutfitReturnFocus();
     if (focus === null) return;
     if (wardrobeLocationPathname && wardrobeLocationPathname !== '/wardrobe') return;
+    if (view !== 'outfits') {
+      // Select the outfits panel in a task, then this effect focuses the card.
+      const timer = window.setTimeout(() => setView('outfits'), 0);
+      return () => window.clearTimeout(timer);
+    }
     if (outfitsQuery.isLoading) return;
     const region = outfitsRegionRef.current;
     const card = findOutfitCard(region, focus.outfitId);
@@ -642,12 +677,12 @@ function WardrobePageContent({
       card.scrollIntoView({ block: 'nearest' });
       card.focus();
     } else {
-      const target = region ?? listRegionRef.current ?? headingRef.current;
+      const target = region ?? headingRef.current;
       target?.scrollIntoView?.({ block: 'start' });
       target?.focus();
     }
     consumeOutfitReturnFocus(focus.nonce);
-  }, [outfits, outfitsQuery.isLoading, wardrobeLocationPathname]);
+  }, [outfits, outfitsQuery.isLoading, wardrobeLocationPathname, view]);
 
   const selectedOutfit = selectedOutfitId === null
     ? null
@@ -718,7 +753,7 @@ function WardrobePageContent({
     if (lookTarget !== null || isOutfitModalOpen) return;
     const opener = document.querySelector(`[data-outfit-opener="${outfitId}"]`);
     if (opener instanceof HTMLElement) opener.focus();
-    else (outfitsRegionRef.current ?? listRegionRef.current)?.focus();
+    else outfitsRegionRef.current?.focus();
     pendingCardFocusRef.current = null;
   }, [lookTarget, isOutfitModalOpen, outfits]);
 
@@ -876,65 +911,36 @@ function WardrobePageContent({
     }
   };
 
-  return (
-    <div>
-      <div className="flex justify-between items-center gap-4 mb-6">
-        <div>
-          <p className="text-sm font-medium text-primary">Your collection</p>
-          <h1 ref={headingRef} tabIndex={-1} className="mt-1 text-2xl font-semibold tracking-tight text-foreground outline-none">Wardrobe</h1>
-        </div>
-        <Button
-          onClick={() => {
-            if (isPhone && navigate) {
-              navigate('/wardrobe/add-photo');
-              return;
-            }
-            setIsAddModalOpen(true);
-          }}
-        >
-          Add Item
-        </Button>
-      </div>
+  const wardrobeTabTriggerClass = isPhone
+    ? 'h-11 min-w-0 flex-1 basis-0 flex-col gap-0 whitespace-normal border-0 rounded-none bg-transparent px-0.5 py-0 text-center text-xs leading-4 font-medium text-muted-foreground shadow-none transition-none after:inset-x-0 after:bottom-0! after:h-[3px]! after:rounded-none! after:bg-foreground motion-reduce:after:transition-none! data-active:bg-transparent data-active:text-foreground data-active:font-bold data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-transparent'
+    : 'h-8 flex-none basis-auto whitespace-nowrap border-0 rounded-none bg-transparent px-1.5 py-0 text-sm leading-5 font-medium text-muted-foreground shadow-none transition-none after:inset-x-0 after:bottom-0! after:h-[3px]! after:rounded-none! after:bg-foreground motion-reduce:after:transition-none! data-active:bg-transparent data-active:text-foreground data-active:font-bold data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-transparent';
 
-      {/* Issue 332 — the two lifecycle layers. The Storage Box is the only view
-          that offers a permanent delete; active-item Archive lives in Item Details. */}
-      <div className="mb-5">
-      <Tabs
-        value={view}
-        onValueChange={(nextView) => {
-          if (nextView === 'active' || nextView === 'storage') {
-            setView(nextView);
-            setLifecycleFailure(null);
-          }
-        }}
-      >
-        <TabsList className={isPhone ? 'h-auto w-full max-w-full' : undefined}>
-          <TabsTrigger
-            value="active"
-            className={isPhone
-              ? 'min-w-0 flex-1 basis-0 whitespace-normal px-2 py-2 text-center leading-tight after:hidden data-active:font-semibold data-active:underline data-active:decoration-2 data-active:underline-offset-4 aria-selected:font-semibold aria-selected:underline aria-selected:decoration-2 aria-selected:underline-offset-4'
-              : undefined}
-          >
-            Active
-          </TabsTrigger>
-          <TabsTrigger
-            value="storage"
-            className={isPhone
-              ? 'min-w-0 flex-1 basis-0 whitespace-normal px-2 py-2 text-center leading-tight after:hidden data-active:font-semibold data-active:underline data-active:decoration-2 data-active:underline-offset-4 aria-selected:font-semibold aria-selected:underline aria-selected:decoration-2 aria-selected:underline-offset-4'
-              : undefined}
-          >
-            Storage Box
-          </TabsTrigger>
-        </TabsList>
+  const wardrobeTabList = (
+    <TabsList
+      variant="line"
+      className={isPhone
+        ? 'h-11 w-full min-w-0 flex-1 items-stretch gap-0 rounded-none bg-transparent p-0'
+        : 'h-8 w-fit flex-none items-center gap-1 rounded-none bg-transparent p-0'}
+    >
+      <TabsTrigger value="active" className={wardrobeTabTriggerClass}>Active</TabsTrigger>
+      <TabsTrigger value="storage" className={wardrobeTabTriggerClass}>Storage Box</TabsTrigger>
+      <TabsTrigger value="outfits" className={wardrobeTabTriggerClass}>My Outfits</TabsTrigger>
+    </TabsList>
+  );
 
-        <TabsContent value={view}>
-          {lifecycleFailure && (
+  const renderItemPanel = (
+    panelView: 'active' | 'storage',
+    items: GetWardrobe200Item[],
+    isLoading: boolean,
+  ) => (
+    <>
+          {panelView === 'storage' && lifecycleFailure && (
             <Alert variant="destructive">
               <AlertDescription>{lifecycleFailure}</AlertDescription>
             </Alert>
           )}
 
-          {view === 'active' && categories.length > 0 && (
+          {panelView === 'active' && categories.length > 0 && (
             <div
               role="group"
               aria-label="Filter wardrobe by category"
@@ -968,7 +974,7 @@ function WardrobePageContent({
               whatever cards remain, including the empty state. It is programmatically
               focusable only, so it adds no tab stop. */}
           <div
-            ref={listRegionRef}
+            ref={panelView === 'active' ? activeListRegionRef : storageListRegionRef}
             tabIndex={-1}
             aria-label="Wardrobe items"
             role="region"
@@ -978,12 +984,12 @@ function WardrobePageContent({
               <div className="py-12 text-center">
                 <Spinner aria-label="Loading wardrobe" />
               </div>
-            ) : wardrobeData.length === 0 ? (
+            ) : items.length === 0 ? (
               <Card>
                 <CardContent>
                   <div className="text-center">
                     <p className="text-muted-foreground">
-                      {view === 'storage'
+                      {panelView === 'storage'
                         ? 'The Storage Box is empty. Archived items wait here until you restore or delete them.'
                         : 'Your wardrobe is empty. Tap "Add Item" to get started.'}
                     </p>
@@ -992,7 +998,7 @@ function WardrobePageContent({
               </Card>
             ) : (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5">
-                {(wardrobeData as GetWardrobe200Item[]).map((item) => {
+                {items.map((item) => {
                   const color = getColorFromAttributes(item.styleAttributes);
                   const material = getMaterialFromAttributes(item.styleAttributes);
                   const statusBadge = getTagStatusBadge(item.taggingStatus);
@@ -1066,7 +1072,7 @@ function WardrobePageContent({
                           </ItemContent>
                         </CollapsibleTrigger>
                       </Collapsible>
-                      {view === 'storage' && (
+                      {panelView === 'storage' && (
                         <div className="mt-1 flex justify-end gap-1">
                           <Button
                             type="button"
@@ -1099,10 +1105,188 @@ function WardrobePageContent({
               </div>
             )}
           </div>
+    </>
+  );
+
+  const outfitsPanel = (
+    <div
+      ref={outfitsRegionRef}
+      tabIndex={-1}
+      role="region"
+      aria-label="My Outfits"
+      className="focus:outline-none"
+    >
+      <div className="mb-4 flex justify-between items-center">
+        <h2 className="text-xl font-semibold tracking-tight text-foreground">My Outfits</h2>
+      </div>
+      {outfits.length > 0 ? (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
+          {outfits.map((outfit) => {
+            const coverState = outfitCoverState(outfit);
+            const placeholder = coverPlaceholder(coverState);
+            const lookImage = getOutfitLookImage(outfit.look);
+            const localState = localLookState(outfit.id);
+            const latestStatus = outfitLookLatestStatus(outfit);
+            // Locally marked request states own the passive status copy: a stale
+            // badge from an older cached row must not read as the live result.
+            const badgeStatus = localState === 'idle' ? latestStatus : null;
+            const activeCopy = localState === 'accepted'
+              ? (outfitsQuery.isError ? 'Look started; status unavailable' : 'Generating…')
+              : localState === 'submitting'
+                ? 'Generating…'
+                : localState === 'unresolved'
+                  ? 'Checking look status…'
+                  : latestStatus === 'Pending' || latestStatus === 'Processing'
+                    ? 'Generating…'
+                    : null;
+            const showStatusRow = badgeStatus === 'Pending'
+              || badgeStatus === 'Processing'
+              || badgeStatus === 'Failed'
+              || activeCopy !== null;
+            return (
+              <article
+                key={outfit.id}
+                // A grid row stretches every card to the tallest sibling. The
+                // flex column + `mt-auto` status row keeps a trailing badge at
+                // the actual card bottom-right, even beside a taller active row.
+                className="relative flex h-full flex-col"
+              >
+                <Collapsible>
+                  <CollapsibleTrigger
+                    nativeButton={false}
+                    render={(
+                      <Item
+                        variant="outline"
+                        aria-label={`Edit ${outfit.name || 'outfit'}`}
+                        data-outfit-opener={outfit.id}
+                        onClick={() => handleOutfitClick(outfit)}
+                      />
+                    )}
+                  >
+                    <div className="aspect-[4/5] w-full bg-muted">
+                      {coverState === 'look' && lookImage ? (
+                        <CachedImage
+                          src={lookImage.src}
+                          cacheKey={lookImage.cacheKey}
+                          alt={outfit.name || 'Outfit'}
+                          data-testid={`outfit-thumbnail-${outfit.id}`}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : coverState === 'never-generated' ? (
+                        // The bundled placeholder: `latestGeneration` and `look` are
+                        // both null, so this outfit has never been rendered. It is a
+                        // graphic plus `Generate look`, never the image-unavailable
+                        // state, and it makes no image request.
+                        <OutfitCoverPlaceholder caption={placeholder!} />
+                      ) : placeholder ? (
+                        <div className="flex h-full flex-col items-center justify-center gap-1 px-2 text-center text-sm text-muted-foreground">
+                          <span>{placeholder}</span>
+                        </div>
+                      ) : (
+                        <div
+                          data-testid={`outfit-cover-skeleton-${outfit.id}`}
+                          aria-busy="true"
+                          className="h-full w-full animate-pulse bg-muted"
+                        />
+                      )}
+                    </div>
+                    <ItemContent className="min-w-0">
+                      <div
+                        data-bounded-title
+                        data-testid={`outfit-title-${outfit.id}`}
+                        className="w-full min-w-0"
+                      >
+                        <ItemTitle className="w-full min-w-0">
+                          <h3 className="block w-full min-w-0 truncate">
+                            {outfit.name || 'Untitled Outfit'}
+                          </h3>
+                        </ItemTitle>
+                      </div>
+                      <ItemDescription>{outfit.wearableItems?.length ?? 0} items</ItemDescription>
+                    </ItemContent>
+                  </CollapsibleTrigger>
+                </Collapsible>
+                {/* Issue 510 — the card's only interactive element is the opener.
+                    A passive status row sits in normal flow below the title and
+                    item count, outside the opener; no look action exists here. */}
+                {showStatusRow && (
+                  <ItemFooter
+                    data-testid={`outfit-status-row-${outfit.id}`}
+                    className="mt-auto flex basis-auto flex-wrap items-center justify-end gap-2 pt-1"
+                  >
+                    <OutfitLookBadge status={badgeStatus} />
+                    {activeCopy && (
+                      <span className="text-xs text-muted-foreground">{activeCopy}</span>
+                    )}
+                  </ItemFooter>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <Card>
+          <CardContent>
+            {/* Issue 313 — the empty state names where outfits come from instead of
+                offering a second creation path beside the Fitting Room. */}
+            <p className="text-sm font-medium text-muted-foreground">No outfits yet</p>
+            <p className="text-xs text-muted-foreground">
+              Outfits are composed in the Fitting Room: stage pieces in a room, select up to five, then
+              try them on or save them as an outfit.
+            </p>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+
+  return (
+    <div>
+      <div className="flex justify-between items-center gap-4 mb-6">
+        <div>
+          <p className="text-sm font-medium text-primary">Your collection</p>
+          <h1 ref={headingRef} tabIndex={-1} className="mt-1 text-2xl font-semibold tracking-tight text-foreground outline-none">Wardrobe</h1>
+        </div>
+        <Button
+          onClick={() => {
+            if (isPhone && navigate) {
+              navigate('/wardrobe/add-photo');
+              return;
+            }
+            setIsAddModalOpen(true);
+          }}
+        >
+          Add Item
+        </Button>
+      </div>
+
+      {/* Issue 332 — the two lifecycle layers. The Storage Box is the only view
+          that offers a permanent delete; active-item Archive lives in Item Details. */}
+      <div className="mb-5">
+      <Tabs
+        value={view}
+        onValueChange={(nextView) => {
+          if (nextView === 'active' || nextView === 'storage' || nextView === 'outfits') {
+            setView(nextView);
+            setLifecycleFailure(null);
+            if (nextView === 'storage') setHasVisitedStorage(true);
+          }
+        }}
+      >
+        {isPhone && topRowOutletElement !== null
+          ? createPortal(wardrobeTabList, topRowOutletElement)
+          : wardrobeTabList}
+        <TabsContent value="active" keepMounted className="min-w-0">
+          {renderItemPanel('active', activeWardrobeData, isActiveListLoading)}
+        </TabsContent>
+        <TabsContent value="storage" keepMounted className="min-w-0">
+          {renderItemPanel('storage', storageWardrobeData, isStorageListLoading)}
+        </TabsContent>
+        <TabsContent value="outfits" keepMounted className="min-w-0">
+          {outfitsPanel}
         </TabsContent>
       </Tabs>
       </div>
-
       {notice && (
         <div
           role="status"
@@ -1120,143 +1304,6 @@ function WardrobePageContent({
         </div>
       )}
 
-      {outfits.length > 0 && (
-        <div
-          ref={outfitsRegionRef}
-          tabIndex={-1}
-          role="region"
-          aria-label="My Outfits"
-          className="mt-8 focus:outline-none"
-        >
-          <div className="mb-4 flex justify-between items-center">
-            <h2 className="text-xl font-semibold tracking-tight text-foreground">My Outfits</h2>
-          </div>
-          {/* Issue 313 — `+ Create Outfit` is gone. An outfit is composed in the
-              Fitting Room, and the Wardrobe only views, renames, deletes and
-              re-renders the ones that exist, so this heading has one child. */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
-            {outfits.map((outfit) => {
-              const coverState = outfitCoverState(outfit);
-              const placeholder = coverPlaceholder(coverState);
-              const lookImage = getOutfitLookImage(outfit.look);
-              const localState = localLookState(outfit.id);
-              const latestStatus = outfitLookLatestStatus(outfit);
-              // Locally marked request states own the passive status copy: a stale
-              // badge from an older cached row must not read as the live result.
-              const badgeStatus = localState === 'idle' ? latestStatus : null;
-              const activeCopy = localState === 'accepted'
-                ? (outfitsQuery.isError ? 'Look started; status unavailable' : 'Generating…')
-                : localState === 'submitting'
-                  ? 'Generating…'
-                  : localState === 'unresolved'
-                    ? 'Checking look status…'
-                    : latestStatus === 'Pending' || latestStatus === 'Processing'
-                      ? 'Generating…'
-                      : null;
-              const showStatusRow = badgeStatus === 'Pending'
-                || badgeStatus === 'Processing'
-                || badgeStatus === 'Failed'
-                || activeCopy !== null;
-              return (
-                <article
-                  key={outfit.id}
-                  // A grid row stretches every card to the tallest sibling. The
-                  // flex column + `mt-auto` status row keeps a trailing badge at
-                  // the actual card bottom-right, even beside a taller active row.
-                  className="relative flex h-full flex-col"
-                >
-                  <Collapsible>
-                    <CollapsibleTrigger
-                      nativeButton={false}
-                      render={(
-                        <Item
-                          variant="outline"
-                          aria-label={`Edit ${outfit.name || 'outfit'}`}
-                          data-outfit-opener={outfit.id}
-                          onClick={() => handleOutfitClick(outfit)}
-                        />
-                      )}
-                    >
-                      <div className="aspect-[4/5] w-full bg-muted">
-                        {coverState === 'look' && lookImage ? (
-                          <CachedImage
-                            src={lookImage.src}
-                            cacheKey={lookImage.cacheKey}
-                            alt={outfit.name || 'Outfit'}
-                            data-testid={`outfit-thumbnail-${outfit.id}`}
-                            className="h-full w-full object-cover"
-                          />
-                        ) : coverState === 'never-generated' ? (
-                          // The bundled placeholder: `latestGeneration` and `look` are
-                          // both null, so this outfit has never been rendered. It is a
-                          // graphic plus `Generate look`, never the image-unavailable
-                          // state, and it makes no image request.
-                          <OutfitCoverPlaceholder caption={placeholder!} />
-                        ) : placeholder ? (
-                          <div className="flex h-full flex-col items-center justify-center gap-1 px-2 text-center text-sm text-muted-foreground">
-                            <span>{placeholder}</span>
-                          </div>
-                        ) : (
-                          <div
-                            data-testid={`outfit-cover-skeleton-${outfit.id}`}
-                            aria-busy="true"
-                            className="h-full w-full animate-pulse bg-muted"
-                          />
-                        )}
-                      </div>
-                      <ItemContent className="min-w-0">
-                        <div
-                          data-bounded-title
-                          data-testid={`outfit-title-${outfit.id}`}
-                          className="w-full min-w-0"
-                        >
-                          <ItemTitle className="w-full min-w-0">
-                            <h3 className="block w-full min-w-0 truncate">
-                              {outfit.name || 'Untitled Outfit'}
-                            </h3>
-                          </ItemTitle>
-                        </div>
-                        <ItemDescription>{outfit.wearableItems?.length ?? 0} items</ItemDescription>
-                      </ItemContent>
-                    </CollapsibleTrigger>
-                  </Collapsible>
-                  {/* Issue 510 — the card's only interactive element is the opener.
-                      A passive status row sits in normal flow below the title and
-                      item count, outside the opener; no look action exists here. */}
-                  {showStatusRow && (
-                    <ItemFooter
-                      data-testid={`outfit-status-row-${outfit.id}`}
-                      className="mt-auto flex basis-auto flex-wrap items-center justify-end gap-2 pt-1"
-                    >
-                      <OutfitLookBadge status={badgeStatus} />
-                      {activeCopy && (
-                        <span className="text-xs text-muted-foreground">{activeCopy}</span>
-                      )}
-                    </ItemFooter>
-                  )}
-                </article>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {outfits.length === 0 && (
-        <div className="mt-8">
-          <Card>
-            <CardContent>
-            {/* Issue 313 — the empty state names where outfits come from instead of
-                offering a second creation path beside the Fitting Room. */}
-            <p className="text-sm font-medium text-muted-foreground">No outfits yet</p>
-            <p className="text-xs text-muted-foreground">
-              Outfits are composed in the Fitting Room: stage pieces in a room, select up to five, then
-              try them on or save them as an outfit.
-            </p>
-            </CardContent>
-          </Card>
-        </div>
-      )}
-
       {isAddModalOpen && (
         <AddItemModal
           isOpen={isAddModalOpen}
@@ -1265,7 +1312,7 @@ function WardrobePageContent({
           // A confirmed photo is an ordinary item: refreshing puts it in front of
           // the page's aggregate status stream, and the live list lets each created
           // row show that item's tagging status without a new endpoint.
-          items={wardrobeData}
+          items={activeWardrobeData}
           onItemsCreated={() => {
             // The Service creates the item with category 'pending', which an active
             // category filter excludes; clearing it keeps the new item in front of

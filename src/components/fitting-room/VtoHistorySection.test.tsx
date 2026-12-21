@@ -58,6 +58,7 @@ function mockHistory(overrides: Partial<ReturnType<typeof useVtoHistory>> = {}) 
     setFilters,
     rateGeneration,
     deleteGeneration,
+    deleteStates: {},
     deleteRetainedKeyCount: null,
     ratingFailures: {},
     ratingEchoResetTokens: {},
@@ -66,7 +67,6 @@ function mockHistory(overrides: Partial<ReturnType<typeof useVtoHistory>> = {}) 
 }
 
 interface SectionPropsOverrides {
-  onReuseOutfit?: (ids: string[]) => void;
   onRetryGeneration?: (body: PostVtoGenerationsBody) => Promise<void>;
   basePhotoId?: string | null;
   credits?: number | null;
@@ -75,7 +75,6 @@ interface SectionPropsOverrides {
 
 function renderSection(overrides: SectionPropsOverrides = {}) {
   const props = {
-    onReuseOutfit: vi.fn(),
     onRetryGeneration: vi.fn().mockResolvedValue(undefined),
     basePhotoId: 'photo-1',
     credits: 5,
@@ -124,7 +123,7 @@ describe('VtoHistorySection action reveal', () => {
     // order and accessibility tree.
     expect(overlay).not.toHaveAttribute('aria-hidden');
     expect(overlay.className).not.toMatch(/(^|\s)(hidden|invisible)(\s|$)/);
-    for (const name of ['View Full', 'Reuse Outfit', 'Delete']) {
+    for (const name of ['View Full', 'Delete']) {
       const control = screen.getByRole('button', { name });
       expect(control).toHaveAttribute('data-slot', 'button');
       expect(control.tabIndex).toBe(0);
@@ -265,7 +264,7 @@ describe('VtoHistorySection action reveal', () => {
   it('keeps the actions in the tab order and the accessibility tree while hidden', () => {
     renderSection();
 
-    for (const name of ['View Full', 'Reuse Outfit', 'Retry', 'Delete']) {
+    for (const name of ['View Full', 'Retry', 'Delete']) {
       const control = screen.getByRole('button', { name });
       expect(control).not.toHaveAttribute('aria-hidden');
       expect(control).not.toHaveAttribute('hidden');
@@ -278,7 +277,7 @@ describe('VtoHistorySection action reveal', () => {
   it('uses official buttons without visual overrides for the actions (D13)', () => {
     renderSection();
 
-    for (const name of ['View Full', 'Reuse Outfit', 'Retry', 'Delete']) {
+    for (const name of ['View Full', 'Retry', 'Delete']) {
       const control = screen.getByRole('button', { name });
       expect(control).toHaveAttribute('data-slot', 'button');
       expect(control.className).not.toContain('focus-visible:ring-2');

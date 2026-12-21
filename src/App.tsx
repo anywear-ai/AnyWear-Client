@@ -106,6 +106,7 @@ function App() {
                   <Route path="/wardrobe/items/:itemId" element={<ItemDetailsPage />} />
                   <Route path="/wardrobe/outfits/:outfitId" element={<OutfitPage />} />
                   <Route path="/fitting-room" element={<FittingRoomPage />} />
+                  <Route path="/fitting-room/wizard/2/add-from-outfit" element={<FittingRoomPage />} />
                   <Route path="/fitting-room/wizard/:step" element={<FittingRoomPage />} />
                   {/* Issue 27 — `/settings` is the hub; the content it used to hold
                       is reachable at its own route. `Location` and `Device` are the

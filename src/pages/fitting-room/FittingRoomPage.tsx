@@ -1,8 +1,9 @@
-import { useState, useCallback, useMemo, useLayoutEffect, useRef } from 'react';
+import { useState, useCallback, useMemo, useLayoutEffect, useRef, useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Navigate, useInRouterContext, useLocation } from 'react-router-dom';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Card, CardContent } from '@/components/ui/card';
+import { Button } from '@/mobile/TouchButton';
 import FittingRoomErrorBoundary from '../../components/fitting-room/FittingRoomErrorBoundary';
 import CreditDisplay from '../../components/fitting-room/CreditDisplay';
 import BasePhotoSelector from '../../components/fitting-room/BasePhotoSelector';
@@ -10,6 +11,7 @@ import StylePromptInput from '../../components/fitting-room/StylePromptInput';
 import ResultArea from '../../components/fitting-room/ResultArea';
 import OutfitLookupNotice from '../../components/fitting-room/OutfitLookupNotice';
 import VtoHistorySection from '../../components/fitting-room/VtoHistorySection';
+import AddFromOutfitChooser from '../../components/fitting-room/AddFromOutfitChooser';
 import RoomSwitcher from '../../components/fitting-room/RoomSwitcher';
 import RoomWardrobeList from '../../components/fitting-room/RoomWardrobeList';
 import ToTryOnList, { MAX_TICKED_ITEMS } from '../../components/fitting-room/ToTryOnList';
@@ -34,16 +36,28 @@ import {
 } from '../../api/endpoints/fitting-rooms/fitting-rooms';
 import { resolveBasePhotoSelection } from '../../lib/basePhotoSelection';
 import { describeSelectionRefusal } from '../../lib/fittingRoomRefusal';
-import { scrollOwnerTo } from '../../mobile/scrollOwner';
 import { describeSavedOutfitNotice } from '../../lib/outfitCover';
-import { getErrorMessage } from '../../lib/errors';
+import { getErrorMessage, getHttpStatus } from '../../lib/errors';
+import { addFromOutfitRefusalMessage } from '../../lib/addFromOutfit';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
 import type { PostVtoGenerationsBody } from '../../api/model/postVtoGenerationsBody';
 import { useAppMode } from '../../mobile/widthPolicy';
 import { useRouteHistoryVersion } from '../../mobile/routeHistory';
 import { isPhoneSurface } from '../../mobile/phoneOwnedPresentation';
 import { normalizePathname } from '@/mobile/pathname';
-import { PhoneFittingRoomHub, PhoneFittingRoomWizardRoute } from './PhoneFittingRoom';
+import {
+  ADD_FROM_OUTFIT_PATH,
+  PhoneAddFromOutfitPage,
+  PhoneFittingRoomHub,
+  PhoneFittingRoomWizardRoute,
+} from './PhoneFittingRoom';
+import { AppDialog } from '@/mobile/ResponsiveOverlay';
+import {
+  claimAddFromOutfit,
+  isAddFromOutfitClaimActive,
+  releaseAddFromOutfitClaim,
+} from '@/mobile/fittingRoomSession';
+import type { GetOutfits200OutfitsItem } from '@/api/model/getOutfits200OutfitsItem';
 
 /** The sentence a sixth tick shows: refused on the Client, before any request. */
 const TOO_MANY_SELECTED = `You can try on up to ${MAX_TICKED_ITEMS} at a time. Unselect one to add another.`;
@@ -79,6 +93,23 @@ export function FittingRoomDesktopPage() {
   const [roomActionError, setRoomActionError] = useState<string | null>(null);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isAddFromOutfitOpen, setIsAddFromOutfitOpen] = useState(false);
+  const [addFromOutfitCommitting, setAddFromOutfitCommitting] = useState(false);
+  const [addFromOutfitError, setAddFromOutfitError] = useState<string | null>(null);
+  const addFromOutfitButtonRef = useRef<HTMLButtonElement | null>(null);
+  const addFromOutfitFocusAfterClose = useRef(false);
+  const addFromOutfitOwnerRef = useRef(0);
+  const addFromOutfitOpenRef = useRef(false);
+  const desktopMountedRef = useRef(true);
+  useEffect(() => {
+    desktopMountedRef.current = true;
+    return () => {
+      desktopMountedRef.current = false;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    addFromOutfitOpenRef.current = isAddFromOutfitOpen;
+  }, [isAddFromOutfitOpen]);
 
   const queryClient = useQueryClient();
   const { generate, result, isTerminal, errorMessage, isPolling, isStarting, vtoId } = useVtoGeneration();
@@ -98,6 +129,20 @@ export function FittingRoomDesktopPage() {
   const activeRoomId = selectedRoomId && rooms.some((room) => room.id === selectedRoomId)
     ? selectedRoomId
     : rooms[0]?.id ?? null;
+
+  // A→B→A counts as two selection changes even though the id returns to A.
+  const selectionEpochRef = useRef<{ roomId: string | null; revision: number }>({
+    roomId: activeRoomId,
+    revision: 0,
+  });
+  useLayoutEffect(() => {
+    if (selectionEpochRef.current.roomId !== activeRoomId) {
+      selectionEpochRef.current = {
+        roomId: activeRoomId,
+        revision: selectionEpochRef.current.revision + 1,
+      };
+    }
+  }, [activeRoomId]);
 
   const roomQuery = useGetFittingRoomsFittingRoomId(activeRoomId ?? '', {
     query: { enabled: activeRoomId !== null, retry: false },
@@ -125,6 +170,33 @@ export function FittingRoomDesktopPage() {
     () => stagedItems.filter((item) => item.archivedAt === null && tickedInRoom.includes(item.id)).length,
     [stagedItems, tickedInRoom],
   );
+
+  // A tick edit counts even if the same set returns later; the claim compares it.
+  const tickRevisionRef = useRef(0);
+  const lastTickedIdsRef = useRef<string[]>(tickedIds);
+  const activeRoomIdRef = useRef<string | null>(activeRoomId);
+  const acceptedGenerationIdRef = useRef(vtoId);
+  useLayoutEffect(() => {
+    if (lastTickedIdsRef.current !== tickedIds) {
+      lastTickedIdsRef.current = tickedIds;
+      tickRevisionRef.current += 1;
+    }
+  }, [tickedIds]);
+  useLayoutEffect(() => {
+    activeRoomIdRef.current = activeRoomId;
+  }, [activeRoomId]);
+  useLayoutEffect(() => {
+    acceptedGenerationIdRef.current = vtoId;
+  }, [vtoId]);
+
+  useEffect(() => {
+    if (isAddFromOutfitOpen) return;
+    if (!addFromOutfitFocusAfterClose.current) return;
+    addFromOutfitFocusAfterClose.current = false;
+    const button = addFromOutfitButtonRef.current;
+    button?.scrollIntoView({ block: 'nearest' });
+    button?.focus();
+  }, [isAddFromOutfitOpen]);
 
   // ── Base photo ────────────────────────────────────────────────────────────
   const basePhotoSelection = resolveBasePhotoSelection(basePhotos, chosenBasePhotoId);
@@ -318,18 +390,111 @@ export function FittingRoomDesktopPage() {
     await handleAddToTryOn(itemId);
   };
 
-  /** A history record's items join this room's staging area and are ticked. */
-  const handleReuseOutfit = async (wearableItemIds: string[]) => {
-    if (!activeRoomId || wearableItemIds.length === 0) return;
-    setNotice(null);
+  const closeAddFromOutfit = () => {
+    if (addFromOutfitCommitting) return;
+    addFromOutfitOwnerRef.current += 1;
+    setIsAddFromOutfitOpen(false);
+    setAddFromOutfitError(null);
+  };
+
+  const openAddFromOutfit = () => {
+    addFromOutfitOwnerRef.current += 1;
+    setAddFromOutfitError(null);
+    setAddFromOutfitCommitting(false);
+    setIsAddFromOutfitOpen(true);
+  };
+
+  /**
+   * Step-2 `Add from Outfit` commit: one atomic whole-batch staging POST with
+   * the chosen outfit's complete original member-ID set. Ticks change to exactly
+   * those ids only after acknowledged success on the still-current context; no
+   * look, base photo, prompt, switch, outfit binding, generation or save is copied.
+   */
+  const handleAddFromOutfit = async (outfit: GetOutfits200OutfitsItem, memberIds: string[]) => {
+    if (addFromOutfitCommitting || activeRoomId === null || memberIds.length === 0) return;
+    const claim = claimAddFromOutfit();
+    if (claim === null) return;
+    const capturedRoomId = activeRoomId;
+    const capturedSelectionRevision = selectionEpochRef.current.revision;
+    const capturedTickRevision = tickRevisionRef.current;
+    const capturedAcceptedId = vtoId;
+    const capturedOwner = addFromOutfitOwnerRef.current;
+    const capturedStep2 = addFromOutfitOpenRef.current;
+    const memberSnapshot = [...memberIds];
+    const outfitName = typeof outfit.name === 'string' && outfit.name.trim().length > 0
+      ? outfit.name
+      : 'Untitled Outfit';
+    setAddFromOutfitCommitting(true);
+    setAddFromOutfitError(null);
+
+    const stillCurrent = () => desktopMountedRef.current
+      && isAddFromOutfitClaimActive(claim)
+      && activeRoomIdRef.current === capturedRoomId
+      && selectionEpochRef.current.revision === capturedSelectionRevision
+      && tickRevisionRef.current === capturedTickRevision
+      && acceptedGenerationIdRef.current === capturedAcceptedId
+      && addFromOutfitOwnerRef.current === capturedOwner
+      && addFromOutfitOpenRef.current === capturedStep2
+      && addFromOutfitOpenRef.current;
+
     try {
-      await stageItems({ fittingRoomId: activeRoomId, data: { wearable_item_ids: wearableItemIds } });
-      setTickedIds(wearableItemIds);
-      await refetchRoom();
-      await queryClient.invalidateQueries({ queryKey: ['/fitting-rooms'] as const });
-      scrollOwnerTo({ behavior: 'smooth' });
+      const updated = await stageItems({
+        fittingRoomId: capturedRoomId,
+        data: { wearable_item_ids: memberSnapshot },
+      });
+      queryClient.setQueryData(getGetFittingRoomsFittingRoomIdQueryKey(capturedRoomId), updated);
+      if (!stillCurrent()) {
+        void queryClient.invalidateQueries({
+          queryKey: getGetFittingRoomsFittingRoomIdQueryKey(capturedRoomId),
+        });
+        return;
+      }
+      setTickedIds(memberSnapshot);
+      const count = memberSnapshot.length;
+      setNotice(`Added ${count} ${count === 1 ? 'item' : 'items'} from “${outfitName}” to To try on.`);
+      addFromOutfitOwnerRef.current += 1;
+      addFromOutfitFocusAfterClose.current = true;
+      setIsAddFromOutfitOpen(false);
+      setAddFromOutfitError(null);
+      void queryClient.invalidateQueries({ queryKey: ['/fitting-rooms'] as const });
+      void queryClient.invalidateQueries({ queryKey: ['/outfits'] as const });
     } catch (error) {
-      handleRefusal(error);
+      if (isClientVersionRefused()) return;
+      const status = getHttpStatus(error);
+      const definitive = typeof status === 'number' && status >= 400 && status < 500;
+      if (definitive) {
+        if (stillCurrent()) {
+          setAddFromOutfitError(addFromOutfitRefusalMessage(
+            error,
+            'This outfit could not be added. Your staged pieces and current selection are unchanged.',
+          ));
+        }
+        void queryClient.invalidateQueries({
+          queryKey: getGetFittingRoomsFittingRoomIdQueryKey(capturedRoomId),
+        });
+        void queryClient.invalidateQueries({ queryKey: ['/outfits'] as const });
+        return;
+      }
+      // Unknown/lost outcome: keep the claim and the Adding…/disabled state
+      // until the captured-room and outfits reconciliation settles, then let a
+      // deliberate retry through the finally release.
+      if (stillCurrent()) {
+        setAddFromOutfitError('We could not confirm whether this outfit was added. Check your staged pieces before trying again.');
+      }
+      try {
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: getGetFittingRoomsFittingRoomIdQueryKey(capturedRoomId),
+          }),
+          queryClient.invalidateQueries({ queryKey: ['/outfits'] as const }),
+        ]);
+      } catch {
+        // The reconciliation attempt has settled; the claim still releases in
+        // finally and the uncertainty feedback stays readable.
+      }
+    } finally {
+      releaseAddFromOutfitClaim(claim);
+      if (desktopMountedRef.current) setAddFromOutfitCommitting(false);
     }
   };
 
@@ -459,6 +624,16 @@ export function FittingRoomDesktopPage() {
               <p className="mb-4 mt-1 text-sm text-muted-foreground">
                 The pieces staged in this room. Click the tiles to choose up to {MAX_TICKED_ITEMS} for this try-on — the list itself can hold as many as you like. Remove takes a piece out of this room.
               </p>
+              <Button
+                ref={addFromOutfitButtonRef}
+                type="button"
+                variant="outline"
+                data-testid="add-from-outfit"
+                className="mb-4"
+                onClick={openAddFromOutfit}
+              >
+                Add from Outfit
+              </Button>
               <ToTryOnList
                 items={stagedItems}
                 selectedIds={tickedInRoom}
@@ -570,7 +745,6 @@ export function FittingRoomDesktopPage() {
           <CardContent>
             <h2 className="mb-4 text-lg font-semibold text-foreground">History</h2>
             <VtoHistorySection
-              onReuseOutfit={(ids) => { void handleReuseOutfit(ids); }}
               onRetryGeneration={handleRetryGeneration}
               basePhotoId={selectedBasePhotoId}
               credits={credits ?? null}
@@ -600,6 +774,29 @@ export function FittingRoomDesktopPage() {
           onCancel={() => { setIsDeleteDialogOpen(false); setRoomActionError(null); }}
           onConfirm={() => { void confirmDeleteRoom(); }}
         />
+
+        {isAddFromOutfitOpen && (
+          <AppDialog
+            open
+            onOpenChange={(open) => {
+              if (open) return;
+              closeAddFromOutfit();
+            }}
+            title="Add from Outfit"
+            description="Choose one saved outfit to stage its pieces and replace your current selection."
+            maxWidthClassName="sm:max-w-xl"
+            bodyClassName="flex min-h-0 flex-col overflow-hidden p-0"
+          >
+            <div className="flex min-h-0 flex-1 flex-col px-4 py-4">
+              <AddFromOutfitChooser
+                committing={addFromOutfitCommitting}
+                errorMessage={addFromOutfitError}
+                onAdd={(outfit, ids) => { void handleAddFromOutfit(outfit, ids); }}
+                onCancel={closeAddFromOutfit}
+              />
+            </div>
+          </AppDialog>
+        )}
       </div>
     </FittingRoomErrorBoundary>
   );
@@ -613,6 +810,7 @@ function FittingRoomRoute() {
   const pathnameKey = normalizePathname(location.pathname).toLowerCase();
   if (pathnameKey.startsWith('/fitting-room/wizard/')) {
     if (!isPhone) return <Navigate to="/fitting-room" replace />;
+    if (pathnameKey === ADD_FROM_OUTFIT_PATH) return <PhoneAddFromOutfitPage />;
     return <PhoneFittingRoomWizardRoute />;
   }
   if (isPhone) return <PhoneFittingRoomHub />;

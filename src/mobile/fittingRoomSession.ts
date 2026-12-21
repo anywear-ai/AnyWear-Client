@@ -97,8 +97,9 @@ function initialDraft(roomId: string | null): FittingRoomWizardDraft {
 let draftEpochSequence = 0;
 let selectionRevision = 0;
 let sessionEpoch = 0;
-let reuseClaimSequence = 0;
-let reuseClaim: number | null = null;
+let tickRevision = 0;
+let addFromOutfitClaimSequence = 0;
+let addFromOutfitClaim: number | null = null;
 
 function nextDraftEpoch(): number {
   draftEpochSequence += 1;
@@ -115,20 +116,29 @@ export function getFittingRoomSessionEpoch(): number {
   return sessionEpoch;
 }
 
-/** Synchronous claim for the hub's History Reuse flow; one in flight at a time. */
-export function claimPhoneHistoryReuse(): number | null {
-  if (reuseClaim !== null) return null;
-  reuseClaimSequence += 1;
-  reuseClaim = reuseClaimSequence;
-  return reuseClaim;
+/** Increments whenever the draft's tick set changes, including a draft reset. */
+export function getFittingRoomTickRevision(): number {
+  return tickRevision;
 }
 
-export function isPhoneHistoryReuseClaimActive(claim: number): boolean {
-  return reuseClaim === claim;
+/**
+ * The one synchronous single-flight claim for an `Add from Outfit` commit.
+ * Both widths share it, so a duplicate Add, a second chooser or a re-entrant
+ * call cannot start a second staging POST until the holder releases in finally.
+ */
+export function claimAddFromOutfit(): number | null {
+  if (addFromOutfitClaim !== null) return null;
+  addFromOutfitClaimSequence += 1;
+  addFromOutfitClaim = addFromOutfitClaimSequence;
+  return addFromOutfitClaim;
 }
 
-export function releasePhoneHistoryReuse(claim: number): void {
-  if (reuseClaim === claim) reuseClaim = null;
+export function isAddFromOutfitClaimActive(claim: number): boolean {
+  return addFromOutfitClaim === claim;
+}
+
+export function releaseAddFromOutfitClaim(claim: number): void {
+  if (addFromOutfitClaim === claim) addFromOutfitClaim = null;
 }
 
 function initialState(): FittingRoomSessionState {
@@ -172,18 +182,30 @@ export function isPhoneGenerationInFlight(session: FittingRoomSessionState = sta
 
 function patchDraft(patch: (draft: FittingRoomWizardDraft) => FittingRoomWizardDraft): void {
   if (state.draft === null) return;
-  publish({ ...state, draft: patch(state.draft) });
+  const previous = state.draft;
+  const next = patch(previous);
+  if (next === previous) return;
+  if (
+    next.tickedIds !== previous.tickedIds
+    && (next.tickedIds.length !== previous.tickedIds.length
+      || next.tickedIds.some((id, index) => id !== previous.tickedIds[index]))
+  ) {
+    tickRevision += 1;
+  }
+  publish({ ...state, draft: next });
 }
 
 /** Start or continue: ensure a draft exists for this room and return its step. */
 export function ensureWizardDraft(roomId: string | null): WizardStepNumber {
   if (state.draft === null) {
     selectionRevision += 1;
+    tickRevision += 1;
     publish({ ...state, draft: initialDraft(roomId), selectedRoomId: roomId ?? state.selectedRoomId });
     return 1;
   }
   if (state.draft.roomId !== roomId && roomId !== null) {
     selectionRevision += 1;
+    tickRevision += 1;
     publish({ ...state, draft: { ...initialDraft(roomId) }, selectedRoomId: roomId });
     return 1;
   }
@@ -198,6 +220,7 @@ export function setSelectedRoom(roomId: string | null): void {
 /** Room switch/create/delete resets only the room-bound draft. */
 export function resetDraftForRoom(roomId: string | null): void {
   selectionRevision += 1;
+  if (state.draft !== null) tickRevision += 1;
   publish({
     ...state,
     selectedRoomId: roomId,
@@ -389,14 +412,15 @@ export function markAcceptedViewed(): void {
 /** Identity/session boundary or test teardown: nothing survives. */
 export function resetFittingRoomSession(): void {
   sessionEpoch += 1;
-  reuseClaim = null;
+  addFromOutfitClaim = null;
   publish(initialState());
 }
 
 export function resetFittingRoomSessionForTests(): void {
   sessionEpoch += 1;
-  reuseClaimSequence = 0;
-  reuseClaim = null;
+  addFromOutfitClaimSequence = 0;
+  addFromOutfitClaim = null;
+  tickRevision = 0;
   state = initialState();
   listeners.clear();
   draftEpochSequence = 0;

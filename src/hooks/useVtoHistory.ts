@@ -1,10 +1,11 @@
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, useRef } from 'react';
 import { useGetVtoGenerations, useDeleteVtoGenerationsGenerationId } from '../api/endpoints/vto/vto';
 import type { GetVtoGenerationsParams } from '../api/model/getVtoGenerationsParams';
 import { keepPreviousData } from '@tanstack/react-query';
 import { applySettledVtoStatus } from '../lib/vtoHistoryStatus';
 import type { VtoSettledStatus } from '../lib/vtoHistoryStatus';
 import { retainedKeyCountFromGenerationDelete } from '../lib/vtoGenerationDeleteFailure';
+import { getErrorMessage } from '../lib/errors';
 import {
   fenceUnknownDelete,
   forgetVtoGenerationImages,
@@ -15,6 +16,24 @@ import {
 import useVtoRating from './useVtoRating';
 
 const DEFAULT_LIMIT = 12;
+const DELETE_REFUSAL_FALLBACK = 'This try-on could not be deleted. Try again.';
+const DELETE_UNKNOWN_MESSAGE =
+  'We could not confirm whether this try-on was deleted. Check the list before trying again.';
+
+/** The truthful settlement of the latest delete attempt for one generation. */
+export type VtoDeleteSettlement = 'deleted' | 'cleanup-pending' | 'refused' | 'unknown';
+
+export interface VtoDeleteState {
+  phase: 'deleting' | VtoDeleteSettlement;
+  /** A readable in-Dialog error for ordinary refusals and unknown outcomes. */
+  error: string | null;
+}
+
+export type VtoDeleteOutcome =
+  | { kind: 'deleted' }
+  | { kind: 'cleanup-pending'; retainedKeyCount: number }
+  | { kind: 'refused'; message: string }
+  | { kind: 'unknown'; message: string };
 
 /**
  * The History read and the actions over it.
@@ -23,6 +42,11 @@ const DEFAULT_LIMIT = 12;
  * generation Step 4 is showing, if any. The fetched page stays in the query
  * cache; the rows returned here are derived at render from that page and the
  * status, so a page fetched before the settle cannot show the row as running.
+ *
+ * `deleteGeneration` returns the settled outcome so a surface can tell a
+ * confirmed delete from a retained-key 502, an ordinary refusal and a lost
+ * outcome. `deleteStates[generationId]` is the same truth while it is pending
+ * and after it settles; no new store or API is involved.
  */
 export default function useVtoHistory(settledStatus: VtoSettledStatus | null = null) {
   const [page, setPage] = useState(1);
@@ -32,6 +56,8 @@ export default function useVtoHistory(settledStatus: VtoSettledStatus | null = n
   // reported. It is one number for the list, not per row: the row it describes
   // has already left the list.
   const [deleteRetainedKeyCount, setDeleteRetainedKeyCount] = useState<number | null>(null);
+  const [deleteStates, setDeleteStates] = useState<Record<string, VtoDeleteState>>({});
+  const deleteInFlight = useRef(new Map<string, Promise<VtoDeleteOutcome>>());
 
   const params: GetVtoGenerationsParams = {
     ...filters,
@@ -80,7 +106,14 @@ export default function useVtoHistory(settledStatus: VtoSettledStatus | null = n
     }
   }, [refetch]);
 
-  const deleteGeneration = useCallback((generationId: string) => {
+  const setDeleteState = useCallback((generationId: string, state: VtoDeleteState) => {
+    setDeleteStates((previous) => ({ ...previous, [generationId]: state }));
+  }, []);
+
+  const deleteGeneration = useCallback((generationId: string): Promise<VtoDeleteOutcome> => {
+    const existing = deleteInFlight.current.get(generationId);
+    if (existing !== undefined) return existing;
+
     // A new attempt supersedes the previous report, so a later delete can never
     // show a count that belonged to an earlier one.
     setDeleteRetainedKeyCount(null);
@@ -89,37 +122,55 @@ export default function useVtoHistory(settledStatus: VtoSettledStatus | null = n
     const imageId = generations.find((generation) => generation.id === generationId)?.imageId ?? null;
     /** The local cleanup the delete owes once the outcome is known. */
     const forget = () => forgetVtoGenerationImages(generationId, imageId);
-    deleteMutation.mutate(
-      { generationId },
-      {
-        onSuccess: () => {
+
+    setDeleteState(generationId, { phase: 'deleting', error: null });
+
+    const run = (async (): Promise<VtoDeleteOutcome> => {
+      try {
+        await deleteMutation.mutateAsync({ generationId });
+        void forget();
+        refetchAndReconcile();
+        setDeleteState(generationId, { phase: 'deleted', error: null });
+        return { kind: 'deleted' };
+      } catch (error) {
+        const retainedKeyCount = retainedKeyCountFromGenerationDelete(error);
+        // A generation whose rows are committed as deleted still owes its
+        // cached image; only the object cleanup is unfinished.
+        if (retainedKeyCount !== null) {
           void forget();
           refetchAndReconcile();
-        },
-        onError: (error: unknown) => {
-          const retainedKeyCount = retainedKeyCountFromGenerationDelete(error);
-          // A generation whose rows are committed as deleted still owes its
-          // cached image; only the object cleanup is unfinished.
-          if (retainedKeyCount !== null) void forget();
-          // Only the incomplete delete is a state the list has to show. Its
-          // rows are committed as deleted, so the cached row is stale and the
-          // list is re-read; the objects are owed by the worker's manifest and
-          // the count says how many. Every other rejection keeps the previous
-          // behaviour: nothing is shown and nothing is re-read.
-          if (retainedKeyCount === null) {
-            // A delete with no response may have committed: the cached rows are
-            // fenced rather than reused, and the cleanup is retried later.
-            if (imageDeleteOutcome(error) === 'unknown') {
-              void fenceUnknownDelete(vtoGenerationCacheKeys(generationId, imageId));
-            }
-            return;
-          }
-          refetchAndReconcile();
           setDeleteRetainedKeyCount(retainedKeyCount);
-        },
+          setDeleteState(generationId, { phase: 'cleanup-pending', error: null });
+          return { kind: 'cleanup-pending', retainedKeyCount };
+        }
+        const cacheOutcome = imageDeleteOutcome(error);
+        if (cacheOutcome === 'deleted') {
+          // A 404 already holds the requested end state.
+          void forget();
+          refetchAndReconcile();
+          setDeleteState(generationId, { phase: 'deleted', error: null });
+          return { kind: 'deleted' };
+        }
+        if (cacheOutcome === 'unknown') {
+          // Never report success, and never remove the row locally: fence the
+          // cached images, reconcile from an authoritative read, and let the
+          // surface disclose the uncertainty and allow a deliberate retry.
+          void fenceUnknownDelete(vtoGenerationCacheKeys(generationId, imageId));
+          refetchAndReconcile();
+          setDeleteState(generationId, { phase: 'unknown', error: DELETE_UNKNOWN_MESSAGE });
+          return { kind: 'unknown', message: DELETE_UNKNOWN_MESSAGE };
+        }
+        const message = getErrorMessage(error, DELETE_REFUSAL_FALLBACK);
+        setDeleteState(generationId, { phase: 'refused', error: message });
+        return { kind: 'refused', message };
+      } finally {
+        deleteInFlight.current.delete(generationId);
       }
-    );
-  }, [deleteMutation, generations, refetchAndReconcile]);
+    })();
+
+    deleteInFlight.current.set(generationId, run);
+    return run;
+  }, [deleteMutation, generations, refetchAndReconcile, setDeleteState]);
 
   return {
     generations,
@@ -132,6 +183,7 @@ export default function useVtoHistory(settledStatus: VtoSettledStatus | null = n
     setFilters,
     rateGeneration,
     deleteGeneration,
+    deleteStates,
     deleteRetainedKeyCount,
     ratingFailures,
     ratingEchoResetTokens,

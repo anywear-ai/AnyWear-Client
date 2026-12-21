@@ -325,8 +325,75 @@ test('[c2] the transcript is the official vendored Thread, not an app-drawn fold
   assert.match(page, /AssistantRuntimeProvider/, 'the page supplies the runtime to the primitives');
   assert.match(
     page,
-    /from '\.\.\/\.\.\/components\/assistant-ui\/elements\/thread\.aui'/,
-    'the page mounts the official Thread from its vendored declared path',
+    /from '\.\.\/\.\.\/components\/stylist\/StylistThread'/,
+    'the page mounts the app-owned official-primitive Thread composition (#521)',
+  );
+  // #521: the phone ActionBars come from the official documented `autohide`
+  // prop on an app-owned composition of the same official primitives, never a
+  // CSS-unhidden bar or a vendor edit. Desktop keeps `not-last`; phone `never`.
+  const appThread = read(join(sourceRoot, 'components', 'stylist', 'StylistThread.tsx'));
+  assert.match(appThread, /ThreadPrimitive\.Root/, 'the app-owned Thread uses the official root');
+  assert.match(appThread, /ThreadPrimitive\.Messages/, 'the app-owned Thread uses official Messages');
+  assert.match(appThread, /ActionBarPrimitive\.Edit asChild/, 'earlier-user Edit is the official action');
+  assert.match(appThread, /autohide=\{isPhone \|\| focusWithin \? "never" : "not-last"\}/, 'ActionBars use the official autohide prop');
+  // Parity guard: apart from the phone `never` prop and the desktop focus-within
+  // override of that same documented prop, the app-owned composition is
+  // byte-for-byte the official Thread.
+  const officialThread = read(join(sourceRoot, 'components', 'assistant-ui', 'elements', 'thread.aui.tsx'));
+  const focusBlock = [
+    '      tabIndex={isPhone ? undefined : 0}',
+    '      onFocusCapture={() => setActionBarFocusWithin(true)}',
+    '      onBlurCapture={(event) => {',
+    '        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {',
+    '          setActionBarFocusWithin(false);',
+    '        }',
+    '      }}',
+    '',
+  ].join('\n');
+  const normalizedAppThread = appThread
+    .replace('import { DESKTOP_MEDIA_QUERY, useAppMode } from "@/mobile/widthPolicy";\n', '')
+    .replaceAll(/^[ \t]*\/\/ #521:.*\n/gm, '')
+    .replaceAll(/^[ \t]*\/\/ Desktop keeps the official hover\/focus reveal.*\n/gm, '')
+    .replaceAll(/^[ \t]*\/\/ Earlier-user Edit is reached.*\n/gm, '')
+    .replaceAll(/^[ \t]*\/\/ with phone `autohide="never"`; desktop keeps.*\n/gm, '')
+    .replaceAll(/^[ \t]*const isPhone = useAppMode\(\) === "phone";\n/gm, '')
+    .split('  const [actionBarFocusWithin, setActionBarFocusWithin] = useState(false);\n').join('')
+    .split('  const messageRootRef = useRef<HTMLDivElement | null>(null);\n').join('')
+    .split('      ref={messageRootRef}\n').join('')
+    .split([
+      '  useLayoutEffect(() => {',
+      '    if (!actionBarFocusWithin) return undefined;',
+      '    const desktop = window.matchMedia(DESKTOP_MEDIA_QUERY);',
+      '    const clearIfFocusLeft = () => {',
+      '      const root = messageRootRef.current;',
+      '      if (root && !root.contains(document.activeElement)) setActionBarFocusWithin(false);',
+      '    };',
+      '    let timer: number | undefined;',
+      '    const clearOnPhone = () => {',
+      '      if (desktop.matches) return;',
+      '      clearIfFocusLeft();',
+      '      if (timer !== undefined) window.clearTimeout(timer);',
+      '      timer = window.setTimeout(clearIfFocusLeft, 0);',
+      '    };',
+      '    desktop.addEventListener("change", clearOnPhone);',
+      '    return () => {',
+      '      desktop.removeEventListener("change", clearOnPhone);',
+      '      if (timer !== undefined) window.clearTimeout(timer);',
+      '    };',
+      '  }, [actionBarFocusWithin]);',
+      '',
+    ].join('\n')).join('')
+    .split(focusBlock).join('')
+    .split(' focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background').join('')
+    .split('<AssistantActionBar focusWithin={actionBarFocusWithin} />').join('<AssistantActionBar />')
+    .split('<UserActionBar focusWithin={actionBarFocusWithin} />').join('<UserActionBar />')
+    .split('const AssistantActionBar: FC<{ focusWithin: boolean }> = ({ focusWithin }) => {').join('const AssistantActionBar: FC = () => {')
+    .split('const UserActionBar: FC<{ focusWithin: boolean }> = ({ focusWithin }) => {').join('const UserActionBar: FC = () => {')
+    .split('autohide={isPhone || focusWithin ? "never" : "not-last"}').join('autohide="not-last"');
+  assert.equal(
+    normalizedAppThread,
+    officialThread,
+    'the app-owned Thread differs from the official composition only in the phone autohide and desktop focus-within seams',
   );
   // #500 registers the attachment adapter and the app-owned data renderer.
   // #508 uses the documented `AssistantMessage` composition prop so the

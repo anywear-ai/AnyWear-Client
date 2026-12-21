@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext, useState, type FC, type PropsWithChildren } from 'react';
+import { useContext, useLayoutEffect, useRef, useState, type FC, type PropsWithChildren } from 'react';
 import {
   ActionBarMorePrimitive,
   ActionBarPrimitive,
@@ -48,6 +48,7 @@ import { TooltipIconButton } from '@/components/assistant-ui/elements/tooltip-ic
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { COARSE_TARGET } from '@/mobile/touch';
+import { DESKTOP_MEDIA_QUERY, useAppMode } from '@/mobile/widthPolicy';
 import type { FileMessagePartComponent, ImageMessagePartComponent } from '@assistant-ui/react';
 import { verifiedReloadRunConfig, visibleReplyAnchor } from '@/lib/chat/reply-refresh';
 import { useReplyRefreshControls } from './reply-refresh-context';
@@ -258,12 +259,14 @@ const FilePart: FileMessagePartComponent = (part) => (
   </div>
 );
 
-const AssistantActionBar: FC = () => (
-  <ActionBarPrimitive.Root
-    hideWhenRunning
-    autohide="not-last"
-    className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in col-start-3 row-start-2 -ms-1 flex gap-1 duration-200 motion-reduce:animate-none"
-  >
+const AssistantActionBar: FC<{ focusWithin: boolean }> = ({ focusWithin }) => {
+  const isPhone = useAppMode() === 'phone';
+  return (
+    <ActionBarPrimitive.Root
+      hideWhenRunning
+      autohide={isPhone || focusWithin ? 'never' : 'not-last'}
+      className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in col-start-3 row-start-2 -ms-1 flex gap-1 duration-200 motion-reduce:animate-none"
+    >
     <ActionBarPrimitive.Copy asChild>
       <TooltipIconButton tooltip="Copy">
         <AuiIf condition={(state) => state.message.isCopied}>
@@ -316,8 +319,9 @@ const AssistantActionBar: FC = () => (
         </ActionBarPrimitive.ExportMarkdown>
       </ActionBarMorePrimitive.Content>
     </ActionBarMorePrimitive.Root>
-  </ActionBarPrimitive.Root>
-);
+    </ActionBarPrimitive.Root>
+  );
+};
 
 const BranchPicker: FC<BranchPickerPrimitive.Root.Props> = ({
   className,
@@ -441,6 +445,29 @@ export const PENDING_REPLACEMENT_NOTICE = 'The original reply and any later repl
  * tree preserves task-card disclosure and other local UI state on promotion.
  */
 const AssistantMessageFrame: FC<{ readonly pending: boolean }> = ({ pending }) => {
+  const isPhone = useAppMode() === 'phone';
+  const [actionBarFocusWithin, setActionBarFocusWithin] = useState(false);
+  const messageRootRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (!actionBarFocusWithin) return undefined;
+    const desktop = window.matchMedia(DESKTOP_MEDIA_QUERY);
+    const clearIfFocusLeft = () => {
+      const root = messageRootRef.current;
+      if (root && !root.contains(document.activeElement)) setActionBarFocusWithin(false);
+    };
+    let timer: number | undefined;
+    const clearOnPhone = () => {
+      if (desktop.matches) return;
+      clearIfFocusLeft();
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(clearIfFocusLeft, 0);
+    };
+    desktop.addEventListener('change', clearOnPhone);
+    return () => {
+      desktop.removeEventListener('change', clearOnPhone);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [actionBarFocusWithin]);
   const pendingDisplay = usePendingReplyDisplay();
   const ACTION_BAR_PT = 'pt-1.5';
   const ACTION_BAR_HEIGHT = `min-h-7.5 ${ACTION_BAR_PT}`;
@@ -455,10 +482,18 @@ const AssistantMessageFrame: FC<{ readonly pending: boolean }> = ({ pending }) =
 
   return (
     <MessagePrimitive.Root
+      ref={messageRootRef}
       data-slot={pending ? 'aui_assistant-message-pending' : 'aui_assistant-message-root'}
       data-role="assistant"
       data-pending-kind={pending ? identity : undefined}
-      className="fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto] motion-reduce:animate-none"
+      tabIndex={!pending && !isPhone ? 0 : undefined}
+      onFocusCapture={() => { if (!pending) setActionBarFocusWithin(true); }}
+      onBlurCapture={(event) => {
+        if (!pending && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setActionBarFocusWithin(false);
+        }
+      }}
+      className="fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto] motion-reduce:animate-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
       {pending && (
         <div
@@ -482,7 +517,7 @@ const AssistantMessageFrame: FC<{ readonly pending: boolean }> = ({ pending }) =
           className={cn('ms-2 flex items-center', ACTION_BAR_HEIGHT)}
         >
           <BranchPicker />
-          <AssistantActionBar />
+          <AssistantActionBar focusWithin={actionBarFocusWithin} />
         </div>
       )}
     </MessagePrimitive.Root>

@@ -2,7 +2,7 @@
     <!-- Base application theme. -->
     <style name="Theme.anywear" parent="Theme.Material3.Light.NoActionBar">
         <!-- #521: the shell renders only the default light app theme. Pin the native
-             window surface to the same #FFFFFFFF background as CSS --background. -->
+             window surface to the same #FFFFFFFF background as the CSS background. -->
         <item name="android:windowBackground">@color/anywear_window_background</item>
         <item name="android:colorBackground">@color/anywear_window_background</item>
     </style>

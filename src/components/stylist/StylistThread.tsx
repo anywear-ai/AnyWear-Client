@@ -751,6 +751,8 @@ const ThreadReplyStatus: FC = () => {
 };
 
 const AssistantMessage: FC = () => {
+  const isPhone = useAppMode() === "phone";
+  const [actionBarFocusWithin, setActionBarFocusWithin] = useState(false);
   const {
     Indicator,
     ToolFallback: ToolFallbackComponent = ToolFallback,
@@ -768,7 +770,14 @@ const AssistantMessage: FC = () => {
     <MessagePrimitive.Root
       data-slot="aui_assistant-message-root"
       data-role="assistant"
-      className="fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto] motion-reduce:animate-none"
+      tabIndex={isPhone ? undefined : 0}
+      onFocusCapture={() => { if (!isPhone) setActionBarFocusWithin(true); }}
+      onBlurCapture={(event) => {
+        if (!isPhone && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setActionBarFocusWithin(false);
+        }
+      }}
+      className="fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto] motion-reduce:animate-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
       <div
         data-slot="aui_assistant-message-content"
@@ -854,20 +863,20 @@ const AssistantMessage: FC = () => {
         className={cn("ms-2 flex items-center", ACTION_BAR_HEIGHT)}
       >
         <BranchPicker />
-        <AssistantActionBar />
+        <AssistantActionBar focusWithin={actionBarFocusWithin} />
       </div>
     </MessagePrimitive.Root>
   );
 };
 
-const AssistantActionBar: FC = () => {
+const AssistantActionBar: FC<{ focusWithin: boolean }> = ({ focusWithin }) => {
   // #521: the app-owned Thread composition shows every visible phone action.
   // Desktop keeps the official hover/focus reveal for non-last messages.
   const isPhone = useAppMode() === "phone";
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning
-      autohide={isPhone ? "never" : "not-last"}
+      autohide={isPhone || focusWithin ? "never" : "not-last"}
       className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in col-start-3 row-start-2 -ms-1 flex gap-1 duration-200 motion-reduce:animate-none"
     >
       <ActionBarPrimitive.Copy asChild>
@@ -961,10 +970,19 @@ const UserImagePart: ImageMessagePartComponent = (part) => (
 );
 
 const UserMessage: FC = () => {
+  const isPhone = useAppMode() === "phone";
+  const [actionBarFocusWithin, setActionBarFocusWithin] = useState(false);
   return (
     <MessagePrimitive.Root
       data-slot="aui_user-message-root"
-      className="fade-in slide-in-from-bottom-1 animate-in grid auto-rows-auto grid-cols-[minmax(72px,1fr)_auto] content-start gap-y-2 px-2 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto] motion-reduce:animate-none [&:where(>*)]:col-start-2"
+      tabIndex={isPhone ? undefined : 0}
+      onFocusCapture={() => { if (!isPhone) setActionBarFocusWithin(true); }}
+      onBlurCapture={(event) => {
+        if (!isPhone && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setActionBarFocusWithin(false);
+        }
+      }}
+      className="fade-in slide-in-from-bottom-1 animate-in grid auto-rows-auto grid-cols-[minmax(72px,1fr)_auto] content-start gap-y-2 px-2 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto] motion-reduce:animate-none [&:where(>*)]:col-start-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
       data-role="user"
     >
       <UserMessageAttachments />
@@ -976,7 +994,7 @@ const UserMessage: FC = () => {
           />
         </div>
         <div className="aui-user-action-bar-wrapper absolute start-0 top-1/2 -translate-x-full -translate-y-1/2 pe-2 peer-empty:hidden rtl:translate-x-full">
-          <UserActionBar />
+          <UserActionBar focusWithin={actionBarFocusWithin} />
         </div>
       </div>
 
@@ -988,14 +1006,14 @@ const UserMessage: FC = () => {
   );
 };
 
-const UserActionBar: FC = () => {
+const UserActionBar: FC<{ focusWithin: boolean }> = ({ focusWithin }) => {
   // Earlier-user Edit is reached through the official ActionBarPrimitive.Edit
   // with phone `autohide="never"`; desktop keeps its hover/focus reveal.
   const isPhone = useAppMode() === "phone";
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning
-      autohide={isPhone ? "never" : "not-last"}
+      autohide={isPhone || focusWithin ? "never" : "not-last"}
       className="aui-user-action-bar-root flex flex-col items-end"
     >
       <ActionBarPrimitive.Edit asChild>

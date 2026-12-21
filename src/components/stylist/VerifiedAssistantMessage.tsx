@@ -259,12 +259,12 @@ const FilePart: FileMessagePartComponent = (part) => (
   </div>
 );
 
-const AssistantActionBar: FC = () => {
+const AssistantActionBar: FC<{ focusWithin: boolean }> = ({ focusWithin }) => {
   const isPhone = useAppMode() === 'phone';
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning
-      autohide={isPhone ? 'never' : 'not-last'}
+      autohide={isPhone || focusWithin ? 'never' : 'not-last'}
       className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in col-start-3 row-start-2 -ms-1 flex gap-1 duration-200 motion-reduce:animate-none"
     >
     <ActionBarPrimitive.Copy asChild>
@@ -445,6 +445,8 @@ export const PENDING_REPLACEMENT_NOTICE = 'The original reply and any later repl
  * tree preserves task-card disclosure and other local UI state on promotion.
  */
 const AssistantMessageFrame: FC<{ readonly pending: boolean }> = ({ pending }) => {
+  const isPhone = useAppMode() === 'phone';
+  const [actionBarFocusWithin, setActionBarFocusWithin] = useState(false);
   const pendingDisplay = usePendingReplyDisplay();
   const ACTION_BAR_PT = 'pt-1.5';
   const ACTION_BAR_HEIGHT = `min-h-7.5 ${ACTION_BAR_PT}`;
@@ -462,7 +464,14 @@ const AssistantMessageFrame: FC<{ readonly pending: boolean }> = ({ pending }) =
       data-slot={pending ? 'aui_assistant-message-pending' : 'aui_assistant-message-root'}
       data-role="assistant"
       data-pending-kind={pending ? identity : undefined}
-      className="fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto] motion-reduce:animate-none"
+      tabIndex={!pending && !isPhone ? 0 : undefined}
+      onFocusCapture={() => { if (!pending && !isPhone) setActionBarFocusWithin(true); }}
+      onBlurCapture={(event) => {
+        if (!pending && !isPhone && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setActionBarFocusWithin(false);
+        }
+      }}
+      className="fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto] motion-reduce:animate-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
       {pending && (
         <div
@@ -486,7 +495,7 @@ const AssistantMessageFrame: FC<{ readonly pending: boolean }> = ({ pending }) =
           className={cn('ms-2 flex items-center', ACTION_BAR_HEIGHT)}
         >
           <BranchPicker />
-          <AssistantActionBar />
+          <AssistantActionBar focusWithin={actionBarFocusWithin} />
         </div>
       )}
     </MessagePrimitive.Root>

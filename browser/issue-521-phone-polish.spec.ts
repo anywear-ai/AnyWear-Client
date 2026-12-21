@@ -829,7 +829,9 @@ test.describe('desktop Step-2 Add from Outfit AppDialog', () => {
 
     const loadingGate = deferred();
     state.outfitsGate = loadingGate.promise;
-    await opener.click();
+    await opener.focus();
+    await expect(opener).toBeFocused();
+    await page.keyboard.press('Enter');
     const dialog = page.getByRole('dialog', { name: 'Add from Outfit', exact: true });
     await expect(dialog).toBeVisible();
     await expect(dialog).toHaveAttribute('data-slot', 'dialog-content');
@@ -846,15 +848,20 @@ test.describe('desktop Step-2 Add from Outfit AppDialog', () => {
 
     // A failed read explains itself and Try again reads the list again.
     state.outfitsFailuresRemaining = 1;
-    await opener.click();
+    await opener.focus();
+    await page.keyboard.press('Space');
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('alert')).toContainText('We could not load your outfits.');
     await expect(dialog.getByText('No outfits yet.')).toHaveCount(0);
     await dialog.getByRole('button', { name: 'Try again', exact: true }).click();
     await expect(dialog.getByRole('radio', { name: 'Weekend Casual, 2 items' })).toBeVisible();
 
-    await dialog.getByRole('radio', { name: 'Weekend Casual, 2 items' }).click();
-    await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+    const weekend = dialog.getByRole('radio', { name: 'Weekend Casual, 2 items' });
+    await weekend.focus();
+    await page.keyboard.press('Space');
+    await expect(weekend).toHaveAttribute('aria-checked', 'true');
+    await dialog.getByRole('button', { name: 'Add', exact: true }).focus();
+    await page.keyboard.press('Enter');
     await expect(dialog).toHaveCount(0);
     expect(state.roomItems).toEqual([ITEM_B, ITEM_C]);
     expect(state.mutations.filter((entry) => entry.method === 'POST' && entry.path === '/fitting-rooms/room-1/items')).toHaveLength(1);
@@ -1040,7 +1047,9 @@ test.describe('phone History settlements, guards and focus fallbacks', () => {
     const triggerBox = await trigger.boundingBox();
     expect(triggerBox!.width).toBeGreaterThanOrEqual(44);
     expect(triggerBox!.height).toBeGreaterThanOrEqual(44);
-    await trigger.click();
+    await trigger.focus();
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press('Enter');
     const details = page.getByRole('dialog', { name: 'Try-on details', exact: true });
     await expect(details).toBeVisible();
     for (const name of ['Retry', 'Delete']) {
@@ -1060,6 +1069,12 @@ test.describe('phone History settlements, guards and focus fallbacks', () => {
       expect(box!.height, `${name} height`).toBeGreaterThanOrEqual(44);
     }
     await details.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.keyboard.press('Escape');
+    await expect(details).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    // The native media button also activates with Space and returns focus again.
+    await page.keyboard.press('Space');
+    await expect(details).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(details).toHaveCount(0);
     await expect(trigger).toBeFocused();
@@ -1173,6 +1188,57 @@ test.describe('desktop Wardrobe three TabsList geometry', () => {
   }
 });
 
+test.describe('desktop Wardrobe Tabs keyboard navigation', () => {
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 900 }]) {
+    test(`ArrowRight/End/Space/ArrowLeft/Home/Enter drive the real Base UI Tabs at desktop ${viewport.width}`, async ({ page }) => {
+      const state = makeState();
+      await setupPhone(page, state);
+      await page.setViewportSize(viewport);
+      await page.goto('/wardrobe');
+      const active = page.getByRole('tab', { name: 'Active', exact: true });
+      const storage = page.getByRole('tab', { name: 'Storage Box', exact: true });
+      const outfits = page.getByRole('tab', { name: 'My Outfits', exact: true });
+      await expect(active).toHaveAttribute('aria-selected', 'true');
+      await expect(active).toHaveAttribute('tabindex', '0');
+      await expect(storage).toHaveAttribute('tabindex', '-1');
+
+      await active.focus();
+      await expect(active).toBeFocused();
+      await page.keyboard.press('ArrowRight');
+      // Roving focus moves without selecting (activateOnFocus is false).
+      await expect(storage).toBeFocused();
+      await expect(active).toHaveAttribute('aria-selected', 'true');
+      await expect(storage).toHaveAttribute('aria-selected', 'false');
+      await page.keyboard.press('Enter');
+      await expect(storage).toHaveAttribute('aria-selected', 'true');
+      await expect(active).toHaveAttribute('aria-selected', 'false');
+      await expect(page.getByRole('tabpanel')).toHaveAccessibleName('Storage Box');
+
+      await page.keyboard.press('End');
+      await expect(outfits).toBeFocused();
+      await expect(outfits).toHaveAttribute('aria-selected', 'false');
+      await page.keyboard.press('Space');
+      await expect(outfits).toHaveAttribute('aria-selected', 'true');
+      await expect(storage).toHaveAttribute('aria-selected', 'false');
+      await expect(page.getByRole('tabpanel')).toHaveAccessibleName('My Outfits');
+
+      await page.keyboard.press('ArrowLeft');
+      await expect(storage).toBeFocused();
+      await expect(outfits).toHaveAttribute('aria-selected', 'true');
+      await page.keyboard.press('Home');
+      await expect(active).toBeFocused();
+      await page.keyboard.press('Space');
+      await expect(active).toHaveAttribute('aria-selected', 'true');
+      await expect(storage).toBeVisible();
+      await expect(outfits).toBeVisible();
+      await expect(page.getByRole('tabpanel')).toHaveAccessibleName('Active');
+      await page.keyboard.press('Tab');
+      await expect(active).not.toBeFocused();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    });
+  }
+});
+
 test.describe('desktop Wardrobe tabs and pending confirmation', () => {
   test('an open delete confirmation keeps blocking a pointer tab switch; closing it restores normal switching', async ({ page }) => {
     const state = makeState();
@@ -1252,20 +1318,75 @@ test.describe('desktop /stylist ActionBar parity', () => {
     await page.mouse.move(1, 1);
 
     // Desktop parity: only the last assistant bar is revealed at rest; the
-    // earlier assistant bar and earlier-user Edit are hover/focus revealed
-    // through the official `autohide="not-last"` composition.
+    // earlier assistant bar and earlier-user Edit stay hidden until pointer
+    // hover or keyboard focus within that message.
     await expect(page.locator('.aui-assistant-action-bar-root:visible')).toHaveCount(1);
+    await expect(page.locator('.aui-user-action-edit:visible')).toHaveCount(0);
 
     const firstUser = page.locator('[data-slot="aui_user-message-root"]').first();
     await expect(firstUser.locator('.aui-user-action-edit')).toBeHidden();
+    const firstAssistant = page.locator('[data-slot="aui_assistant-message-root"]').first();
+    await expect(firstAssistant.locator('.aui-assistant-action-bar-root')).toBeHidden();
+
+    // Pointer hover reveal.
     await firstUser.hover();
     await expect(firstUser.locator('.aui-user-action-edit')).toBeVisible();
     await expect(firstUser.locator('.aui-user-action-edit')).toHaveAccessibleName('Edit');
-    const firstAssistant = page.locator('[data-slot="aui_assistant-message-root"]').first();
-    await expect(firstAssistant.locator('.aui-assistant-action-bar-root')).toBeHidden();
     await firstAssistant.hover();
     await expect(firstAssistant.locator('.aui-assistant-action-bar-root')).toBeVisible();
     await expect(firstAssistant.locator('.aui-assistant-action-bar-root').getByRole('button', { name: 'Copy', exact: true })).toBeVisible();
+    // Leaving the pointer hides both again.
+    await page.mouse.move(1, 1);
+    await expect(firstAssistant.locator('.aui-assistant-action-bar-root')).toBeHidden();
+    await expect(firstUser.locator('.aui-user-action-edit')).toBeHidden();
+    await expect(page.locator('.aui-assistant-action-bar-root:visible')).toHaveCount(1);
+
+    // Desktop focus reveal for the earlier-user Edit: focus the message itself
+    // (no hover), then Tab and Enter through the now-visible official Edit action.
+    await firstUser.focus();
+    await expect(firstUser).toBeFocused();
+    await expect(firstUser.locator('.aui-user-action-edit')).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(firstUser.locator('.aui-user-action-edit')).toBeFocused();
+    await page.keyboard.press('Enter');
+    const editInput = page.locator('.aui-edit-composer-input');
+    await expect(editInput).toBeVisible();
+    await expect(editInput).toHaveValue('First desktop question.');
+    const cancelEdit = page.getByRole('button', { name: 'Cancel', exact: true }).last();
+    await cancelEdit.focus();
+    await page.keyboard.press('Enter');
+    await expect(editInput).toHaveCount(0);
+
+    // Desktop focus reveal for the non-last assistant action bar: focus the
+    // earlier message root with the pointer parked away, then operate its
+    // official Copy / Refresh / More actions entirely by keyboard.
+    await page.mouse.move(1, 1);
+    await firstAssistant.focus();
+    await expect(firstAssistant).toBeFocused();
+    const firstBar = firstAssistant.locator('.aui-assistant-action-bar-root');
+    await expect(firstBar).toBeVisible();
+    await expect(firstBar.getByRole('button', { name: 'Copy', exact: true })).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(firstBar.getByRole('button', { name: 'Copy', exact: true })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(firstBar.getByRole('button', { name: 'Refresh', exact: true })).toBeFocused();
+    await page.keyboard.press('Tab');
+    const more = firstBar.getByRole('button', { name: 'More', exact: true });
+    await expect(more).toBeFocused();
+    await page.keyboard.press('Enter');
+    const exportItem = page.getByRole('menuitem', { name: 'Export as Markdown' });
+    await expect(exportItem).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(more).toBeFocused();
+    await expect(firstBar).toBeVisible();
+    await page.keyboard.press('Space');
+    await expect(exportItem).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(more).toBeFocused();
+    await expect(firstBar).toBeVisible();
+    // Focus is the only thing holding it open: leaving the message hides it.
+    await input.focus();
+    await expect(firstBar).toBeHidden();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 });

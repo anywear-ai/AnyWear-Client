@@ -925,6 +925,18 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
 
   test('root-to-root travel has no directional class; other pushes and pops animate, reduced motion is instant', async ({ page }) => {
     await setupPhone(page);
+    // A /stylist visit may hydrate the official runtime's thread history after
+    // the transition has settled. It is unrelated to this route-motion test;
+    // answer its empty paged history so the boundary check remains about calls
+    // this flow actually makes.
+    await page.route('http://localhost:3000/chat/threads/**', (route) => {
+      const threadId = new URL(route.request().url()).pathname.split('/')[3] ?? 'unknown';
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ thread_id: threadId, messages: [], next_cursor: null }),
+      });
+    });
     await page.goto('/dashboard');
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
     await page.evaluate(() => {

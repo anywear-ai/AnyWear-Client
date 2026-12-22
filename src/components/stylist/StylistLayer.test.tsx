@@ -338,6 +338,42 @@ describe('conversation directory', () => {
     expect(calls.some((call) => call.method === 'POST')).toBe(false);
   });
 
+  it('keeps each conversation\'s in-memory composer draft across switching', async () => {
+    const state = seeded();
+    useChatSessionStore.getState().selectThread(THREAD_A);
+    installFetch(state);
+    renderLayer();
+    await summon();
+    await screen.findByText('Alpha chat', { selector: 'h3' });
+
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Message input' }), {
+      target: { value: 'alpha unsent' },
+    });
+    await waitFor(() => {
+      expect(useChatLayerStore.getState().composerDrafts[THREAD_A]).toBe('alpha unsent');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Beta chat/ }));
+    await screen.findByText('Beta chat', { selector: 'h3' });
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Message input' }), {
+      target: { value: 'beta unsent' },
+    });
+    await waitFor(() => {
+      expect(useChatLayerStore.getState().composerDrafts[THREAD_B]).toBe('beta unsent');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Alpha chat/ }));
+    await screen.findByText('Alpha chat', { selector: 'h3' });
+    await waitFor(() => {
+      expect(screen.getByRole('textbox', { name: 'Message input' })).toHaveValue('alpha unsent');
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Beta chat/ }));
+    await screen.findByText('Beta chat', { selector: 'h3' });
+    await waitFor(() => {
+      expect(screen.getByRole('textbox', { name: 'Message input' })).toHaveValue('beta unsent');
+    });
+  });
+
   it('loads the next page with Show more, de-duplicates by thread_id and reports a Show more failure distinctly', async () => {
     const state = seeded();
     const gamma = summary({

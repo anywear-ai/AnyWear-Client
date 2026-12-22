@@ -36,7 +36,7 @@ import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-ic
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { useAppMode } from "@/mobile/widthPolicy";
+import { DESKTOP_MEDIA_QUERY, useAppMode } from "@/mobile/widthPolicy";
 import {
   ActionBarPrimitive,
   AuiIf,
@@ -600,20 +600,13 @@ const SessionUserMessage: FC = () => (
   </MessagePrimitive.Root>
 );
 
-const AssistantActionBar: FC = () => {
+const AssistantActionBar: FC<{ focusWithin: boolean }> = ({ focusWithin }) => {
   const isPhone = useAppMode() === "phone";
-  const [focusWithin, setFocusWithin] = useState(false);
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning
       autohide={isPhone || focusWithin ? "never" : "not-last"}
       className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in col-start-3 row-start-2 -ms-1 flex gap-1 duration-200 motion-reduce:animate-none"
-      onFocusCapture={() => setFocusWithin(true)}
-      onBlurCapture={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          setFocusWithin(false);
-        }
-      }}
     >
       <ActionBarPrimitive.Copy asChild>
         <TooltipIconButton tooltip="Copy">
@@ -743,21 +736,53 @@ const SessionAssistantMessageContent: FC = () => {
  */
 export const SessionAssistantMessage: FC = () => {
   const isPhone = useAppMode() === "phone";
+  // The delivered desktop action bar reveals non-last actions on hover or
+  // keyboard focus. The focus state must live on the message root that owns
+  // the tab stop: an action bar hidden by `autohide="not-last"` cannot receive
+  // focus or mount its own handlers. `focusWithin` flips its autohide to
+  // "never" while focus is inside this message, then back when focus leaves.
+  const [actionBarFocusWithin, setActionBarFocusWithin] = useState(false);
   const messageRootRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (!actionBarFocusWithin) return undefined;
+    const desktop = window.matchMedia(DESKTOP_MEDIA_QUERY);
+    const clearIfFocusLeft = () => {
+      const root = messageRootRef.current;
+      if (root && !root.contains(document.activeElement)) setActionBarFocusWithin(false);
+    };
+    let timer: number | undefined;
+    const clearOnPhone = () => {
+      if (desktop.matches) return;
+      clearIfFocusLeft();
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(clearIfFocusLeft, 0);
+    };
+    desktop.addEventListener("change", clearOnPhone);
+    return () => {
+      desktop.removeEventListener("change", clearOnPhone);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [actionBarFocusWithin]);
   return (
     <MessagePrimitive.Root
       ref={messageRootRef}
       data-slot="aui_assistant-message-root"
       data-role="assistant"
       tabIndex={isPhone ? undefined : 0}
-      className="fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150 motion-reduce:animate-none"
+      onFocusCapture={() => setActionBarFocusWithin(true)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setActionBarFocusWithin(false);
+        }
+      }}
+      className="fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150 motion-reduce:animate-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
       <SessionAssistantMessageContent />
       <div
         data-slot="aui_assistant-message-footer"
         className="ms-2 flex min-h-7.5 items-center pt-1.5"
       >
-        <AssistantActionBar />
+        <AssistantActionBar focusWithin={actionBarFocusWithin} />
       </div>
     </MessagePrimitive.Root>
   );

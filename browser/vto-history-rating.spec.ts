@@ -182,7 +182,15 @@ async function setupFittingRoom(page: Page, state: FittingRoomState) {
         body: JSON.stringify(body),
       });
     };
-    if (path === '/users/me') return json({ id: 'test-user-id', email: 'test@anywear.local', dailyCredits: 10 });
+    if (path === '/users/me') {
+      return json({
+        id: 'test-user-id',
+        email: 'test@anywear.local',
+        dailyCredits: 10,
+        locationProvider: null,
+        locationTimezone: null,
+      });
+    }
     if (path === '/wardrobe' || path === '/outfits' || path === '/vto/base-photos') return json([]);
     if (path === '/wardrobe/categories') return json({ categories: ['Top', 'Bottom'] });
     if (path === '/vto/generations') {

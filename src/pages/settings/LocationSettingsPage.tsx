@@ -115,6 +115,7 @@ export default function LocationSettingsPage() {
           locationName: `${city.name}, ${city.adm1}`,
           latitude: parseFloat(city.lat),
           longitude: parseFloat(city.lon),
+          locationProvider: city,
         },
       },
       {

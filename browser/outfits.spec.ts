@@ -107,7 +107,15 @@ async function setupOutfitMocks(page: Page, state: MockState) {
     const path = new URL(request.url()).pathname;
     const method = request.method();
     const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-    if (method === 'GET' && path === '/users/me') return json({ id: 'test-user-id', email: 'test@anywear.local', dailyCredits: 10 });
+    if (method === 'GET' && path === '/users/me') {
+      return json({
+        id: 'test-user-id',
+        email: 'test@anywear.local',
+        dailyCredits: 10,
+        locationProvider: null,
+        locationTimezone: null,
+      });
+    }
     if (method === 'GET' && path === '/wardrobe') return json(mockWardrobeItems);
     if (method === 'GET' && path === '/wardrobe/categories') return json({ categories: ['Top', 'Bottom'] });
     if (method === 'GET' && path === '/outfits') return json({ outfits: state.outfits });

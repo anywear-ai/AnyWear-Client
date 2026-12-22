@@ -1,20 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { mockClientBoundaries, expectOnlyMockedCalls } from './mock-boundaries';
 import { mockAmplifySession } from './auth-session';
-
-const WEATHER = {
-  locationName: 'Hangzhou, Zhejiang',
-  temperature: '22',
-  feelsLike: '24',
-  icon: '100',
-  conditionText: 'Sunny',
-  humidity: '45',
-  windDir: 'North',
-  windScale: '1',
-  obsTime: '2026-11-10T10:00:00Z',
-  stale: false,
-  clothingIndex: { suggestion: 'Light clothing is enough.' },
-};
+import { WEATHER_CURRENT_FIXTURE } from './fixtures';
 
 type Layout = 'sidebar' | 'sheet';
 
@@ -43,11 +30,17 @@ async function mockService(page: Page) {
   await page.route('http://localhost:3000/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     const responses: Record<string, unknown> = {
-      '/users/me': { id: 'test-user-id', email: 'test@anywear.local', dailyCredits: 10 },
+      '/users/me': {
+        id: 'test-user-id',
+        email: 'test@anywear.local',
+        dailyCredits: 10,
+        locationProvider: null,
+        locationTimezone: null,
+      },
       '/wardrobe': [],
       '/wardrobe/categories': { categories: [] },
       '/outfits': { outfits: [] },
-      '/weather/current': WEATHER,
+      '/weather/current': WEATHER_CURRENT_FIXTURE,
     };
     if (!(path in responses)) return route.fallback();
     return route.fulfill({

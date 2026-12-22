@@ -1,4 +1,89 @@
-import { test, expect } from './fixtures';
+import { test, expect, WEATHER_CURRENT_FIXTURE } from './fixtures';
+
+const QWEATHER_REFER = {
+  sources: ['QWeather'],
+  license: ['CC BY-NC 4.0'],
+};
+
+const SHANGHAI_SEARCH_RESULT = {
+  id: '101020100',
+  name: 'Shanghai',
+  adm1: 'Shanghai',
+  adm2: 'Shanghai',
+  country: 'China',
+  lat: '31.23',
+  lon: '121.47',
+  tz: 'Asia/Shanghai',
+  utcOffset: '+08:00',
+  isDst: '0',
+  type: 'city',
+  rank: '10',
+  fxLink: 'https://www.qweather.com/weather/shanghai-101020100.html',
+};
+
+const BEIJING_TOP_CITY = {
+  id: '101010100',
+  name: 'Beijing',
+  adm1: 'Beijing',
+  adm2: 'Beijing',
+  country: 'China',
+  lat: '39.90499',
+  lon: '116.40529',
+  tz: 'Asia/Shanghai',
+  utcOffset: '+08:00',
+  isDst: '0',
+  type: 'city',
+  rank: '10',
+  fxLink: 'https://www.qweather.com/weather/beijing-101010100.html',
+};
+
+const GUANGZHOU_TOP_CITY = {
+  id: '101280101',
+  name: 'Guangzhou',
+  adm1: 'Guangdong',
+  adm2: 'Guangzhou',
+  country: 'China',
+  lat: '23.125',
+  lon: '113.28',
+  tz: 'Asia/Shanghai',
+  utcOffset: '+08:00',
+  isDst: '0',
+  type: 'city',
+  rank: '10',
+  fxLink: 'https://www.qweather.com/weather/guangzhou-101280101.html',
+};
+
+const SERVICE_CAPTURED_HANGZHOU = {
+  id: '101210101',
+  name: 'Hangzhou',
+  adm1: 'Zhejiang',
+  adm2: 'Hangzhou',
+  country: 'China',
+  lat: '30.28746',
+  lon: '120.15358',
+  tz: 'Asia/Shanghai',
+  utcOffset: '+08:00',
+  isDst: '0',
+  type: 'city',
+  rank: '10',
+  fxLink: 'https://www.qweather.com/weather/hangzhou-101210101.html',
+};
+
+const REFRESHED_LOCATION = {
+  id: 'new-id',
+  name: 'New City',
+  adm1: 'New Region',
+  adm2: 'New City',
+  country: 'China',
+  lat: '30.27',
+  lon: '120.15',
+  tz: 'Asia/Shanghai',
+  utcOffset: '+08:00',
+  isDst: '0',
+  type: 'city',
+  rank: '10',
+  fxLink: 'https://www.qweather.com/weather/new-city-new-id.html',
+};
 
 test.describe('Weather Integration', () => {
   
@@ -20,7 +105,7 @@ test.describe('Weather Integration', () => {
   });
 
   test('should manually set location via city search', async ({ authenticatedPage: page }) => {
-    let updatedLocationId = '';
+    let updateBody: Record<string, unknown> | undefined;
 
     // 1. Mock endpoints
     await page.route('**/weather/current', async (route) => {
@@ -32,15 +117,25 @@ test.describe('Weather Integration', () => {
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          locations: [{ id: '101020100', name: 'Shanghai', adm1: 'Shanghai', country: 'China', lat: '31.23', lon: '121.47' }]
+          locations: [SHANGHAI_SEARCH_RESULT],
+          refer: QWEATHER_REFER,
         })
       });
     });
 
     await page.route('**/users/profile', async (route) => {
-      const body = route.request().postDataJSON();
-      updatedLocationId = body.locationId;
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true }) });
+      updateBody = route.request().postDataJSON();
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'test-user-id',
+          locationId: SHANGHAI_SEARCH_RESULT.id,
+          locationName: `${SHANGHAI_SEARCH_RESULT.name}, ${SHANGHAI_SEARCH_RESULT.adm1}`,
+          locationProvider: SHANGHAI_SEARCH_RESULT,
+          locationTimezone: SHANGHAI_SEARCH_RESULT.tz,
+        }),
+      });
     });
 
     // 2. Go to settings and search
@@ -53,12 +148,20 @@ test.describe('Weather Integration', () => {
     await expect(resultButton).toBeVisible();
     await resultButton.click();
 
-    // 4. Verify update
-    expect(updatedLocationId).toBe('101020100');
+    // 4. Verify the search result's complete record is sent unchanged.
+    await expect.poll(() => updateBody).toEqual({
+      locationId: SHANGHAI_SEARCH_RESULT.id,
+      locationName: 'Shanghai, Shanghai',
+      latitude: 31.23,
+      longitude: 121.47,
+      locationProvider: SHANGHAI_SEARCH_RESULT,
+    });
+    const provider = (updateBody as { locationProvider?: Record<string, unknown> } | undefined)?.locationProvider ?? {};
+    expect(Object.keys(provider)).toHaveLength(13);
   });
 
   test('should manually set location via Popular City chips', async ({ authenticatedPage: page }) => {
-    let updatedLocationName = '';
+    let updateBody: Record<string, unknown> | undefined;
 
     // 1. Mock top-cities and profile update
     await page.route('**/weather/top-cities', async (route) => {
@@ -66,31 +169,45 @@ test.describe('Weather Integration', () => {
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          locations: [
-            { id: '101010100', name: 'Beijing', adm1: 'Beijing', lat: '39.9', lon: '116.4' },
-            { id: '101280101', name: 'Guangzhou', adm1: 'Guangdong', lat: '23.1', lon: '113.2' }
-          ]
+          locations: [BEIJING_TOP_CITY, GUANGZHOU_TOP_CITY],
+          refer: QWEATHER_REFER,
         })
       });
     });
 
     await page.route('**/users/profile', async (route) => {
-      const body = route.request().postDataJSON();
-      updatedLocationName = body.locationName;
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true }) });
+      updateBody = route.request().postDataJSON();
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'test-user-id',
+          locationId: BEIJING_TOP_CITY.id,
+          locationName: `${BEIJING_TOP_CITY.name}, ${BEIJING_TOP_CITY.adm1}`,
+          locationProvider: BEIJING_TOP_CITY,
+          locationTimezone: BEIJING_TOP_CITY.tz,
+        }),
+      });
     });
 
     // 2. Go to settings and click a chip
     await page.goto('/settings/location');
     await page.getByRole('button', { name: 'Beijing' }).click();
 
-    // 3. Verify update
-    expect(updatedLocationName).toBe('Beijing, Beijing');
+    // 3. Verify the chip's complete record is sent unchanged.
+    await expect.poll(() => updateBody).toEqual({
+      locationId: BEIJING_TOP_CITY.id,
+      locationName: 'Beijing, Beijing',
+      latitude: 39.90499,
+      longitude: 116.40529,
+      locationProvider: BEIJING_TOP_CITY,
+    });
+    const provider = (updateBody as { locationProvider?: Record<string, unknown> } | undefined)?.locationProvider ?? {};
+    expect(Object.keys(provider)).toHaveLength(13);
   });
 
   test('should set location via auto-detect (geolocation)', async ({ authenticatedPage: page, mockGeolocation }) => {
-    let updatedLat = 0;
-    let updatedLon = 0;
+    let updateBody: Record<string, unknown> | undefined;
 
     // 1. Mock coordinates via fixture (more reliable in CI than native browser geolocation)
     await mockGeolocation({ latitude: 30.27, longitude: 120.15 });
@@ -98,15 +215,18 @@ test.describe('Weather Integration', () => {
 
     // 2. Mock profile update
     await page.route('**/users/profile', async (route) => {
-      const body = route.request().postDataJSON();
-      if (body.latitude && body.longitude) {
-        updatedLat = body.latitude;
-        updatedLon = body.longitude;
-      }
+      updateBody = route.request().postDataJSON();
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ id: 'test-user-id', locationId: '101210101', locationName: 'Hangzhou, Zhejiang' }),
+        body: JSON.stringify({
+          id: 'test-user-id',
+          locationId: SERVICE_CAPTURED_HANGZHOU.id,
+          locationName: 'Hangzhou, Zhejiang',
+          // The Service resolves the coordinates and captures the full location record.
+          locationProvider: SERVICE_CAPTURED_HANGZHOU,
+          locationTimezone: SERVICE_CAPTURED_HANGZHOU.tz,
+        }),
       });
     });
 
@@ -114,10 +234,11 @@ test.describe('Weather Integration', () => {
     await page.goto('/settings/location');
     await page.getByRole('button', { name: 'Auto-Detect My Location' }).click();
 
-    // 4. Verify update
+    // 4. Verify coordinates-only update; the Service captures the provider record.
     await expect(page.getByText('Location updated successfully')).toBeVisible();
-    expect(updatedLat).toBeCloseTo(30.27);
-    expect(updatedLon).toBeCloseTo(120.15);
+    await expect.poll(() => updateBody).toEqual({ latitude: 30.27, longitude: 120.15 });
+    expect(updateBody).not.toHaveProperty('locationProvider');
+    expect(updateBody).not.toHaveProperty('locationTimezone');
   });
 
   test('should refresh the dashboard location after auto-detecting from settings', async ({ authenticatedPage: page, mockGeolocation }) => {
@@ -131,7 +252,13 @@ test.describe('Weather Integration', () => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ id: 'test-user-id', locationId: 'old-id', locationName }),
+        body: JSON.stringify({
+          id: 'test-user-id',
+          locationId: 'old-id',
+          locationName,
+          locationProvider: null,
+          locationTimezone: null,
+        }),
       });
     });
     await page.route('**/weather/current', async (route) => {
@@ -141,16 +268,14 @@ test.describe('Weather Integration', () => {
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
+          ...WEATHER_CURRENT_FIXTURE,
           locationName,
-          temperature: '22',
-          feelsLike: '24',
-          icon: '100',
-          conditionText: 'Sunny',
-          humidity: '45',
-          windDir: 'North',
-          windScale: '1',
           obsTime: new Date().toISOString(),
-          clothingIndex: { suggestion: 'A light layer is fine.' },
+          clothingIndex: {
+            level: '1',
+            category: 'Comfortable',
+            suggestion: 'A light layer is fine.',
+          },
         }),
       });
     });
@@ -159,7 +284,13 @@ test.describe('Weather Integration', () => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ id: 'test-user-id', locationId: 'new-id', locationName }),
+        body: JSON.stringify({
+          id: 'test-user-id',
+          locationId: REFRESHED_LOCATION.id,
+          locationName,
+          locationProvider: REFRESHED_LOCATION,
+          locationTimezone: REFRESHED_LOCATION.tz,
+        }),
       });
     });
 
@@ -182,7 +313,7 @@ test.describe('Weather Integration', () => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ success: true }),
+        body: JSON.stringify({ success: true, locationProvider: null, locationTimezone: null }),
       });
     });
 
@@ -263,17 +394,13 @@ test.describe('Weather Integration', () => {
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
+          ...WEATHER_CURRENT_FIXTURE,
           locationName: 'Hangzhou, Zhejiang',
-          temperature: '22',
-          feelsLike: '24',
-          icon: '100',
-          conditionText: 'Sunny',
-          humidity: '45',
-          windDir: 'North',
-          windScale: '1',
           obsTime: new Date().toISOString(),
           clothingIndex: {
-            suggestion: 'T-shirt and light trousers are fine.'
+            level: '1',
+            category: 'Comfortable',
+            suggestion: 'T-shirt and light trousers are fine.',
           }
         })
       });
@@ -288,7 +415,9 @@ test.describe('Weather Integration', () => {
           id: 'test-user-id',
           email: 'test@anywear.local',
           locationId: '101210101',
-          locationName: 'Hangzhou, Zhejiang'
+          locationName: 'Hangzhou, Zhejiang',
+          locationProvider: SERVICE_CAPTURED_HANGZHOU,
+          locationTimezone: 'Asia/Shanghai',
         })
       });
     });

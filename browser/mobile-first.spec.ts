@@ -6,22 +6,9 @@ import {
   mockClientBoundaries,
   mockFittingRoom,
 } from './mock-boundaries';
+import { WEATHER_CURRENT_FIXTURE } from './fixtures';
 
 test.use({ hasTouch: true });
-
-const WEATHER = {
-  locationName: 'Hangzhou, Zhejiang',
-  temperature: '22',
-  feelsLike: '24',
-  icon: '100',
-  conditionText: 'Sunny',
-  humidity: '45',
-  windDir: 'North',
-  windScale: '1',
-  obsTime: '2026-11-10T10:00:00Z',
-  stale: false,
-  clothingIndex: { suggestion: 'Light clothing is enough.' },
-};
 
 async function mockService(page: Page) {
   await mockClientBoundaries(page);
@@ -30,12 +17,18 @@ async function mockService(page: Page) {
   await page.route('http://localhost:3000/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     const responses: Record<string, unknown> = {
-      '/users/me': { id: 'test-user-id', email: 'test@anywear.local', dailyCredits: 10 },
+      '/users/me': {
+        id: 'test-user-id',
+        email: 'test@anywear.local',
+        dailyCredits: 10,
+        locationProvider: null,
+        locationTimezone: null,
+      },
       '/wardrobe': [],
       '/wardrobe/categories': { categories: [] },
       '/outfits': { outfits: [] },
-      '/weather/current': WEATHER,
-      '/weather/top-cities': { locations: [] },
+      '/weather/current': WEATHER_CURRENT_FIXTURE,
+      '/weather/top-cities': { locations: [], refer: null },
       '/chat/capabilities': CHAT_CAPABILITIES,
       '/vto/base-photos': [],
       '/vto/generations': { generations: [], total: 0, page: 1, limit: 12, nextPage: null },

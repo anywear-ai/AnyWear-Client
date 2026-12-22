@@ -4,6 +4,7 @@
  * AnyWear API
  * OpenAPI spec version: 1.0.0
  */
+import type { PutUsersProfileBodyLocationProvider } from './putUsersProfileBodyLocationProvider';
 
 export type PutUsersProfileBody = {
   /**
@@ -20,6 +21,11 @@ export type PutUsersProfileBody = {
   locationId?: string;
   /** Human-readable location name */
   locationName?: string;
+  /**
+     * The selected QWeather Location record (all 13 fields). `null` clears it; a location write without a valid id-matching record also clears it. The timezone is derived from this record and is not separately writable.
+     * @nullable
+     */
+  locationProvider?: PutUsersProfileBodyLocationProvider;
   dailyRecommendationTime?: string;
   /**
      * Optional contact phone. The value is trimmed and stored exactly as typed inside the 4–32 character bound; `null` clears it, an omitted member leaves it unchanged, and an empty string is refused because absence is stored as `null`.

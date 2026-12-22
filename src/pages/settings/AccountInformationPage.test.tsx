@@ -62,6 +62,8 @@ function profileFixture(overrides: Partial<GetUsersMe200> = {}): GetUsersMe200 {
     longitude: null,
     locationId: null,
     locationName: null,
+    locationProvider: null,
+    locationTimezone: null,
     dailyRecommendationTime: null,
     dailyCredits: 10,
     lastCreditRecharge: null,

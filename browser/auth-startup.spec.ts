@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { mockAmplifySession, MOCK_USER_POOL_CLIENT_ID } from './auth-session';
 import { mockClientBoundaries, expectOnlyMockedCalls } from './mock-boundaries';
+import { WEATHER_CURRENT_FIXTURE } from './fixtures';
 
 const PERSISTED_REFRESH_TOKEN_KEY =
   `CognitoIdentityServiceProvider.${MOCK_USER_POOL_CLIENT_ID}.test-user.refreshToken`;
@@ -50,20 +51,6 @@ async function readBoots(page: Page): Promise<{ window: number; document: number
   }));
 }
 
-const WEATHER_FIXTURE = {
-  locationName: 'Hangzhou, Zhejiang',
-  temperature: '22',
-  feelsLike: '24',
-  icon: '100',
-  conditionText: 'Sunny',
-  humidity: '45',
-  windDir: 'North',
-  windScale: '1',
-  obsTime: '2026-11-10T10:00:00Z',
-  stale: false,
-  clothingIndex: { suggestion: 'Light clothing is enough.' },
-};
-
 /** The dashboard's own content, independent of the profile read's state. */
 async function expectDashboardSurface(page: Page) {
   await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
@@ -81,12 +68,17 @@ async function mockProtectedRequests(page: Page, profileStatus = 200) {
     const path = new URL(request.url()).pathname;
     calls.push({ path, authorization: request.headers().authorization });
     const responses: Record<string, unknown> = {
-      '/users/me': { id: 'test-user-id', email: 'test@anywear.local' },
+      '/users/me': {
+        id: 'test-user-id',
+        email: 'test@anywear.local',
+        locationProvider: null,
+        locationTimezone: null,
+      },
       '/wardrobe': [],
       '/wardrobe/categories': { categories: [] },
       '/outfits': { outfits: [] },
-      '/weather/top-cities': { locations: [] },
-      '/weather/current': WEATHER_FIXTURE,
+      '/weather/top-cities': { locations: [], refer: null },
+      '/weather/current': WEATHER_CURRENT_FIXTURE,
     };
     if (!(path in responses)) return route.fallback();
     return route.fulfill({
@@ -233,7 +225,12 @@ for (const viewport of VIEWPORTS) {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ id: 'test-user-id', dailyCredits: 10 }),
+        body: JSON.stringify({
+          id: 'test-user-id',
+          dailyCredits: 10,
+          locationProvider: null,
+          locationTimezone: null,
+        }),
       });
     });
 
@@ -268,7 +265,7 @@ for (const viewport of VIEWPORTS) {
         contentType: 'application/json',
         body: JSON.stringify(
           profileStatus === 200
-            ? { id: 'test-user-id', dailyCredits: 10 }
+            ? { id: 'test-user-id', dailyCredits: 10, locationProvider: null, locationTimezone: null }
             : { error: 'PROFILE_UNAVAILABLE' },
         ),
       });

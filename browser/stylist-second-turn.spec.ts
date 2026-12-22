@@ -259,3 +259,99 @@ test.describe('summoned layer — a second ordinary turn', () => {
     await expect(page.getByText('The reply failed.')).toHaveCount(0);
   });
 });
+
+test.describe('summoned layer — desktop action-bar focus reveal', () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test('keeps earlier Copy hidden at rest, reveals it on message-root keyboard focus and hover, and never surfaces #528 controls', async ({ page }) => {
+    const state: State = { threads: [], runs: {}, posts: [], requests: [] };
+    await installService(page, state);
+    await page.goto('/dashboard');
+    await page.getByRole('button', { name: 'Ask Stylist' }).click();
+    await expect(page.getByRole('heading', { level: 3, name: 'New chat' })).toBeVisible();
+
+    const input = page.getByRole('textbox', { name: 'Message input', exact: true });
+    for (const [index, text] of ['First question', 'Second question', 'Third question'].entries()) {
+      await input.fill(text);
+      await page.getByRole('button', { name: 'Send message', exact: true }).click();
+      await expect.poll(() => state.posts.length, { timeout: 15_000 }).toBe(index + 1);
+      await expect(page.getByText(`Reply ${index + 1}.`, { exact: true })).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeVisible({ timeout: 15_000 });
+    }
+
+    const roots = page.locator('[data-slot="aui_assistant-message-root"][data-role="assistant"]');
+    await expect(roots).toHaveCount(3);
+    const actionBar = (index: number) => roots.nth(index).locator('.aui-assistant-action-bar-root');
+    const assertNoWithdrawnControls = async (index: number) => {
+      for (const name of ['Edit', 'Refresh', 'Reload', 'Previous', 'Next', 'More']) {
+        await expect(roots.nth(index).getByRole('button', { name, exact: true })).toHaveCount(0);
+      }
+      await expect(roots.nth(index).locator('.aui-branch-picker-root')).toHaveCount(0);
+      await expect(roots.nth(index).getByText(/branch/i)).toHaveCount(0);
+      await expect(roots.nth(index).getByText('Export as Markdown')).toHaveCount(0);
+    };
+
+    // Approved desktop behavior: at rest only the latest reply exposes Copy.
+    await expect(page.getByRole('button', { name: 'Copy', exact: true })).toHaveCount(1);
+    await expect(actionBar(0)).toHaveCount(0);
+    await expect(actionBar(1)).toHaveCount(0);
+    await expect(actionBar(2)).toHaveCount(1);
+
+    // Keyboard focus on an earlier message root reveals its Copy; Tab reaches it.
+    await roots.nth(0).focus();
+    const firstCopy = roots.nth(0).getByRole('button', { name: 'Copy', exact: true });
+    await expect(firstCopy).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(firstCopy).toBeFocused();
+    await assertNoWithdrawnControls(0);
+
+    // Leaving the root hides its action bar again; the latest Copy is still the only one at rest.
+    await page.locator('[data-slot="conversation-title"]').focus();
+    await expect(actionBar(0)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Copy', exact: true })).toHaveCount(1);
+
+    // Hover reveal on the other earlier reply, then hide when the pointer leaves it.
+    await roots.nth(1).hover();
+    await expect(actionBar(1)).toHaveCount(1);
+    await expect(roots.nth(1).getByRole('button', { name: 'Copy', exact: true })).toBeVisible();
+    await assertNoWithdrawnControls(1);
+    await page.locator('[data-slot="conversation-title"]').hover();
+    await expect(actionBar(1)).toHaveCount(0);
+  });
+});
+
+test.describe('summoned layer — phone action bars', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+  test('phone keeps every visible Copy at rest with 44px targets and no withdrawn controls', async ({ page }) => {
+    const state: State = { threads: [], runs: {}, posts: [], requests: [] };
+    await installService(page, state);
+    await page.goto('/dashboard');
+    await page.getByRole('button', { name: 'Ask Stylist' }).click();
+    await expect(page.getByRole('heading', { level: 3, name: 'New chat' })).toBeVisible();
+
+    const input = page.getByRole('textbox', { name: 'Message input', exact: true });
+    for (const [index, text] of ['First phone question', 'Second phone question'].entries()) {
+      await input.fill(text);
+      await page.getByRole('button', { name: 'Send message', exact: true }).click();
+      await expect.poll(() => state.posts.length, { timeout: 15_000 }).toBe(index + 1);
+      await expect(page.getByText(`Reply ${index + 1}.`, { exact: true })).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeVisible({ timeout: 15_000 });
+    }
+    const roots = page.locator('[data-slot="aui_assistant-message-root"][data-role="assistant"]');
+    await expect(roots).toHaveCount(2);
+    // Phone #521 behavior: every visible action is shown at rest (autohide="never").
+    await expect(page.getByRole('button', { name: 'Copy', exact: true })).toHaveCount(2);
+    for (let index = 0; index < 2; index += 1) {
+      const copy = roots.nth(index).getByRole('button', { name: 'Copy', exact: true });
+      await expect(copy).toBeVisible();
+      const box = await copy.boundingBox();
+      expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+      for (const name of ['Edit', 'Refresh', 'Reload', 'Previous', 'Next', 'More']) {
+        await expect(roots.nth(index).getByRole('button', { name, exact: true })).toHaveCount(0);
+      }
+      await expect(roots.nth(index).locator('.aui-branch-picker-root')).toHaveCount(0);
+    }
+  });
+});

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -39,7 +39,7 @@ function summary(overrides: Partial<ChatThreadSummary> & { thread_id: string }):
     title_source: 'auto',
     title_version: 1,
     created_at: '2026-12-22T10:00:00.000Z',
-    last_activity_at: '2026-12-22T11:00:00.000Z',
+    last_activity_at: new Date().toISOString(),
     latest_run: null,
     ...overrides,
   };
@@ -159,7 +159,7 @@ function seeded(overrides: Partial<MockState> = {}): MockState {
   const b = summary({
     thread_id: THREAD_B,
     title: 'Beta chat',
-    last_activity_at: '2026-12-21T09:00:00.000Z',
+    last_activity_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
     latest_run: { run_id: RUN_A, status: 'waiting_approval', terminal: false },
   });
   return {
@@ -754,6 +754,30 @@ describe('confirmed session end', () => {
     expect(calls.some((call) => call.path.includes('/cancel'))).toBe(false);
     expect(calls.some((call) => call.path.startsWith('/chat/runs'))).toBe(false);
     expect(calls.some((call) => call.method === 'POST')).toBe(false);
+  });
+});
+
+describe('draft admission store feedback (#517 second-turn regression)', () => {
+  it('turns a draft into the list-backed selection from a React snapshot without re-entrant store recursion', async () => {
+    const empty = seeded({ threads: [], details: {}, history: {} });
+    installFetch(empty);
+    renderLayer();
+    await summon();
+    await screen.findByRole('heading', { level: 3, name: 'New chat' });
+    const draftId = useChatLayerStore.getState().draftThreadId;
+    expect(draftId).not.toBeNull();
+
+    // RUN_STARTED writes the durable pointer into the same subject store.
+    act(() => {
+      useChatSessionStore.getState().setThreadPointer(draftId as string, { durableRunId: RUN_A });
+    });
+
+    await waitFor(() => {
+      expect(useChatLayerStore.getState().selection).toEqual({ kind: 'thread', id: draftId });
+      expect(useChatLayerStore.getState().pointerReadyThreadId).toBe(draftId);
+    });
+    expect(useChatSessionStore.getState().pointers[draftId as string]?.durableRunId).toBe(RUN_A);
+    expect(useChatLayerStore.getState().composerDrafts).toEqual({});
   });
 });
 

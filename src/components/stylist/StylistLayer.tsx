@@ -215,6 +215,12 @@ export default function StylistLayerHost() {
   useEffect(() => () => { adoptionRunRef.current += 1; }, []);
   const subjectKey = useChatSessionStore((state) => state.subjectKey);
   const persistedSelected = useChatSessionStore((state) => state.selectedThreadId);
+  // A draft's first admitted turn writes its durable run pointer into this
+  // subject's record. Read it as a snapshot through React — never as a raw
+  // store subscription that synchronously writes back into the same store.
+  const draftDurableRunId = useChatSessionStore((state) => (
+    selection?.kind === 'draft' ? state.pointers[selection.id]?.durableRunId ?? null : null
+  ));
   const isPhone = useAppMode() === 'phone';
   const isPhoneRef = useRef(isPhone);
   useEffect(() => {
@@ -345,21 +351,21 @@ export default function StylistLayerHost() {
     useChatLayerStore.getState().setPointerReadyThreadId(selection.id);
   }, [selection, detailQuery.data, detailId, pointerReadyThreadId]);
 
-  // A draft's first admitted turn makes it list-backed: persist the selection
-  // without transitioning the mounted runtime (same thread id, same key).
+  // A draft's first admitted turn makes it list-backed. The snapshot arrives
+  // as a React selector value; this effect then persists the selection. (A
+  // raw store subscription calling selectThread on the same store re-entered
+  // its own notification synchronously and overflowed the stack at RUN_STARTED
+  // — the production second-turn failure.) The runtime stays mounted: the same
+  // thread id keeps the same SessionConversation key and `admitDraft` marks its
+  // pointer ready, so the pane condition below does not unmount it while the
+  // detail read catches up.
   useEffect(() => {
-    if (selection?.kind !== 'draft') return undefined;
+    if (selection?.kind !== 'draft' || draftDurableRunId === null) return;
     const id = selection.id;
-    const check = () => {
-      const pointer = useChatSessionStore.getState().pointers[id];
-      if (pointer?.durableRunId === undefined || pointer.durableRunId === null) return;
-      useChatSessionStore.getState().selectThread(id);
-      useChatLayerStore.getState().admitDraft(id);
-      void queryClient.invalidateQueries({ queryKey: chatThreadsQueryKey(subjectKey) });
-    };
-    check();
-    return useChatSessionStore.subscribe(check);
-  }, [selection, queryClient, subjectKey]);
+    useChatLayerStore.getState().admitDraft(id);
+    useChatSessionStore.getState().selectThread(id);
+    void queryClient.invalidateQueries({ queryKey: chatThreadsQueryKey(subjectKey) });
+  }, [selection, draftDurableRunId, queryClient, subjectKey]);
 
   // ── Selection handlers ──
   const handleSelectThread = useCallback((id: string) => {
@@ -633,9 +639,8 @@ export default function StylistLayerHost() {
       </PaneMessage>
     );
   } else if (
-    !detailQuery.isSuccess
-    || detailQuery.data?.thread_id !== selection.id
-    || pointerReadyThreadId !== selection.id
+    pointerReadyThreadId !== selection.id
+    || (detailQuery.isSuccess && detailQuery.data?.thread_id !== selection.id)
   ) {
     pane = (
       <p role="status" className="text-muted-foreground p-4 text-sm">Loading this chat…</p>

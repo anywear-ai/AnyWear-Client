@@ -156,6 +156,13 @@ async function installService(
       }
       if (path === '/wardrobe') return json(state.wardrobeItems ?? []);
       if (path === '/wardrobe/categories') return json({ categories: [] });
+      const wardrobeItemMatch = /^\/wardrobe\/items\/([^/]+)$/.exec(path);
+      if (wardrobeItemMatch !== null) {
+        const item = (state.wardrobeItems ?? []).find(
+          (candidate) => (candidate as { id?: string }).id === wardrobeItemMatch[1],
+        );
+        return item === undefined ? json({ error: 'not_found' }, 404) : json(item);
+      }
       if (path === '/outfits') return json({ outfits: [] });
       if (path === '/weather/current') return json(WEATHER_CURRENT_FIXTURE);
       if (path === '/weather/top-cities') return json({ locations: [], refer: null });
@@ -856,6 +863,51 @@ test.describe('acceptance — phone 390×844 controls and delete notice', () => 
     await page.waitForTimeout(250);
     await expect(notice).toBeVisible();
     await expect(page.getByRole('region', { name: 'Stylist' }).getByRole('status').filter({ hasText: 'Chat deleted.' })).toHaveCount(1);
+  });
+
+  test('a selected Wardrobe item detail stays selected across summon, conversation switching and New chat', async ({ page }) => {
+    const state = defaultState();
+    state.wardrobeItems = [wardrobeItem(1)];
+    await installService(page, state);
+    await page.goto('/wardrobe');
+    await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole('button', { name: 'View Wardrobe piece 1 details', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp('/wardrobe/items/[0-9a-f-]+$'));
+    const itemUrl = page.url();
+    await expect(page.getByRole('heading', { name: 'Item Details', exact: true })).toBeVisible();
+    const nameInput = page.getByRole('textbox', { name: 'Name' });
+    await expect(nameInput).toHaveValue('Wardrobe piece 1');
+    const before = await page.evaluate(() => ({ href: location.href, length: history.length }));
+    await page.evaluate(() => {
+      (window as unknown as { __wb?: Element | null }).__wb = document.querySelector('[data-testid="route-region"]');
+    });
+    const sameWorkbenchRegion = () => page.evaluate(() => (
+      (window as unknown as { __wb?: Element | null }).__wb === document.querySelector('[data-testid="route-region"]')
+      && (window as unknown as { __wb?: Element | null }).__wb?.isConnected === true
+    ));
+
+    await summon(page);
+    const layer = layerRegion(page);
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    expect(page.url()).toBe(itemUrl);
+    await expect(page.getByRole('heading', { name: 'Item Details', exact: true })).toBeVisible();
+    await expect(nameInput).toHaveValue('Wardrobe piece 1');
+    expect(await sameWorkbenchRegion()).toBe(true);
+
+    await layer.getByRole('button', { name: 'History' }).click();
+    await layer.getByRole('button', { name: /^Beta chat/ }).click();
+    await expect(page.getByRole('heading', { level: 3, name: 'Beta chat' })).toBeVisible();
+    await layer.getByRole('button', { name: 'New chat' }).click();
+    await expect(page.getByRole('heading', { level: 3, name: 'New chat' })).toBeVisible();
+    expect(page.url()).toBe(itemUrl);
+    await expect(page.getByRole('heading', { name: 'Item Details', exact: true })).toBeVisible();
+    await expect(nameInput).toHaveValue('Wardrobe piece 1');
+    expect(await sameWorkbenchRegion()).toBe(true);
+    expect(await page.evaluate(() => ({ href: location.href, length: history.length }))).toEqual(before);
+    await layer.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(layer).toBeHidden();
+    expect(page.url()).toBe(itemUrl);
+    await expect(page.getByRole('heading', { name: 'Item Details', exact: true })).toBeVisible();
   });
 });
 

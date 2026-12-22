@@ -43,6 +43,8 @@ export interface ChatLayerState {
   openMenuThreadId: string | null;
   /** Failed legacy-pointer adoption keeps the pointer for Retry. */
   legacyAdoption: 'idle' | 'pending' | 'done' | 'failed';
+  /** Layer-level transient notice (e.g. the exact delete-success copy). */
+  notice: string | null;
 
   summon: () => void;
   minimize: () => void;
@@ -60,6 +62,7 @@ export interface ChatLayerState {
   beginRename: (id: string | null) => void;
   setOpenMenuThreadId: (id: string | null) => void;
   setLegacyAdoption: (state: 'idle' | 'pending' | 'done' | 'failed') => void;
+  setNotice: (notice: string | null) => void;
   reset: () => void;
 }
 
@@ -77,6 +80,7 @@ const CLOSED = {
   renamingThreadId: null as string | null,
   openMenuThreadId: null as string | null,
   legacyAdoption: 'idle' as 'idle' | 'pending' | 'done' | 'failed',
+  notice: null as string | null,
 };
 
 function mintDraftId(): string {
@@ -193,6 +197,10 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
     set({ legacyAdoption: state });
   },
 
+  setNotice: (notice) => {
+    set({ notice });
+  },
+
   reset: () => {
     set({
       ...CLOSED,
@@ -202,6 +210,7 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
       openMenuThreadId: null,
       pointerReadyThreadId: null,
       legacyAdoption: 'idle',
+      notice: null,
     });
   },
 }));

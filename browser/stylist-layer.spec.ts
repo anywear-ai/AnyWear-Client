@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { mockAmplifySession } from './auth-session';
 import {
   CHAT_CAPABILITIES,
@@ -40,6 +40,13 @@ interface LayerState {
   deleteCleanupState?: 'pending_cleanup' | 'failed';
   deletedCleanupState?: string;
   versions?: Record<string, number>;
+  detailNotFound?: string[];
+  listHasMore?: boolean;
+  onDetailRequest?: (threadId: string) => void;
+  onHistoryRequest?: (threadId: string) => Promise<number | void> | number | void;
+  onRetryRequest?: () => Promise<void> | void;
+  completeCleanupOnRetry?: boolean;
+  wardrobeItems?: unknown[];
   requests: Array<{ method: string; path: string; body: string | null }>;
 }
 
@@ -108,15 +115,27 @@ async function installService(
     if (method === 'GET') {
       if (path === '/chat/capabilities') return json(capabilities);
       if (path === '/chat/threads') {
+        const after = url.searchParams.get('after');
+        if (state.listHasMore === true) {
+          return json(after === null
+            ? { threads: state.threads.map(summaryOf), next_cursor: 'cursor-1' }
+            : { threads: [], next_cursor: null });
+        }
         return json({ threads: state.threads.map(summaryOf), next_cursor: null });
       }
       const threadMatch = /^\/chat\/threads\/([^/]+)$/.exec(path);
       if (threadMatch !== null) {
+        state.onDetailRequest?.(threadMatch[1]!);
+        if (state.detailNotFound?.includes(threadMatch[1]!) === true) {
+          return json({ error: 'not_found' }, 404);
+        }
         const found = state.threads.find((thread) => thread.id === threadMatch[1]);
         return found === undefined ? json({ error: 'not_found' }, 404) : json({ thread: summaryOf(found) });
       }
       const historyMatch = /^\/chat\/threads\/([^/]+)\/messages$/.exec(path);
       if (historyMatch !== null) {
+        const gate = state.onHistoryRequest === undefined ? undefined : await state.onHistoryRequest(historyMatch[1]!);
+        if (gate === 404) return json({ error: 'not_found' }, 404);
         const found = state.threads.find((thread) => thread.id === historyMatch[1]);
         return json({
           thread_id: historyMatch[1],
@@ -135,7 +154,7 @@ async function installService(
           locationTimezone: null,
         });
       }
-      if (path === '/wardrobe') return json([]);
+      if (path === '/wardrobe') return json(state.wardrobeItems ?? []);
       if (path === '/wardrobe/categories') return json({ categories: [] });
       if (path === '/outfits') return json({ outfits: [] });
       if (path === '/weather/current') return json(WEATHER_CURRENT_FIXTURE);
@@ -197,12 +216,13 @@ async function installService(
     if (method === 'POST') {
       const retryMatch = /^\/chat\/deletions\/([^/]+)\/retry$/.exec(path);
       if (retryMatch !== null) {
+        if (state.onRetryRequest !== undefined) await state.onRetryRequest();
         const receipt = {
           thread_id: retryMatch[1],
           deleted_at: todayIso(),
           cleanup: { state: 'pending_cleanup', retryable: false, next_retry_at: todayIso() },
         };
-        state.deletions = [receipt];
+        state.deletions = state.completeCleanupOnRetry === true ? [] : [receipt];
         return json({ deletion: receipt });
       }
       return json({ error: 'not_found' }, 404);
@@ -230,6 +250,54 @@ async function boxOf(locator: ReturnType<Page['locator']>) {
   const box = await locator.boundingBox();
   expect(box).not.toBeNull();
   return box!;
+}
+
+interface MeasuredControl {
+  readonly tag: string;
+  readonly label: string;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Every visible interactive control inside one scope (layer, dialog, menu). */
+async function visibleControls(scope: Locator): Promise<MeasuredControl[]> {
+  return scope.evaluate((root) => [...root.querySelectorAll<HTMLElement>(
+    'button, input, textarea, select, a[href], [role="button"], [role="menuitem"]',
+  )].flatMap((element) => {
+    const rect = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    if (rect.width === 0 || rect.height === 0 || style.visibility === 'hidden' || style.display === 'none') return [];
+    if (element.closest('[hidden]') !== null) return [];
+    if (element.closest('.sr-only, [aria-hidden="true"]') !== null) return [];
+    return [{
+      tag: element.tagName.toLowerCase(),
+      label: (element.getAttribute('aria-label') ?? element.textContent ?? element.getAttribute('name') ?? '')
+        .trim().replace(/\s+/g, ' ').slice(0, 60),
+      width: rect.width,
+      height: rect.height,
+    }];
+  }));
+}
+
+async function expectPhoneControls(scope: Locator, context: string): Promise<void> {
+  const controls = await visibleControls(scope);
+  expect(controls.length, `${context}: there are visible controls`).toBeGreaterThan(0);
+  const undersized = controls.filter((control) => control.width < 43.5 || control.height < 43.5);
+  expect(undersized, `${context}: every visible phone control is at least 44×44`).toEqual([]);
+  expect(await scope.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    `${context}: no page-level horizontal overflow`).toBe(true);
+}
+
+async function expectNoWithdrawnControls(scope: Locator, context: string): Promise<void> {
+  for (const name of ['Edit', 'Refresh', 'Reload', 'Previous', 'Next', 'More', 'Undo', 'Rollback', 'View original']) {
+    await expect(scope.getByRole('button', { name, exact: true }), `${context}: no withdrawn ${name}`).toHaveCount(0);
+  }
+  await expect(scope.getByRole('button', { name: /branch/i }), `${context}: no branch action`).toHaveCount(0);
+  await expect(scope.locator('.aui-branch-picker-root'), `${context}: no branch picker`).toHaveCount(0);
+  await expect(scope.locator('.aui-user-action-edit'), `${context}: no earlier-user edit`).toHaveCount(0);
+  await expect(scope.getByText('Export as Markdown'), `${context}: no export reveal`).toHaveCount(0);
+  await expect(scope.getByText(/temporarily hidden|view original|rollback|undo/i),
+    `${context}: no rollback/view-original reveal`).toHaveCount(0);
 }
 
 test.afterEach(({ page }) => expectOnlyMockedCalls(page));
@@ -369,17 +437,18 @@ test.describe('desktop 1440×900 — the summoned right-hand window', () => {
     await page.getByRole('menuitem', { name: 'Delete' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('Delete this chat?');
     for (const copy of [
       'Beta chat',
-      'Messages and reply history will be removed',
-      'Uploaded images, wardrobe items and actions that already completed',
-      'safety and audit records may be kept',
-      'notice with Retry will appear in Chats',
+      'will be removed from your chats on all your signed-in devices and can’t be reopened.',
+      'Messages and reply history are removed from AnyWear’s chat records.',
+      'Limited internal safety and audit records may be kept.',
+      'Uploaded images, wardrobe items and actions that already completed are not deleted or undone.',
+      'If cleanup doesn’t finish, a notice with Retry will appear in Chats.',
     ]) {
       await expect(dialog).toContainText(copy);
     }
     await expect(dialog).not.toContainText('permanently erased');
-    await expect(dialog).not.toContainText('active or parked reply');
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     expect(state.requests.filter((request) => request.method === 'DELETE').length).toBe(deletesBefore);
@@ -614,21 +683,35 @@ test.describe('phone 390×844 — touch/coarse/no-hover bottom layer', () => {
     await expect(page).toHaveURL(/\/dashboard$/);
   });
 
-  test('open Delete chat Dialog and inline rename survive crossing 768 px', async ({ page }) => {
+  test('open Delete chat Dialog and inline rename survive crossing 768 px in both directions', async ({ page }) => {
     const state = defaultState();
     await installService(page, state);
     await page.goto('/dashboard');
     await summon(page);
     await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    const beforeResize = await page.evaluate(() => ({ href: location.href, length: history.length }));
+    const deletesBefore = state.requests.filter((request) => request.method === 'DELETE').length;
     await layerRegion(page).getByRole('button', { name: 'History' }).click();
     await expect(page.getByRole('button', { name: 'Back to chat', exact: true })).toBeVisible();
 
     await openRowMenu(page, 'Beta chat');
     await page.getByRole('menuitem', { name: 'Delete' }).click();
-    await expect(page.getByRole('dialog')).toBeVisible();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('Delete this chat?');
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('Delete this chat?');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('Beta chat');
     await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(state.requests.filter((request) => request.method === 'DELETE').length).toBe(deletesBefore);
+    await page.waitForTimeout(250);
 
+    await layerRegion(page).getByRole('button', { name: 'History' }).click();
+    await expect(page.getByRole('button', { name: 'Back to chat', exact: true })).toBeVisible();
     await openRowMenu(page, 'Alpha chat');
     await page.getByRole('menuitem', { name: 'Rename' }).click();
     const input = page.getByRole('textbox', { name: 'Chat title' });
@@ -639,6 +722,11 @@ test.describe('phone 390×844 — touch/coarse/no-hover bottom layer', () => {
     await expect(page.getByRole('textbox', { name: 'Chat title' })).toHaveValue('Renamed during resize');
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(page.getByRole('textbox', { name: 'Chat title' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Back to chat', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Back to chat', exact: true }).click();
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    expect(await page.evaluate(() => ({ href: location.href, length: history.length }))).toEqual(beforeResize);
+    expect(state.requests.some((request) => request.path.includes('/cancel'))).toBe(false);
   });
 });
 
@@ -647,6 +735,7 @@ test.describe('phone-width fine pointer geometry check', () => {
 
   test('the width decides the bottom layer even when the pointer is fine', async ({ page }) => {
     const state = defaultState();
+    state.listHasMore = true;
     await installService(page, state);
     await page.goto('/dashboard');
     expect(await page.evaluate(() => matchMedia('(any-pointer: fine)').matches)).toBe(true);
@@ -663,6 +752,540 @@ test.describe('phone-width fine pointer geometry check', () => {
       expect(control.height).toBeGreaterThanOrEqual(44);
     }
     await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await expectPhoneControls(layer, 'fine-pointer phone chat view');
+    await layer.getByRole('button', { name: 'History' }).click();
+    await expect(page.getByRole('button', { name: 'Back to chat', exact: true })).toBeVisible();
+    await expectPhoneControls(layer, 'fine-pointer phone history view');
+  });
+});
+
+test.describe('acceptance — phone 390×844 controls and delete notice', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+  const DELETED_ID = '55555555-5555-4555-8555-555555555555';
+
+  test('every visible phone layer control is a 44×44 target across chat, history, rename, cleanup and dialog states', async ({ page }) => {
+    const state = defaultState();
+    state.listHasMore = true;
+    state.deletions = [{
+      thread_id: DELETED_ID,
+      deleted_at: todayIso(),
+      cleanup: { state: 'failed', retryable: true, next_retry_at: todayIso() },
+    }];
+    state.threads[0]!.history = [
+      { run_id: '66666666-6666-4666-8666-666666666666', message: { id: 'h-u', role: 'user', content: 'What should I wear?' } },
+      { run_id: '66666666-6666-4666-8666-666666666666', message: { id: 'h-a', role: 'assistant', content: 'A warm coat.' } },
+    ];
+    await installService(page, state);
+    await page.goto('/dashboard');
+    await summon(page);
+    const layer = layerRegion(page);
+    await expect(page.getByText('A warm coat.')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('button', { name: 'Copy', exact: true }).first()).toBeVisible();
+    await expectPhoneControls(layer, 'phone chat view');
+    await expectNoWithdrawnControls(layer, 'phone chat view');
+
+    await layer.getByRole('button', { name: 'History' }).click();
+    await expect(page.getByRole('button', { name: 'Back to chat', exact: true })).toBeVisible();
+    await expect(layer.getByRole('button', { name: 'Show more' })).toBeVisible();
+    await expectPhoneControls(layer, 'phone history view');
+    // The row ellipsis is visible without hover on phone.
+    const ellipsis = layer.getByRole('button', { name: 'Chat actions for Beta chat' });
+    await expect(ellipsis).toBeVisible();
+    expect(await ellipsis.evaluate((element) => getComputedStyle(element).opacity)).toBe('1');
+    await expectNoWithdrawnControls(layer, 'phone history view');
+
+    await ellipsis.click();
+    const menu = page.getByRole('menu');
+    await expect(menu).toBeVisible();
+    await page.waitForTimeout(300);
+    const menuItemBoxes = await visibleControls(menu);
+    expect(menuItemBoxes.length).toBeGreaterThanOrEqual(2);
+    expect(menuItemBoxes.filter((box) => box.width < 43.5 || box.height < 43.5)).toEqual([]);
+    await page.getByRole('menuitem', { name: 'Rename' }).click();
+    const renameInput = page.getByRole('textbox', { name: 'Chat title' });
+    await expect(renameInput).toBeVisible();
+    expect((await boxOf(renameInput)).height).toBeGreaterThanOrEqual(44);
+    await expectPhoneControls(layer, 'phone inline rename');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(renameInput).toHaveCount(0);
+
+    await layer.getByRole('button', { name: 'Cleanup issues' }).click();
+    await expect(page.getByText('Cleanup failed')).toBeVisible();
+    await expect(layer.getByRole('button', { name: 'Retry cleanup' })).toBeVisible();
+    await expectPhoneControls(layer, 'phone cleanup issues receipt');
+    await layer.getByRole('button', { name: 'Cleanup issues' }).click();
+    await expect(page.getByText('Cleanup failed')).toHaveCount(0);
+
+    await openRowMenu(page, 'Beta chat');
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('Delete this chat?');
+    await page.waitForTimeout(300);
+    await expectPhoneControls(dialog, 'phone Delete chat dialog');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expectPhoneControls(layer, 'phone history view after dialog');
+  });
+
+  test('phone delete-success notice stays visible after the selected chat is deleted', async ({ page }) => {
+    const state = defaultState();
+    await installService(page, state);
+    await page.goto('/dashboard');
+    await summon(page);
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    const layer = layerRegion(page);
+
+    // Select Beta from the phone history, open its menu and delete it.
+    await layer.getByRole('button', { name: 'History' }).click();
+    await expect(page.getByRole('button', { name: 'Back to chat', exact: true })).toBeVisible();
+    await layer.getByRole('button', { name: /^Beta chat/ }).click();
+    await expect(page.getByRole('heading', { level: 3, name: 'Beta chat' })).toBeVisible();
+    await layer.getByRole('button', { name: 'History' }).click();
+    await openRowMenu(page, 'Beta chat');
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete chat' }).click();
+
+    const notice = layer.getByText('Chat deleted. Uploaded images and wardrobe items were not deleted.');
+    await expect(notice).toBeVisible({ timeout: 15_000 });
+    // The phone history view has closed (next selection is shown) yet the notice remains.
+    await expect(page.getByRole('button', { name: 'Back to chat', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    await page.waitForTimeout(250);
+    await expect(notice).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Stylist' }).getByRole('status').filter({ hasText: 'Chat deleted.' })).toHaveCount(1);
+  });
+});
+
+test.describe('acceptance — desktop 1440×900 missing, race, cleanup, focus and scroll evidence', () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test('row-click detail 404 shows the explicit missing state and never paints another conversation', async ({ page }) => {
+    const state = defaultState();
+    state.detailNotFound = [THREAD_B];
+    state.onDetailRequest = (id) => {
+      if (id === THREAD_B) state.threads = state.threads.filter((thread) => thread.id !== THREAD_B);
+    };
+    await installService(page, state);
+    await page.goto('/dashboard');
+    await summon(page);
+    const layer = layerRegion(page);
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+
+    await layer.getByRole('button', { name: /^Beta chat/ }).click();
+    await expect(page.getByText('This chat is no longer available.')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText('Loading this chat…')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Back to chats' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toHaveCount(0);
+    await expect(layer.getByRole('button', { name: /^Beta chat/ })).toHaveCount(0);
+    const stored = await page.evaluate(() => {
+      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v4:'));
+      return key === undefined ? null : JSON.parse(localStorage.getItem(key) ?? '{}');
+    });
+    expect(stored.selectedThreadId).toBeNull();
+    expect(stored.pointers[THREAD_B]).toBeUndefined();
+  });
+
+  test('a late 404 from the old runtime cannot clear the newly selected conversation', async ({ page }) => {
+    const state = defaultState();
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => { releaseA = resolve; });
+    let aHistoryReleased = false;
+    state.onHistoryRequest = async (id) => {
+      if (id !== THREAD_A) return undefined;
+      await gateA;
+      aHistoryReleased = true;
+      return 404;
+    };
+    await installService(page, state);
+    await page.goto('/dashboard');
+    await summon(page);
+    const layer = layerRegion(page);
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    await expect.poll(() => state.requests.some((request) => request.path === `/chat/threads/${THREAD_A}/messages`))
+      .toBe(true);
+
+    // Select B while A's runtime history read is still pending, then let A's read answer 404.
+    await layer.getByRole('button', { name: /^Beta chat/ }).click();
+    await expect(page.getByRole('heading', { level: 3, name: 'Beta chat' })).toBeVisible();
+    releaseA();
+    await expect.poll(() => aHistoryReleased).toBe(true);
+    await page.waitForTimeout(400);
+    await expect(page.getByRole('heading', { level: 3, name: 'Beta chat' })).toBeVisible();
+    await expect(page.getByText('This chat is no longer available.')).toHaveCount(0);
+    await expect(layer.getByRole('button', { name: /^Beta chat/ })).toBeVisible();
+  });
+
+  test('Cleanup failed → Retry cleanup → the issue disappears only after the retry succeeds', async ({ page }) => {
+    const state = defaultState();
+    state.deleteCleanupState = 'failed';
+    let releaseRetry!: () => void;
+    const retryGate = new Promise<void>((resolve) => { releaseRetry = resolve; });
+    state.onRetryRequest = () => retryGate;
+    state.completeCleanupOnRetry = true;
+    await installService(page, state);
+    await page.goto('/dashboard');
+    await summon(page);
+    const layer = layerRegion(page);
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+
+    await openRowMenu(page, 'Beta chat');
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete chat' }).click();
+    await expect(page.getByText('Chat deleted. Uploaded images and wardrobe items were not deleted.')).toBeVisible();
+    await layer.getByRole('button', { name: 'Cleanup issues' }).click();
+    await expect(page.getByText('Cleanup failed')).toBeVisible();
+    const deletionReadsBefore = state.requests.filter((request) => request.method === 'GET' && request.path === '/chat/deletions').length;
+    const retriesBefore = state.requests.filter((request) => request.method === 'POST' && request.path.includes('/retry')).length;
+
+    await layer.getByRole('button', { name: 'Retry cleanup' }).click();
+    await expect.poll(() => state.requests.filter((request) => request.method === 'POST' && request.path.includes('/retry')).length)
+      .toBe(retriesBefore + 1);
+    // While the retry is in flight the failed receipt is still shown — no premature removal.
+    await page.waitForTimeout(200);
+    await expect(page.getByText('Cleanup failed')).toBeVisible();
+    await expect(page.getByText('Deleted chat')).toBeVisible();
+    releaseRetry();
+    await expect(page.getByText('Deleted chat')).toHaveCount(0, { timeout: 15_000 });
+    await expect(page.getByText('Cleanup failed')).toHaveCount(0);
+    await expect.poll(() => state.requests.filter((request) => request.method === 'GET' && request.path === '/chat/deletions').length)
+      .toBeGreaterThan(deletionReadsBefore);
+    await expect(page.getByText('No cleanup issues')).toBeVisible();
+  });
+});
+
+function wardrobeItem(index: number) {
+  const id = `77000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+  return {
+    id,
+    ownerId: 'test-user-id',
+    name: `Wardrobe piece ${index}`,
+    category: 'Top',
+    images: [{ imageId: `image-${id}`, url: `https://example.com/${id}.jpg`, view: null, isPrimary: true }],
+    taggingStatus: 'ready',
+    weatherTags: [],
+    styleAttributes: {},
+    isPublic: false,
+    imageEmbedding: null,
+    taggingStateVersion: 1,
+    taggingErrorCode: null,
+    taggingErrorMessage: null,
+    createdAt: '2026-05-05T00:00:00.000Z',
+    updatedAt: '2026-05-05T00:00:00.000Z',
+  };
+}
+
+test.describe('acceptance — Workbench state retention and desktop scroll/focus', () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test('Wardrobe view selection, document scroll and DOM survive summon, conversation switching and New chat', async ({ page }) => {
+    const state = defaultState();
+    state.wardrobeItems = Array.from({ length: 24 }, (_, index) => wardrobeItem(index + 1));
+    await installService(page, state);
+    await page.goto('/wardrobe');
+    await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible({ timeout: 15_000 });
+    const storageTab = page.getByRole('tab', { name: 'Storage Box' });
+    await storageTab.click();
+    await expect(storageTab).toHaveAttribute('aria-selected', 'true');
+    await page.evaluate(() => window.scrollTo(0, 350));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    const scrollBefore = await page.evaluate(() => window.scrollY);
+    const before = await page.evaluate(() => ({ href: location.href, length: history.length }));
+    await page.evaluate(() => {
+      (window as unknown as { __wb?: Element | null }).__wb = document.querySelector('[data-testid="route-region"]');
+    });
+
+    await summon(page);
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrollBefore);
+    await expect(storageTab).toHaveAttribute('aria-selected', 'true');
+    expect(await page.evaluate(() => (
+      (window as unknown as { __wb?: Element | null }).__wb === document.querySelector('[data-testid="route-region"]')
+      && (window as unknown as { __wb?: Element | null }).__wb?.isConnected === true
+    ))).toBe(true);
+
+    await page.getByRole('button', { name: /^Beta chat/ }).click();
+    await expect(page.getByRole('heading', { level: 3, name: 'Beta chat' })).toBeVisible();
+    await page.getByRole('button', { name: 'New chat', exact: true }).click();
+    await expect(page.getByRole('heading', { level: 3, name: 'New chat' })).toBeVisible();
+    await page.getByRole('button', { name: /^Alpha chat/ }).click();
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrollBefore);
+    expect(await page.evaluate(() => ({ href: location.href, length: history.length }))).toEqual(before);
+    await expect(storageTab).toHaveAttribute('aria-selected', 'true');
+
+    // A Workbench control behind the non-modal window changes state; the layer stays open.
+    await page.getByRole('tab', { name: 'Active' }).click();
+    await expect(page.getByRole('tab', { name: 'Active' })).toHaveAttribute('aria-selected', 'true');
+    await expect(layerRegion(page)).toBeVisible();
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    const scrollAfterWorkbenchAction = await page.evaluate(() => window.scrollY);
+
+    await page.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(layerRegion(page)).toBeHidden();
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrollAfterWorkbenchAction);
+  });
+
+  test('Fitting Room prompt draft and switch state survive summon, conversation switching and New chat', async ({ page }) => {
+    const state = defaultState();
+    state.wardrobeItems = [wardrobeItem(1), wardrobeItem(2)];
+    await installService(page, state);
+    await page.goto('/fitting-room');
+    await expect(page.getByRole('heading', { name: 'Fitting Room', exact: true })).toBeVisible({ timeout: 15_000 });
+    const prompt = page.getByLabel('Describe optional style preferences');
+    await prompt.fill('unsaved fitting room draft');
+    const trySwitch = page.getByRole('switch', { name: 'Try it on now (1 credit)' });
+    await expect(trySwitch).toBeChecked();
+    await trySwitch.click();
+    await expect(trySwitch).not.toBeChecked();
+    const before = await page.evaluate(() => ({ href: location.href, length: history.length }));
+    await page.evaluate(() => {
+      (window as unknown as { __wb?: Element | null }).__wb = document.querySelector('[data-testid="route-region"]');
+    });
+
+    await summon(page);
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    await expect(prompt).toHaveValue('unsaved fitting room draft');
+    await expect(trySwitch).not.toBeChecked();
+    await page.getByRole('button', { name: /^Beta chat/ }).click();
+    await expect(page.getByRole('heading', { level: 3, name: 'Beta chat' })).toBeVisible();
+    await page.getByRole('button', { name: 'New chat', exact: true }).click();
+    await expect(page.getByRole('heading', { level: 3, name: 'New chat' })).toBeVisible();
+    await page.getByRole('button', { name: /^Alpha chat/ }).click();
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    await expect(prompt).toHaveValue('unsaved fitting room draft');
+    await expect(trySwitch).not.toBeChecked();
+    expect(await page.evaluate(() => ({ href: location.href, length: history.length }))).toEqual(before);
+    expect(await page.evaluate(() => (
+      (window as unknown as { __wb?: Element | null }).__wb === document.querySelector('[data-testid="route-region"]')
+      && (window as unknown as { __wb?: Element | null }).__wb?.isConnected === true
+    ))).toBe(true);
+    await page.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(layerRegion(page)).toBeHidden();
+    await expect(prompt).toHaveValue('unsaved fitting room draft');
+  });
+
+  test('Escape performs one step in order (menu → Dialog → inline rename → layer) and restores focus; desktop is non-modal', async ({ page }) => {
+    const state = defaultState();
+    await installService(page, state);
+    await page.goto('/dashboard');
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+    await page.keyboard.press('Control+/');
+    const layer = layerRegion(page);
+    await expect(layer).toBeVisible();
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => (
+      document.querySelector('[data-slot="stylist-layer"]')?.contains(document.activeElement) === true
+    ))).toBe(true);
+
+    // 1. the transient row menu closes first; the layer stays summoned.
+    await openRowMenu(page, 'Alpha chat');
+    await expect(page.getByRole('menu')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(layer).toBeVisible();
+
+    // 2. the official Dialog closes next; no DELETE.
+    await openRowMenu(page, 'Alpha chat');
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(layer).toBeVisible();
+    expect(state.requests.some((request) => request.method === 'DELETE')).toBe(false);
+
+    // 3. inline rename cancels without PATCH; focus returns to the row action.
+    await openRowMenu(page, 'Alpha chat');
+    await page.getByRole('menuitem', { name: 'Rename' }).click();
+    const renameInput = page.getByRole('textbox', { name: 'Chat title' });
+    await expect(renameInput).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(renameInput).toHaveCount(0);
+    await expect(layer).toBeVisible();
+    expect(state.requests.some((request) => request.method === 'PATCH')).toBe(false);
+    await expect(page.getByRole('button', { name: 'Chat actions for Alpha chat' })).toBeFocused();
+
+    // 5. desktop Escape dismisses only with focus inside the layer; focus returns to the launcher.
+    await page.locator('[data-slot="stylist-layer"] h2').focus();
+    await page.keyboard.press('Escape');
+    await expect(layer).toBeHidden();
+    const launcher = page.getByRole('button', { name: 'Ask Stylist' });
+    await expect(launcher).toBeVisible();
+    await expect(launcher).toBeFocused();
+    await expect(page).toHaveURL(/\/dashboard$/);
+
+    // Minimize returns focus to the pill; reopening/selecting lands focus in the layer heading.
+    await page.keyboard.press('Control+/');
+    await expect(layer).toBeVisible();
+    await page.getByRole('button', { name: 'Minimize' }).click();
+    await expect(layer).toBeHidden();
+    const pill = page.getByRole('button', { name: /^Stylist/ });
+    await expect(pill).toBeVisible();
+    await expect(pill).toBeFocused();
+    await pill.click();
+    await expect(layer).toBeVisible();
+    await page.getByRole('button', { name: /^Beta chat/ }).click();
+    await expect(page.getByRole('heading', { level: 3, name: 'Beta chat' })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-slot') === 'conversation-title'))
+      .toBe(true);
+  });
+
+  test('desktop Workbench document scroll, history column and Thread viewport scroll independently', async ({ page }) => {
+    const state = defaultState();
+    state.wardrobeItems = Array.from({ length: 24 }, (_, index) => wardrobeItem(index + 1));
+    state.listHasMore = true;
+    state.threads = [
+      state.threads[0]!,
+      state.threads[1]!,
+      ...Array.from({ length: 28 }, (_, index) => ({
+        id: `78000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+        title: `Extra chat ${index + 1}`,
+        lastActivity: yesterdayIso(),
+      })),
+    ];
+    state.threads[0]!.history = Array.from({ length: 22 }, (_, index) => ({
+      run_id: `79000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      message: { id: `h-${index}`, role: 'assistant', content: `History paragraph ${index + 1}.` },
+    }));
+    await installService(page, state);
+    await page.goto('/wardrobe');
+    await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible({ timeout: 15_000 });
+    await page.evaluate(() => window.scrollTo(0, 240));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    const docScroll = await page.evaluate(() => window.scrollY);
+
+    await summon(page);
+    const layer = layerRegion(page);
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    await expect(page.getByText('History paragraph 22.', { exact: true })).toBeVisible({ timeout: 15_000 });
+    const scrollGeometry = await page.evaluate(() => {
+      const historyList = document.querySelector('[data-slot="chat-directory-list"]');
+      const threadViewport = document.querySelector('[data-slot="aui_thread-viewport"]');
+      const doc = document.documentElement;
+      return {
+        documentScrollable: doc.scrollHeight > window.innerHeight,
+        historyScrollable: historyList instanceof HTMLElement && historyList.scrollHeight > historyList.clientHeight,
+        threadScrollable: threadViewport instanceof HTMLElement && threadViewport.scrollHeight > threadViewport.clientHeight,
+        historyOwns: historyList instanceof HTMLElement && getComputedStyle(historyList).overflowY,
+        threadOwns: threadViewport instanceof HTMLElement && getComputedStyle(threadViewport).overflowY,
+      };
+    });
+    expect(scrollGeometry.documentScrollable).toBe(true);
+    expect(scrollGeometry.historyScrollable).toBe(true);
+    expect(scrollGeometry.threadScrollable).toBe(true);
+    expect(scrollGeometry.historyOwns).toMatch(/auto|scroll/);
+    expect(scrollGeometry.threadOwns).toMatch(/auto|scroll/);
+    const initialLayerScrolls = await page.evaluate(() => ({
+      history: (document.querySelector('[data-slot="chat-directory-list"]') as HTMLElement | null)?.scrollTop ?? 0,
+      thread: (document.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement | null)?.scrollTop ?? 0,
+    }));
+
+    // Scrolling inside the layer does not move the Workbench document or the sibling scroller.
+    await page.evaluate(() => {
+      const historyList = document.querySelector('[data-slot="chat-directory-list"]') as HTMLElement | null;
+      if (historyList) historyList.scrollTop = 140;
+    });
+    const afterHistory = await page.evaluate(() => ({
+      doc: window.scrollY,
+      history: (document.querySelector('[data-slot="chat-directory-list"]') as HTMLElement | null)?.scrollTop ?? 0,
+      thread: (document.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement | null)?.scrollTop ?? 0,
+    }));
+    expect(afterHistory.doc).toBe(docScroll);
+    expect(afterHistory.history).toBeGreaterThan(0);
+    expect(afterHistory.thread).toBe(initialLayerScrolls.thread);
+    const threadViewport = page.locator('[data-slot="aui_thread-viewport"]');
+    await threadViewport.hover();
+    await page.mouse.wheel(0, -320);
+    await expect.poll(async () => threadViewport.evaluate((element) => element.scrollTop))
+      .toBeLessThan(initialLayerScrolls.thread);
+    const afterThread = await page.evaluate(() => ({
+      doc: window.scrollY,
+      history: (document.querySelector('[data-slot="chat-directory-list"]') as HTMLElement | null)?.scrollTop ?? 0,
+      thread: (document.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement | null)?.scrollTop ?? 0,
+    }));
+    expect(afterThread.doc).toBe(docScroll);
+    expect(afterThread.history).toBe(afterHistory.history);
+    expect(afterThread.thread).not.toBe(initialLayerScrolls.thread);
+    await page.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(layer).toBeHidden();
+    expect(await page.evaluate(() => window.scrollY)).toBe(docScroll);
+  });
+});
+
+test.describe('acceptance — phone one scroller, no bottom bar, composer/IME clearance', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+  test('one vertical scroller per phone view and the composer stays above a shortened IME viewport', async ({ page }) => {
+    const state = defaultState();
+    state.listHasMore = true;
+    state.threads = [
+      state.threads[0]!,
+      state.threads[1]!,
+      ...Array.from({ length: 24 }, (_, index) => ({
+        id: `7b000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+        title: `Phone chat ${index + 1}`,
+        lastActivity: yesterdayIso(),
+      })),
+    ];
+    state.threads[0]!.history = Array.from({ length: 22 }, (_, index) => ({
+      run_id: `7a000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      message: { id: `p-${index}`, role: 'assistant', content: `Phone history paragraph ${index + 1}.` },
+    }));
+    await installService(page, state);
+    await page.goto('/dashboard');
+    await summon(page);
+    const layer = layerRegion(page);
+    await expect(page.getByText('Phone history paragraph 22.', { exact: true })).toBeVisible({ timeout: 15_000 });
+    const scrollers = () => page.evaluate(() => [...document.querySelectorAll(
+      '[data-slot="stylist-layer"] *',
+    )].flatMap((element) => {
+      if (!(element instanceof HTMLElement)) return [];
+      const style = getComputedStyle(element);
+      if (!/(auto|scroll)/.test(style.overflowY)) return [];
+      if (element.scrollHeight <= element.clientHeight + 1) return [];
+      return [{ slot: element.getAttribute('data-slot'), className: element.className.slice(0, 80).toString() }];
+    }));
+    const chatScrollers = await scrollers();
+    expect(chatScrollers).toHaveLength(1);
+    expect(chatScrollers[0]?.slot).toBe('aui_thread-viewport');
+    await expect(layer.locator('nav[aria-label="Mobile navigation"]')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+    const input = page.getByRole('textbox', { name: 'Message input', exact: true });
+    await expect(input).toBeInViewport({ ratio: 1 });
+    const footerGeometry = await page.evaluate(() => {
+      const footer = document.querySelector('.aui-thread-viewport-footer');
+      const box = footer?.getBoundingClientRect();
+      return { bottom: box?.bottom ?? 0, innerHeight: window.innerHeight };
+    });
+    expect(footerGeometry.bottom).toBeLessThanOrEqual(footerGeometry.innerHeight);
+
+    // Simulate an IME/dynamic viewport shrink: the phone layer follows 4dvh and the composer stays fully visible.
+    await page.setViewportSize({ width: 390, height: 480 });
+    await expect.poll(async () => (await boxOf(layer)).y).toBeCloseTo(480 * 0.04, 0);
+    await expect(input).toBeInViewport({ ratio: 1 });
+    const shrunk = await page.evaluate(() => {
+      const footer = document.querySelector('.aui-thread-viewport-footer');
+      const box = footer?.getBoundingClientRect();
+      return {
+        bottom: box?.bottom ?? 0,
+        innerHeight: window.innerHeight,
+        horizontalOverflow: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    });
+    expect(shrunk.bottom).toBeLessThanOrEqual(shrunk.innerHeight);
+    expect(shrunk.horizontalOverflow).toBe(false);
+    expect((await scrollers()).length).toBe(1);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(async () => (await boxOf(layer)).y).toBeCloseTo(844 * 0.04, 0);
+
+    await layer.getByRole('button', { name: 'History' }).click();
+    await expect(page.getByRole('button', { name: 'Back to chat', exact: true })).toBeVisible();
+    const historyScrollers = await scrollers();
+    expect(historyScrollers).toHaveLength(1);
+    expect(historyScrollers[0]?.slot).toBe('chat-directory-list');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 });

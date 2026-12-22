@@ -453,6 +453,29 @@ describe('conversation directory', () => {
     expect(screen.queryByRole('button', { name: /^Alpha chat/ })).toBeNull();
   });
 
+  it('shows the explicit missing state when a clicked list row detail returns 404', async () => {
+    const state = seeded();
+    delete state.details[THREAD_B];
+    state.onRequest = (request) => {
+      if (request.method === 'GET' && request.path === `/chat/threads/${THREAD_B}`) {
+        state.threads = state.threads.filter((thread) => thread.thread_id !== THREAD_B);
+      }
+      return undefined;
+    };
+    installFetch(state);
+    renderLayer();
+    await summon();
+    await screen.findByRole('heading', { level: 3, name: 'Alpha chat' });
+    fireEvent.click(screen.getByRole('button', { name: /^Beta chat/ }));
+    expect(await screen.findByText('This chat is no longer available.')).toBeInTheDocument();
+    await waitFor(() => expect(useChatLayerStore.getState().missingThreadId).toBe(THREAD_B));
+    expect(useChatLayerStore.getState().selection).toBeNull();
+    expect(useChatSessionStore.getState().selectedThreadId).toBeNull();
+    expect(screen.queryByText('Loading this chat…')).toBeNull();
+    expect(screen.queryByRole('heading', { level: 3, name: 'Alpha chat' })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Beta chat/ })).toBeNull());
+  });
+
   it('applies the server latest_run to the recovery pointer before mounting the runtime', async () => {
     const state = seeded();
     const running = { run_id: RUN_A, status: 'running', terminal: false };
@@ -543,12 +566,13 @@ describe('conversation directory', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('Beta chat');
-    expect(dialog).toHaveTextContent('active or parked reply');
-    expect(dialog).toHaveTextContent('pending approvals');
-    expect(dialog).toHaveTextContent('Messages and reply history will be removed');
-    expect(dialog).toHaveTextContent('safety and audit records may be kept');
-    expect(dialog).toHaveTextContent('wardrobe items');
-    expect(dialog).toHaveTextContent('notice with Retry will appear in Chats');
+    expect(dialog).toHaveTextContent('Delete this chat?');
+    expect(dialog).toHaveTextContent('will be removed from your chats on all your signed-in devices and can’t be reopened');
+    expect(dialog).toHaveTextContent('A reply is still in progress or waiting for you. Deleting will stop it and discard any pending approval.');
+    expect(dialog).toHaveTextContent('Messages and reply history are removed from AnyWear’s chat records.');
+    expect(dialog).toHaveTextContent('Limited internal safety and audit records may be kept.');
+    expect(dialog).toHaveTextContent('Uploaded images, wardrobe items and actions that already completed are not deleted or undone.');
+    expect(dialog).toHaveTextContent('If cleanup doesn’t finish, a notice with Retry will appear in Chats.');
     expect(dialog).not.toHaveTextContent('permanently erased');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

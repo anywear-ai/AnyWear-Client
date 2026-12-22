@@ -3,6 +3,7 @@ import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-d
 import { useAuthStore } from './store/authStore';
 import { releaseImageSession } from './lib/imageCache';
 import { useClientVersionRefusalStore } from './store/clientVersionRefusalStore';
+import { useChatCapabilityStore } from './store/chatCapabilityStore';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from './lib/queryClient';
 import { Hub } from 'aws-amplify/utils';
@@ -69,6 +70,11 @@ function App() {
   // listener, the gate, the router, every screen and every retry they own — is
   // replaced by the one screen rather than patched.
   const clientVersionRefused = useClientVersionRefusalStore((state) => state.refusal !== null);
+  // Only the Agent's serving `conversations: {version: 1, enabled: true}`
+  // capability replaces the delivered `/stylist` route with the summoned
+  // layer. Absent/false keeps the delivered single-thread route and link.
+  const conversationsEnabled = useChatCapabilityStore((state) => state.conversationsEnabled);
+  const capabilityLoaded = useChatCapabilityStore((state) => state.loaded);
 
   return (
     <QueryClientProvider client={queryClient}>
@@ -118,7 +124,14 @@ function App() {
                   {/* The chat surface is a protected destination of its own: it
                       sits under no root's path, and the top row's entry is its
                       chrome. */}
-                  <Route path="/stylist" element={<StylistPage />} />
+                  <Route
+                    path="/stylist"
+                    element={!capabilityLoaded
+                      ? <FullPageLoading />
+                      : conversationsEnabled
+                        ? <Navigate to="/dashboard" replace />
+                        : <StylistPage />}
+                  />
                 </Route>
                 </Routes>
               </Suspense>

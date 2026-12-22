@@ -24,19 +24,31 @@ describe('memory-only auth mirror', () => {
     localStorage.clear();
   });
 
-  it('ignores a stale persisted UI flag without reading or writing storage', async () => {
+  it('ignores a stale persisted UI flag and runs the chat reset boundary on session end', async () => {
     localStorage.setItem('isAuthenticated', 'true');
+    localStorage.setItem('anywear-chat:v4:issuer:subject', JSON.stringify({
+      thinkingVisible: true,
+      selectedThreadId: '11111111-1111-4111-8111-111111111111',
+      pointers: {},
+    }));
+    localStorage.setItem('anywear-chat', JSON.stringify({
+      state: { threadId: '11111111-1111-4111-8111-111111111111' },
+      version: 3,
+    }));
     const read = vi.spyOn(Storage.prototype, 'getItem');
     const write = vi.spyOn(Storage.prototype, 'setItem');
-    const remove = vi.spyOn(Storage.prototype, 'removeItem');
     const { useAuthStore } = await import('./authStore');
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
     useAuthStore.getState().setAuthenticated(true);
     useAuthStore.getState().clearLocalAuth();
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
-    expect(read).not.toHaveBeenCalled();
-    expect(write).not.toHaveBeenCalled();
-    expect(remove).not.toHaveBeenCalled();
+    // The stale UI flag is never trusted or rewritten by the auth mirror.
+    expect(read.mock.calls.some(([key]) => key === 'isAuthenticated')).toBe(false);
+    expect(write.mock.calls.some(([key]) => key === 'isAuthenticated')).toBe(false);
+    expect(localStorage.getItem('isAuthenticated')).toBe('true');
+    // The reset boundary removes the per-subject records and legacy pointer.
+    expect(localStorage.getItem('anywear-chat:v4:issuer:subject')).toBeNull();
+    expect(localStorage.getItem('anywear-chat')).toBeNull();
     vi.restoreAllMocks();
   });
 

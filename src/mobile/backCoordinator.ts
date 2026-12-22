@@ -1,4 +1,9 @@
-import { dismissTopControlledOverlay, dismissTopTransientSurface, registeredControlledElements } from './overlayRegistry';
+import {
+  dismissChatLayerBack,
+  dismissTopControlledOverlay,
+  dismissTopTransientSurface,
+  registeredControlledElements,
+} from './overlayRegistry';
 import { popObservedRoute } from './routeHistory';
 
 export type BackOutcome =
@@ -7,6 +12,7 @@ export type BackOutcome =
   | 'official-dialog'
   | 'official-image-zoom'
   | 'unknown-modal'
+  | 'layer'
   | 'route'
   | 'exit'
   | 'fail-closed';
@@ -14,6 +20,8 @@ export type BackOutcome =
 export interface BackDependencies {
   dismissTransient?: () => boolean;
   dismissControlled?: () => boolean;
+  /** The summoned Stylist layer's rename/history/dismiss step (target §9.4). */
+  dismissLayer?: () => boolean;
   registeredElements?: () => Set<HTMLElement>;
   popRoute?: () => boolean;
   exitApp?: () => void | Promise<void>;
@@ -95,6 +103,9 @@ export async function performBackAction(deps: BackDependencies = {}): Promise<Ba
   if (official !== null) return official;
 
   if (hasUnknownModal(root, registered)) return 'unknown-modal';
+
+  const dismissLayer = deps.dismissLayer ?? dismissChatLayerBack;
+  if (dismissLayer()) return 'layer';
 
   const popRoute = deps.popRoute ?? popObservedRoute;
   if (popRoute()) return 'route';

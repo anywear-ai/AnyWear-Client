@@ -74,7 +74,15 @@ test('the web build fetches a wardrobe image once per page session', async ({ pa
       contentType: 'application/json',
       body: JSON.stringify(body),
     });
-    if (path === '/users/me') return json({ id: 'test-user-id', email: 'test@anywear.local', dailyCredits: 10 });
+    if (path === '/users/me') {
+      return json({
+        id: 'test-user-id',
+        email: 'test@anywear.local',
+        dailyCredits: 10,
+        locationProvider: null,
+        locationTimezone: null,
+      });
+    }
     if (path === '/wardrobe') return json(wardrobeItems);
     if (path === '/wardrobe/categories') return json({ categories: ['Top', 'Bottom'] });
     if (path === '/outfits') return json({ outfits: [] });

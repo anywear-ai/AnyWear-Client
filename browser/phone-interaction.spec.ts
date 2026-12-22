@@ -218,7 +218,13 @@ async function installService(page: Page, state: MockState) {
       }
       if (path === '/users/me') {
         if (state.userMeWait) await state.userMeWait;
-        return json({ id: 'test-user-id', email: 'test@anywear.local', dailyCredits: state.credits });
+        return json({
+          id: 'test-user-id',
+          email: 'test@anywear.local',
+          dailyCredits: state.credits,
+          locationProvider: null,
+          locationTimezone: null,
+        });
       }
       if (path === '/wardrobe') return json(state.items);
       if (path === '/wardrobe/categories') return json({ categories: [] });
@@ -261,7 +267,7 @@ async function installService(page: Page, state: MockState) {
         return saved ? json(saved) : json({ code: 'NOT_FOUND', message: 'Not found' }, 404);
       }
       if (path === '/weather/current') return route.fulfill({ status: 200, contentType: 'application/json', body: 'null' });
-      if (path === '/weather/top-cities') return json({ locations: [] });
+      if (path === '/weather/top-cities') return json({ locations: [], refer: null });
       if (path === '/chat/capabilities') return json(CHAT_CAPABILITIES);
       if (path === '/fitting-rooms') {
         return json({

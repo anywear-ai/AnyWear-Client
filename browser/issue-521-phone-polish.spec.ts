@@ -124,7 +124,15 @@ async function installService(page: Page, state: MockState) {
     });
     if (method !== 'GET') state.mutations.push({ method, path, body });
     if (method === 'GET') {
-      if (path === '/users/me') return json({ id: 'test-user-id', email: 'test@anywear.local', dailyCredits: 10 });
+      if (path === '/users/me') {
+        return json({
+          id: 'test-user-id',
+          email: 'test@anywear.local',
+          dailyCredits: 10,
+          locationProvider: null,
+          locationTimezone: null,
+        });
+      }
       if (path === '/wardrobe') return json(state.items);
       if (path === '/wardrobe/categories') return json({ categories: ['Top', 'Bottom'] });
       if (path === '/outfits') {

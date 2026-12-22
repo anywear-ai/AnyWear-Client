@@ -5,6 +5,7 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { GetWeatherCurrent200ClothingIndex } from './getWeatherCurrent200ClothingIndex';
+import type { ProviderRefer } from './providerRefer';
 
 export type GetWeatherCurrent200 = {
   temperature: string;
@@ -15,8 +16,39 @@ export type GetWeatherCurrent200 = {
   windDir: string;
   windScale: string;
   /** @nullable */
+  wind360: string | null;
+  /** @nullable */
+  windSpeed: string | null;
+  /** @nullable */
+  precip: string | null;
+  /** @nullable */
+  pressure: string | null;
+  /** @nullable */
+  vis: string | null;
+  /** @nullable */
+  cloud: string | null;
+  /** @nullable */
+  dew: string | null;
+  /** @nullable */
   clothingIndex: GetWeatherCurrent200ClothingIndex;
+  /** @nullable */
+  clothingIndexDate: string | null;
+  clothingIndexIsToday: boolean;
+  /** @nullable */
+  clothingIndexType: string | null;
+  /** @nullable */
+  clothingIndexName: string | null;
   obsTime: string;
   locationName: string;
   stale: boolean;
+  /** @nullable */
+  weatherUpdateTime: string | null;
+  /** @nullable */
+  weatherFxLink: string | null;
+  weatherRefer: ProviderRefer | null;
+  /** @nullable */
+  clothingIndexUpdateTime: string | null;
+  /** @nullable */
+  clothingIndexFxLink: string | null;
+  clothingIndexRefer: ProviderRefer | null;
 };

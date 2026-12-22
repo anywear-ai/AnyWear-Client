@@ -318,7 +318,13 @@ async function setupMock(page: Page, state: MockState) {
     });
 
     if (method === 'GET' && path === '/users/me') {
-      return json({ id: 'test-user-id', email: 'test@anywear.local', dailyCredits: 10 });
+      return json({
+        id: 'test-user-id',
+        email: 'test@anywear.local',
+        dailyCredits: 10,
+        locationProvider: null,
+        locationTimezone: null,
+      });
     }
     if (method === 'GET' && path === '/wardrobe') return json(state.wardrobe);
     if (method === 'GET' && path === '/wardrobe/categories') return json({ categories: [] });

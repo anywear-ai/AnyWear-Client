@@ -19,7 +19,13 @@ async function setupMocks(page: Page) {
     const path = new URL(route.request().url()).pathname;
     const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     const responses: Record<string, unknown> = {
-      '/users/me': { id: 'test-user-id', email: 'test@anywear.local', dailyCredits: 10 },
+      '/users/me': {
+        id: 'test-user-id',
+        email: 'test@anywear.local',
+        dailyCredits: 10,
+        locationProvider: null,
+        locationTimezone: null,
+      },
       '/wardrobe': mockItems,
       '/wardrobe/categories': { categories: ['Top', 'Bottom'] },
       '/outfits': { outfits: [] },

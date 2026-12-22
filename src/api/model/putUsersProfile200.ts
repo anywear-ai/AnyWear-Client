@@ -4,6 +4,7 @@
  * AnyWear API
  * OpenAPI spec version: 1.0.0
  */
+import type { LocationRecord } from './locationRecord';
 
 export type PutUsersProfile200 = {
   id: string;
@@ -19,6 +20,9 @@ export type PutUsersProfile200 = {
   locationId: string | null;
   /** @nullable */
   locationName: string | null;
+  locationProvider: LocationRecord | null;
+  /** @nullable */
+  locationTimezone: string | null;
   /** @nullable */
   dailyRecommendationTime: string | null;
   /** @nullable */

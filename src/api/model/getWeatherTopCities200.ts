@@ -5,7 +5,9 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { GetWeatherTopCities200LocationsItem } from './getWeatherTopCities200LocationsItem';
+import type { ProviderRefer } from './providerRefer';
 
 export type GetWeatherTopCities200 = {
   locations: GetWeatherTopCities200LocationsItem[];
+  refer: ProviderRefer | null;
 };

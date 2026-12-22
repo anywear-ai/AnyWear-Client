@@ -13,4 +13,16 @@ export type GetWeatherCityLookup200LocationsItem = {
   country: string;
   lat: string;
   lon: string;
+  /** @nullable */
+  tz: string | null;
+  /** @nullable */
+  utcOffset: string | null;
+  /** @nullable */
+  isDst: string | null;
+  /** @nullable */
+  type: string | null;
+  /** @nullable */
+  rank: string | null;
+  /** @nullable */
+  fxLink: string | null;
 };

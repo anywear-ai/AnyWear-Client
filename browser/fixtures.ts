@@ -1,6 +1,42 @@
 import { test as base, expect, type Page } from '@playwright/test';
 import { mockClientBoundaries, expectOnlyMockedCalls, mockChatCapabilities } from './mock-boundaries';
 import { mockAmplifySession } from './auth-session';
+import type { GetWeatherCurrent200 } from '../src/api/model';
+
+export const WEATHER_CURRENT_FIXTURE: GetWeatherCurrent200 = {
+  locationName: 'Hangzhou, Zhejiang',
+  temperature: '22',
+  feelsLike: '24',
+  icon: '100',
+  conditionText: 'Sunny',
+  humidity: '45',
+  windDir: 'North',
+  windScale: '1',
+  wind360: '355',
+  windSpeed: '12',
+  precip: '0.0',
+  pressure: '1012',
+  vis: '25',
+  cloud: '15',
+  dew: '11',
+  clothingIndex: {
+    level: '1',
+    category: 'Comfortable',
+    suggestion: 'Light clothing is enough.',
+  },
+  clothingIndexDate: '2026-11-10',
+  clothingIndexIsToday: true,
+  clothingIndexType: '3',
+  clothingIndexName: '穿衣指数',
+  weatherUpdateTime: '2026-11-10T09:30+08:00',
+  weatherFxLink: 'https://www.qweather.com/weather/hangzhou-101210101.html',
+  weatherRefer: { sources: ['QWeather'], license: ['CC BY-NC 4.0'] },
+  clothingIndexUpdateTime: '2026-11-10T09:30+08:00',
+  clothingIndexFxLink: 'https://www.qweather.com/indices/hangzhou-101210101.html',
+  clothingIndexRefer: { sources: ['QWeather'], license: ['CC BY-NC 4.0'] },
+  obsTime: '2026-11-10T10:00:00Z',
+  stale: false,
+};
 
 type MyFixtures = {
   authenticatedPage: Page;
@@ -25,6 +61,8 @@ export const test = base.extend<MyFixtures>({
           email: 'test@anywear.local',
           locationId: null,
           locationName: null,
+          locationProvider: null,
+          locationTimezone: null,
           createdAt: new Date().toISOString()
         })
       });
@@ -34,7 +72,7 @@ export const test = base.extend<MyFixtures>({
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ locations: [] })
+        body: JSON.stringify({ locations: [], refer: null })
       });
     });
 

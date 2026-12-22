@@ -30,7 +30,13 @@ async function setupMocks(page: Page) {
   await page.route('http://localhost:3000/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     const responses: Record<string, unknown> = {
-      '/users/me': { id: 'test-user-id', email: 'test@anywear.local', dailyCredits: 10 },
+      '/users/me': {
+        id: 'test-user-id',
+        email: 'test@anywear.local',
+        dailyCredits: 10,
+        locationProvider: null,
+        locationTimezone: null,
+      },
       '/wardrobe': mockItems,
       '/wardrobe/categories': { categories: ['Top', 'Bottom'] },
       '/outfits': { outfits: [] },

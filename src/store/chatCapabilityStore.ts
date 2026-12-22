@@ -43,6 +43,8 @@ function setCapability(patch: Partial<ChatCapabilityState>): void {
 }
 
 let inFlight: Promise<boolean> | null = null;
+/** Bumped by every reset/account change; a stale read never repopulates state. */
+let capabilityGeneration = 0;
 
 /**
  * A bearer-only capability read. Any failure is the safe delivered-surface
@@ -73,8 +75,10 @@ export function refreshChatCapabilities(
   fetchImpl?: (url: string, init: RequestInit) => Promise<Response>,
 ): Promise<boolean> {
   if (inFlight !== null) return inFlight;
+  const generation = capabilityGeneration;
   setCapability({ loading: true });
   inFlight = readConversationsCapability(fetchImpl).then((enabled) => {
+    if (generation !== capabilityGeneration) return false;
     inFlight = null;
     setCapability({ loaded: true, loading: false, conversationsEnabled: enabled });
     return enabled;
@@ -84,5 +88,6 @@ export function refreshChatCapabilities(
 
 /** Test seam and reset-boundary helper: forget an in-flight read. */
 export function resetChatCapabilityRead(): void {
+  capabilityGeneration += 1;
   inFlight = null;
 }

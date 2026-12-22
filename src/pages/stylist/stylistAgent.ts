@@ -4,6 +4,7 @@ import {
   AnyWearChatAgent,
   amplifyAccessToken,
   chatBaseUrl,
+  endUnauthorizedChatSession,
 } from '../../lib/chat/agent-adapter';
 import { imageAdmissionCodeFrom } from '../../lib/chat/image-admission';
 import { ChatImageService } from '../../lib/chat/image-service';
@@ -107,6 +108,7 @@ export function createChatSessionClient(
     baseUrl: stylistBaseUrl(),
     clientVersion: __CLIENT_VERSION__,
     getAuthToken: amplifyAccessToken,
+    onUnauthorized: endUnauthorizedChatSession,
     ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }),
   });
 }

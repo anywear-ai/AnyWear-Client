@@ -8,8 +8,12 @@ import { resetChatSessionState, activateChatSubjectFromSession, CHAT_QUERY_ROOT 
 import { chatImageUrlCache } from './image-url-cache';
 import { queryClient } from '../queryClient';
 import { useChatLayerStore } from '../../store/chatLayerStore';
-import { useChatSessionStore } from '../../store/chatSessionStore';
-import { useChatCapabilityStore } from '../../store/chatCapabilityStore';
+import { CHAT_LEGACY_STORAGE_KEY, useChatSessionStore } from '../../store/chatSessionStore';
+import {
+  refreshChatCapabilities,
+  resetChatCapabilityRead,
+  useChatCapabilityStore,
+} from '../../store/chatCapabilityStore';
 
 function token(payload: Record<string, unknown>): string {
   return `x.${btoa(JSON.stringify(payload)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}.y`;
@@ -70,7 +74,22 @@ describe('the single chat-session reset boundary', () => {
     const firstKey = useChatSessionStore.getState().subjectKey;
     expect(firstKey).toMatch(/^anywear-chat:v4:/);
     useChatSessionStore.getState().selectThread('11111111-1111-4111-8111-111111111111');
-    useChatLayerStore.setState({ phase: 'summoned', everOpened: true, historyOpen: true });
+    useChatLayerStore.setState({
+      phase: 'summoned',
+      everOpened: true,
+      historyOpen: true,
+      composerDrafts: { '11111111-1111-4111-8111-111111111111': 'previous subject draft' },
+    });
+    useChatCapabilityStore.setState({
+      loaded: true,
+      loading: false,
+      conversationsEnabled: true,
+    });
+    localStorage.setItem(CHAT_LEGACY_STORAGE_KEY, JSON.stringify({
+      state: { threadId: '11111111-1111-4111-8111-111111111111', durableRunId: null, turnId: null },
+      version: 3,
+    }));
+    expect(localStorage.getItem(firstKey!)).not.toBeNull();
 
     vi.mocked(fetchAuthSession).mockResolvedValue({
       tokens: {
@@ -85,5 +104,34 @@ describe('the single chat-session reset boundary', () => {
     expect(useChatSessionStore.getState().pointers).toEqual({});
     expect(useChatLayerStore.getState().phase).toBe('closed');
     expect(useChatLayerStore.getState().everOpened).toBe(false);
+    expect(useChatLayerStore.getState().composerDrafts).toEqual({});
+    // Account change runs the single reset boundary: previous subject record and
+    // the legacy pointer fields are removed, and the old capability is reset.
+    expect(localStorage.getItem(firstKey!)).toBeNull();
+    expect(localStorage.getItem(CHAT_LEGACY_STORAGE_KEY)).toBeNull();
+    expect(useChatCapabilityStore.getState().loaded).toBe(false);
+    expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(false);
+  });
+
+  it('does not let a capability read that resolves after reset repopulate the old subject state', async () => {
+    vi.mocked(fetchAuthSession).mockResolvedValue({
+      tokens: { accessToken: { toString: () => 'token' } },
+    } as never);
+    let resolveFetch!: (response: Response) => void;
+    const gate = new Promise<Response>((resolve) => { resolveFetch = resolve; });
+    const pending = refreshChatCapabilities(async () => gate);
+    resetChatCapabilityRead();
+    resolveFetch(new Response(JSON.stringify({
+      conversations: { version: 1, enabled: true },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    await expect(pending).resolves.toBe(false);
+    expect(useChatCapabilityStore.getState().loaded).toBe(false);
+    expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(false);
+
+    // A fresh read for the next subject still works.
+    await expect(refreshChatCapabilities(async () => new Response(JSON.stringify({
+      conversations: { version: 1, enabled: true },
+    }), { status: 200 }))).resolves.toBe(true);
+    expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(true);
   });
 });

@@ -16,6 +16,7 @@ import type {
 import { useChatCapabilityStore } from '../../store/chatCapabilityStore';
 import { useChatLayerStore } from '../../store/chatLayerStore';
 import { useChatSessionStore } from '../../store/chatSessionStore';
+import { useAuthStore } from '../../store/authStore';
 import { resetWidthPolicyForTests } from '../../mobile/widthPolicy';
 import { setTestViewportWidth } from '../../test/viewport';
 import { dayGroupOf, runStatusLabel } from './chatDirectoryModel';
@@ -176,6 +177,7 @@ async function summon() {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks();
   localStorage.clear();
   queryClient.clear();
   useChatLayerStore.getState().reset();
@@ -724,6 +726,34 @@ describe('legacy pointer adoption and auth/subject state', () => {
       expect(useChatLayerStore.getState().legacyAdoption).toBe('done');
       expect(useChatSessionStore.getState().selectedThreadId).toBe(THREAD_A);
     });
+  });
+});
+
+describe('confirmed session end', () => {
+  it('runs the single reset boundary on a 401 session-route read without sending any cancel', async () => {
+    const state = seeded();
+    state.listFailure = 401;
+    useChatSessionStore.getState().selectThread(THREAD_A);
+    useChatLayerStore.setState({ phase: 'closed', everOpened: false });
+    useAuthStore.setState({ isAuthenticated: true, isSigningOut: false, logoutError: null });
+    const { calls } = installFetch(state);
+    renderLayer();
+    fireEvent.click(screen.getByRole('button', { name: 'Ask Stylist' }));
+
+    await waitFor(() => expect(useAuthStore.getState().isAuthenticated).toBe(false));
+    expect(vi.mocked(signOut)).toHaveBeenCalledTimes(1);
+    expect(useChatSessionStore.getState().subjectKey).toBeNull();
+    expect(useChatSessionStore.getState().selectedThreadId).toBeNull();
+    expect(useChatSessionStore.getState().pointers).toEqual({});
+    expect(useChatLayerStore.getState().phase).toBe('closed');
+    expect(useChatLayerStore.getState().everOpened).toBe(false);
+    expect(useChatLayerStore.getState().composerDrafts).toEqual({});
+    expect(localStorage.getItem(SUBJECT_KEY)).toBeNull();
+    expect(localStorage.getItem('anywear-chat')).toBeNull();
+    // The reset boundary never cancels a server run or sends a new chat turn.
+    expect(calls.some((call) => call.path.includes('/cancel'))).toBe(false);
+    expect(calls.some((call) => call.path.startsWith('/chat/runs'))).toBe(false);
+    expect(calls.some((call) => call.method === 'POST')).toBe(false);
   });
 });
 

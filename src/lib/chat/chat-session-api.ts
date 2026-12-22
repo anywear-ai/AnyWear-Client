@@ -202,6 +202,12 @@ export interface ChatSessionClientConfig {
   readonly clientVersion: number;
   readonly getAuthToken: () => Promise<string>;
   readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  /**
+   * Runs on a confirmed 401/403 session-route answer, before the error is
+   * raised. The app wires this to the one auth-session-end handoff (sign-out →
+   * single chat reset boundary → /login); reads stay pure and testable here.
+   */
+  readonly onUnauthorized?: () => void | Promise<void>;
 }
 
 export class ChatSessionClient {
@@ -235,6 +241,13 @@ export class ChatSessionClient {
       body = undefined;
     }
     const code = isRecord(body) ? nonEmptyString(body.error) : null;
+    if (response.status === 401 || response.status === 403) {
+      try {
+        await this.#config.onUnauthorized?.();
+      } catch {
+        // The session-end handoff must not hide the refused response itself.
+      }
+    }
     return new ChatSessionError(response.status, code, body);
   }
 

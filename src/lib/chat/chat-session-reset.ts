@@ -45,7 +45,11 @@ export function resetChatSessionState(): void {
 /**
  * Resolves the signed-in subject from the access token's `iss` + `sub` and
  * activates that subject's record. Auth/selection epoch: a subject change
- * clears transient state and every chat query before the new record loads.
+ * is an account change and runs the single reset boundary — removing the
+ * previous subject's v4 record and legacy pointer fields, resetting the layer
+ * (which disposes the old conversation runtime), drafts, image URL cache and
+ * chat queries — before the new subject's record is loaded. The initial
+ * signed-in mount (`previous === null`) keeps that subject's persisted record.
  */
 export async function activateChatSubjectFromSession(): Promise<void> {
   let key: string | null;
@@ -61,12 +65,8 @@ export async function activateChatSubjectFromSession(): Promise<void> {
   const previous = useChatSessionStore.getState().subjectKey;
   if (key === previous) return;
   if (previous !== null) {
-    useChatLayerStore.getState().reset();
-    useChatCapabilityStore.getState().reset();
-    resetChatCapabilityRead();
-    clearChatImageUrlCache();
-    queryClient.removeQueries({ predicate: isChatQuery });
-    void queryClient.cancelQueries({ predicate: isChatQuery }).catch(() => undefined);
+    // Account change: the same boundary logout uses, not only transient state.
+    resetChatSessionState();
   }
   useChatSessionStore.getState().activateSubject(key);
 }

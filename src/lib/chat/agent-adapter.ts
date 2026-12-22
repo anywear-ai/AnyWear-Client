@@ -432,6 +432,23 @@ class LatchBox {
 }
 
 /**
+ * The one confirmed-session-end handoff shared by the AG-UI transport and the
+ * conversation-session client: sign out (logout runs the single chat reset
+ * boundary, which clears subject records, legacy pointer fields, drafts,
+ * runtime/layer state, image URL cache and chat queries without cancelling a
+ * server run) and hand the document to the sign-in route. A client-version
+ * refusal is a terminal build state, not an ended session, so it is never
+ * mistaken for one. Recoverable access-token refresh happens inside Amplify's
+ * `fetchAuthSession` before a request is sent; only a confirmed 401/403 that
+ * remains after that reaches this handoff.
+ */
+export async function endUnauthorizedChatSession(): Promise<void> {
+  if (isClientVersionRefused()) return;
+  await useAuthStore.getState().logout().catch(() => undefined);
+  if (typeof window !== 'undefined') window.location.href = '/login';
+}
+
+/**
  * The one request wrapper: it authenticates, announces the Client version, and
  * records the latch a refusal leaves behind, then hands the untouched response
  * to the caller (or to `@ag-ui/client`, which raises its own typed error).
@@ -460,10 +477,7 @@ function authorizedFetch(config: AnyWearChatAgentConfig, latch: LatchBox): ChatF
     if (classified.kind === 'refusal') {
       useClientVersionRefusalStore.getState().recordRefusal(classified.refusal);
     }
-    if (classified.kind === 'unauthorized' && !isClientVersionRefused()) {
-      await useAuthStore.getState().logout().catch(() => undefined);
-      if (typeof window !== 'undefined') window.location.href = '/login';
-    }
+    if (classified.kind === 'unauthorized') await endUnauthorizedChatSession();
     return response;
   };
 }

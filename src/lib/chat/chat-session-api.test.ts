@@ -175,4 +175,32 @@ describe('ChatSessionClient requests', () => {
     expect((await api.retryDeletion(THREAD)).cleanup.state).toBe('pending_cleanup');
     await expect(api.getThread(THREAD)).rejects.toMatchObject({ status: 404, code: 'not_found' });
   });
+
+  it('invokes the confirmed-session-end handoff only for 401/403 session-route answers', async () => {
+    const onUnauthorized = vi.fn();
+    const refused = (status: number) => new ChatSessionClient({
+      baseUrl: 'http://agent.test',
+      clientVersion: 9,
+      getAuthToken: async () => 'token',
+      fetch: async () => jsonResponse({ error: 'not_found' }, status),
+      onUnauthorized,
+    });
+
+    await expect(refused(401).listThreads()).rejects.toMatchObject({ status: 401 });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    await expect(refused(403).getThread(THREAD)).rejects.toMatchObject({ status: 403 });
+    expect(onUnauthorized).toHaveBeenCalledTimes(2);
+
+    // 5xx, 404 and validation refusals are ordinary errors, not a session end.
+    await expect(refused(500).listThreads()).rejects.toMatchObject({ status: 500 });
+    await expect(refused(404).getThread(THREAD)).rejects.toMatchObject({ status: 404 });
+    await expect(refused(422).renameThread(THREAD, 'x', 1)).rejects.toMatchObject({ status: 422 });
+    expect(onUnauthorized).toHaveBeenCalledTimes(2);
+
+    // Mutations and cleanup receipts share the one handoff.
+    await expect(refused(401).deleteThread(THREAD)).rejects.toMatchObject({ status: 401 });
+    await expect(refused(403).listDeletions()).rejects.toMatchObject({ status: 403 });
+    await expect(refused(401).retryDeletion(THREAD)).rejects.toMatchObject({ status: 401 });
+    expect(onUnauthorized).toHaveBeenCalledTimes(5);
+  });
 });

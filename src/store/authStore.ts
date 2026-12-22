@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { signOut } from 'aws-amplify/auth';
+import { resetChatSessionState } from '../lib/chat/chat-session-reset';
 
 /**
  * Amplify's default token store persists the Cognito session under these keys: they are the durable
@@ -49,6 +50,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     set(isAuthenticated ? { isAuthenticated, logoutError: null } : { isAuthenticated });
   },
   clearLocalAuth: () => {
+    resetChatSessionState();
     set({ isAuthenticated: false });
   },
   /**
@@ -58,12 +60,16 @@ export const useAuthStore = create<AuthState>((set) => ({
    * removed directly instead, which is the same durable boundary `logout()` uses.
    */
   endDeletedSession: () => {
+    resetChatSessionState();
     clearPersistedAuthStorage();
     set({ isAuthenticated: false, isSigningOut: false, logoutError: null });
   },
   logout: async () => {
     // Pending sign-out is still a store change, so a slower startup lookup stays invalidated while
     // the UI keeps the session on screen instead of advertising a logout that is not durable yet.
+    // The chat-session reset boundary runs before Amplify clears the tokens: it removes the
+    // subject records, drafts, layer state, URL cache and chat queries without cancelling a run.
+    resetChatSessionState();
     set({ isSigningOut: true, logoutError: null });
 
     try {
@@ -72,6 +78,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       // The SDK did not destroy the session, so do it here before reporting the failure: an
       // in-memory-only sign-out would let the next document restore the user from persisted tokens.
       clearPersistedAuthStorage();
+      resetChatSessionState();
       set({
         isAuthenticated: false,
         isSigningOut: false,
@@ -81,6 +88,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     }
 
     clearPersistedAuthStorage();
+    resetChatSessionState();
     set({ isAuthenticated: false, isSigningOut: false, logoutError: null });
   },
 }));

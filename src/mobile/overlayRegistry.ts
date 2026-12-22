@@ -11,6 +11,7 @@ export interface TransientSurfaceEntry {
 
 let controlledOverlays: ControlledOverlayEntry[] = [];
 let transientSurfaces: TransientSurfaceEntry[] = [];
+let chatLayerBack: (() => boolean) | null = null;
 
 export function registerControlledOverlay(entry: ControlledOverlayEntry): () => void {
   const token = entry;
@@ -54,8 +55,25 @@ export function dismissTopTransientSurface(): boolean {
   return true;
 }
 
+/**
+ * The summoned Stylist layer's Android Back step. It runs after transient
+ * surfaces, controlled overlays, official previews and unknown-modal checks,
+ * and before the Workbench route pop (component modes §9.4).
+ */
+export function registerChatLayerBack(dismiss: () => boolean): () => void {
+  chatLayerBack = dismiss;
+  return () => {
+    if (chatLayerBack === dismiss) chatLayerBack = null;
+  };
+}
+
+export function dismissChatLayerBack(): boolean {
+  return chatLayerBack === null ? false : chatLayerBack();
+}
+
 /** Test-only reset; app components unregister themselves on unmount. */
 export function resetOverlayRegistryForTests(): void {
   controlledOverlays = [];
   transientSurfaces = [];
+  chatLayerBack = null;
 }

@@ -28,6 +28,7 @@ export function seedAmplifySession(storage: AmplifySessionStorage, expiresIn = 8
     .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
   const token = (tokenUse: string) => `${encode({ alg: 'none', typ: 'JWT' })}.${encode({
     sub: 'test-user-id', 'cognito:username': username, token_use: tokenUse,
+    iss: 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_mockpool',
     exp: Math.floor(Date.now() / 1000) + expiresIn,
     iat: Math.floor(Date.now() / 1000),
   })}.fixture`;

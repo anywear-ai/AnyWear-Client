@@ -13,6 +13,10 @@ import {
 import { resetRouteScroll, setRouteScrollRegion } from '@/mobile/scrollOwner';
 import { AndroidBackCoordinator } from '@/mobile/useAndroidBack';
 import { useAppMode } from '@/mobile/widthPolicy';
+import { useChatCapabilityStore } from '@/store/chatCapabilityStore';
+import { useChatLayerStore } from '@/store/chatLayerStore';
+import ChatSessionBridge from '@/components/stylist/ChatSessionBridge';
+import StylistLayerHost from '@/components/stylist/StylistLayer';
 import { resetFittingRoomSession } from '@/mobile/fittingRoomSession';
 import ProfileSyncStatus from '../components/ProfileSyncStatus';
 import PhoneFittingRoomGenerationHost from '../pages/fitting-room/PhoneFittingRoomGenerationHost';
@@ -39,6 +43,9 @@ import { clearAcceptedOutfitLookHandoffs } from '@/mobile/outfitLookHandoff';
 export default function MainLayout() {
   const location = useLocation();
   const appMode = useAppMode();
+  const conversationsEnabled = useChatCapabilityStore((state) => state.conversationsEnabled);
+  const layerPhase = useChatLayerStore((state) => state.phase);
+  const inertWorkbench = conversationsEnabled && appMode === 'phone' && layerPhase === 'summoned';
   const pathname = normalizePathname(location.pathname);
   const isPhone = isPhonePresentation(pathname, appMode);
   const isStylist = pathname.toLowerCase() === '/stylist';
@@ -129,6 +136,8 @@ export default function MainLayout() {
   return (
     <TooltipProvider>
       <div
+        data-slot="workbench-shell"
+        inert={inertWorkbench ? true : undefined}
         className={cn(
           isPhone ? 'flex h-dvh flex-col overflow-hidden' : undefined,
           !isPhone && isStylist ? 'flex h-svh flex-col overflow-hidden' : undefined,
@@ -137,6 +146,7 @@ export default function MainLayout() {
         <RouteHistoryObserver />
         <AndroidBackCoordinator />
         <PhoneFittingRoomGenerationHost />
+        <ChatSessionBridge />
         <SidebarProvider
           className={cn(
             isPhone ? 'h-full min-h-0 min-w-0 overflow-hidden' : undefined,
@@ -182,6 +192,7 @@ export default function MainLayout() {
           </SidebarInset>
         </SidebarProvider>
       </div>
+      {conversationsEnabled ? <StylistLayerHost /> : null}
     </TooltipProvider>
   );
 }

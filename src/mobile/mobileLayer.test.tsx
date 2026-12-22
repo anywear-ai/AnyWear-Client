@@ -10,6 +10,7 @@ import { performBackAction, createBackCoordinator } from './backCoordinator';
 import {
   dismissTopControlledOverlay,
   dismissTopTransientSurface,
+  registerChatLayerBack,
   registerControlledOverlay,
   registerTransientSurface,
   resetOverlayRegistryForTests,
@@ -306,6 +307,33 @@ describe('Android Back coordinator', () => {
     expect(perform).toHaveBeenCalledTimes(2);
     resolvers[1]!();
     await second;
+  });
+
+  it('runs the summoned Stylist layer step after app overlays and before the route pop', async () => {
+    const pop = vi.fn(() => true);
+    const layer = vi.fn(() => true);
+    const unregisterLayer = registerChatLayerBack(layer);
+    const unregisterControlled = registerControlledOverlay({
+      id: 'delete-chat-dialog',
+      dismiss: vi.fn(),
+      element: null,
+    });
+
+    expect(await performBackAction({ popRoute: pop, exitApp: noopExit })).toBe('controlled');
+    expect(layer).not.toHaveBeenCalled();
+    expect(pop).not.toHaveBeenCalled();
+    unregisterControlled();
+
+    expect(await performBackAction({ popRoute: pop, exitApp: noopExit })).toBe('layer');
+    expect(layer).toHaveBeenCalledTimes(1);
+    expect(pop).not.toHaveBeenCalled();
+
+    // A layer step that declines (not summoned) falls through to the route order.
+    layer.mockReturnValue(false);
+    expect(await performBackAction({ popRoute: pop, exitApp: noopExit })).toBe('route');
+    expect(pop).toHaveBeenCalledTimes(1);
+    unregisterLayer();
+    resetOverlayRegistryForTests();
   });
 
   it('registers on Android, cleans up late resolutions, and does not register on web or desktop', async () => {

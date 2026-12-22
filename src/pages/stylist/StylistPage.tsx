@@ -25,6 +25,8 @@ import {
 import { EventType, type AssistantMessage, type Interrupt, type Message } from '@ag-ui/client';
 
 import { Thread } from '../../components/stylist/StylistThread';
+import { SessionThread } from '../../components/stylist/SessionThread';
+import { SessionAssistantMessage } from '../../components/stylist/SessionThread';
 import ChatErrorBanner from '../../components/stylist/ChatErrorBanner';
 import StopRequestNotice from '../../components/stylist/StopRequestNotice';
 import StylistComposerStatus from '../../components/stylist/StylistComposerStatus';
@@ -74,6 +76,8 @@ import {
   type StopRequestState,
 } from '../../lib/chat/durable-stop';
 import type { ReplacementDescriptor } from '../../lib/chat/replacement-identity';
+import type { ChatPointerHost } from '../../lib/chat/chat-pointer-host';
+import { createLegacyChatPointerHost } from '../../lib/chat/chat-pointer-host';
 import {
   ReplyRefreshOrchestrator,
   failureFromRunErrorEvent,
@@ -83,7 +87,6 @@ import {
   type PendingReplacement,
   type ReplacementReconciliation,
 } from '../../lib/chat/reply-refresh';
-import { useChatStore } from '../../store/chatStore';
 import { createStylistAgent, createStylistImageService } from './stylistAgent';
 import {
   adoptRebuiltRootReply,
@@ -532,22 +535,53 @@ function useRuntimePendingInterrupts(runtime: AgUiAssistantRuntime, epoch: numbe
   return useMemo(() => (keys === NO_INTERRUPTS ? [] : runtime.unstable_getPendingInterrupts()), [snapshot, runtime, keys]);
 }
 
+/** The governed conversation runtime shared by the delivered page and the #517 layer. */
+export interface StylistConversationProps {
+  /** Where this runtime reads/writes its per-conversation recovery pointers. */
+  readonly pointers: ChatPointerHost;
+  /**
+   * `delivered` keeps the delivered `/stylist` Thread composition (its controls
+   * included); `session` is the #517 summoned layer, where the #528-excluded
+   * controls are not rendered at all.
+   */
+  readonly variant?: 'delivered' | 'session';
+  /** Session only: the in-memory composer draft restored on remount. */
+  readonly initialComposerText?: string;
+  /** Session only: remembers the unsent text per conversation (memory-only). */
+  readonly onComposerTextChange?: (text: string) => void;
+  /** Session only: reports whether the displayed conversation has a live run. */
+  readonly onRunningChange?: (running: boolean) => void;
+  /** Session only: a conversation-scoped read returned 404 for the selected chat. */
+  readonly onMissingThread?: () => void;
+}
+
 /**
- * The `/stylist` page.
+ * The conversation runtime.
  *
  * One full-height column: the app error banner above the official `Thread`.
+ * The delivered `/stylist` page passes the legacy single-thread pointer store;
+ * the #517 summoned layer passes one thread's per-subject pointer entry.
  */
-export default function StylistPage() {
-  const thinkingVisible = useChatStore((state) => state.thinkingVisible);
+export function StylistConversation({
+  pointers,
+  variant = 'delivered',
+  initialComposerText,
+  onComposerTextChange,
+  onRunningChange,
+  onMissingThread,
+}: StylistConversationProps) {
+  const thinkingVisible = useSyncExternalStore(pointers.subscribe, pointers.getThinkingVisible, () => true);
   // The agent constructor mints the conversation id when the store has none.
   // Remember whether this mount is a fresh conversation BEFORE that happens, so
   // its first paint does not ask the history read about a thread no run has used.
   const [bootstrap] = useState(() => {
-    const before = useChatStore.getState();
+    // Capture the pre-agent state: the legacy agent constructor mints the
+    // conversation id when the single-thread store has none.
+    const hadConversation = pointers.hasConversation();
     return {
-      agent: createStylistAgent(),
+      agent: createStylistAgent(pointers),
       imageService: createStylistImageService(),
-      hadConversation: before.threadId !== null || before.durableRunId !== null,
+      hadConversation,
     };
   });
   const agent = bootstrap.agent;
@@ -619,7 +653,7 @@ export default function StylistPage() {
   const pendingStopRef = useRef<number | null>(null);
   // The durable id the current generating request has verified: reset when a
   // new turn mints its turnId, set when RUN_STARTED names the durable run.
-  const verifiedRunIdRef = useRef<string | null>(useChatStore.getState().durableRunId);
+  const verifiedRunIdRef = useRef<string | null>(pointers.getDurableRunId());
   const handledCancelledRunRef = useRef<string | null>(null);
   const terminalCancelledRunRef = useRef<string | null>(null);
   // An already_terminal success whose canonical reply is not imported yet.
@@ -636,6 +670,10 @@ export default function StylistPage() {
     readonly runId: string;
     readonly snapshot: BranchSnapshot;
   } | null>(null);
+  const onMissingThreadRef = useRef(onMissingThread);
+  useEffect(() => {
+    onMissingThreadRef.current = onMissingThread;
+  }, [onMissingThread]);
 
   const resolveImages = useCallback(
     (ids: readonly string[]) => imageService.resolveUrls(ids),
@@ -673,6 +711,22 @@ export default function StylistPage() {
   }, [resolveImages]);
 
   /**
+   * One conversation-scoped history read. In the summoned layer a 404 names a
+   * deleted/missing selected chat: the parent clears the pointer and row and
+   * shows the explicit missing state instead of treating it as empty history.
+   */
+  const readThreadHistory = useCallback(async (threadId: string): Promise<readonly ThreadHistoryEntry[]> => {
+    try {
+      return await agent.readThreadHistory(threadId);
+    } catch (error) {
+      if (variant === 'session' && error instanceof HistoryReadError && error.status === 404) {
+        onMissingThreadRef.current?.();
+      }
+      throw error;
+    }
+  }, [agent, variant]);
+
+  /**
    * The history adapter the official runtime loads once on mount. It reads the
    * conversation-wide history (all runs, paged until `next_cursor` is null),
    * drops the active `durableRunId`, hydrates every image reference, and
@@ -681,8 +735,8 @@ export default function StylistPage() {
   const history = useMemo<ThreadHistoryAdapter>(() => ({
     append: async () => undefined,
     load: async () => {
-      const durableRunId = useChatStore.getState().durableRunId;
-      const threadId = useChatStore.getState().threadId;
+      const durableRunId = pointers.getDurableRunId();
+      const threadId = pointers.getThreadId();
       if (!hadConversation.current && durableRunId === null) return { messages: [] };
       let read: ColdRebuild | null = null;
       if (durableRunId !== null) read = await agent.coldRebuild(durableRunId);
@@ -690,11 +744,11 @@ export default function StylistPage() {
       let failed = false;
       if (threadId !== null) {
         try {
-          historyEntries = await agent.readThreadHistory(threadId);
+          historyEntries = await readThreadHistory(threadId);
         } catch (error) {
           // A brand-new conversation's persisted thread has no run yet; its 404
           // means "no history". Every other failure is the retryable banner.
-          if (error instanceof HistoryReadError && error.status === 404 && durableRunId === null) {
+          if (variant === 'delivered' && error instanceof HistoryReadError && error.status === 404 && durableRunId === null) {
             historyEntries = [];
           } else {
             failed = true;
@@ -808,7 +862,7 @@ export default function StylistPage() {
           // discarded and the persisted pointer is cleared.
           handledCancelledRunRef.current = durableRunId;
           verifiedRunIdRef.current = null;
-          useChatStore.getState().resetConversation();
+          pointers.resetConversation();
         }
         return ExportedMessageRepository.fromArray(messages);
       } catch {
@@ -816,7 +870,7 @@ export default function StylistPage() {
         return { messages: [] };
       }
     },
-  }), [agent, resolveImages, thinkingVisible, setRecoveryRunId, applyPendingReplyDisplay]);
+  }), [agent, resolveImages, thinkingVisible, setRecoveryRunId, applyPendingReplyDisplay, readThreadHistory, variant, pointers]);
 
   const imageInputAvailable = capabilities?.imageInput.available === true;
   const adapters = useMemo(() => ({
@@ -888,12 +942,12 @@ export default function StylistPage() {
   const reconcileActivated = useCallback(async (
     pending: PendingReplacement,
   ): Promise<ReplacementReconciliation> => {
-    const threadId = useChatStore.getState().threadId;
+    const threadId = pointers.getThreadId();
     const runId = pending.replacingRunId;
     if (threadId === null || runId === null) {
       return { kind: 'not-activated', failure: { kind: 'failed' } };
     }
-    const entries = await agent.readThreadHistory(threadId);
+    const entries = await readThreadHistory(threadId);
     const replacementEntries = entries.filter(
       (entry) => entry.runId === runId && entry.message.role !== 'user',
     );
@@ -915,7 +969,7 @@ export default function StylistPage() {
     setRunTruth('live');
     setEpoch((value) => value + 1);
     return { kind: 'activated' };
-  }, [agent, thinkingVisible, resolveImages, runtime, applyPendingReplyDisplay]);
+  }, [thinkingVisible, resolveImages, runtime, applyPendingReplyDisplay, pointers, readThreadHistory]);
   const reconcileActivatedRef = useRef(reconcileActivated);
   useEffect(() => {
     reconcileActivatedRef.current = reconcileActivated;
@@ -933,9 +987,9 @@ export default function StylistPage() {
       },
       getCursor: () => agent.appliedSeq,
       restoreCursor: (cursor) => agent.restoreCursor(cursor),
-      getDurableRunId: () => useChatStore.getState().durableRunId,
+      getDurableRunId: () => pointers.getDurableRunId(),
       restoreDurableRunId: (durableRunId) => {
-        useChatStore.getState().setDurableRunId(durableRunId);
+        pointers.setDurableRunId(durableRunId);
       },
       getFailure: () => failureRef.current,
       setFailure: (next) => {
@@ -971,7 +1025,7 @@ export default function StylistPage() {
     return () => {
       orchestrator.dispose();
     };
-  }, [runtime, agent, applyPendingReplyDisplay]);
+  }, [runtime, agent, applyPendingReplyDisplay, pointers]);
 
   useLayoutEffect(() => {
     teardownRef.current = false;
@@ -1014,11 +1068,11 @@ export default function StylistPage() {
    * from it instead of trimming the prior canonical transcript.
    */
   const rebuildRecoveredCancellation = useCallback(async (): Promise<void> => {
-    const threadId = useChatStore.getState().threadId;
+    const threadId = pointers.getThreadId();
     if (threadId === null) return;
     try {
-      const entries = await agent.readThreadHistory(threadId);
-      if (useChatStore.getState().durableRunId !== null) return;
+      const entries = await readThreadHistory(threadId);
+      if (pointers.getDurableRunId() !== null) return;
       const canonical = await buildPriorHistory(entries, null, thinkingVisible, resolveImages);
       replaceOrdinaryCanonicalThread(runtime, canonical);
       canonicalHistoryRef.current = entries;
@@ -1028,7 +1082,7 @@ export default function StylistPage() {
     } catch {
       // The old canonical branch already shown by history.load remains valid.
     }
-  }, [agent, runtime, thinkingVisible, resolveImages, setEpoch, applyPendingReplyDisplay]);
+  }, [runtime, thinkingVisible, resolveImages, setEpoch, applyPendingReplyDisplay, pointers, readThreadHistory]);
 
   /**
    * The one confirmed-cancellation cleanup. It runs at most once per run and
@@ -1107,7 +1161,7 @@ export default function StylistPage() {
     }
 
     applyPendingReplyDisplay(null);
-    useChatStore.getState().resetConversation();
+    pointers.resetConversation();
     verifiedRunIdRef.current = null;
     setRunTruth('live');
     setFailure({ kind: 'none' });
@@ -1124,6 +1178,7 @@ export default function StylistPage() {
     recoveryRunId,
     rebuildRecoveredCancellation,
     applyPendingReplyDisplay,
+    pointers,
   ]);
 
   /**
@@ -1138,9 +1193,9 @@ export default function StylistPage() {
     lostRaceSuccessRef.current = { runId, lastSeq };
     const pending = refreshOrchestrator?.pendingReplacement ?? null;
     try {
-      const threadId = useChatStore.getState().threadId;
+      const threadId = pointers.getThreadId();
       if (threadId === null) throw new Error('No thread to reconcile');
-      const entries = await agent.readThreadHistory(threadId);
+      const entries = await readThreadHistory(threadId);
       if (pending !== null) {
         if (refreshOrchestrator?.pendingReplacement !== pending) {
           // Another path already completed or dropped the pending Refresh.
@@ -1174,13 +1229,13 @@ export default function StylistPage() {
         setRunTruth('live');
         setEpoch((value) => value + 1);
         setFailure({ kind: 'none' });
-        useChatStore.getState().setDurableRunId(runId);
+        pointers.setDurableRunId(runId);
         verifiedRunIdRef.current = runId;
         if (lastSeq !== undefined) agent.adoptCursor(lastSeq);
         lostRaceSuccessRef.current = null;
         return;
       }
-      if (useChatStore.getState().durableRunId !== runId) {
+      if (pointers.getDurableRunId() !== runId) {
         if (lostRaceSuccessRef.current?.runId === runId) lostRaceSuccessRef.current = null;
         return;
       }
@@ -1189,7 +1244,7 @@ export default function StylistPage() {
         throw new Error('The canonical reply is not available yet');
       }
       const reply = await buildPriorHistory(replyEntries, null, thinkingVisible, resolveImages);
-      if (useChatStore.getState().durableRunId !== runId) {
+      if (pointers.getDurableRunId() !== runId) {
         if (lostRaceSuccessRef.current?.runId === runId) lostRaceSuccessRef.current = null;
         return;
       }
@@ -1221,7 +1276,7 @@ export default function StylistPage() {
       setRunTruth('live');
       setEpoch((value) => value + 1);
       setFailure({ kind: 'none' });
-      useChatStore.getState().setDurableRunId(runId);
+      pointers.setDurableRunId(runId);
       verifiedRunIdRef.current = runId;
       if (lastSeq !== undefined) agent.adoptCursor(lastSeq);
       lostRaceSuccessRef.current = null;
@@ -1243,6 +1298,8 @@ export default function StylistPage() {
     setFailure,
     setEpoch,
     applyPendingReplyDisplay,
+    pointers,
+    readThreadHistory,
   ]);
 
   /** `already_terminal` failed: the normal existing failed path. */
@@ -1292,7 +1349,7 @@ export default function StylistPage() {
       setFailure({ kind: 'disconnected' });
       return false;
     }
-    const threadId = useChatStore.getState().threadId;
+    const threadId = pointers.getThreadId();
     if (threadId === null) {
       setRunTruth('reconnecting');
       setFailure({ kind: 'disconnected' });
@@ -1300,7 +1357,7 @@ export default function StylistPage() {
     }
     let entries: readonly ThreadHistoryEntry[];
     try {
-      entries = await agent.readThreadHistory(threadId);
+      entries = await readThreadHistory(threadId);
     } catch {
       setRunTruth('reconnecting');
       setFailure({ kind: 'disconnected' });
@@ -1410,6 +1467,8 @@ export default function StylistPage() {
     resolveImages,
     finishConfirmedCancellation,
     applyPendingReplyDisplay,
+    pointers,
+    readThreadHistory,
   ]);
 
   /**
@@ -1421,7 +1480,7 @@ export default function StylistPage() {
   const reconcileLivePendingSuccess = useCallback(async (runId: string): Promise<void> => {
     const display = pendingReplyDisplayRef.current;
     if (display === null) return;
-    const threadId = useChatStore.getState().threadId;
+    const threadId = pointers.getThreadId();
     if (threadId === null) {
       setRunTruth('reconnecting');
       setFailure({ kind: 'disconnected' });
@@ -1429,7 +1488,7 @@ export default function StylistPage() {
     }
     let entries: readonly ThreadHistoryEntry[];
     try {
-      entries = await agent.readThreadHistory(threadId);
+      entries = await readThreadHistory(threadId);
     } catch {
       setRunTruth('reconnecting');
       setFailure({ kind: 'disconnected' });
@@ -1472,11 +1531,12 @@ export default function StylistPage() {
       setFailure({ kind: 'disconnected' });
     }
   }, [
-    agent,
     runtime,
     thinkingVisible,
     resolveImages,
     applyPendingReplyDisplay,
+    pointers,
+    readThreadHistory,
   ]);
 
   const cancelAttempt = useCallback((token: number, runId: string): void => {
@@ -1539,13 +1599,13 @@ export default function StylistPage() {
    */
   const denyReplacement = useCallback((): void => {
     if (stopRequestStateRef.current === 'stopping') return;
-    const runId = verifiedRunIdRef.current ?? useChatStore.getState().durableRunId;
+    const runId = verifiedRunIdRef.current ?? pointers.getDurableRunId();
     if (runId === null || runId === '') return;
     const token = stopAttemptRef.current + 1;
     stopAttemptRef.current = token;
     applyStopState('stopping');
     cancelAttempt(token, runId);
-  }, [applyStopState, cancelAttempt]);
+  }, [applyStopState, cancelAttempt, pointers]);
 
   /** Live wire events: authoritative cancellation and other terminal observations. */
   const handleAgentEvent = useCallback((event: unknown): void => {
@@ -1583,7 +1643,7 @@ export default function StylistPage() {
       setRunTruth('live');
       if (outcome !== 'interrupt') {
         clearStopRequest();
-        const durableRunId = useChatStore.getState().durableRunId;
+        const durableRunId = pointers.getDurableRunId();
         if (
           durableRunId !== null
           && isSuccessfulRunOutcome(outcome)
@@ -1613,6 +1673,7 @@ export default function StylistPage() {
     finishConfirmedCancellation,
     refreshOrchestrator,
     reconcileLivePendingSuccess,
+    pointers,
   ]);
 
   useEffect(() => {
@@ -1620,7 +1681,7 @@ export default function StylistPage() {
     return () => agent.setEventHandler(undefined);
   }, [agent, handleAgentEvent]);
 
-  useEffect(() => useChatStore.subscribe((state, previous) => {
+  useEffect(() => pointers.subscribeTransition((state, previous) => {
     if (state.turnId !== previous.turnId) {
       verifiedRunIdRef.current = null;
       lostRaceSuccessRef.current = null;
@@ -1636,7 +1697,7 @@ export default function StylistPage() {
         }
       }
     }
-  }), [refreshOrchestrator, cancelAttempt]);
+  }), [pointers, refreshOrchestrator, cancelAttempt]);
 
   /**
    * Capture-phase Stop handler. Only the official thread composer's
@@ -1690,6 +1751,35 @@ export default function StylistPage() {
   }, [runtime]);
 
   const running = useThreadRunning(runtime);
+  // Session layer only: report this conversation's run state to the shell (the
+  // minimized pill's Working cue and the list refresh on terminal).
+  const onRunningChangeRef = useRef(onRunningChange);
+  useEffect(() => {
+    onRunningChangeRef.current = onRunningChange;
+  }, [onRunningChange]);
+  useEffect(() => {
+    if (variant !== 'session') return;
+    onRunningChangeRef.current?.(running);
+  }, [variant, running]);
+
+  // Session layer only: restore this conversation's in-memory composer draft
+  // after a selection switch, and remember every text change for the next
+  // remount. Attachments stay with the mounted runtime; the text is the draft.
+  const composerDraftApplied = useRef(false);
+  useEffect(() => {
+    if (variant !== 'session' || composerDraftApplied.current) return;
+    composerDraftApplied.current = true;
+    if (initialComposerText !== undefined && initialComposerText !== '') {
+      runtime.thread.composer.setText(initialComposerText);
+    }
+  }, [variant, runtime, initialComposerText]);
+  useEffect(() => {
+    if (variant !== 'session' || onComposerTextChange === undefined) return undefined;
+    return runtime.thread.composer.subscribe(() => {
+      onComposerTextChange(runtime.thread.composer.getState().text);
+    });
+  }, [variant, runtime, onComposerTextChange]);
+
   const pending = useRuntimePendingInterrupts(runtime, epoch);
   const parked = pending.length > 0;
   const grantPending = pending.some((interrupt) => interrupt.reason === AUTHORIZATION_INTERRUPT_REASON);
@@ -1917,26 +2007,26 @@ export default function StylistPage() {
    */
   const retryPriorHistory = useCallback(async (durableRunId: string): Promise<void> => {
     if (!historyFailed.current) return;
-    const threadId = useChatStore.getState().threadId;
+    const threadId = pointers.getThreadId();
     if (threadId === null) {
       historyFailed.current = false;
       return;
     }
-    const entries = await agent.readThreadHistory(threadId);
+    const entries = await readThreadHistory(threadId);
     canonicalHistoryRef.current = entries;
     const prior = await buildPriorHistory(entries, durableRunId, thinkingVisible, resolveImages);
     historyFailed.current = false;
     if (prior.length === 0) return;
     runtime.thread.reset(mergeThreadMessages(runtime.thread.getState().messages, prior));
-  }, [agent, runtime, thinkingVisible, resolveImages]);
+  }, [runtime, thinkingVisible, resolveImages, pointers, readThreadHistory]);
 
   /** Re-reads the authoritative state and resets/repaints the official history. */
   const resync = useCallback((): void => {
-    const durableRunId = useChatStore.getState().durableRunId;
+    const durableRunId = pointers.getDurableRunId();
     if (durableRunId === null) return;
     void agent.coldRebuild(durableRunId).then(
       async (read) => {
-        if (useChatStore.getState().durableRunId !== durableRunId) return;
+        if (pointers.getDurableRunId() !== durableRunId) return;
         if (!read.reachable) {
           setRunTruth('reconnecting');
           setFailure({ kind: 'disconnected' });
@@ -1959,7 +2049,7 @@ export default function StylistPage() {
         setFailure({ kind: 'disconnected' });
       },
     );
-  }, [agent, applyRead, retryPriorHistory, finishConfirmedCancellation]);
+  }, [agent, applyRead, retryPriorHistory, finishConfirmedCancellation, pointers]);
   useEffect(() => {
     resyncRef.current = resync;
   }, [resync]);
@@ -1967,7 +2057,7 @@ export default function StylistPage() {
   const repaint = useCallback((durableRunId: string): void => {
     void agent.coldRebuild(durableRunId).then(
       async (read) => {
-        if (useChatStore.getState().durableRunId !== durableRunId) return;
+        if (pointers.getDurableRunId() !== durableRunId) return;
         if (!read.reachable) {
           setRunTruth('reconnecting');
           setFailure({ kind: 'disconnected' });
@@ -1997,7 +2087,7 @@ export default function StylistPage() {
         setFailure({ kind: 'disconnected' });
       },
     );
-  }, [agent, applyRead, retryPriorHistory, finishConfirmedCancellation, clearResolvedPendingFailure]);
+  }, [agent, applyRead, retryPriorHistory, finishConfirmedCancellation, clearResolvedPendingFailure, pointers]);
 
   const reattach = useCallback((): void => {
     if (failure.kind !== 'conflict') {
@@ -2006,9 +2096,9 @@ export default function StylistPage() {
     }
     agent.clearLatch();
     reattachedRunIdRef.current = failure.runId;
-    useChatStore.getState().setDurableRunId(failure.runId);
+    pointers.setDurableRunId(failure.runId);
     repaint(failure.runId);
-  }, [agent, failure, repaint]);
+  }, [agent, failure, repaint, pointers]);
 
   /**
    * Settles a reopened active run from canonical state after its journal
@@ -2033,8 +2123,8 @@ export default function StylistPage() {
     setRunTruth(runTruthOf(read.status));
     setAuthoritativeChildErrors(subagentErrors(read.events));
     if (read.terminal) clearStopRequest();
-    const threadId = useChatStore.getState().threadId;
-    const entries = threadId === null ? [] : await agent.readThreadHistory(threadId);
+    const threadId = pointers.getThreadId();
+    const entries = threadId === null ? [] : await readThreadHistory(threadId);
     canonicalHistoryRef.current = entries;
     const activeReply = entries.some(
       (entry) => entry.runId === durableRunId && entry.message.role === 'assistant',
@@ -2084,6 +2174,8 @@ export default function StylistPage() {
     clearStopRequest,
     reconcileTerminalPending,
     applyPendingReplyDisplay,
+    pointers,
+    readThreadHistory,
   ]);
 
   // Reopen mid-pending / mid-run: the persisted durableRunId's journal was
@@ -2196,7 +2288,7 @@ export default function StylistPage() {
       }
       return;
     }
-    const durableRunId = useChatStore.getState().durableRunId;
+    const durableRunId = pointers.getDurableRunId();
     if (durableRunId === null) {
       setFailure({ kind: 'none' });
       return;
@@ -2290,7 +2382,7 @@ export default function StylistPage() {
       const { events, terminated } = await agent.warmReattach(durableRunId);
       const last = events[events.length - 1];
       const current = runtime.thread.getState();
-      if (current.isRunning || current.messages !== messages || useChatStore.getState().durableRunId !== durableRunId) return;
+      if (current.isRunning || current.messages !== messages || pointers.getDurableRunId() !== durableRunId) return;
       const suffixChildErrors = subagentErrors(events);
       // A wire RUN_ERROR terminator is an authoritative terminal failure; any
       // other terminator (success, parked interrupt) resolves the truth back
@@ -2312,7 +2404,7 @@ export default function StylistPage() {
         // example an expired/cancelled run whose terminator was never read).
         try {
           const state = await agent.readTerminalState(durableRunId, agent.appliedSeq);
-          if (useChatStore.getState().durableRunId !== durableRunId) return;
+          if (pointers.getDurableRunId() !== durableRunId) return;
           setRunTruth(runTruthOf(state.status));
           if (!state.terminal && state.status === 'unknown'
             && pendingReplyDisplayRef.current !== null) {
@@ -2477,6 +2569,7 @@ export default function StylistPage() {
     reconcileTerminalPending,
     clearResolvedPendingFailure,
     recoveryRunId,
+    pointers,
   ]);
 
   /** The credential park's Continue action: an empty-object authorization resume. */
@@ -2514,6 +2607,14 @@ export default function StylistPage() {
     AssistantMessage: StylistAssistantMessage,
     TaskGroup: StylistTaskGroup,
   }), []);
+  // The #517 summoned layer renders the same official assistant-ui primitives
+  // without the #528-excluded earlier-user Edit, arbitrary-reply Refresh/Reload,
+  // view-original/rollback reveal and BranchPicker controls.
+  const sessionThreadComponents = useMemo(() => ({
+    ComposerExtra: StylistComposerStatus,
+    AssistantMessage: SessionAssistantMessage,
+    TaskGroup: StylistTaskGroup,
+  }), []);
 
   const respondToChildGate = useCallback<ChildGateResponder>(
     (approvalId, response) => {
@@ -2542,8 +2643,12 @@ export default function StylistPage() {
       <ReplyRefreshContext.Provider value={replyRefreshControls}>
         <ChatImageServiceContext.Provider value={imageService}>
           <StylistComposerStatusContext.Provider value={composerStatus}>
-            <div className="flex min-h-0 flex-1 flex-col gap-4">
-              <h1 className="sr-only">Stylist</h1>
+            <div
+              data-slot="stylist-conversation"
+              data-variant={variant}
+              className="flex min-h-0 flex-1 flex-col gap-4"
+            >
+              {variant === 'delivered' ? <h1 className="sr-only">Stylist</h1> : null}
               <ChatErrorBanner
                 failure={shown}
                 onReattach={reattach}
@@ -2575,7 +2680,9 @@ export default function StylistPage() {
                     <ChildGateApprovalContext.Provider value={respondToChildGate}>
                       <PendingReplacementDenyContext.Provider value={denyReplacement}>
                         <PendingReplyContext.Provider value={pendingReplyDisplay}>
-                          <Thread autoFocus={false} components={threadComponents} />
+                          {variant === 'session'
+                            ? <SessionThread autoFocus={false} components={sessionThreadComponents} />
+                            : <Thread autoFocus={false} components={threadComponents} />}
                         </PendingReplyContext.Provider>
                       </PendingReplacementDenyContext.Provider>
                     </ChildGateApprovalContext.Provider>
@@ -2588,4 +2695,14 @@ export default function StylistPage() {
       </ReplyRefreshContext.Provider>
     </AssistantRuntimeProvider>
   );
+}
+
+/**
+ * The delivered `/stylist` route entry. The #517 summoned layer mounts the same
+ * conversation runtime from the app shell (`StylistLayer`) against the
+ * per-subject v4 store instead.
+ */
+export default function StylistPage() {
+  const pointers = useMemo(() => createLegacyChatPointerHost(), []);
+  return <StylistConversation pointers={pointers} variant="delivered" />;
 }

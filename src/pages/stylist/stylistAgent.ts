@@ -4,10 +4,12 @@ import {
   AnyWearChatAgent,
   amplifyAccessToken,
   chatBaseUrl,
+  endUnauthorizedChatSession,
 } from '../../lib/chat/agent-adapter';
 import { imageAdmissionCodeFrom } from '../../lib/chat/image-admission';
 import { ChatImageService } from '../../lib/chat/image-service';
-import { useChatStore } from '../../store/chatStore';
+import { ChatSessionClient } from '../../lib/chat/chat-session-api';
+import type { ChatPointerHost } from '../../lib/chat/chat-pointer-host';
 
 // The page's agent, built outside the component so the module has one job and the
 // page exports one component (the fast-refresh rule the repository lints with).
@@ -76,6 +78,7 @@ export interface StylistAgentHooks {
 }
 
 export function createStylistAgent(
+  pointers: ChatPointerHost,
   fetchImpl?: (url: string, init: RequestInit) => Promise<Response>,
   hooks?: StylistAgentHooks,
 ): AnyWearChatAgent {
@@ -83,16 +86,29 @@ export function createStylistAgent(
     baseUrl: stylistBaseUrl(),
     clientVersion: __CLIENT_VERSION__,
     getAuthToken: amplifyAccessToken,
-    getDurableRunId: () => useChatStore.getState().durableRunId,
-    getThreadId: () => useChatStore.getState().ensureThreadId(),
-    getTurnId: () => useChatStore.getState().turnId,
+    getDurableRunId: () => pointers.getDurableRunId(),
+    getThreadId: () => pointers.ensureThreadId(),
+    getTurnId: () => pointers.getTurnId(),
     startTurn: () => {
-      useChatStore.getState().setTurnId(crypto.randomUUID().toLowerCase());
+      pointers.setTurnId(crypto.randomUUID().toLowerCase());
     },
     onDurableRunId: (id) => {
-      useChatStore.getState().setDurableRunId(id);
+      pointers.setDurableRunId(id);
     },
     ...(hooks?.onEvent === undefined ? {} : { onEvent: hooks.onEvent }),
+    ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }),
+  });
+}
+
+/** The conversation-session HTTP client the summoned layer's directory uses. */
+export function createChatSessionClient(
+  fetchImpl?: (url: string, init: RequestInit) => Promise<Response>,
+): ChatSessionClient {
+  return new ChatSessionClient({
+    baseUrl: stylistBaseUrl(),
+    clientVersion: __CLIENT_VERSION__,
+    getAuthToken: amplifyAccessToken,
+    onUnauthorized: endUnauthorizedChatSession,
     ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }),
   });
 }

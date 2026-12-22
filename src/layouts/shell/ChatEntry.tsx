@@ -5,6 +5,7 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { buttonVariants } from '@/mobile/touchButtonVariants';
 import { cn } from '@/lib/utils';
 import { useAppMode } from '@/mobile/widthPolicy';
+import { useChatCapabilityStore } from '@/store/chatCapabilityStore';
 import { isPhonePresentation } from './shellRoutes';
 
 /**
@@ -19,8 +20,13 @@ export default function ChatEntry() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const isPhone = isPhonePresentation(pathname, useAppMode());
+  // With the Agent's conversations capability serving, the delivered top-row
+  // link and routed `/stylist` page are replaced by the summoned app-shell
+  // launcher/layer. Absent/false keeps this delivered entry and page.
+  const conversationsEnabled = useChatCapabilityStore((state) => state.conversationsEnabled);
 
   useEffect(() => {
+    if (conversationsEnabled) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat) return;
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
@@ -34,7 +40,9 @@ export default function ChatEntry() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navigate]);
+  }, [navigate, conversationsEnabled]);
+
+  if (conversationsEnabled) return null;
 
   return (
     <NavLink

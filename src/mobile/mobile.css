@@ -190,6 +190,11 @@
     min-height: 2.75rem;
   }
 
+  /* The official follow-up suggestion chip is a phone layer control too. */
+  .aui-thread-followup-suggestion {
+    min-height: 2.75rem;
+  }
+
   .aui-edit-composer-footer button,
   .aui-action-bar-more-item {
     min-width: 2.75rem;

@@ -25,6 +25,7 @@ import {
 } from '../../lib/chat/chat-session-api';
 import { useChatLayerStore } from '../../store/chatLayerStore';
 import { registerTransientSurface } from '../../mobile/overlayRegistry';
+import { COARSE_TARGET } from '@/mobile/touch';
 import DeleteChatDialog from './DeleteChatDialog';
 import {
   dayGroupOf,
@@ -114,7 +115,6 @@ export default function ChatDirectory({
   const [deleteTarget, setDeleteTarget] = useState<ChatThreadSummary | null>(null);
   const [deletePending, setDeletePending] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const triggersRef = useRef(new Map<string, HTMLButtonElement | null>());
   const previousRenamingRef = useRef<string | null>(null);
 
@@ -206,7 +206,7 @@ export default function ChatDirectory({
       removeThreadFromCaches(queryClient, subjectKey, target.thread_id);
       setDeletePending(false);
       setDeleteTarget(null);
-      setNotice('Chat deleted. Uploaded images and wardrobe items were not deleted.');
+      useChatLayerStore.getState().setNotice('Chat deleted. Uploaded images and wardrobe items were not deleted.');
       onThreadDeleted(target.thread_id);
       void queryClient.invalidateQueries({ queryKey: chatThreadsQueryKey(subjectKey) });
       void queryClient.invalidateQueries({ queryKey: chatDeletionsQueryKey(subjectKey) });
@@ -244,12 +244,12 @@ export default function ChatDirectory({
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-slot="chat-directory">
       {variant === 'view' ? (
         <div className="flex shrink-0 items-center gap-2 border-b p-2 md:hidden">
-          <Button type="button" variant="ghost" size="sm" className="min-h-11" onClick={onBackToChat}>
+          <Button type="button" variant="ghost" size="sm" className={COARSE_TARGET} onClick={onBackToChat}>
             <ArrowLeftIcon aria-hidden="true" />
             Back to chat
           </Button>
           <span className="flex-1" />
-          <Button type="button" variant="outline" size="sm" className="min-h-11" onClick={onNewChat}>
+          <Button type="button" variant="outline" size="sm" className={COARSE_TARGET} onClick={onNewChat}>
             <PlusIcon aria-hidden="true" />
             New chat
           </Button>
@@ -262,23 +262,17 @@ export default function ChatDirectory({
           type="button"
           variant="ghost"
           size="icon"
-          className="size-8"
+          className={cn('size-8', COARSE_TARGET)}
           aria-label="Refresh chats"
           onClick={onRefresh}
         >
           <RefreshCwIcon aria-hidden="true" />
         </Button>
-        <Button type="button" variant="outline" size="sm" onClick={onNewChat}>
+        <Button type="button" variant="outline" size="sm" className={COARSE_TARGET} onClick={onNewChat}>
           <PlusIcon aria-hidden="true" />
           New chat
         </Button>
       </div>
-
-      {notice === null ? null : (
-        <p role="status" className="mx-2 mb-1 rounded-md border px-2 py-1 text-xs">
-          {notice}
-        </p>
-      )}
 
       {cleanupOpen ? (
         <CleanupIssues subjectKey={subjectKey} />
@@ -287,7 +281,7 @@ export default function ChatDirectory({
           {listError && threads.length === 0 ? (
             <div className="flex flex-col items-start gap-2 p-2" role="alert">
               <p className="text-sm">Couldn't load your chats.</p>
-              <Button type="button" variant="outline" size="sm" onClick={onRetryList}>
+              <Button type="button" variant="outline" size="sm" className={COARSE_TARGET} onClick={onRetryList}>
                 Retry
               </Button>
             </div>
@@ -302,7 +296,7 @@ export default function ChatDirectory({
               {listError ? (
                 <div role="alert" className="flex items-center gap-2 p-2 text-xs">
                   <span className="min-w-0 flex-1">Couldn't refresh chats.</span>
-                  <Button type="button" variant="outline" size="sm" onClick={onRetryList}>
+                  <Button type="button" variant="outline" size="sm" className={COARSE_TARGET} onClick={onRetryList}>
                     Retry
                   </Button>
                 </div>
@@ -334,20 +328,24 @@ export default function ChatDirectory({
                               >
                                 <input
                                   aria-label="Chat title"
-                                  className="border-input bg-background min-h-9 w-full min-w-0 rounded-md border px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  className={cn(
+                                    'border-input bg-background min-h-9 w-full min-w-0 rounded-md border px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                                    COARSE_TARGET,
+                                  )}
                                   value={renameValue}
                                   autoFocus
                                   disabled={renamePending}
                                   onChange={(event) => { setRenameValue(event.target.value); }}
                                 />
                                 <div className="flex flex-wrap items-center gap-1">
-                                  <Button type="submit" size="sm" disabled={renamePending}>
+                                  <Button type="submit" size="sm" className={COARSE_TARGET} disabled={renamePending}>
                                     Save
                                   </Button>
                                   <Button
                                     type="button"
                                     size="sm"
                                     variant="ghost"
+                                    className={COARSE_TARGET}
                                     disabled={renamePending}
                                     onClick={() => beginRename(null)}
                                   >
@@ -368,7 +366,10 @@ export default function ChatDirectory({
                                 <button
                                   type="button"
                                   aria-current={selected ? 'true' : undefined}
-                                  className="flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-sm px-1 py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  className={cn(
+                                    'flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-sm px-1 py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                                    COARSE_TARGET,
+                                  )}
                                   onClick={() => onSelectThread(thread.thread_id)}
                                 >
                                   <span className="w-full truncate text-sm">{thread.title}</span>
@@ -391,7 +392,10 @@ export default function ChatDirectory({
                                         type="button"
                                         variant="ghost"
                                         size="icon"
-                                        className="size-8 shrink-0 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
+                                        className={cn(
+                                          'size-8 shrink-0 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100',
+                                          COARSE_TARGET,
+                                        )}
                                         aria-label={`Chat actions for ${thread.title}`}
                                       />
                                     )}
@@ -400,6 +404,7 @@ export default function ChatDirectory({
                                   </DropdownMenuTrigger>
                                   <DropdownMenuContent align="end" side="bottom">
                                     <DropdownMenuItem
+                                      className={COARSE_TARGET}
                                       onClick={() => {
                                         setMenuForId(null);
                                         startRename(thread);
@@ -409,6 +414,7 @@ export default function ChatDirectory({
                                     </DropdownMenuItem>
                                     <DropdownMenuItem
                                       variant="destructive"
+                                      className={COARSE_TARGET}
                                       onClick={() => {
                                         setMenuForId(null);
                                         setDeleteError(null);
@@ -433,7 +439,7 @@ export default function ChatDirectory({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="mt-2 self-center"
+                  className={cn('mt-2 self-center', COARSE_TARGET)}
                   disabled={loadingMore}
                   onClick={onShowMore}
                 >
@@ -443,7 +449,7 @@ export default function ChatDirectory({
               {loadMoreError ? (
                 <div role="alert" className="flex items-center gap-2 p-2 text-xs">
                   <span className="min-w-0 flex-1">Couldn't load more chats.</span>
-                  <Button type="button" variant="outline" size="sm" onClick={onShowMore}>
+                  <Button type="button" variant="outline" size="sm" className={COARSE_TARGET} onClick={onShowMore}>
                     Retry
                   </Button>
                 </div>
@@ -458,7 +464,7 @@ export default function ChatDirectory({
           type="button"
           variant="ghost"
           size="sm"
-          className="w-full justify-start"
+          className={cn('w-full justify-start', COARSE_TARGET)}
           aria-expanded={cleanupOpen}
           onClick={() => setCleanupOpen(!cleanupOpen)}
         >
@@ -540,7 +546,7 @@ function CleanupIssues({ subjectKey }: { readonly subjectKey: string | null }) {
       {query.isError && receipts.length === 0 ? (
         <div role="alert" className="flex flex-col items-start gap-2 p-1">
           <p className="text-sm">Couldn't load cleanup issues.</p>
-          <Button type="button" variant="outline" size="sm" onClick={() => { void query.refetch(); }}>
+          <Button type="button" variant="outline" size="sm" className={COARSE_TARGET} onClick={() => { void query.refetch(); }}>
             Retry
           </Button>
         </div>
@@ -553,7 +559,7 @@ function CleanupIssues({ subjectKey }: { readonly subjectKey: string | null }) {
           {query.isError ? (
             <div role="alert" className="flex items-center gap-2 px-1 pb-2 text-xs">
               <span className="min-w-0 flex-1">Couldn't refresh cleanup issues.</span>
-              <Button type="button" variant="outline" size="sm" onClick={() => { void query.refetch(); }}>
+              <Button type="button" variant="outline" size="sm" className={COARSE_TARGET} onClick={() => { void query.refetch(); }}>
                 Retry
               </Button>
             </div>
@@ -573,6 +579,7 @@ function CleanupIssues({ subjectKey }: { readonly subjectKey: string | null }) {
                       type="button"
                       variant="outline"
                       size="sm"
+                      className={COARSE_TARGET}
                       disabled={retryingId === receipt.thread_id}
                       onClick={() => { void retry(receipt.thread_id); }}
                     >

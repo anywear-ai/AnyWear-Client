@@ -19,6 +19,8 @@ import { useChatSessionStore } from '../../store/chatSessionStore';
 import { useAuthStore } from '../../store/authStore';
 import { resetWidthPolicyForTests } from '../../mobile/widthPolicy';
 import { setTestViewportWidth } from '../../test/viewport';
+import { performBackAction } from '../../mobile/backCoordinator';
+import { resetOverlayRegistryForTests } from '../../mobile/overlayRegistry';
 import { dayGroupOf, runStatusLabel } from './chatDirectoryModel';
 
 const THREAD_A = '11111111-1111-4111-8111-111111111111';
@@ -178,6 +180,7 @@ async function summon() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetOverlayRegistryForTests();
   localStorage.clear();
   queryClient.clear();
   useChatLayerStore.getState().reset();
@@ -195,6 +198,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  resetOverlayRegistryForTests();
 });
 
 describe('the directory model', () => {
@@ -453,6 +457,29 @@ describe('conversation directory', () => {
     expect(screen.queryByRole('button', { name: /^Alpha chat/ })).toBeNull();
   });
 
+  it('shows the explicit missing state when a clicked list row detail returns 404', async () => {
+    const state = seeded();
+    delete state.details[THREAD_B];
+    state.onRequest = (request) => {
+      if (request.method === 'GET' && request.path === `/chat/threads/${THREAD_B}`) {
+        state.threads = state.threads.filter((thread) => thread.thread_id !== THREAD_B);
+      }
+      return undefined;
+    };
+    installFetch(state);
+    renderLayer();
+    await summon();
+    await screen.findByRole('heading', { level: 3, name: 'Alpha chat' });
+    fireEvent.click(screen.getByRole('button', { name: /^Beta chat/ }));
+    expect(await screen.findByText('This chat is no longer available.')).toBeInTheDocument();
+    await waitFor(() => expect(useChatLayerStore.getState().missingThreadId).toBe(THREAD_B));
+    expect(useChatLayerStore.getState().selection).toBeNull();
+    expect(useChatSessionStore.getState().selectedThreadId).toBeNull();
+    expect(screen.queryByText('Loading this chat…')).toBeNull();
+    expect(screen.queryByRole('heading', { level: 3, name: 'Alpha chat' })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Beta chat/ })).toBeNull());
+  });
+
   it('applies the server latest_run to the recovery pointer before mounting the runtime', async () => {
     const state = seeded();
     const running = { run_id: RUN_A, status: 'running', terminal: false };
@@ -543,12 +570,13 @@ describe('conversation directory', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('Beta chat');
-    expect(dialog).toHaveTextContent('active or parked reply');
-    expect(dialog).toHaveTextContent('pending approvals');
-    expect(dialog).toHaveTextContent('Messages and reply history will be removed');
-    expect(dialog).toHaveTextContent('safety and audit records may be kept');
-    expect(dialog).toHaveTextContent('wardrobe items');
-    expect(dialog).toHaveTextContent('notice with Retry will appear in Chats');
+    expect(dialog).toHaveTextContent('Delete this chat?');
+    expect(dialog).toHaveTextContent('will be removed from your chats on all your signed-in devices and can’t be reopened');
+    expect(dialog).toHaveTextContent('A reply is still in progress or waiting for you. Deleting will stop it and discard any pending approval.');
+    expect(dialog).toHaveTextContent('Messages and reply history are removed from AnyWear’s chat records.');
+    expect(dialog).toHaveTextContent('Limited internal safety and audit records may be kept.');
+    expect(dialog).toHaveTextContent('Uploaded images, wardrobe items and actions that already completed are not deleted or undone.');
+    expect(dialog).toHaveTextContent('If cleanup doesn’t finish, a notice with Retry will appear in Chats.');
     expect(dialog).not.toHaveTextContent('permanently erased');
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -832,5 +860,100 @@ describe('phone layer and keyboard order', () => {
 
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     await waitFor(() => expect(useChatLayerStore.getState().phase).toBe('closed'));
+  });
+
+  it('Android Back through the registered layer handler follows menu → Dialog → rename → history → dismiss → route one step at a time', async () => {
+    setTestViewportWidth(390);
+    resetWidthPolicyForTests();
+    const state = seeded();
+    useChatSessionStore.getState().selectThread(THREAD_A);
+    const { calls } = installFetch(state);
+    renderLayer();
+    fireEvent.click(screen.getByRole('button', { name: 'Ask Stylist' }));
+    await screen.findByRole('region', { name: 'Stylist' });
+    await screen.findByText('Alpha chat', { selector: 'h3' });
+
+    const popRoute = vi.fn(() => true);
+    const exitApp = vi.fn(async () => undefined);
+    const back = () => performBackAction({ popRoute, exitApp });
+    const hrefBefore = window.location.href;
+    const historyLengthBefore = window.history.length;
+    const selectionBefore = useChatLayerStore.getState().selection;
+    expect(selectionBefore).toEqual({ kind: 'thread', id: THREAD_A });
+    const historyBefore = { ...useChatSessionStore.getState().pointers };
+
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    expect(await screen.findByRole('button', { name: 'Back to chat' })).toBeInTheDocument();
+    expect(useChatLayerStore.getState().historyOpen).toBe(true);
+
+    // 1. The open row menu (the real transient registration in ChatDirectory) consumes Back.
+    fireEvent.click(screen.getByRole('button', { name: 'Chat actions for Alpha chat' }));
+    await screen.findByRole('menuitem', { name: 'Rename' });
+    expect(useChatLayerStore.getState().openMenuThreadId).toBe(THREAD_A);
+    await act(async () => { expect(await back()).toBe('transient'); });
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull());
+    expect(useChatLayerStore.getState()).toMatchObject({
+      phase: 'summoned', historyOpen: true, renamingThreadId: null, openMenuThreadId: null,
+    });
+    expect(useChatLayerStore.getState().selection).toBe(selectionBefore);
+    expect(popRoute).not.toHaveBeenCalled();
+    expect(exitApp).not.toHaveBeenCalled();
+
+    // 2. The official Delete chat Dialog (real controlled-overlay registration) consumes Back.
+    fireEvent.click(screen.getByRole('button', { name: 'Chat actions for Alpha chat' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    await screen.findByRole('dialog');
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull());
+    await act(async () => { expect(await back()).toBe('controlled'); });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(useChatLayerStore.getState()).toMatchObject({
+      phase: 'summoned', historyOpen: true, renamingThreadId: null,
+    });
+    expect(useChatLayerStore.getState().selection).toBe(selectionBefore);
+    expect(calls.some((call) => call.method === 'DELETE')).toBe(false);
+    expect(popRoute).not.toHaveBeenCalled();
+
+    // 3. Inline rename open: Back cancels only the rename, consumes the event, returns
+    //    focus to the row action that opened it, and sends no PATCH.
+    fireEvent.click(screen.getByRole('button', { name: 'Chat actions for Alpha chat' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename' }));
+    expect(await screen.findByRole('textbox', { name: 'Chat title' })).toBeInTheDocument();
+    expect(useChatLayerStore.getState().renamingThreadId).toBe(THREAD_A);
+    await act(async () => { expect(await back()).toBe('layer'); });
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Chat title' })).toBeNull());
+    expect(useChatLayerStore.getState()).toMatchObject({
+      phase: 'summoned', historyOpen: true, renamingThreadId: null,
+    });
+    expect(useChatLayerStore.getState().selection).toBe(selectionBefore);
+    expect(calls.some((call) => call.method === 'PATCH')).toBe(false);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Chat actions for Alpha chat' })).toHaveFocus());
+    expect(popRoute).not.toHaveBeenCalled();
+
+    // 4. Phone HistoryView open: Back returns to the retained chat and focuses its heading.
+    await act(async () => { expect(await back()).toBe('layer'); });
+    await waitFor(() => expect(useChatLayerStore.getState().historyOpen).toBe(false));
+    expect(useChatLayerStore.getState()).toMatchObject({ phase: 'summoned' });
+    expect(useChatLayerStore.getState().selection).toBe(selectionBefore);
+    await waitFor(() => expect(screen.getByRole('heading', { level: 3, name: 'Alpha chat' })).toHaveFocus());
+    expect(popRoute).not.toHaveBeenCalled();
+
+    // 5. Summoned chat: Back dismisses the layer to the unchanged Workbench and focuses the launcher.
+    await act(async () => { expect(await back()).toBe('layer'); });
+    await waitFor(() => expect(useChatLayerStore.getState().phase).toBe('closed'));
+    expect(screen.getByRole('button', { name: 'Ask Stylist' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Ask Stylist' })).toHaveFocus());
+    expect(useChatLayerStore.getState().selection).toBe(selectionBefore);
+    expect(popRoute).not.toHaveBeenCalled();
+    expect(exitApp).not.toHaveBeenCalled();
+
+    // 6. After close the layer callback is unregistered, so the next Back reaches the
+    //    existing Workbench route order. No layer step popped or replaced a route.
+    await act(async () => { expect(await back()).toBe('route'); });
+    expect(popRoute).toHaveBeenCalledTimes(1);
+    expect(exitApp).not.toHaveBeenCalled();
+    expect(window.location.href).toBe(hrefBefore);
+    expect(window.history.length).toBe(historyLengthBefore);
+    expect(useChatSessionStore.getState().pointers).toEqual(historyBefore);
+    expect(calls.some((call) => call.method === 'PATCH' || call.method === 'DELETE')).toBe(false);
   });
 });

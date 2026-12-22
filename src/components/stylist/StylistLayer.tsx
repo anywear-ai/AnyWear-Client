@@ -23,11 +23,12 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { useAppMode } from '@/mobile/widthPolicy';
 import { registerChatLayerBack } from '@/mobile/overlayRegistry';
+import { COARSE_TARGET } from '@/mobile/touch';
 import {
   type ChatThreadListPage,
 } from '../../lib/chat/chat-session-api';
 import { createSessionChatPointerHost } from '../../lib/chat/chat-pointer-host';
-import { useChatLayerStore } from '../../store/chatLayerStore';
+import { useChatLayerStore, type ChatLayerSelection } from '../../store/chatLayerStore';
 import {
   readLegacyChatPointer,
   removeLegacyChatPointer,
@@ -70,7 +71,7 @@ function AskStylistLauncher({ onSummon, buttonRef }: {
       aria-keyshortcuts="Control+/"
       onClick={onSummon}
       className={cn(
-        'bg-background focus-visible:ring-ring fixed right-4 bottom-20 z-30 inline-flex min-h-11 items-center gap-2 rounded-full border px-4 text-sm font-medium shadow-lg outline-none focus-visible:ring-2 md:bottom-4',
+        'bg-background focus-visible:ring-ring fixed right-4 bottom-20 z-30 inline-flex min-h-11 min-w-11 items-center gap-2 rounded-full border px-4 text-sm font-medium shadow-lg outline-none focus-visible:ring-2 md:bottom-4',
       )}
     >
       <MessageSquarePlusIcon aria-hidden="true" className="size-4" />
@@ -96,7 +97,7 @@ function MinimizedPill({ running, onReopen, buttonRef }: {
       type="button"
       data-slot="stylist-pill"
       onClick={onReopen}
-      className="bg-background focus-visible:ring-ring fixed right-4 bottom-20 z-30 inline-flex min-h-11 items-center gap-2 rounded-full border px-4 text-sm font-medium shadow-lg outline-none focus-visible:ring-2 md:bottom-4"
+      className="bg-background focus-visible:ring-ring fixed right-4 bottom-20 z-30 inline-flex min-h-11 min-w-11 items-center gap-2 rounded-full border px-4 text-sm font-medium shadow-lg outline-none focus-visible:ring-2 md:bottom-4"
     >
       <SparklesIcon aria-hidden="true" className="size-4" />
       <span>Stylist</span>
@@ -210,6 +211,7 @@ export default function StylistLayerHost() {
   const runningByThread = useChatLayerStore((state) => state.runningByThread);
   const pointerReadyThreadId = useChatLayerStore((state) => state.pointerReadyThreadId);
   const legacyAdoption = useChatLayerStore((state) => state.legacyAdoption);
+  const notice = useChatLayerStore((state) => state.notice);
   const renamingThreadId = useChatLayerStore((state) => state.renamingThreadId);
   const adoptionRunRef = useRef(0);
   useEffect(() => () => { adoptionRunRef.current += 1; }, []);
@@ -380,12 +382,35 @@ export default function StylistLayerHost() {
     useChatLayerStore.getState().selectDraft();
   }, []);
 
-  const handleThreadMissing = useCallback((id: string) => {
+  const handleThreadMissing = useCallback((
+    id: string,
+    expectedSelection?: ChatLayerSelection | null,
+  ) => {
+    const layer = useChatLayerStore.getState();
+    // A late 404 callback from an old runtime/selection must never clear the
+    // conversation the person has selected since. Identity, not just the id:
+    // re-selecting the same thread creates a new selection object (new runtime).
+    if (expectedSelection !== undefined && layer.selection !== expectedSelection) return;
+    const selectionStillRelevant = layer.selection?.id === id
+      || layer.missingThreadId === id
+      || (layer.selection === null
+        && useChatSessionStore.getState().selectedThreadId === id);
+    if (!selectionStillRelevant) return;
     useChatSessionStore.getState().removeThread(id);
     removeThreadFromCaches(queryClient, subjectKey, id);
-    useChatLayerStore.getState().markMissing(id);
+    layer.markMissing(id);
     void queryClient.invalidateQueries({ queryKey: chatThreadsQueryKey(subjectKey) });
   }, [queryClient, subjectKey]);
+
+  // A list-backed row selection whose detail read returns 404 shows the
+  // explicit missing state (and clears the pointer + row); it must never sit
+  // on "Loading this chat…" forever or paint another conversation's content.
+  useEffect(() => {
+    if (selection?.kind !== 'thread') return;
+    if (detailId !== selection.id) return;
+    if (!detailQuery.isError || !isNotFound(detailQuery.error)) return;
+    handleThreadMissing(selection.id);
+  }, [selection, detailId, detailQuery.isError, detailQuery.error, handleThreadMissing]);
 
   const handleThreadDeleted = useCallback((id: string) => {
     useChatSessionStore.getState().removeThread(id);
@@ -566,11 +591,12 @@ export default function StylistLayerHost() {
             type="button"
             variant="outline"
             size="sm"
+            className={COARSE_TARGET}
             onClick={() => useChatLayerStore.getState().setHistoryOpen(true)}
           >
             Back to chats
           </Button>
-          <Button type="button" size="sm" onClick={handleNewChat}>
+          <Button type="button" size="sm" className={COARSE_TARGET} onClick={handleNewChat}>
             New chat
           </Button>
         </div>
@@ -584,6 +610,7 @@ export default function StylistLayerHost() {
             type="button"
             variant="outline"
             size="sm"
+            className={COARSE_TARGET}
             onClick={() => useChatLayerStore.getState().setLegacyAdoption('idle')}
           >
             Retry
@@ -593,7 +620,7 @@ export default function StylistLayerHost() {
     } else if (persistedSelected !== null && detailQuery.isError && !isNotFound(detailQuery.error)) {
       pane = (
         <PaneMessage title="Couldn't load this chat.">
-          <Button type="button" variant="outline" size="sm" onClick={() => { void detailQuery.refetch(); }}>
+          <Button type="button" variant="outline" size="sm" className={COARSE_TARGET} onClick={() => { void detailQuery.refetch(); }}>
             Retry
           </Button>
         </PaneMessage>
@@ -601,7 +628,7 @@ export default function StylistLayerHost() {
     } else if (persistedSelected === null && listQuery.isError) {
       pane = (
         <PaneMessage title="Couldn't load your chats.">
-          <Button type="button" variant="outline" size="sm" onClick={() => { void listQuery.refetch(); }}>
+          <Button type="button" variant="outline" size="sm" className={COARSE_TARGET} onClick={() => { void listQuery.refetch(); }}>
             Retry
           </Button>
         </PaneMessage>
@@ -627,13 +654,13 @@ export default function StylistLayerHost() {
           useChatLayerStore.getState().setRunning(selection.id, nextRunning);
         }}
         onRunEnded={() => handleRunEnded(selection.id)}
-        onMissingThread={() => handleThreadMissing(selection.id)}
+        onMissingThread={() => handleThreadMissing(selection.id, selection)}
       />
     );
   } else if (detailQuery.isError && !isNotFound(detailQuery.error)) {
     pane = (
       <PaneMessage title="Couldn't load this chat.">
-        <Button type="button" variant="outline" size="sm" onClick={() => { void detailQuery.refetch(); }}>
+        <Button type="button" variant="outline" size="sm" className={COARSE_TARGET} onClick={() => { void detailQuery.refetch(); }}>
           Retry
         </Button>
       </PaneMessage>
@@ -657,14 +684,14 @@ export default function StylistLayerHost() {
           useChatLayerStore.getState().setRunning(selection.id, nextRunning);
         }}
         onRunEnded={() => handleRunEnded(selection.id)}
-        onMissingThread={() => handleThreadMissing(selection.id)}
+        onMissingThread={() => handleThreadMissing(selection.id, selection)}
       />
     );
   }
 
   const layerSummoned = phase === 'summoned';
   const className = cn(
-    'bg-background ring-foreground/10 fixed inset-x-0 top-[4dvh] bottom-0 z-40 flex min-h-0 flex-col overflow-hidden rounded-t-xl shadow-lg ring-1',
+    'bg-background ring-foreground/10 fixed inset-x-0 top-[4dvh] bottom-0 z-40 flex min-h-0 flex-col overflow-hidden rounded-t-xl pb-[env(safe-area-inset-bottom)] shadow-lg ring-1',
     'md:inset-x-auto md:top-4 md:right-4 md:bottom-4 md:left-auto md:w-[min(800px,calc(100vw-32px))] md:rounded-xl',
   );
 
@@ -757,6 +784,16 @@ export default function StylistLayerHost() {
               </div>
             ) : null}
           </header>
+
+          {notice === null ? null : (
+            <p
+              role="status"
+              data-slot="stylist-notice"
+              className="shrink-0 border-b px-3 py-2 text-xs"
+            >
+              {notice}
+            </p>
+          )}
 
           <div className="flex min-h-0 flex-1">
             <div

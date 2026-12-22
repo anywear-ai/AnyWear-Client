@@ -40,8 +40,8 @@ export default function DeleteChatDialog({
         if (pending && !next) return;
         onOpenChange(next);
       }}
-      title={`Delete “${title}”?`}
-      description="This removes the chat from all signed-in devices and it can no longer be opened."
+      title="Delete this chat?"
+      description={`“${title}” will be removed from your chats on all your signed-in devices and can’t be reopened.`}
       showCloseButton={!pending}
       footer={(
         <>
@@ -66,19 +66,15 @@ export default function DeleteChatDialog({
       )}
     >
       <div className="flex flex-col gap-3 text-sm" data-slot="delete-chat-dialog-body">
-        <p>Messages and reply history will be removed from AnyWear's chat records.</p>
         {stopWarning ? (
-          <p>
-            This chat has an active or parked reply. It will be stopped and any pending
-            approvals will be discarded.
-          </p>
+          <p>A reply is still in progress or waiting for you. Deleting will stop it and discard any pending approval.</p>
         ) : null}
         <p>
-          Uploaded images, wardrobe items and actions that already completed are not
-          deleted or undone.
+          Messages and reply history are removed from AnyWear’s chat records. Limited internal
+          safety and audit records may be kept. Uploaded images, wardrobe items and actions that
+          already completed are not deleted or undone.
         </p>
-        <p>Limited internal safety and audit records may be kept.</p>
-        <p>If cleanup does not finish, a notice with Retry will appear in Chats.</p>
+        <p>If cleanup doesn’t finish, a notice with Retry will appear in Chats.</p>
         {error === null ? null : (
           <p role="alert" className="text-destructive">
             {error}

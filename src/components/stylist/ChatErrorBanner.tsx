@@ -3,7 +3,7 @@ import { Button } from '@/mobile/TouchButton';
 import type { ChatFailure } from '../../lib/chat/failure';
 
 /** What the banner can offer. `null` means the banner states and offers nothing. */
-type BannerAction = 'Reattach' | 'Retry' | 'Reconnect' | 'Continue this conversation';
+type BannerAction = 'Reattach' | 'Try again' | 'Reconnect' | 'Continue this conversation';
 
 interface BannerContent {
   readonly variant: 'default' | 'destructive';
@@ -55,7 +55,7 @@ function bannerFor(failure: ChatFailure): BannerContent | null {
         variant: 'destructive',
         role: 'alert',
         message: 'The stylist is not available right now.',
-        action: 'Retry',
+        action: 'Try again',
       };
     case 'invalid':
       return {
@@ -73,10 +73,10 @@ function bannerFor(failure: ChatFailure): BannerContent | null {
       return {
         variant: 'destructive',
         role: 'alert',
-        // The draft is back in the composer; Retry dismisses the banner so the
+        // The draft is back in the composer; Try again dismisses the banner so the
         // person can edit or send it again.
         message: `The message could not be sent. ${reason}`,
-        action: 'Retry',
+        action: 'Try again',
       };
     }
     case 'image_service_unavailable':
@@ -84,15 +84,15 @@ function bannerFor(failure: ChatFailure): BannerContent | null {
         variant: 'destructive',
         role: 'alert',
         message: 'Image unavailable: the image service is unavailable right now. Your draft is still here; try sending again.',
-        // The draft is back in the composer; Retry dismisses the banner.
-        action: 'Retry',
+        // The draft is back in the composer; Try again dismisses the banner.
+        action: 'Try again',
       };
     case 'failed':
       return {
         variant: 'destructive',
         role: 'alert',
         message: 'The reply failed.',
-        action: 'Retry',
+        action: 'Try again',
       };
     case 'disconnected':
       return {
@@ -114,6 +114,13 @@ function bannerFor(failure: ChatFailure): BannerContent | null {
         role: 'status',
         message: 'This conversation is waiting for you to sign in again.',
         action: 'Continue this conversation',
+      };
+    case 'stale':
+      return {
+        variant: 'destructive',
+        role: 'alert',
+        message: 'This conversation changed. The latest messages were loaded.',
+        action: null,
       };
     default:
       return assertNever(failure);
@@ -148,7 +155,7 @@ export default function ChatErrorBanner({
 
   const handlers: Record<BannerAction, () => void> = {
     Reattach: onReattach,
-    Retry: onRetry,
+    'Try again': onRetry,
     Reconnect: onReconnect,
     'Continue this conversation': onContinueGrant,
   };

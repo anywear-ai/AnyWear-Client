@@ -33,7 +33,18 @@ export type ChatFailure =
   /** The run parked on a tool approval only the person can decide. */
   | { readonly kind: 'awaiting_approval' }
   /** The run parked waiting for a fresh bearer token. */
-  | { readonly kind: 'awaiting_grant' };
+  | { readonly kind: 'awaiting_grant' }
+  /**
+   * #528: the transcript revision/target is stale (`409 revision_conflict`,
+   * `409 edit_target_retired`) or the run is retired (`410 run_retired`). The
+   * caller reloads canonical history and adopts the new revision; the stale
+   * request is never retried.
+   */
+  | {
+    readonly kind: 'stale';
+    readonly reason: 'revision_conflict' | 'edit_target_retired' | 'run_retired';
+    readonly transcriptRevision: string | null;
+  };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -100,9 +111,23 @@ export function failureFor(error: unknown): ChatFailure {
     if (status !== undefined) {
       const latch = classifyRefusal(status, error.payload);
       if (latch !== null) return failureForLatch(latch);
-      const imageCode = imageAdmissionCodeFrom(status, error.payload);
+      const payload = isRecord(error.payload) ? error.payload : undefined;
+      const code = payload !== undefined && typeof payload.error === 'string' ? payload.error : null;
+      if (status === 409 && (code === 'revision_conflict' || code === 'edit_target_retired')) {
+        const revision = payload !== undefined && payload.transcript_revision !== undefined
+          ? String(payload.transcript_revision)
+          : null;
+        return { kind: 'stale', reason: code, transcriptRevision: revision };
+      }
+     const imageCode = imageAdmissionCodeFrom(status, error.payload);
       if (imageCode === 'image_service_unavailable') return { kind: 'image_service_unavailable' };
       if (imageCode !== null) return { kind: 'image_refused', code: imageCode };
+      if (status === 410 && code === 'run_retired') {
+        const revision = payload !== undefined && payload.transcript_revision !== undefined
+          ? String(payload.transcript_revision)
+          : null;
+        return { kind: 'stale', reason: 'run_retired', transcriptRevision: revision };
+      }
       if (status === 422) return { kind: 'invalid' };
       if (status === 503) return { kind: 'unavailable' };
       if (status === 408 || status === 504) return { kind: 'disconnected' };
@@ -120,5 +145,6 @@ export function blocksSend(failure: ChatFailure): boolean {
   return failure.kind === 'conflict'
     || failure.kind === 'refusal'
     || failure.kind === 'unauthorized'
-    || failure.kind === 'invalid';
+    || failure.kind === 'invalid'
+    || failure.kind === 'stale';
 }

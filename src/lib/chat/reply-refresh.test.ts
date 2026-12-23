@@ -7,7 +7,7 @@ import {
   failureFromRunErrorEvent,
   historyRunIdOf,
   sameVisibleMessages,
-  verifiedReloadRunConfig,
+  verifiedRetryRunConfig,
   visibleReplyAnchor,
   visibleReplyPrefix,
   type PendingReplacement,
@@ -103,13 +103,13 @@ function fakeHost(initial: {
   return { host, state, reconcileActivated, onPendingChange };
 }
 
-describe('whole-reply Refresh wire contract (#508)', () => {
-  it('builds the public reload runConfig whose custom value is the wire forwardedProps.runConfig', () => {
-    const config = verifiedReloadRunConfig('history:run-1:2');
+describe('newest-leaf Retry wire contract (#528)', () => {
+  it('builds the public retry runConfig whose custom value is the wire forwardedProps.runConfig', () => {
+    const config = verifiedRetryRunConfig('history:run-1:2');
     expect(config).toEqual({
       custom: {
         anywear: {
-          reloadTarget: { version: 1, targetAssistantId: 'history:run-1:2' },
+          retryTarget: { version: 1, targetAssistantId: 'history:run-1:2' },
         },
       },
     });
@@ -117,7 +117,7 @@ describe('whole-reply Refresh wire contract (#508)', () => {
     // second `.custom` between runConfig and anywear on the wire.
     const wire = config.custom as { anywear: unknown };
     expect(wire.anywear).toEqual({
-      reloadTarget: { version: 1, targetAssistantId: 'history:run-1:2' },
+      retryTarget: { version: 1, targetAssistantId: 'history:run-1:2' },
     });
   });
 
@@ -296,7 +296,7 @@ describe('ReplyRefreshOrchestrator', () => {
     const disconnect = orchestrator.connect();
     const reload = vi.fn();
 
-    expect(orchestrator.beginVerifiedRefresh('a1', reload)).toBe(true);
+    expect(orchestrator.beginVerifiedRetry('a1', reload)).toBe(true);
     expect(reload).toHaveBeenCalledWith('a1');
     expect(onPendingChange).toHaveBeenLastCalledWith(expect.objectContaining({
       targetAssistantId: 'a1',
@@ -336,7 +336,7 @@ describe('ReplyRefreshOrchestrator', () => {
     });
     const orchestrator = new ReplyRefreshOrchestrator(host);
     orchestrator.connect();
-    orchestrator.beginVerifiedRefresh('a1', vi.fn());
+    orchestrator.beginVerifiedRetry('a1', vi.fn());
 
     state.running = true;
     state.listener?.();
@@ -365,7 +365,7 @@ describe('ReplyRefreshOrchestrator', () => {
     });
     const orchestrator = new ReplyRefreshOrchestrator(host);
     orchestrator.connect();
-    orchestrator.beginVerifiedRefresh('a1', vi.fn());
+    orchestrator.beginVerifiedRetry('a1', vi.fn());
     state.running = true;
     state.messages = [old, message('optimistic-new')];
     state.repository = repositoryFor(state.messages);
@@ -392,7 +392,7 @@ describe('ReplyRefreshOrchestrator', () => {
     const { host, state, reconcileActivated } = fakeHost({ messages: [old], cursor: 4 });
     const orchestrator = new ReplyRefreshOrchestrator(host);
     orchestrator.connect();
-    orchestrator.beginVerifiedRefresh('a1', vi.fn());
+    orchestrator.beginVerifiedRetry('a1', vi.fn());
     state.running = true;
     state.listener?.();
     state.durableRunId = 'new-run';
@@ -421,7 +421,7 @@ describe('ReplyRefreshOrchestrator', () => {
     });
     const orchestrator = new ReplyRefreshOrchestrator(host);
     orchestrator.connect();
-    orchestrator.beginVerifiedRefresh('a1', vi.fn());
+    orchestrator.beginVerifiedRetry('a1', vi.fn());
 
     // The reload admission fails in transport before any RUN_STARTED names a
     // replacement. The persisted durable id is still the old branch's.
@@ -453,7 +453,7 @@ describe('ReplyRefreshOrchestrator', () => {
     });
     const orchestrator = new ReplyRefreshOrchestrator(host);
     orchestrator.connect();
-    orchestrator.beginVerifiedRefresh('a1', vi.fn());
+    orchestrator.beginVerifiedRetry('a1', vi.fn());
     state.running = true;
     state.listener?.();
     state.durableRunId = 'new-run';
@@ -483,7 +483,7 @@ describe('ReplyRefreshOrchestrator', () => {
     });
     const orchestrator = new ReplyRefreshOrchestrator(host);
     orchestrator.connect();
-    orchestrator.beginVerifiedRefresh('a1', vi.fn());
+    orchestrator.beginVerifiedRetry('a1', vi.fn());
     state.running = true;
     state.listener?.();
     state.durableRunId = 'new-run';
@@ -509,7 +509,7 @@ describe('ReplyRefreshOrchestrator', () => {
     const first = fakeHost({ messages: [old], cursor: 4, durableRunId: 'old-run' });
     const failed = new ReplyRefreshOrchestrator(first.host);
     failed.connect();
-    failed.beginVerifiedRefresh('a1', vi.fn());
+    failed.beginVerifiedRetry('a1', vi.fn());
     first.state.cursor = 9;
     expect(failed.handleRunError({ kind: 'failed' })).toBe(true);
     expect(failed.isPending).toBe(false);
@@ -520,7 +520,7 @@ describe('ReplyRefreshOrchestrator', () => {
     const second = fakeHost({ messages: [old], cursor: 4, durableRunId: 'old-run' });
     const cancelled = new ReplyRefreshOrchestrator(second.host);
     cancelled.connect();
-    cancelled.beginVerifiedRefresh('a1', vi.fn());
+    cancelled.beginVerifiedRetry('a1', vi.fn());
     second.state.cursor = 9;
     expect(cancelled.handleCancel()).toBe(true);
     expect(cancelled.isPending).toBe(false);
@@ -536,10 +536,10 @@ describe('ReplyRefreshOrchestrator', () => {
     const orchestrator = new ReplyRefreshOrchestrator(host);
     orchestrator.connect();
     const reload = vi.fn();
-    expect(orchestrator.beginVerifiedRefresh('u1', reload)).toBe(false);
-    expect(orchestrator.beginVerifiedRefresh('missing', reload)).toBe(false);
-    expect(orchestrator.beginVerifiedRefresh('a1', reload)).toBe(true);
-    expect(orchestrator.beginVerifiedRefresh('a1', vi.fn())).toBe(false);
+    expect(orchestrator.beginVerifiedRetry('u1', reload)).toBe(false);
+    expect(orchestrator.beginVerifiedRetry('missing', reload)).toBe(false);
+    expect(orchestrator.beginVerifiedRetry('a1', reload)).toBe(true);
+    expect(orchestrator.beginVerifiedRetry('a1', vi.fn())).toBe(false);
     expect(reload).toHaveBeenCalledTimes(1);
     orchestrator.dispose();
   });

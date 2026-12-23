@@ -11,7 +11,15 @@ export interface ChatSubject {
   readonly sub: string;
 }
 
-/** The prefix of the versioned, per-subject chat-session record. */
+/**
+ * #528 upgrade build: v5 is a fresh record. The old v4 pointers
+ * (`threadId`/`durableRunId`/`turnId`/selection/recovery pointers) are never
+ * adopted; only the `thinkingVisible` preference survives. The Beta cutover
+ * cleared every server chat, so an old pointer names nothing.
+ */
+export const CHAT_V5_STORAGE_PREFIX = 'anywear-chat:v5:';
+
+/** The legacy #517 prefix; read only to carry `thinkingVisible` and then removed. */
 export const CHAT_V4_STORAGE_PREFIX = 'anywear-chat:v4:';
 
 /** The delivered unkeyed single-conversation record. */
@@ -64,5 +72,11 @@ export function urlSafeIssuer(iss: string): string {
 
 /** `anywear-chat:v4:<url-safe-iss>:<sub>`. */
 export function chatStorageKeyFor(subject: ChatSubject): string {
-  return `${CHAT_V4_STORAGE_PREFIX}${urlSafeIssuer(subject.iss)}:${subject.sub}`;
+  return `${CHAT_V5_STORAGE_PREFIX}${urlSafeIssuer(subject.iss)}:${subject.sub}`;
+}
+
+/** The v4 key for the same subject, derived from a v5 key (null otherwise). */
+export function legacyChatStorageKeyFor(key: string): string | null {
+  if (!key.startsWith(CHAT_V5_STORAGE_PREFIX)) return null;
+  return `${CHAT_V4_STORAGE_PREFIX}${key.slice(CHAT_V5_STORAGE_PREFIX.length)}`;
 }

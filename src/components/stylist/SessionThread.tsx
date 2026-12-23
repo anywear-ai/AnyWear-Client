@@ -59,6 +59,8 @@ import {
   CopyIcon,
   Loader2Icon,
   MicIcon,
+  PencilIcon,
+  RefreshCwIcon,
   SquareIcon,
   ThumbsDownIcon,
   ThumbsUpIcon,
@@ -77,6 +79,8 @@ import {
 
 import StylistTaskGroup from "./StylistTaskCard";
 import { useStylistRunTruth } from "./stylist-run-activity-context";
+import { useReplyRefreshControls } from "./reply-refresh-context";
+import { visibleReplyAnchor } from "@/lib/chat/reply-refresh";
 
 export type SessionThreadGroupPart = MessagePrimitive.GroupedParts.GroupPart;
 
@@ -228,7 +232,9 @@ const SessionThreadMessage: FC = () => {
   const { AssistantMessage: AssistantMessageComponent = SessionAssistantMessage } =
     useContext(SessionThreadComponentsContext);
   const role = useAuiState((s) => s.message.role);
+  const isEditing = useAuiState((s) => s.message.composer.isEditing);
   const isSpoken = useAuiState((s) => s.message.metadata.modality === "voice");
+  if (isEditing) return <SessionEditComposer />;
   if (isSpoken) return <SpokenMessage />;
   if (role === "user") return <SessionUserMessage />;
   return <AssistantMessageComponent />;
@@ -596,12 +602,89 @@ const SessionUserMessage: FC = () => (
           }}
         />
       </div>
+      <div className="aui-user-action-bar-wrapper absolute start-0 top-1/2 -translate-x-full -translate-y-1/2 pe-2 rtl:translate-x-full">
+        <SessionUserActionBar />
+      </div>
     </div>
   </MessagePrimitive.Root>
 );
 
+/**
+ * #528: the official `ActionBarPrimitive.Edit` affordance, kept on every
+ * canonical user occurrence (including earlier ones and on phone) while the
+ * server advertises `operations.edit` and nothing is running/parked.
+ */
+const SessionUserActionBar: FC = () => {
+  const isPhone = useAppMode() === "phone";
+  const controls = useReplyRefreshControls();
+  const messageId = useAuiState((s) => s.message.id);
+  if (controls === null || !controls.canEdit(messageId)) return null;
+  return (
+    <ActionBarPrimitive.Root
+      hideWhenRunning
+      autohide={isPhone ? "never" : "not-last"}
+      className="aui-user-action-bar-root flex flex-col items-end"
+    >
+      <ActionBarPrimitive.Edit asChild>
+        <TooltipIconButton tooltip="Edit" className="aui-user-action-edit">
+          <PencilIcon />
+        </TooltipIconButton>
+      </ActionBarPrimitive.Edit>
+    </ActionBarPrimitive.Root>
+  );
+};
+
+/**
+ * #528 app-owned Edit composer: the official `ComposerPrimitive` editing
+ * message is shown, but its Update button opens the destructive confirmation
+ * instead of the official append-sibling `edit()` path. Cancel keeps the
+ * official cancel. Nothing is sent until `Replace message` is confirmed.
+ */
+const SessionEditComposer: FC = () => {
+  const controls = useReplyRefreshControls();
+  const messageId = useAuiState((s) => s.message.id);
+  const text = useAuiState((s) => s.composer.text);
+  const editable = controls !== null && controls.canEdit(messageId);
+  return (
+    <MessagePrimitive.Root
+      data-slot="aui_edit-composer-wrapper"
+      className="flex flex-col px-2 [contain-intrinsic-size:auto_200px] [content-visibility:auto]"
+    >
+      <ComposerPrimitive.Root className="aui-edit-composer-root border-foreground/10 focus-within:border-foreground/25 ms-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) transition-[border-color]">
+        <ComposerPrimitive.Input
+          className="aui-edit-composer-input text-foreground min-h-14 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-base outline-none"
+          autoFocus
+          aria-label="Edit message"
+        />
+        <div className="aui-edit-composer-footer mx-2.5 mb-2.5 flex items-center gap-1.5 self-end">
+          <ComposerPrimitive.Cancel asChild>
+            <Button variant="ghost" size="sm" className="h-8 px-3">
+              Cancel
+            </Button>
+          </ComposerPrimitive.Cancel>
+          <Button
+            type="button"
+            size="sm"
+            className="h-8 px-3"
+            disabled={!editable}
+            onClick={() => controls?.requestEdit({ messageId, text })}
+          >
+            Update
+          </Button>
+        </div>
+      </ComposerPrimitive.Root>
+    </MessagePrimitive.Root>
+  );
+};
+
 const AssistantActionBar: FC<{ focusWithin: boolean }> = ({ focusWithin }) => {
   const isPhone = useAppMode() === "phone";
+  const controls = useReplyRefreshControls();
+  const anchor = useAuiState((s) => visibleReplyAnchor({
+    id: s.message.id,
+    metadata: s.message.metadata,
+  }));
+  const retry = controls !== null && controls.canRetry(anchor);
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning
@@ -636,6 +719,14 @@ const AssistantActionBar: FC<{ focusWithin: boolean }> = ({ focusWithin }) => {
           </TooltipIconButton>
         </ActionBarPrimitive.FeedbackNegative>
       </AuiIf>
+      {retry && (
+        <TooltipIconButton
+          tooltip="Retry"
+          onClick={() => controls?.beginVerifiedRetry(anchor)}
+        >
+          <RefreshCwIcon />
+        </TooltipIconButton>
+      )}
     </ActionBarPrimitive.Root>
   );
 };

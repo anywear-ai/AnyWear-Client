@@ -561,7 +561,7 @@ test.describe('desktop 1440×900 — the summoned right-hand window', () => {
       };
     });
     expect(storage.keys).toHaveLength(1);
-    expect(storage.keys[0]).toMatch(/^anywear-chat:v4:[A-Za-z0-9_-]+:test-user-id$/);
+    expect(storage.keys[0]).toMatch(/^anywear-chat:v5:[A-Za-z0-9_-]+:test-user-id$/);
     const parsed = JSON.parse(storage.values[0]!) as Record<string, unknown>;
     expect(Object.keys(parsed).sort()).toEqual(['pointers', 'selectedThreadId', 'thinkingVisible']);
     const serialized = storage.values[0]!;
@@ -591,7 +591,7 @@ test.describe('desktop 1440×900 — the summoned right-hand window', () => {
 
     await expect.poll(async () => page.evaluate(() => localStorage.getItem('anywear-chat'))).toBeNull();
     const stored = await page.evaluate(() => {
-      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v4:'));
+      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v5:'));
       return key === undefined ? null : JSON.parse(localStorage.getItem(key) ?? '{}');
     });
     expect(stored.selectedThreadId).toBe(THREAD_A);
@@ -976,7 +976,7 @@ test.describe('acceptance — desktop 1440×900 missing, race, cleanup, focus an
     await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toHaveCount(0);
     await expect(layer.getByRole('button', { name: /^Beta chat/ })).toHaveCount(0);
     const stored = await page.evaluate(() => {
-      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v4:'));
+      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v5:'));
       return key === undefined ? null : JSON.parse(localStorage.getItem(key) ?? '{}');
     });
     expect(stored.selectedThreadId).toBeNull();
@@ -1881,7 +1881,7 @@ test.describe('acceptance — desktop window resize and Maximize/Restore', () =>
     await expect(layer.getByRole('button', { name: 'Maximize Stylist window', exact: true }))
       .toHaveAttribute('aria-pressed', 'false');
     const stored = await page.evaluate(() => {
-      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v4:'));
+      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v5:'));
       return key === undefined ? null : JSON.parse(localStorage.getItem(key) ?? '{}');
     });
     expect(Object.keys(stored).sort()).toEqual(['pointers', 'selectedThreadId', 'thinkingVisible']);

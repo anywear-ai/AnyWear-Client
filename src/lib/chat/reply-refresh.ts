@@ -6,49 +6,46 @@ import type {
 
 import type { ChatFailure } from './failure';
 
-// Whole-reply Refresh (#508).
+// Newest-leaf Retry (#528, superseding the #508 arbitrary whole-reply Refresh).
 //
-// The pinned `assistant-ui` Reload switches the runtime to the new branch
-// optimistically before the Agent has accepted anything. The product contract
-// is success-only: the old visible reply and the old-branch tail stay published
-// until the replacing run reaches a terminal success *and* the canonical
-// history read shows that the replacement activated. This module owns that
-// same-session orchestration: the snapshot taken before the reload, the
-// transient `pendingReplacement`, restoring the snapshot on every non-success
-// and handing the terminal success to the caller for canonical reconciliation.
+// Retry is success-only and only ever targets the newest committed assistant
+// reply. The old reply stays canonical and visible while the candidate runs;
+// the in-memory snapshot below is rollback data for a candidate that did not
+// activate, never a user restore feature and never a durable authority. After
+// a terminal success the caller rebuilds the whole repository from canonical
+// history instead of adopting a suffix locally. Edit never uses this module.
 //
-// Nothing here is persisted. `localStorage` keeps only the run pointers in
-// `chatStore`; a reopened pending run is recovered from the server reads in the
-// page, without a snapshot or a target mapping.
+// Nothing here is persisted. `localStorage` keeps only the run pointers; a
+// reopened pending run is recovered from the server reads in the page.
 
-/** The wire anchor version in `forwardedProps.runConfig.anywear.reloadTarget`. */
-export const RELOAD_TARGET_VERSION = 1 as const;
+/** The wire anchor version in `forwardedProps.runConfig.anywear.retryTarget`. */
+export const RETRY_TARGET_VERSION = 1 as const;
 
-/** The wire shape the Agent accepts as the whole-reply Refresh anchor. */
-export interface ReloadTarget {
-  readonly version: typeof RELOAD_TARGET_VERSION;
+/** The wire shape the Agent accepts as the newest-leaf Retry anchor. */
+export interface RetryTarget {
+  readonly version: typeof RETRY_TARGET_VERSION;
   readonly targetAssistantId: string;
 }
 
 /** The `runConfig.custom` value forwarded by the pinned AG-UI controller. */
 export interface AnywearRunConfig {
   readonly anywear: {
-    readonly reloadTarget: ReloadTarget;
+    readonly retryTarget: RetryTarget;
   };
 }
 
 /**
- * The public `message.reload()` argument.
+ * The run configuration a Retry admission carries.
  *
  * `runConfig.custom` is forwarded verbatim as the wire `forwardedProps.runConfig`
  * (there is no extra `.custom` between them), so the wire field is
- * `forwardedProps.runConfig.anywear.reloadTarget`.
+ * `forwardedProps.runConfig.anywear.retryTarget`. `reloadTarget` is never sent.
  */
-export function verifiedReloadRunConfig(targetAssistantId: string): RunConfig {
+export function verifiedRetryRunConfig(targetAssistantId: string): RunConfig {
   return {
     custom: {
       anywear: {
-        reloadTarget: { version: RELOAD_TARGET_VERSION, targetAssistantId },
+        retryTarget: { version: RETRY_TARGET_VERSION, targetAssistantId },
       },
     } satisfies AnywearRunConfig,
   };
@@ -294,14 +291,14 @@ export class ReplyRefreshOrchestrator {
   }
 
   /**
-   * Snapshot the visible branch and call the official reload seam with the
-   * validated root-owned anchor. Returns `false` without sending anything when
-   * the target is not a visible assistant reply, the thread is running, or a
-   * replacement is already pending.
+   * Snapshot the visible branch and start the newest-leaf Retry with the
+   * validated anchor. Returns `false` without sending anything when the target
+   * is not a visible assistant reply, the thread is running, or a retry is
+   * already pending.
    */
-  beginVerifiedRefresh(
+  beginVerifiedRetry(
     targetAssistantId: string,
-    reload: (targetAssistantId: string) => void,
+    startRetry: (targetAssistantId: string) => void,
   ): boolean {
     if (this.#disposed || this.#pending !== null || this.#settling) return false;
     if (this.#host.isRunning()) return false;
@@ -325,7 +322,7 @@ export class ReplyRefreshOrchestrator {
     this.#sawRunning = false;
     this.#transportDropped = false;
     this.#setPending(pending);
-    reload(targetAssistantId);
+    startRetry(targetAssistantId);
     return true;
   }
 
@@ -366,6 +363,19 @@ export class ReplyRefreshOrchestrator {
     if (pending === null) return false;
     this.#rollback(pending, pending.snapshot.failure);
     return true;
+  }
+
+  /**
+   * Drops a pending Retry without restoring its snapshot. Used when the server
+   * reports a stale transcript (`409 revision_conflict` / `409
+   * edit_target_retired` / `410 run_retired`): the snapshot is no longer a
+   * valid view and canonical GET decides what remains.
+   */
+  discardPending(): void {
+    if (this.#pending === null) return;
+    this.#setPending(null);
+    this.#sawRunning = false;
+    this.#transportDropped = false;
   }
 
   /**

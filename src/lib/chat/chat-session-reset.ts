@@ -1,6 +1,11 @@
 import { queryClient } from '../queryClient';
 import { clearChatImageUrlCache } from './image-url-cache';
-import { CHAT_V4_STORAGE_PREFIX, chatStorageKeyFor, parseAccessTokenSubject } from './auth-subject';
+import {
+  CHAT_V4_STORAGE_PREFIX,
+  CHAT_V5_STORAGE_PREFIX,
+  chatStorageKeyFor,
+  parseAccessTokenSubject,
+} from './auth-subject';
 import { useChatCapabilityStore, resetChatCapabilityRead } from '../../store/chatCapabilityStore';
 import { useChatLayerStore } from '../../store/chatLayerStore';
 import { clearChatSessionStorage, useChatSessionStore } from '../../store/chatSessionStore';
@@ -76,7 +81,9 @@ export function clearChatRecordsForTests(): void {
   clearChatSessionStorage();
   for (let index = localStorage.length - 1; index >= 0; index -= 1) {
     const key = localStorage.key(index);
-    if (key !== null && key.startsWith(CHAT_V4_STORAGE_PREFIX)) localStorage.removeItem(key);
+    if (key !== null && (key.startsWith(CHAT_V5_STORAGE_PREFIX) || key.startsWith(CHAT_V4_STORAGE_PREFIX))) {
+      localStorage.removeItem(key);
+    }
   }
   useChatSessionStore.getState().resetInMemory();
   useChatLayerStore.getState().reset();

@@ -2,6 +2,7 @@ import {
   HttpAgent,
   type BaseEvent,
   type Interrupt,
+  type Message,
   type RunAgentInput,
   type RunAgentParameters,
 } from '@ag-ui/client';
@@ -25,6 +26,8 @@ import {
   hydrateSnapshotImageRefs,
   parseThreadHistoryPage,
   type ThreadHistoryEntry,
+  type ThreadHistoryOperations,
+  type ThreadHistoryPage,
 } from './history';
 
 export { isTerminator };
@@ -122,6 +125,25 @@ export interface JournalStream {
    */
   readonly terminated: boolean;
 }
+
+/**
+ * One #528 command that rides the next new root admission.
+ *
+ * `edit` replaces the outgoing AG-UI `messages` with the canonical prefix and
+ * the edited user turn so the official append/edit sibling path is never used.
+ * `retry` carries only the newest committed reply anchor. Both add the
+ * revision/CAS member to `forwardedProps.runConfig.anywear` for that run.
+ */
+export type RunCommand =
+  | {
+    readonly kind: 'edit';
+    readonly messages: readonly Message[];
+    readonly editTarget: { readonly version: 1; readonly targetUserId: string };
+  }
+  | {
+    readonly kind: 'retry';
+    readonly retryTarget: { readonly version: 1; readonly targetAssistantId: string };
+  };
 
 /**
  * How one journal SSE read behaves, and why the two reads differ.
@@ -241,6 +263,42 @@ export interface ColdRebuild extends JournalRead {
   readonly interrupts: readonly Interrupt[];
   /** Whether the journal could be read at all. */
   readonly reachable: boolean;
+  /**
+   * #528: the server refused this run/read as stale (`410 run_retired`, or a
+   * `409 revision_conflict` / `edit_target_retired`). The caller drops its
+   * pointers and reloads canonical history; it never retries the stale read.
+   */
+  readonly stale?: {
+    readonly reason: 'revision_conflict' | 'edit_target_retired' | 'run_retired';
+    readonly transcriptRevision: string | null;
+  };
+}
+
+/** Parses the #528 stale-transcript refusals from a response body. */
+export function staleRefusalOf(
+  status: number,
+  body: unknown,
+): ColdRebuild['stale'] | undefined {
+  if (!isRecord(body) || typeof body.error !== 'string') return undefined;
+  const revision = body.transcript_revision === undefined || body.transcript_revision === null
+    ? null
+    : String(body.transcript_revision);
+  if (status === 410 && body.error === 'run_retired') {
+    return { reason: 'run_retired', transcriptRevision: revision };
+  }
+  if (status === 409 && (body.error === 'revision_conflict' || body.error === 'edit_target_retired')) {
+    return { reason: body.error, transcriptRevision: revision };
+  }
+  return undefined;
+}
+
+function staleOfThrown(error: unknown): ColdRebuild['stale'] | undefined {
+  if (!isRecord(error)) return undefined;
+  const stale = error.stale;
+  if (isRecord(stale) && typeof stale.reason === 'string') {
+    return stale as unknown as ColdRebuild['stale'];
+  }
+  return undefined;
 }
 
 /** The transport one journal read uses; injectable so a test needs no network. */
@@ -496,6 +554,9 @@ export class AnyWearChatAgent extends HttpAgent {
   #appliedSeq = 0;
   #liveTextMessageId: string | undefined;
   #eventHandler: ((event: unknown) => void) | undefined;
+  #transcriptRevision: string | null = null;
+  #operations: ThreadHistoryOperations | null = null;
+  #runCommand: RunCommand | null = null;
 
   constructor(config: AnyWearChatAgentConfig) {
     const latch = new LatchBox();
@@ -547,17 +608,71 @@ export class AnyWearChatAgent extends HttpAgent {
    */
   protected override prepareRunAgentInput(parameters?: RunAgentParameters): RunAgentInput {
     const input = super.prepareRunAgentInput(parameters);
-    // D21/D22: the official composer has no `onNew` hook, so the turn key is
-    // minted here, before a new run starts, and never on a resume: a resume
-    // continues the run the same `turnId` already dedups.
-    if ((parameters?.resume?.length ?? 0) === 0) this.beginTurn();
+    const resuming = (parameters?.resume?.length ?? 0) > 0;
+    // #528: a fresh turn key is minted for each user-initiated admission (the
+    // page rotates it on composer send / Edit confirm / Retry); the same key is
+    // reused while that admission is retried, and never rotated by a resume.
+    if (!resuming && this.#config.getTurnId() === null) this.beginTurn();
     const threadId = this.#config.getThreadId();
     const turnId = this.#config.getTurnId();
+    const command = resuming ? null : this.#runCommand;
+    const forwarded = isRecord(input.forwardedProps) ? input.forwardedProps : {};
+    const existingConfig = isRecord(forwarded.runConfig) ? forwarded.runConfig : undefined;
+    const existingAnywear = existingConfig !== undefined && isRecord(existingConfig.anywear)
+      ? existingConfig.anywear
+      : {};
+    const anywear: Record<string, unknown> = {
+      ...existingAnywear,
+      ...(command?.kind === 'edit' ? { editTarget: command.editTarget } : {}),
+      ...(command?.kind === 'retry' ? { retryTarget: command.retryTarget } : {}),
+      ...(resuming ? {} : { expectedRevision: this.#transcriptRevision ?? '0' }),
+    };
+    const runConfig = { ...(existingConfig ?? {}), anywear };
     return {
       ...input,
+      ...(command?.kind === 'edit' ? { messages: command.messages as RunAgentInput['messages'] } : {}),
       threadId,
-      ...(turnId === null ? {} : { forwardedProps: { ...input.forwardedProps, turnId } }),
+      forwardedProps: {
+        ...forwarded,
+        ...(turnId === null ? {} : { turnId }),
+        runConfig,
+      },
     };
+  }
+
+  /** The last canonical history revision this agent read. */
+  get transcriptRevision(): string | null {
+    return this.#transcriptRevision;
+  }
+
+  /** The last server-advertised operation availability, or null before a read. */
+  get operations(): ThreadHistoryOperations | null {
+    return this.#operations;
+  }
+
+  /** Adopts a revision the server returned (or clears it on stale state). */
+  adoptTranscriptRevision(revision: string | null): void {
+    this.#transcriptRevision = revision;
+  }
+
+  /** Stages the one command that rides the next new root admission. */
+  setRunCommand(command: RunCommand | null): void {
+    this.#runCommand = command;
+  }
+
+  /** Forgets a staged Edit/Retry command without touching the canonical state. */
+  clearRunCommand(): void {
+    this.#runCommand = null;
+  }
+
+  /** Forgets the revision/operations/cursor/latch of a stale transcript. */
+  clearHistoryState(): void {
+    this.#transcriptRevision = null;
+    this.#operations = null;
+    this.#runCommand = null;
+    this.#appliedSeq = 0;
+    this.#liveTextMessageId = undefined;
+    this.#latch.set({ kind: 'idle' });
   }
 
   /** The client version this build announces. */
@@ -606,6 +721,8 @@ export class AnyWearChatAgent extends HttpAgent {
       const runId = textOf(event.runId);
       const durableRunId = runId === null ? null : runId.split('#')[0];
       if (durableRunId !== null && durableRunId !== '') this.#config.onDurableRunId?.(durableRunId);
+      // The admission is committed; the one staged command has been consumed.
+      this.#runCommand = null;
       // A new attempt begins: the message the previous one painted is no longer
       // the continuation point, even if a wire id were reused.
       this.#liveTextMessageId = undefined;
@@ -677,7 +794,19 @@ export class AnyWearChatAgent extends HttpAgent {
     const response = await this.#fetch(this.#url(eventsPath(durableRunId, afterSeq)), {
       headers: { Accept: 'application/json' },
     });
-    if (!response.ok) throw new Error(`The chat run read failed with status ${response.status}`);
+    if (!response.ok) {
+      let body: unknown;
+      try {
+        body = await response.clone().json();
+      } catch {
+        body = undefined;
+      }
+      throw Object.assign(new Error(`The chat run read failed with status ${response.status}`), {
+        status: response.status,
+        payload: body,
+        stale: staleRefusalOf(response.status, body),
+      });
+    }
     return parseJournalPage(durableRunId, await response.json());
   }
 
@@ -727,7 +856,17 @@ export class AnyWearChatAgent extends HttpAgent {
     });
     if (!response.ok || response.body === null) {
       options.signal?.removeEventListener('abort', abort);
-      throw new Error(`The chat run read failed with status ${response.status}`);
+      let body: unknown;
+      try {
+        body = await response.clone().json();
+      } catch {
+        body = undefined;
+      }
+      throw Object.assign(new Error(`The chat run read failed with status ${response.status}`), {
+        status: response.status,
+        payload: body,
+        stale: staleRefusalOf(response.status, body),
+      });
     }
 
     const events: JournalEvent[] = [];
@@ -826,31 +965,63 @@ export class AnyWearChatAgent extends HttpAgent {
   async readThreadHistory(
     threadId: string,
     options: { readonly signal?: AbortSignal } = {},
-  ): Promise<readonly ThreadHistoryEntry[]> {
-    const all: ThreadHistoryEntry[] = [];
-    let after: string | null = null;
-    for (;;) {
-      const response = await this.#fetch(this.#url(historyPath(threadId, after)), {
-        headers: { Accept: 'application/json' },
-        signal: options.signal,
-      });
-      if (!response.ok) {
-        let code: string | null;
-        try {
-          const body: unknown = await response.clone().json();
-          code = isRecord(body) && typeof body.error === 'string' ? body.error : null;
-        } catch {
-          code = null;
+  ): Promise<ThreadHistoryPage> {
+    // #528: a page cursor is bound to the transcript revision. A stale cursor
+    // is `409 revision_conflict` carrying the current revision; the read
+    // restarts from a clean first page and adopts that revision once.
+    let revisionHint: string | null = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const all: ThreadHistoryEntry[] = [];
+      let after: string | null = null;
+      let transcriptRevision: string | null = revisionHint;
+      let operations: ThreadHistoryOperations | null = null;
+      let restart = false;
+      for (;;) {
+        const response = await this.#fetch(this.#url(historyPath(threadId, after)), {
+          headers: { Accept: 'application/json' },
+          signal: options.signal,
+        });
+        if (!response.ok) {
+          let code: string | null;
+          let conflictRevision: string | null = null;
+          try {
+            const body: unknown = await response.clone().json();
+            code = isRecord(body) && typeof body.error === 'string' ? body.error : null;
+            if (isRecord(body) && body.transcript_revision !== undefined) {
+              conflictRevision = String(body.transcript_revision);
+            }
+          } catch {
+            code = null;
+          }
+          if (response.status === 409 && code === 'revision_conflict' && after !== null && attempt < 2) {
+            // Restart from an empty page at the revision the server named.
+            revisionHint = conflictRevision;
+            restart = true;
+            break;
+          }
+          throw new HistoryReadError(response.status, code, conflictRevision);
         }
-        throw new HistoryReadError(response.status, code);
+        const page = parseThreadHistoryPage(await response.json(), threadId);
+        all.push(...page.entries);
+        if (page.transcriptRevision !== null) transcriptRevision = page.transcriptRevision;
+        if (page.operations !== null) operations = page.operations;
+        if (page.nextCursor === null) break;
+        if (page.nextCursor === after) throw new Error('The conversation history cursor did not advance');
+        after = page.nextCursor;
       }
-      const page = parseThreadHistoryPage(await response.json(), threadId);
-      all.push(...page.entries);
-      if (page.nextCursor === null) break;
-      if (page.nextCursor === after) throw new Error('The conversation history cursor did not advance');
-      after = page.nextCursor;
+      if (restart) continue;
+      const entries = dedupeThreadHistoryEntries(all);
+      this.#transcriptRevision = transcriptRevision;
+      this.#operations = operations;
+      return {
+        threadId,
+        entries,
+        nextCursor: null,
+        transcriptRevision,
+        operations,
+      };
     }
-    return dedupeThreadHistoryEntries(all);
+    throw new Error('The conversation history revision did not settle');
   }
 
   /** The approvals reconciliation read. */
@@ -910,7 +1081,8 @@ export class AnyWearChatAgent extends HttpAgent {
         continuePastInterrupts: true,
         ignoreAppliedCursor: true,
       });
-    } catch {
+    } catch (error) {
+      const stale = staleOfThrown(error);
       return {
         runId,
         status: 'unknown',
@@ -922,6 +1094,7 @@ export class AnyWearChatAgent extends HttpAgent {
         interrupts: [],
         replacement: UNKNOWN_REPLACEMENT_DESCRIPTOR,
         reachable: false,
+        ...(stale === undefined ? {} : { stale }),
       };
     }
     const events = mergeJournal(alreadyApplied, stream.events);
@@ -939,7 +1112,23 @@ export class AnyWearChatAgent extends HttpAgent {
       status = state.status;
       terminal = state.terminal;
       replacement = state.replacement;
-    } catch {
+    } catch (error) {
+      const stale = staleOfThrown(error);
+      if (stale !== undefined) {
+        return {
+          runId,
+          status: 'unknown',
+          terminal: false,
+          lastSeq: replayed ?? 0,
+          events,
+          approvals,
+          messages: [],
+          interrupts: [],
+          replacement: UNKNOWN_REPLACEMENT_DESCRIPTOR,
+          reachable: false,
+          stale,
+        };
+      }
       status = 'unknown';
       terminal = false;
     }

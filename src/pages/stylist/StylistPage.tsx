@@ -22,7 +22,7 @@ import {
   useAgUiRuntime,
   type AgUiAssistantRuntime,
 } from '@assistant-ui/react-ag-ui';
-import { EventType, type AssistantMessage, type Interrupt } from '@ag-ui/client';
+import { EventType, type AssistantMessage, type Interrupt, type Message } from '@ag-ui/client';
 
 import { SessionThread } from '../../components/stylist/SessionThread';
 import { SessionAssistantMessage } from '../../components/stylist/SessionThread';
@@ -133,6 +133,27 @@ function replaceCanonicalThread(
     runtime.thread.reset([]);
     if (messages.length > 0) runtime.thread.reset(messages);
   });
+}
+
+function isContentRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * #528: the edited user turn keeps every authorized non-text part (image refs
+ * with their metadata.anywear.imageId) of the canonical user occurrence that
+ * was read from GET. Only the text changes; no image id is invented.
+ */
+function editedUserTurn(original: Message, text: string, id: string): Message {
+  const content = (original as { readonly content?: unknown }).content;
+  if (!Array.isArray(content)) return { id, role: 'user', content: text };
+  const nonText = content.filter((part) => !(isContentRecord(part) && part.type === 'text'));
+  if (nonText.length === 0) return { id, role: 'user', content: text };
+  return {
+    id,
+    role: 'user',
+    content: [{ type: 'text', text }, ...nonText],
+  } as unknown as Message;
 }
 
 /** The official welcome suggestions (D8). */
@@ -2153,11 +2174,10 @@ export function StylistConversation({
       return;
     }
     const prefix = entries.slice(0, targetIndex).map((entry) => entry.message);
-    const edited = {
-      id: crypto.randomUUID(),
-      role: 'user' as const,
-      content: text,
-    };
+    // #528: carry the target occurrence's authorized image parts (and their
+    // metadata.anywear.imageId) from the canonical history row; only the text
+    // is replaced. The Agent revalidates the refs.
+    const edited = editedUserTurn(entries[targetIndex].message, text, crypto.randomUUID());
     const runIdBefore = pointers.getDurableRunId();
     // A fresh idempotency key per confirmed Edit, stable while this admission
     // is retried, and a command consumed only by the next new run.

@@ -126,7 +126,11 @@ const taskHeader = (page: Page) => page.locator('[data-slot="task-card"] > butto
 const taskTrace = (page: Page) => page.locator('[data-slot="task-card-transcript"]');
 
 /** Serve the terminal-success journal a reload of the delegated run reads. */
-async function mockReloadReads(page: Page, events: readonly Record<string, unknown>[]): Promise<void> {
+async function mockReloadReads(
+  page: Page,
+  events: readonly Record<string, unknown>[],
+  includePlaceholder: () => boolean = () => true,
+): Promise<void> {
   const last = events[events.length - 1] as { metadata: { anywear: { seq: number } } };
   await page.route(/http:\/\/localhost:3000\/chat\/runs\/[^/]+\/events/, (route) => {
     if ((route.request().headers().accept ?? '').includes('text/event-stream')) {
@@ -148,17 +152,37 @@ async function mockReloadReads(page: Page, events: readonly Record<string, unkno
     contentType: 'application/json',
     body: JSON.stringify({
       thread_id: THREAD_ID,
-      messages: [{
+      messages: includePlaceholder() ? [{
         run_id: RUN_ID,
         message: { id: `history:${RUN_ID}:0`, role: 'assistant', content: 'placeholder' },
-      }],
+      }] : [],
       next_cursor: null,
     }),
   }));
 }
 
-test.skip('a delegated reply is one root reply with one action bar, a keyboard task card and its root image/text together', async ({
-// Retired in the no-fallback revision: delivered pending-slot/whole-reply Refresh presentation is not a #517 layer surface.
+async function mockReloadDetail(
+  page: Page,
+  latestRun: { run_id: string; status: string; terminal: boolean },
+): Promise<void> {
+  await page.route(new RegExp(`/chat/threads/${THREAD_ID}$`), (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      thread: {
+        thread_id: THREAD_ID,
+        title: 'Layer conversation',
+        title_source: 'auto',
+        title_version: 1,
+        created_at: new Date().toISOString(),
+        last_activity_at: new Date().toISOString(),
+        latest_run: latestRun,
+      },
+    }),
+  }));
+}
+
+test('a delegated reply is one root reply with one action bar, a keyboard task card and its root image/text together', async ({
   authenticatedPage: page,
 }) => {
   await installLayerRoutes(page, { threadId: THREAD_ID });
@@ -168,7 +192,8 @@ test.skip('a delegated reply is one root reply with one action bar, a keyboard t
     if (route.request().method() !== 'POST') return route.fallback();
     return route.fulfill({ contentType: 'text/event-stream', body: sse(events) });
   });
-  await mockReloadReads(page, events);
+  let includePlaceholder = false;
+  await mockReloadReads(page, events, () => includePlaceholder);
 
   await openStylistLayer(page);
   await send(page, 'show me my clothes');
@@ -236,7 +261,11 @@ test.skip('a delegated reply is one root reply with one action bar, a keyboard t
 
   // Reload parity: one reply, the same final root text and root image, the
   // task card still nested under the root task call, never a child sibling.
+  includePlaceholder = true;
+  await mockReloadDetail(page, { run_id: RUN_ID, status: 'succeeded', terminal: true });
   await page.reload();
+  await page.getByRole('button', { name: 'Ask Stylist', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Stylist' })).toBeVisible();
   await expect(page.getByText('Wear the coat with the boots.', { exact: true })).toBeVisible();
   await expect(assistantRoots(page)).toHaveCount(1);
   await expect(page.locator('.aui-assistant-action-bar-root')).toHaveCount(1);
@@ -248,11 +277,11 @@ test.skip('a delegated reply is one root reply with one action bar, a keyboard t
   expect((await reloaded.textContent())?.match(/Wear the coat with the boots\./g)?.length).toBe(1);
 });
 
-test.skip('a parked delegated reload shows Waiting for your approval and Allow resumes the same reply with one original-id resume entry', async ({
-// Retired in the no-fallback revision: delivered pending-slot/whole-reply Refresh presentation is not a #517 layer surface.
+test('a parked delegated reload shows Waiting for your approval and Allow resumes the same reply with one original-id resume entry', async ({
   authenticatedPage: page,
 }) => {
   await installLayerRoutes(page, { threadId: THREAD_ID });
+  await mockReloadDetail(page, { run_id: RUN_ID, status: 'waiting_approval', terminal: false });
   const GATE = {
     id: 'approval-1', reason: 'tool_call', message: 'approval required for start_vto',
     toolCallId: 'tc-gate', expiresAt: '2030-01-01T00:00:00.000Z',
@@ -313,13 +342,6 @@ test.skip('a parked delegated reload shows Waiting for your approval and Allow r
     seq(31, { type: 'RUN_FINISHED', threadId: THREAD_ID, runId: `${RUN_ID}#2`, outcome: { type: 'success' } }),
   ];
 
-  await page.addInitScript(([threadId, runId]) => {
-    localStorage.setItem('anywear-chat', JSON.stringify({
-      state: { thinkingVisible: true, threadId, durableRunId: runId, turnId: 'turn-1' },
-      version: 3,
-    }));
-  }, [THREAD_ID, RUN_ID]);
-
   const posts: Array<Record<string, any>> = [];
   await page.route('http://localhost:3000/chat', (route) => {
     if (route.request().method() !== 'POST') return route.fallback();
@@ -353,9 +375,11 @@ test.skip('a parked delegated reload shows Waiting for your approval and Allow r
 
   await openStylistLayer(page);
   await expect(taskCard(page)).toHaveAttribute('data-state', 'waiting');
-  await expect(assistantRoots(page)).toHaveCount(0);
-  await expect(pendingRoots(page)).toHaveCount(1);
-  await expect(page.getByText('Waiting for approval — this reply is not finished yet.', { exact: true })).toBeVisible();
+  // The session layer renders the parked reply through the one assistant root
+  // (no delivered pending slot/copy); the official ToolFallback still owns Allow/Deny.
+  await expect(assistantRoots(page)).toHaveCount(1);
+  await expect(pendingRoots(page)).toHaveCount(0);
+  await expect(page.getByText('Waiting for approval — this reply is not finished yet.', { exact: true })).toHaveCount(0);
   await expect(page.locator('[data-slot="stylist-task-group"]')).toHaveCount(1);
   await expect(taskHeader(page)).toContainText('Waiting for your approval');
   await expect(taskHeader(page)).toHaveAttribute('aria-expanded', 'false');
@@ -467,8 +491,7 @@ test('an explicit Stop during a live delegated run shows no error banner and dis
   await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeVisible();
 });
 
-test.skip('last-turn history rebuild and the following cold reload keep the delegated image step on its text root', async ({
-// Retired in the no-fallback revision: delivered pending-slot/whole-reply Refresh presentation is not a #517 layer surface.
+test('last-turn history rebuild and the following cold reload keep the delegated image step on its text root', async ({
   authenticatedPage: page,
 }) => {
   await installLayerRoutes(page, { threadId: THREAD_ID });
@@ -478,14 +501,19 @@ test.skip('last-turn history rebuild and the following cold reload keep the dele
     if (route.request().method() !== 'POST') return route.fallback();
     return route.fulfill({ contentType: 'text/event-stream', body: sse(events) });
   });
-  await mockReloadReads(page, events);
+  let includePlaceholder = false;
+  await mockReloadReads(page, events, () => includePlaceholder);
 
   await openStylistLayer(page);
   await send(page, 'show me my clothes');
   await expect(page.getByText('Wear the coat with the boots.', { exact: true })).toBeVisible();
 
   // A next user turn is still one reply per turn: reload first, then send.
+  includePlaceholder = true;
+  await mockReloadDetail(page, { run_id: RUN_ID, status: 'succeeded', terminal: true });
   await page.reload();
+  await page.getByRole('button', { name: 'Ask Stylist', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Stylist' })).toBeVisible();
   await expect(page.getByText('Wear the coat with the boots.', { exact: true })).toBeVisible();
   const next = [
     seq(60, { type: 'RUN_STARTED', threadId: THREAD_ID, runId: `${REPLACING_RUN}#1` }),
@@ -563,7 +591,10 @@ test.skip('last-turn history rebuild and the following cold reload keep the dele
     }),
   }));
 
+  await mockReloadDetail(page, { run_id: REPLACING_RUN, status: 'succeeded', terminal: true });
   await page.reload();
+  await page.getByRole('button', { name: 'Ask Stylist', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Stylist' })).toBeVisible();
   await expect(page.getByText('Wear the coat with the boots.', { exact: true })).toBeVisible();
   await expect(page.getByText('Anything else?', { exact: true })).toBeVisible();
   await expect(assistantRoots(page)).toHaveCount(2);
@@ -587,8 +618,8 @@ test.skip('last-turn history rebuild and the following cold reload keep the dele
   await expect(coldFirst.locator('.aui-assistant-action-bar-root')).toHaveCount(0);
 });
 
+// Retired in the no-fallback revision: whole-reply Refresh is delivered-only (#528-excluded).
 test.skip('Refresh on a delegated reply reloads the whole reply with the validated root anchor and swaps in the canonical replacement', async ({
-// Retired in the no-fallback revision: delivered pending-slot/whole-reply Refresh presentation is not a #517 layer surface.
   authenticatedPage: page,
 }) => {
   await installLayerRoutes(page, { threadId: THREAD_ID });
@@ -871,8 +902,7 @@ function activeDelegatedSuffix(): Record<string, unknown>[] {
   ];
 }
 
-test.skip('a stream drop while the delegated child is still active keeps the card Reconnecting…, then Reconnect resolves it to Done', async ({
-// Retired in the no-fallback revision: delivered pending-slot/whole-reply Refresh presentation is not a #517 layer surface.
+test('a stream drop while the delegated child is still active keeps the card Reconnecting…, then Reconnect resolves it to Done', async ({
   authenticatedPage: page,
 }) => {
   await installLayerRoutes(page, { threadId: THREAD_ID });
@@ -963,11 +993,11 @@ test.skip('a stream drop while the delegated child is still active keeps the car
   await expect(page.getByText('Couldn’t finish', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Allow' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Deny' })).toHaveCount(0);
-  // Still ONE reply position after the resync rebuild, now the distinct
-  // pending slot with no committed action bar.
-  await expect(assistantRoots(page)).toHaveCount(0);
-  await expect(pendingRoots(page)).toHaveCount(1);
-  await expect(page.locator('.aui-assistant-action-bar-root')).toHaveCount(0);
+  // Still ONE reply position after the resync rebuild. The session composition
+  // renders the reconnecting reply through its one assistant root (no
+  // delivered pending slot or delivered pending copy).
+  await expect(assistantRoots(page)).toHaveCount(1);
+  await expect(pendingRoots(page)).toHaveCount(0);
 
   // Authoritative state resolves: Reconnect reads the remainder of the turn.
   suffixAvailable = true;

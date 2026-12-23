@@ -1458,9 +1458,9 @@ test.describe('acceptance — required capability gate and no legacy fallback', 
     await page.goto('/dashboard');
     await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toBeVisible();
 
+    // The initial capability read has settled (that is why the launcher is
+    // visible), so this focus starts a fresh read for the changed capability.
     enabled = false;
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toHaveCount(0);

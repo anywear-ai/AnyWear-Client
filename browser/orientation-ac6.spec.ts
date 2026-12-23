@@ -471,6 +471,8 @@ test.describe('AC-6 EXIF orientation through a photo upload entry', () => {
     const state = createState();
     await setupMock(page, state);
     await page.goto('/fitting-room');
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard$/);
     await expect(page.getByRole('heading', { name: 'Choose a base photo' })).toBeVisible();
 
     const upright = await expectFixtureIsOrientation6(page);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate, useParams, Navigate } from 'react-router-dom';
-import { Check, TriangleAlert } from 'lucide-react';
+import { TriangleAlert } from 'lucide-react';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/mobile/TouchButton';
@@ -13,10 +13,10 @@ import AddFromOutfitChooser from '../../components/fitting-room/AddFromOutfitCho
 import ComposeActionButton from '../../components/fitting-room/ComposeActionButton';
 import CreditDisplay from '../../components/fitting-room/CreditDisplay';
 import FittingRoomErrorBoundary from '../../components/fitting-room/FittingRoomErrorBoundary';
+import FittingRoomsLanding from '../../components/fitting-room/FittingRoomsLanding';
 import OutfitLookupNotice from '../../components/fitting-room/OutfitLookupNotice';
 import ResultArea from '../../components/fitting-room/ResultArea';
-import RoomDeleteDialog from '../../components/fitting-room/RoomDeleteDialog';
-import RoomNameDialog, {
+import {
   DEFAULT_ROOM_NAME,
   ROOM_NAME_MAX_LENGTH,
   UNNAMED_ROOM_NAME,
@@ -26,15 +26,12 @@ import RoomWardrobeList from '../../components/fitting-room/RoomWardrobeList';
 import StylePromptInput from '../../components/fitting-room/StylePromptInput';
 import ToTryOnList, { MAX_TICKED_ITEMS } from '../../components/fitting-room/ToTryOnList';
 import TryItOnSwitch from '../../components/fitting-room/TryItOnSwitch';
-import VtoHistorySection from '../../components/fitting-room/VtoHistorySection';
 import useVtoRating from '../../hooks/useVtoRating';
 import {
   getGetFittingRoomsFittingRoomIdQueryKey,
-  useDeleteFittingRoomsFittingRoomId,
   useDeleteFittingRoomsFittingRoomIdItemsWearableItemId,
   useGetFittingRooms,
   useGetFittingRoomsFittingRoomId,
-  usePatchFittingRoomsFittingRoomId,
   usePostFittingRooms,
   usePostFittingRoomsFittingRoomIdItems,
 } from '../../api/endpoints/fitting-rooms/fitting-rooms';
@@ -82,17 +79,13 @@ import {
 import type { GetOutfits200OutfitsItem } from '../../api/model/getOutfits200OutfitsItem';
 
 const TOO_MANY_SELECTED = `You can try on up to ${MAX_TICKED_ITEMS} at a time. Unselect one to add another.`;
-const NO_DRAFT_NOTICE = 'Start a try-on from the Fitting Room hub to continue.';
+const NO_DRAFT_NOTICE = 'Start a try-on from Fitting Rooms to continue.';
 const VIEW_CURRENT_RESULT_STATE = 'anywearViewFittingRoomResult';
-export const ADD_FROM_OUTFIT_PATH = '/fitting-room/wizard/2/add-from-outfit';
+export const ADD_FROM_OUTFIT_PATH = '/fitting-room/wizard/1/add-from-outfit';
 const STEP_TITLES = ['Wardrobe', 'To try on', 'Choose a base photo', 'Compose your outfit', 'Your try-on result'] as const;
 
 const WIZARD_STEPS = [1, 2, 3, 4, 5] as const;
 type WizardStep = (typeof WIZARD_STEPS)[number];
-
-function wordedItemCount(count: number): string {
-  return `${count} ${count === 1 ? 'item' : 'items'}`;
-}
 
 function ErrorAlertText({ children }: { children: ReactNode }) {
   return (
@@ -116,12 +109,12 @@ function StepHeading({ step, title }: { step: WizardStep; title: string }) {
       >
         Step {step} of 5
       </p>
-      <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">{title}</h1>
+      <h2 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">{title}</h2>
     </div>
   );
 }
 
-/** The phone Fitting Room data both the hub and every wizard step read. */
+/** The phone Fitting Room data both the landing and every wizard step read. */
 function usePhoneFittingRoomData() {
   const session = useFittingRoomSession();
   const queryClient = useQueryClient();
@@ -134,7 +127,8 @@ function usePhoneFittingRoomData() {
   const roomQuery = useGetFittingRoomsFittingRoomId(activeRoomId ?? '', {
     query: { enabled: activeRoomId !== null, retry: false },
   });
-  const room = activeRoomId !== null ? roomQuery.data ?? null : null;
+  const roomData = activeRoomId !== null ? roomQuery.data ?? null : null;
+  const room = roomData !== null && roomData.id === activeRoomId ? roomData : null;
   const stagedItems = useMemo(() => room?.items ?? [], [room]);
   const stagedIds = useMemo(() => stagedItems.map((item) => item.id), [stagedItems]);
   const { data: basePhotos, isLoading: isLoadingBasePhotos } = useGetVtoBasePhotos();
@@ -149,8 +143,6 @@ function usePhoneFittingRoomData() {
   const { mutateAsync: stageItems, isPending: isStaging } = usePostFittingRoomsFittingRoomIdItems();
   const { mutateAsync: removeStagedItem, isPending: isRemoving } = useDeleteFittingRoomsFittingRoomIdItemsWearableItemId();
   const { mutateAsync: createRoom } = usePostFittingRooms();
-  const { mutateAsync: renameRoom, isPending: isRenamingRoom } = usePatchFittingRoomsFittingRoomId();
-  const { mutateAsync: deleteRoom, isPending: isDeletingRoom } = useDeleteFittingRoomsFittingRoomId();
   const { mutateAsync: saveOutfit } = usePostOutfits();
   const refetchRoom = roomQuery.refetch;
   const validTicks = useMemo(
@@ -179,10 +171,6 @@ function usePhoneFittingRoomData() {
     removeStagedItem,
     isRemoving,
     createRoom,
-    renameRoom,
-    isRenamingRoom,
-    deleteRoom,
-    isDeletingRoom,
     saveOutfit,
     refetchRoom,
     validTicks,
@@ -208,26 +196,16 @@ function useWizardRefusal(refetchRoom: () => Promise<unknown>) {
 }
 
 /**
- * Phone `/fitting-room` hub: RoomSwitcher (inline New room, Rename Drawer,
- * Delete Dialog), global History inline, Start/Continue and the optional
- * View current result. Room management and History sit outside the linear steps.
+ * Phone `/fitting-room`: the shared Fitting Rooms landing. The official room
+ * switcher replaces the whole selected-room scope; `New room` is the inline
+ * page-owned form and the landing's only write. The detail routes own the
+ * five-step compose flow.
  */
 export function PhoneFittingRoomHub() {
   const navigate = useNavigate();
   const location = useLocation();
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
   const data = usePhoneFittingRoomData();
-  const {
-    session, queryClient, roomsQuery, rooms, activeRoomId, room,
-    selectedBasePhotoId, credits,
-    refetchRoom, createRoom, renameRoom, isRenamingRoom, deleteRoom, isDeletingRoom,
-  } = data;
+  const { session, queryClient, roomsQuery, roomQuery, rooms, activeRoomId, room, createRoom } = data;
   const [notice, setNotice] = useState<string | null>(() => {
     const state = location.state as { anywearFittingRoomNotice?: unknown } | null;
     return typeof state?.anywearFittingRoomNotice === 'string' ? state.anywearFittingRoomNotice : null;
@@ -236,9 +214,6 @@ export function PhoneFittingRoomHub() {
   const [createName, setCreateName] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
   const [isCreatePending, setIsCreatePending] = useState(false);
-  const [isRenameOpen, setIsRenameOpen] = useState(false);
-  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
-  const [roomActionError, setRoomActionError] = useState<string | null>(null);
 
   const roomLocked = isPhoneGenerationInFlight(session);
   const blankRoomName = rooms.length === 0 ? DEFAULT_ROOM_NAME : UNNAMED_ROOM_NAME;
@@ -254,16 +229,6 @@ export function PhoneFittingRoomHub() {
       dismiss: () => undefined,
     });
   }, [isCreatePending]);
-
-  const accepted = session.accepted;
-  const acceptedStatusQuery = useGetVtoGenerationsGenerationId(accepted?.generationId ?? '', {
-    query: { enabled: !!accepted?.generationId },
-  });
-  const acceptedStatusData = acceptedStatusQuery.data ?? null;
-  const acceptedStatus = acceptedStatusData?.status ?? null;
-  const acceptedPending = accepted !== null
-    && (acceptedStatus === null || acceptedStatus === 'Pending' || acceptedStatus === 'Processing');
-  const showViewResult = accepted !== null && (acceptedPending || !accepted.viewed);
 
   useEffect(() => {
     const state = location.state as { anywearFittingRoomNotice?: unknown } | null;
@@ -304,261 +269,82 @@ export function PhoneFittingRoomHub() {
     }
   };
 
-  const submitRename = async (name: string) => {
-    if (!activeRoomId || isRenamingRoom) return;
-    setRoomActionError(null);
-    try {
-      await renameRoom({ fittingRoomId: activeRoomId, data: { name: name.trim() } });
-      setIsRenameOpen(false);
-      await queryClient.invalidateQueries({ queryKey: ['/fitting-rooms'] as const });
-      await refetchRoom();
-    } catch (error) {
-      if (isClientVersionRefused()) return;
-      setRoomActionError(getErrorMessage(error, 'The room could not be saved. Try again.'));
-    }
-  };
-
-  const confirmDeleteRoom = async () => {
-    if (!activeRoomId || isDeletingRoom) return;
-    setRoomActionError(null);
-    try {
-      await deleteRoom({ fittingRoomId: activeRoomId });
-      resetDraftForRoom(null);
-      setIsDeleteOpen(false);
-      await queryClient.invalidateQueries({ queryKey: ['/fitting-rooms'] as const });
-    } catch (error) {
-      if (isClientVersionRefused()) return;
-      setRoomActionError(getErrorMessage(error, 'The room could not be deleted. Try again.'));
-    }
-  };
-
-  const handleWizardEntry = () => {
+  const handleStartTryOn = () => {
     if (activeRoomId === null || roomLocked || isCreatePending) return;
+    if (roomsQuery.isLoading || roomsQuery.isError || roomQuery.isLoading || roomQuery.isError) return;
+    if (room === null) return;
     const step = ensureWizardDraft(activeRoomId);
     navigate(`/fitting-room/wizard/${step}`);
   };
 
-  const handleRetryGeneration = async (
-    body: PostVtoGenerationsBody,
-    sourceGenerationId?: string,
-  ) => {
-    // A callback that resolves means "the Service accepted a generation". A
-    // page guard or a skipped attempt must reject so the section never treats
-    // it as acceptance (no filter reset, Dialog close, or success path).
-    if (isCreatePending) {
-      throw new Error('A room is being saved — wait for it to finish before retrying.');
-    }
-    if (activeRoomId === null) throw new Error('No fitting room is available.');
-    if (roomLocked) throw new Error('A generation is already running — wait for it to finish.');
-    ensureWizardDraft(activeRoomId);
-    const originSessionEpoch = getFittingRoomSessionEpoch();
-    const originDraftEpoch = getFittingRoomSession().draft?.epoch;
-    const outcome = await submitPhoneGeneration(
-      body,
-      sourceGenerationId === undefined ? {} : { retrySourceGenerationId: sourceGenerationId },
-    );
-    if (outcome.status === 'accepted') {
-      // Invalidation is background work: the accepted 202 owns the push to the
-      // terminal step and must not wait on a slow profile/history refetch.
-      void Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['/vto/generations'] as const }),
-        queryClient.invalidateQueries({ queryKey: ['/users/me'] as const }),
-      ]);
-      const current = getFittingRoomSession();
-      // Navigate only from the still-mounted hub of the same session and draft.
-      if (mountedRef.current
-        && getFittingRoomSessionEpoch() === originSessionEpoch
-        && current.draft?.epoch === originDraftEpoch
-        && current.draft?.step === 5) {
-        navigate('/fitting-room/wizard/5');
-      }
-      return;
-    }
-    if (outcome.status === 'error') {
-      throw outcome.error;
-    }
-    throw new Error('The try-on request could not be started. Wait for the current action to finish and try again.');
-  };
+  const createForm = isCreateOpen ? (
+    <form onSubmit={(event) => { void handleCreateSubmit(event); }} className="flex flex-col gap-3">
+      <Field>
+        <FieldLabel htmlFor="phone-room-name">Room name</FieldLabel>
+        <Input
+          id="phone-room-name"
+          type="text"
+          value={createName}
+          disabled={isCreatePending}
+          onChange={(event) => setCreateName(event.target.value)}
+          placeholder={blankRoomName}
+        />
+      </Field>
+      <p className="text-xs text-muted-foreground">
+        Leave the name blank to store it as “{blankRoomName}”. A name is 1 to {ROOM_NAME_MAX_LENGTH} characters.
+      </p>
+      {createRefusal !== null && (
+        <Alert variant="destructive">
+          <AlertDescription><ErrorAlertText>{createRefusal}</ErrorAlertText></AlertDescription>
+        </Alert>
+      )}
+      {createError && (
+        <Alert variant="destructive">
+          <AlertDescription><ErrorAlertText>{createError}</ErrorAlertText></AlertDescription>
+        </Alert>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={isCreatePending}
+          onClick={() => {
+            if (isCreatePending) return;
+            setIsCreateOpen(false);
+            setCreateName('');
+            setCreateError(null);
+          }}
+        >
+          Cancel
+        </Button>
+        <Button type="submit" disabled={isCreatePending || createRefusal !== null}>
+          {isCreatePending ? 'Creating...' : 'Create room'}
+        </Button>
+      </div>
+    </form>
+  ) : null;
 
   return (
     <FittingRoomErrorBoundary>
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
-        <div>
-          <p className="text-sm font-medium text-primary">Your fitting room</p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">Fitting Room</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Pick pieces into To try on, then try them on with a base photo or save them as an outfit.
-          </p>
-        </div>
-
-        <Card data-testid="room-management-card">
-          <CardContent>
-            <div className="min-w-0" aria-busy={roomLocked || isCreatePending || undefined}>
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Active room
-              </p>
-              <h2
-                data-testid="active-room-name"
-                className="mt-1 whitespace-normal text-lg font-semibold text-foreground [overflow-wrap:anywhere]"
-              >
-                {room?.name ?? 'No active room'}
-              </h2>
-              <p data-testid="active-room-count" className="mt-1 text-sm text-muted-foreground">
-                {wordedItemCount(room?.itemCount ?? 0)}
-              </p>
-              {(roomLocked || isCreatePending) && (
-                <p role="status" data-testid="room-busy-line" className="mt-1 text-sm text-muted-foreground">
-                  {isCreatePending
-                    ? 'Creating room…'
-                    : 'Starting your try-on… room changes are paused'}
-                </p>
-              )}
-            </div>
-
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setRoomActionError(null);
-                  setIsRenameOpen(true);
-                }}
-                disabled={roomLocked || activeRoomId === null || isCreatePending}
-              >
-                Rename
-              </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                onClick={() => {
-                  setRoomActionError(null);
-                  setIsDeleteOpen(true);
-                }}
-                disabled={roomLocked || activeRoomId === null || isCreatePending}
-              >
-                Delete
-              </Button>
-            </div>
-
-            <div
-              role="group"
-              aria-label="Fitting rooms"
-              className="mt-4 flex min-w-0 max-w-full flex-col gap-2"
-            >
-              {rooms.map((entry) => {
-                const isSelected = entry.id === activeRoomId;
-                const countWord = wordedItemCount(entry.itemCount);
-                return (
-                  <Button
-                    key={entry.id}
-                    type="button"
-                    variant={isSelected ? 'default' : 'outline'}
-                    size="sm"
-                    onClick={() => selectRoom(entry.id)}
-                    aria-pressed={isSelected}
-                    aria-label={`${entry.name}, ${countWord}${isSelected ? ', Current' : ''}`}
-                    disabled={roomLocked || isCreatePending}
-                    className={`h-auto min-h-11 w-full min-w-11 max-w-full shrink-0 flex-nowrap items-center justify-start gap-2 whitespace-normal py-2 text-left${isSelected ? ' font-semibold' : ''}`}
-                  >
-                    {isSelected && <Check aria-hidden="true" data-testid="room-current-check" className="size-4 shrink-0" />}
-                    <span
-                      data-room-name=""
-                      className="min-w-0 flex-1 whitespace-normal break-words text-left [overflow-wrap:anywhere]"
-                    >
-                      {entry.name}
-                    </span>
-                    {isSelected && (
-                      <span
-                        data-testid="room-current"
-                        className="shrink-0 rounded border border-current px-1.5 py-0.5 text-xs font-semibold"
-                      >
-                        Current
-                      </span>
-                    )}
-                    <span data-testid="room-item-count" className="shrink-0 text-xs font-medium">
-                      {countWord}
-                    </span>
-                  </Button>
-                );
-              })}
-              {rooms.length === 0 && (
-                <p className="text-sm text-muted-foreground">No room yet. The next read creates a default one.</p>
-              )}
-            </div>
-
-            <div className="mt-3">
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => {
-                  setCreateError(null);
-                  setIsCreateOpen((open) => !open);
-                }}
-                disabled={roomLocked || isCreatePending}
-              >
-                New room
-              </Button>
-            </div>
-
-            {isCreateOpen && (
-              <form onSubmit={(event) => { void handleCreateSubmit(event); }} className="mt-4 flex flex-col gap-3">
-                <Field>
-                  <FieldLabel htmlFor="phone-room-name">Room name</FieldLabel>
-                  <Input
-                    id="phone-room-name"
-                    type="text"
-                    value={createName}
-                    disabled={isCreatePending}
-                    onChange={(event) => setCreateName(event.target.value)}
-                    placeholder={blankRoomName}
-                  />
-                </Field>
-                <p className="text-xs text-muted-foreground">
-                  Leave the name blank to store it as “{blankRoomName}”. A name is 1 to {ROOM_NAME_MAX_LENGTH} characters.
-                </p>
-                {createRefusal !== null && (
-                  <Alert variant="destructive">
-                    <AlertDescription><ErrorAlertText>{createRefusal}</ErrorAlertText></AlertDescription>
-                  </Alert>
-                )}
-                {createError && (
-                  <Alert variant="destructive">
-                    <AlertDescription><ErrorAlertText>{createError}</ErrorAlertText></AlertDescription>
-                  </Alert>
-                )}
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={isCreatePending}
-                    onClick={() => {
-                      if (isCreatePending) return;
-                      setIsCreateOpen(false);
-                      setCreateName('');
-                      setCreateError(null);
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                  <Button type="submit" disabled={isCreatePending || createRefusal !== null}>
-                    {isCreatePending ? 'Creating...' : 'Create room'}
-                  </Button>
-                </div>
-              </form>
-            )}
-          </CardContent>
-        </Card>
-
-        {roomsQuery.isError && (
-          <Alert variant="destructive">
-            <AlertDescription>
-              <ErrorAlertText>Your fitting rooms could not be loaded. Reload the app to try again.</ErrorAlertText>
-            </AlertDescription>
-          </Alert>
-        )}
-
+      <FittingRoomsLanding
+        rooms={rooms}
+        activeRoomId={activeRoomId}
+        room={room}
+        isRoomsLoading={roomsQuery.isLoading}
+        isRoomsError={roomsQuery.isError}
+        isRoomLoading={roomQuery.isLoading}
+        isRoomError={roomQuery.isError}
+        onSelectRoom={selectRoom}
+        switchLocked={roomLocked || isCreatePending}
+        onNewRoom={() => {
+          setCreateError(null);
+          setIsCreateOpen((open) => !open);
+        }}
+        isNewRoomDisabled={roomLocked || isCreatePending}
+        createForm={createForm}
+        onStartTryOn={handleStartTryOn}
+        startLocked={roomLocked || isCreatePending}
+      >
         {notice && (
           <Alert role="status">
             <AlertDescription className="break-words [overflow-wrap:anywhere]">
@@ -566,86 +352,12 @@ export function PhoneFittingRoomHub() {
             </AlertDescription>
           </Alert>
         )}
-
-        <div data-testid="fitting-room-next-action" className="flex min-w-0 flex-col gap-2">
-          <Button
-            type="button"
-            className="w-full"
-            onClick={handleWizardEntry}
-            disabled={activeRoomId === null || roomLocked || isCreatePending}
-          >
-            {session.draft === null ? 'Start' : 'Continue'}
-          </Button>
-          {showViewResult && (
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full"
-              disabled={isCreatePending}
-              onClick={() => {
-                if (isCreatePending) return;
-                navigate('/fitting-room/wizard/5', {
-                  state: { [VIEW_CURRENT_RESULT_STATE]: true },
-                });
-              }}
-            >
-              View current result
-            </Button>
-          )}
-        </div>
-
-        <Card>
-          <CardContent>
-            <h2 className="mb-4 text-lg font-semibold text-foreground">History</h2>
-            <VtoHistorySection
-              onRetryGeneration={handleRetryGeneration}
-              basePhotoId={selectedBasePhotoId}
-              credits={credits ?? null}
-              isGenerating={roomLocked || acceptedPending}
-              isRoomCreatePending={isCreatePending}
-              settledStatus={
-                acceptedStatusData !== null && (acceptedStatus === 'Complete' || acceptedStatus === 'Failed')
-                  ? acceptedStatusData
-                  : null
-              }
-            />
-          </CardContent>
-        </Card>
-
-        <RoomNameDialog
-          key={`rename-${activeRoomId ?? 'none'}-${isRenameOpen ? 'open' : 'closed'}`}
-          isOpen={isRenameOpen}
-          mode="rename"
-          initialName={room?.name ?? ''}
-          blankRoomName={blankRoomName}
-          isSubmitting={isRenamingRoom}
-          errorMessage={roomActionError}
-          onSubmit={(name) => { void submitRename(name); }}
-          onCancel={() => {
-            if (isRenamingRoom) return;
-            setIsRenameOpen(false);
-            setRoomActionError(null);
-          }}
-        />
-
-        <RoomDeleteDialog
-          isOpen={isDeleteOpen}
-          roomName={room?.name ?? null}
-          isSubmitting={isDeletingRoom}
-          errorMessage={roomActionError}
-          onCancel={() => {
-            if (isDeletingRoom) return;
-            setIsDeleteOpen(false);
-            setRoomActionError(null);
-          }}
-          onConfirm={() => { void confirmDeleteRoom(); }}
-        />
-      </div>
+      </FittingRoomsLanding>
     </FittingRoomErrorBoundary>
   );
 }
 
-/** Phone wizard route entry: invalid or cold/draft-less steps replace to the hub. */
+/** Phone wizard route entry: invalid or cold/draft-less steps replace to the landing. */
 export function PhoneFittingRoomWizardRoute() {
   const { step: rawStep } = useParams();
   const session = useFittingRoomSession();
@@ -668,8 +380,8 @@ function PhoneFittingRoomWizard({ step }: { step: WizardStep }) {
   const location = useLocation();
   const viewOnly = (location.state as Record<string, unknown> | null)?.[VIEW_CURRENT_RESULT_STATE] === true;
   useEffect(() => {
-    // Viewing the accepted result from the hub is outcome viewing, not wizard
-    // progress: it must never rewrite the resettable room-bound draft step.
+    // Viewing the accepted result as outcome-only state is not wizard progress:
+    // it must never rewrite the resettable room-bound draft step.
     if (!viewOnly) setDraftStep(step);
   }, [step, viewOnly]);
   if (data.session.draft === null) {
@@ -681,9 +393,29 @@ function PhoneFittingRoomWizard({ step }: { step: WizardStep }) {
       />
     );
   }
+  const activeSummary = data.rooms.find((entry) => entry.id === data.activeRoomId) ?? null;
+  const roomName = data.room?.name ?? activeSummary?.name ?? null;
   return (
     <FittingRoomErrorBoundary>
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+        <div>
+          <p
+            data-testid="wizard-context-label"
+            className="text-sm font-medium text-primary"
+          >
+            Fitting Room
+          </p>
+          {roomName !== null ? (
+            <h1
+              data-testid="wizard-room-name"
+              className="mt-1 min-w-0 whitespace-normal break-words text-2xl font-semibold tracking-tight text-foreground [overflow-wrap:anywhere]"
+            >
+              {roomName}
+            </h1>
+          ) : (
+            <p role="status" className="mt-1 text-sm text-muted-foreground">Loading fitting room…</p>
+          )}
+        </div>
         {step === 1 && <WizardStep1 {...data} />}
         {step === 2 && <WizardStep2 {...data} />}
         {step === 3 && <WizardStep3 {...data} />}
@@ -695,9 +427,9 @@ function PhoneFittingRoomWizard({ step }: { step: WizardStep }) {
 }
 
 /**
- * The unnumbered phone Step-2 `Add from Outfit` chooser page. A valid warm
- * entry keeps `draft.step === 2`; a cold, draft-less or room-less entry replaces
- * to the hub with a passive notice and no fabricated predecessor.
+ * The unnumbered phone Step-1 `Add from Outfit` chooser page. A valid warm
+ * entry keeps `draft.step === 1`; a cold, draft-less or room-less entry replaces
+ * to the landing with a passive notice and no fabricated predecessor.
  */
 export function PhoneAddFromOutfitPage() {
   const navigate = useNavigate();
@@ -738,7 +470,7 @@ export function PhoneAddFromOutfitPage() {
     || roomQuery.isError
     || activeRoomId === null
     || room === null
-    || draft.step !== 2
+    || draft.step !== 1
     || draft.roomId !== activeRoomId
   ) {
     return (
@@ -770,7 +502,7 @@ export function PhoneAddFromOutfitPage() {
       && getFittingRoomSessionRevision() === revision
       && getFittingRoomSession().draft?.epoch === draftEpoch
       && getFittingRoomSession().draft?.roomId === capturedRoomId
-      && getFittingRoomSession().draft?.step === 2
+      && getFittingRoomSession().draft?.step === 1
       && getFittingRoomTickRevision() === tickRevision
       && (getFittingRoomSession().accepted?.generationId ?? null) === acceptedId;
 
@@ -793,7 +525,7 @@ export function PhoneAddFromOutfitPage() {
         : 'Untitled Outfit';
       patchWizardDraftIfEpoch(draftEpoch, {
         tickedIds: memberSnapshot,
-        notice: `Added ${count} ${count === 1 ? 'item' : 'items'} from “${outfitName}” to To try on.`,
+        notice: `Added ${count} ${count === 1 ? 'item' : 'items'} from “${outfitName}” to this room.`,
       });
       requestAddFromOutfitFocus();
       requestRouteLandingFocusSkip();
@@ -889,9 +621,18 @@ function WizardStep1(data: PhoneData) {
     stageItems, removeStagedItem, isStaging, isRemoving, refetchRoom,
   } = data;
   const refusal = useWizardRefusal(refetchRoom);
+  const addFromOutfitButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!consumeAddFromOutfitFocus()) return;
+    const button = addFromOutfitButtonRef.current;
+    button?.scrollIntoView({ block: 'nearest' });
+    button?.focus();
+  }, []);
+
   // #521: a ready valid room and matching draft may advance with nothing
-  // staged, so Step 2's `Add from Outfit` is reachable. Loading, mutations,
-  // room errors and a generation submit in flight still block.
+  // staged. Step 1's `Add from Outfit` sits above the wardrobe pieces. Loading,
+  // mutations, room errors and a generation submit in flight still block.
   const canContinue = activeRoomId !== null
     && room !== null
     && !roomsQuery.isLoading
@@ -936,6 +677,16 @@ function WizardStep1(data: PhoneData) {
             Every piece you own. Click a piece's tile to stage it in To try on; click the tile again to take it out.
             Staging adds a piece — it does not try it on.
           </p>
+          <Button
+            ref={addFromOutfitButtonRef}
+            type="button"
+            variant="outline"
+            data-testid="add-from-outfit"
+            className="mb-4 w-full"
+            onClick={() => navigate(ADD_FROM_OUTFIT_PATH)}
+          >
+            Add from Outfit
+          </Button>
           <RoomWardrobeList
             onToggle={(itemId) => { void handleToggle(itemId); }}
             stagedIds={stagedIds}
@@ -945,7 +696,7 @@ function WizardStep1(data: PhoneData) {
       </Card>
       <NoticeAlerts />
       <p className="text-center text-xs text-muted-foreground">
-        Stage pieces here, or choose a saved outfit in the next step.
+        Stage pieces here, or choose a saved outfit with Add from Outfit above.
       </p>
       <Button
         type="button"
@@ -968,14 +719,6 @@ function WizardStep2(data: PhoneData) {
     removeStagedItem, isRemoving, refetchRoom,
   } = data;
   const refusal = useWizardRefusal(refetchRoom);
-  const addFromOutfitButtonRef = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    if (!consumeAddFromOutfitFocus()) return;
-    const button = addFromOutfitButtonRef.current;
-    button?.scrollIntoView({ block: 'nearest' });
-    button?.focus();
-  }, []);
 
   const toggleTicked = (itemId: string) => {
     const item = stagedItems.find((entry) => entry.id === itemId);
@@ -1020,23 +763,13 @@ function WizardStep2(data: PhoneData) {
             The pieces staged in this room. Click the tiles to choose up to {MAX_TICKED_ITEMS} for this try-on — the
             list itself can hold as many as you like. Remove takes a piece out of this room.
           </p>
-          <Button
-            ref={addFromOutfitButtonRef}
-            type="button"
-            variant="outline"
-            data-testid="add-from-outfit"
-            className="mb-4 w-full"
-            onClick={() => navigate(ADD_FROM_OUTFIT_PATH)}
-          >
-            Add from Outfit
-          </Button>
           <ToTryOnList
             items={stagedItems}
             selectedIds={validTicks}
             onToggle={toggleTicked}
             onRemove={(itemId) => { void handleRemove(itemId); }}
             isRemoving={isRemoving}
-            emptyMessage="Nothing is staged yet. Return to Step 1 to stage pieces, or use Add from Outfit above."
+            emptyMessage="Nothing is staged yet. Return to Step 1 to stage pieces or use Add from Outfit there."
           />
         </CardContent>
       </Card>
@@ -1186,7 +919,7 @@ function WizardStep4(data: PhoneData) {
         queryClient.invalidateQueries({ queryKey: ['/users/me'] as const }),
       ]);
       // If the person already left Compose while the start was in flight, the
-      // accepted outcome stays available from the hub/History; do not yank them.
+      // accepted outcome stays available outside the draft; do not yank them.
       if (mountedRef.current && getFittingRoomSession().draft?.epoch === epoch) {
         navigate('/fitting-room/wizard/5');
       }
@@ -1283,7 +1016,7 @@ function WizardStep4(data: PhoneData) {
       <NoticeAlerts />
       <p className="text-center text-xs text-muted-foreground">
         {activeRoomId === null
-          ? 'Your fitting room is loading. Check the hub if this persists.'
+          ? 'Your fitting room is loading. Check Fitting Rooms if this persists.'
           : 'Your progress is kept while this session stays open.'}
       </p>
     </>

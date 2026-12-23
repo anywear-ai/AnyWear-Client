@@ -30,7 +30,7 @@ function wordedMembers(count: number): string {
 }
 
 /**
- * Read-only saved-outfit chooser for Fitting Room Step 2. It reads only the
+ * Read-only saved-outfit chooser for Fitting Room Step 1. It reads only the
  * existing `GET /outfits` query, writes nothing until Add, keeps every row
  * visible (unavailable ones disabled with a reason), and exposes one official
  * `RadioGroup` single choice with no default.

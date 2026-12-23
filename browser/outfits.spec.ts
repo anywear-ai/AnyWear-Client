@@ -443,10 +443,12 @@ test.describe('Outfit Management (mocked Client integration)', () => {
    * card the Wardrobe then paints is the never-generated state, not a failure.
    */
   test('saves a ticked set through the compose step and lands its card in the never-generated state', async ({ page }) => {
-    const state: MockState = { outfits: [], mutations: [], stagedItemIds: [] };
-    await setupOutfitMocks(page, state);
-    await page.goto('/fitting-room');
-    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room' })).toBeVisible();
+  const state: MockState = { outfits: [], mutations: [], stagedItemIds: [] };
+  await setupOutfitMocks(page, state);
+  await page.goto('/fitting-room');
+  await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
+  await expect(page).toHaveURL(/\/fitting-room\/wizard$/);
+  await expect(page.getByTestId('detail-context-label')).toHaveText('Fitting Room');
 
     await page.getByRole('button', { name: 'Add T-Shirt to try on', exact: true }).click();
     await expect(page.getByTestId('to-try-on-row')).toHaveCount(1);
@@ -540,10 +542,12 @@ test.describe('Outfit Management (mocked Client integration)', () => {
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify([mockBasePhoto]),
-    }));
-    await page.goto('/fitting-room');
+  }));
+  await page.goto('/fitting-room');
+  await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
+  await expect(page).toHaveURL(/\/fitting-room\/wizard$/);
 
-    await expect(page.getByRole('button', { name: 'Selected base photo 1, default', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Selected base photo 1, default', exact: true })).toBeVisible();
     // Staging adds the row; ticking is the separate act that decides what is tried.
     await page.getByRole('button', { name: 'Add T-Shirt to try on', exact: true }).click();
     await page.getByRole('button', { name: 'Select T-Shirt', exact: true }).click();
@@ -564,10 +568,12 @@ test.describe('Outfit Management (mocked Client integration)', () => {
 
   test('adds a piece with the keyboard, then ticks it in To try on and exposes the pressed state', async ({ page }) => {
     const state: MockState = { outfits: [], mutations: [], stagedItemIds: [] };
-    await setupOutfitMocks(page, state);
-    await page.goto('/fitting-room');
+  await setupOutfitMocks(page, state);
+  await page.goto('/fitting-room');
+  await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
+  await expect(page).toHaveURL(/\/fitting-room\/wizard$/);
 
-    const add = page.getByRole('button', { name: 'Add T-Shirt to try on' });
+  const add = page.getByRole('button', { name: 'Add T-Shirt to try on' });
     await add.focus();
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('to-try-on-row')).toHaveCount(1);

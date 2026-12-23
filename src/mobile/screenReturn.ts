@@ -43,7 +43,7 @@ export function resetLandingFocusForTests(): void {
   routeLandingFocusSkips = 0;
 }
 
-/** The next Step-2 mount restores focus and scroll to its `Add from Outfit` button. */
+/** The next Step-1 mount restores focus and scroll to its `Add from Outfit` button. */
 export function requestAddFromOutfitFocus(): void {
   addFromOutfitFocusRequests += 1;
 }
@@ -55,7 +55,7 @@ export function consumeAddFromOutfitFocus(): boolean {
 }
 
 /**
- * An explicit landing focus (for example Step 2's `Add from Outfit` success)
+ * An explicit landing focus (for example Step 1's `Add from Outfit` success)
  * owns focus for the next replace/pop, so the shell's heading landing skips it.
  */
 export function requestRouteLandingFocusSkip(): void {

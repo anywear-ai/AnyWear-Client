@@ -3,6 +3,7 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { checkDialogDismissal, checkPendingDialog } from '@/components/dialogTestSupport';
 
 vi.mock('../../api/endpoints/fitting-rooms/fitting-rooms', async (importOriginal) => {
@@ -20,6 +21,7 @@ vi.mock('../../api/endpoints/fitting-rooms/fitting-rooms', async (importOriginal
 });
 
 vi.mock('../../api/endpoints/outfits/outfits', () => ({
+  useGetOutfits: vi.fn(),
   useGetOutfitsLookup: vi.fn(),
   usePostOutfits: vi.fn(),
 }));
@@ -81,7 +83,7 @@ import {
   usePostFittingRooms,
   usePostFittingRoomsFittingRoomIdItems,
 } from '../../api/endpoints/fitting-rooms/fitting-rooms';
-import { useGetOutfitsLookup, usePostOutfits } from '../../api/endpoints/outfits/outfits';
+import { useGetOutfits, useGetOutfitsLookup, usePostOutfits } from '../../api/endpoints/outfits/outfits';
 import { useGetWardrobe, useGetWardrobeCategories } from '../../api/endpoints/wardrobe/wardrobe';
 import { useGetUsersMe } from '../../api/endpoints/users/users';
 import {
@@ -135,12 +137,16 @@ function stagedItem(overrides: Partial<GetFittingRoomsFittingRoomId200ItemsItem>
   };
 }
 
-function roomDetail(items: GetFittingRoomsFittingRoomId200ItemsItem[], name = 'Fitting Room'): GetFittingRoomsFittingRoomId200 {
+function roomDetail(
+  items: GetFittingRoomsFittingRoomId200ItemsItem[],
+  name = 'Weekend Edit',
+  id = ROOM_ID,
+): GetFittingRoomsFittingRoomId200 {
   return {
-    id: ROOM_ID,
+    id,
     userId: 'user-1',
     name,
-    isDefault: true,
+    isDefault: id === ROOM_ID,
     itemCount: items.length,
     createdAt: '2026-05-01T00:00:00.000Z',
     items,
@@ -177,6 +183,42 @@ function renderPage() {
   );
   const rendered = render(element());
   return { ...rendered, queryClient, rerenderPage: () => rendered.rerender(element()) };
+}
+
+function LocationProbe() {
+  const location = useLocation();
+  return (
+    <output
+      data-testid="location-probe"
+      data-pathname={location.pathname}
+      data-state={JSON.stringify(location.state)}
+    />
+  );
+}
+
+function renderRouted(initialPath = '/fitting-room', initialState?: unknown) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const element = () => (
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[{ pathname: initialPath, state: initialState }]}>
+        <FittingRoomPage />
+        <LocationProbe />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const rendered = render(element());
+  return { ...rendered, queryClient, rerenderPage: () => rendered.rerender(element()) };
+}
+
+function roomSummary(room: GetFittingRoomsFittingRoomId200) {
+  return {
+    id: room.id,
+    userId: room.userId,
+    name: room.name,
+    isDefault: room.isDefault,
+    itemCount: room.itemCount,
+    createdAt: room.createdAt,
+  };
 }
 
 /**
@@ -258,6 +300,7 @@ beforeEach(() => {
   vi.mocked(usePatchFittingRoomsFittingRoomId).mockReturnValue({ mutateAsync: renameRoom, isPending: false } as never);
   vi.mocked(useDeleteFittingRoomsFittingRoomId).mockReturnValue({ mutateAsync: deleteRoom, isPending: false } as never);
   vi.mocked(usePostOutfits).mockReturnValue({ mutateAsync: saveOutfit } as never);
+  vi.mocked(useGetOutfits).mockReturnValue({ data: { outfits: [] }, isLoading: false } as never);
   vi.mocked(useGetWardrobe).mockReturnValue({
     data: [{
       id: 'item-1',
@@ -307,14 +350,22 @@ afterEach(() => {
 });
 
 describe('FittingRoomPage hierarchy and room', () => {
-  it('heads the page with Fitting Room and puts the room switcher below it', () => {
+  it('shows the Fitting Room context label, the selected room name as h1 and the Back link', () => {
     renderPage();
 
-    const heading = screen.getByRole('heading', { level: 1, name: 'Fitting Room' });
+    expect(screen.getByTestId('detail-context-label')).toHaveTextContent('Fitting Room');
+    const heading = screen.getByRole('heading', { level: 1, name: 'Weekend Edit' });
     expect(heading).toBeInTheDocument();
-    // The switcher follows the heading in document order, not above it.
-    const switcher = screen.getByRole('group', { name: 'Fitting rooms' });
-    expect(heading.compareDocumentPosition(switcher) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole('heading', { level: 1, name: 'Fitting Room' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Back to Fitting Rooms' })).toHaveAttribute('href', '/fitting-room');
+    // The detail has no room switcher or management group.
+    expect(screen.queryByRole('group', { name: 'Fitting rooms' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'New room' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Rename' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+    // The heading is above the first step content.
+    const wardrobeHeading = screen.getByRole('heading', { level: 2, name: 'Wardrobe' });
+    expect(heading.compareDocumentPosition(wardrobeHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('names the two areas exactly Wardrobe and To try on, each with one purpose sentence', () => {
@@ -341,7 +392,7 @@ describe('FittingRoomPage hierarchy and room', () => {
 
     expect(useGetFittingRoomsFittingRoomId).toHaveBeenCalledWith(ROOM_ID, expect.anything());
     expect(screen.getByTestId('to-try-on-row')).toHaveTextContent('T-Shirt');
-    expect(screen.getByRole('button', { name: /Fitting Room/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('heading', { level: 1, name: 'Weekend Edit' })).toBeInTheDocument();
   });
 
   it('stages an unstaged tile with one POST, presses it, and never ticks the piece', async () => {
@@ -440,14 +491,13 @@ describe('FittingRoomPage step model', () => {
     expect(labels.every((label) => label.tagName === 'P')).toBe(true);
   });
 
-  it('leaves Style Prompt and History unnumbered', () => {
+  it('leaves Style Prompt unnumbered and omits History from the detail', () => {
     renderPage();
 
     const stylePromptPanel = screen.getByRole('heading', { level: 2, name: /Style Prompt/ }).parentElement as HTMLElement;
-    const historyPanel = screen.getByRole('heading', { level: 2, name: 'History' }).parentElement as HTMLElement;
-
     expect(within(stylePromptPanel).queryAllByTestId('step-label')).toHaveLength(0);
-    expect(within(historyPanel).queryAllByTestId('step-label')).toHaveLength(0);
+    expect(screen.queryByRole('heading', { name: 'History' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Try-on history' })).toBeNull();
     // The optional field keeps saying it is optional instead of becoming a step.
     expect(screen.getByText('(optional)')).toBeInTheDocument();
   });
@@ -767,77 +817,30 @@ describe('FittingRoomPage compose paths', () => {
 
 });
 
-describe('FittingRoomPage room actions', () => {
+describe('FittingRoomPage detail staging', () => {
   beforeEach(() => {
     mockRoom(roomDetail([stagedItem()], 'Studio'));
   });
 
-
-  it('creates a room with the typed name only on submission', async () => {
-    const { rerenderPage } = renderPage();
-    const opener = screen.getByRole('button', { name: 'New room' });
-    await checkDialogDismissal(opener, () => screen.getByLabelText('Room name'));
-    expect(createRoom).not.toHaveBeenCalled();
-    fireEvent.click(opener);
-    fireEvent.change(screen.getByLabelText('Room name'), { target: { value: '  Dressing  ' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Create room' }));
-
-    expect(createRoom).toHaveBeenCalledWith({ data: { name: 'Dressing' } });
-    vi.mocked(usePostFittingRooms).mockReturnValue({ mutateAsync: createRoom, isPending: true } as never);
-    rerenderPage();
-    expect(screen.getByLabelText('Room name')).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Creating...' })).toBeDisabled();
-    checkPendingDialog(screen.getByRole('dialog', { name: 'New fitting room' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-  });
-
-  it('creates a room with no name at all, which the Service stores as Untitled Fitting Room', async () => {
+  it('puts the single Add from Outfit control in Step 1 above the wardrobe pieces only', () => {
     renderPage();
 
-    fireEvent.click(screen.getByRole('button', { name: 'New room' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Create room' }));
-
-    await waitFor(() => expect(createRoom).toHaveBeenCalledWith({ data: {} }));
+    const wardrobeRegion = screen.getByRole('region', { name: 'Wardrobe' });
+    const toTryOnRegion = screen.getByRole('region', { name: 'To try on' });
+    const addButtons = screen.getAllByRole('button', { name: 'Add from Outfit' });
+    expect(addButtons).toHaveLength(1);
+    expect(wardrobeRegion.contains(addButtons[0])).toBe(true);
+    expect(toTryOnRegion.contains(addButtons[0])).toBe(false);
+    const pieces = screen.getByRole('group', { name: 'Wardrobe pieces' });
+    expect(addButtons[0].compareDocumentPosition(pieces) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('renames the open room and holds a blank name with the length requirement', async () => {
+  it('opens the existing Add from Outfit Dialog from Step 1', async () => {
     renderPage();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
-    const input = screen.getByLabelText('Room name');
-    expect(input).toHaveValue('Studio');
-
-    fireEvent.change(input, { target: { value: '   ' } });
-    expect(screen.getByRole('button', { name: 'Save name' })).toBeDisabled();
-    expect(screen.getByRole('alert')).toHaveTextContent('1 to 200 characters');
-
-    fireEvent.change(input, { target: { value: 'x'.repeat(201) } });
-    expect(screen.getByRole('button', { name: 'Save name' })).toBeDisabled();
-    expect(screen.getByRole('alert')).toHaveTextContent('at most 200 characters');
-
-    fireEvent.change(input, { target: { value: 'Evening' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
-
-    await waitFor(() => expect(renameRoom).toHaveBeenCalledWith({ fittingRoomId: ROOM_ID, data: { name: 'Evening' } }));
-  });
-
-  it('deletes a room only after the confirmation and says what the delete does', async () => {
-    const { rerenderPage } = renderPage();
-    const opener = screen.getByRole('button', { name: 'Delete' });
-    await checkDialogDismissal(opener, () => screen.getByRole('button', { name: 'Cancel' }));
-    fireEvent.click(opener);
-    const dialog = screen.getByRole('dialog', { name: 'Delete Studio?' });
-    expect(dialog).toHaveTextContent('The pieces stay in your wardrobe');
-    expect(dialog).toHaveTextContent('your other rooms are untouched');
-    expect(deleteRoom).not.toHaveBeenCalled();
-
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete room' }));
-    expect(deleteRoom).toHaveBeenCalledWith({ fittingRoomId: ROOM_ID });
-    vi.mocked(useDeleteFittingRoomsFittingRoomId).mockReturnValue({ mutateAsync: deleteRoom, isPending: true } as never);
-    rerenderPage();
-    expect(within(dialog).getByRole('button', { name: 'Deleting...' })).toBeDisabled();
-    checkPendingDialog(dialog);
-    expect(deleteRoom).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Add from Outfit' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add from Outfit' });
+    expect(within(dialog).getByText('No outfits yet.')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
@@ -854,26 +857,236 @@ describe('FittingRoomPage room actions', () => {
     }));
     expect(refetchRoom).toHaveBeenCalled();
   });
+});
 
-  it('states the unnamed label for a blank name when the caller already owns a room', () => {
-    renderPage();
+describe('Fitting Rooms landing (desktop)', () => {
+  function setupRooms() {
+    const first = roomDetail([stagedItem({ id: 'item-1', name: 'T-Shirt' })], 'Weekend Edit', 'room-1');
+    const second = roomDetail(
+      [
+        stagedItem({
+          id: 'item-2',
+          name: 'Jeans',
+          archivedAt: '2026-05-10T00:00:00.000Z',
+          images: [],
+        }),
+      ],
+      'Second room',
+      'room-2',
+    );
+    rooms = [roomSummary(first), roomSummary(second)];
+    const byId = new Map<string, GetFittingRoomsFittingRoomId200>([
+      [first.id, first],
+      [second.id, second],
+    ]);
+    vi.mocked(useGetFittingRooms).mockImplementation(() => ({
+      data: { fittingRooms: rooms },
+      isLoading: false,
+      isError: false,
+    } as never));
+    vi.mocked(useGetFittingRoomsFittingRoomId).mockImplementation((id: string) => ({
+      data: byId.get(id),
+      isLoading: false,
+      isError: false,
+      refetch: refetchRoom,
+    } as never));
+    return { first, second, byId };
+  }
 
+  async function chooseSecondRoom() {
+    fireEvent.click(screen.getByRole('combobox', { name: 'Fitting room: Weekend Edit' }));
+    const option = await screen.findByRole('option', { name: 'Second room' });
+    fireEvent.pointerDown(option);
+    fireEvent.mouseUp(option);
+    fireEvent.click(option);
+    await waitFor(() => expect(screen.getByTestId('active-room-name')).toHaveTextContent('Second room'));
+  }
+
+  it('shows the plural landing, the official switcher as the first interactive control and read-only clothes', () => {
+    setupRooms();
+    renderRouted();
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Fitting Rooms' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 1, name: 'Fitting Room' })).toBeNull();
+    expect(screen.getByTestId('location-probe')).toHaveAttribute('data-pathname', '/fitting-room');
+    const switcher = screen.getByRole('combobox', { name: 'Fitting room: Weekend Edit' });
+    expect(switcher).toHaveAttribute('aria-haspopup', 'listbox');
+    expect(switcher).toHaveAttribute('aria-expanded', 'false');
+    const interactive = Array.from(document.querySelectorAll(
+      'a, button, input:not([aria-hidden="true"]), select, textarea, [role="combobox"], [role="button"], [role="switch"], [role="radio"], [role="link"]',
+    ));
+    expect(interactive[0]).toBe(switcher);
+    expect(interactive[1]).toBe(screen.getByRole('button', { name: 'New room' }));
+    expect(screen.getByTestId('active-room-name')).toHaveTextContent('Weekend Edit');
+    expect(screen.getByTestId('active-room-count')).toHaveTextContent('1 item');
+    expect(screen.getByTestId('room-clothes-grid')).toHaveTextContent('T-Shirt');
+    // The landing offers no staging, management, History or result action.
+    for (const name of ['Rename', 'Delete', 'History', 'View current result', 'Add from Outfit']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
+    const clothes = screen.getByTestId('room-clothes-grid');
+    expect(clothes.querySelectorAll('button, a, input, [role="button"]')).toHaveLength(0);
+  });
+
+  it('switches the whole scope across two rooms and keeps archived and image-less clothes read-only', async () => {
+    setupRooms();
+    renderRouted();
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Fitting room: Weekend Edit' }));
+    const listbox = await screen.findByRole('listbox');
+    const current = within(listbox).getByRole('option', { name: 'Weekend Edit' });
+    const other = within(listbox).getByRole('option', { name: 'Second room' });
+    expect(current).toHaveAttribute('aria-selected', 'true');
+    expect(other).toHaveAttribute('aria-selected', 'false');
+    // The official selected indicator is a non-colour current cue.
+    expect(current.querySelector('svg')).not.toBeNull();
+
+    fireEvent.pointerDown(other);
+    fireEvent.mouseUp(other);
+    fireEvent.click(other);
+    await waitFor(() => expect(screen.getByTestId('active-room-name')).toHaveTextContent('Second room'));
+    expect(screen.getByTestId('active-room-count')).toHaveTextContent('1 item');
+    expect(screen.getByTestId('room-clothes-grid')).toHaveTextContent('Jeans');
+    expect(screen.getByTestId('room-clothes-grid')).not.toHaveTextContent('T-Shirt');
+    expect(screen.getByTestId('room-clothes-archived')).toHaveTextContent('Archived');
+    expect(screen.getByTestId('room-clothes-grid')).toHaveTextContent('No Image');
+    expect(screen.getByTestId('room-clothes-grid').querySelectorAll('button, a, input, [role="button"]')).toHaveLength(0);
+  });
+
+  it('shows a clear empty-clothes state while Start stays available for a loaded empty room', () => {
+    const empty = roomDetail([], 'Empty room', 'room-1');
+    rooms = [roomSummary(empty)];
+    vi.mocked(useGetFittingRooms).mockReturnValue({
+      data: { fittingRooms: rooms },
+      isLoading: false,
+      isError: false,
+    } as never);
+    vi.mocked(useGetFittingRoomsFittingRoomId).mockReturnValue({
+      data: empty,
+      isLoading: false,
+      isError: false,
+      refetch: refetchRoom,
+    } as never);
+    renderRouted();
+
+    expect(screen.getByTestId('room-clothes-empty')).toHaveTextContent('No clothes in this room yet.');
+    expect(screen.queryByTestId('room-clothes-grid')).toBeNull();
+    expect(screen.getByTestId('active-room-count')).toHaveTextContent('0 items');
+    expect(screen.getByRole('button', { name: 'Start try-on' })).toBeEnabled();
+  });
+
+  it('starts the desktop detail with the selected room id in route state and the Back link returns', async () => {
+    setupRooms();
+    renderRouted();
+    await chooseSecondRoom();
+    fireEvent.click(screen.getByRole('button', { name: 'Start try-on' }));
+
+    await waitFor(() => expect(screen.getByTestId('location-probe')).toHaveAttribute('data-pathname', '/fitting-room/wizard'));
+    expect(JSON.parse(screen.getByTestId('location-probe').getAttribute('data-state') ?? 'null'))
+      .toMatchObject({ fittingRoomId: 'room-2' });
+    expect(screen.getByRole('heading', { level: 1, name: 'Second room' })).toBeInTheDocument();
+    expect(screen.getByTestId('detail-context-label')).toHaveTextContent('Fitting Room');
+    expect(screen.getByRole('heading', { level: 2, name: 'Wardrobe' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to Fitting Rooms' })).toHaveAttribute('href', '/fitting-room');
+    expect(generate).not.toHaveBeenCalled();
+    expect(saveOutfit).not.toHaveBeenCalled();
+    expect(stageItems).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('link', { name: 'Back to Fitting Rooms' }));
+    await waitFor(() => expect(screen.getByTestId('location-probe')).toHaveAttribute('data-pathname', '/fitting-room'));
+    expect(screen.getByRole('heading', { level: 1, name: 'Fitting Rooms' })).toBeInTheDocument();
+  });
+
+  it('disables the switcher and Start while the room list is loading, errors or is empty', () => {
+    vi.mocked(useGetFittingRooms).mockReturnValue({ data: undefined, isLoading: true, isError: false } as never);
+    const loading = renderRouted();
+    expect(screen.getByRole('combobox', { name: 'Fitting room' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Start try-on' })).toBeDisabled();
+    loading.unmount();
+
+    vi.mocked(useGetFittingRooms).mockReturnValue({ data: undefined, isLoading: false, isError: true } as never);
+    const errored = renderRouted();
+    expect(screen.getByRole('combobox', { name: 'Fitting room' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Start try-on' })).toBeDisabled();
+    expect(screen.getByRole('alert')).toHaveTextContent('Your fitting rooms could not be loaded');
+    expect(screen.getByRole('button', { name: 'New room' })).toBeEnabled();
+    errored.unmount();
+
+    rooms = [];
+    vi.mocked(useGetFittingRooms).mockReturnValue({ data: { fittingRooms: [] }, isLoading: false, isError: false } as never);
+    renderRouted();
+    expect(screen.getByRole('combobox', { name: 'Fitting room' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Start try-on' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'New room' })).toBeEnabled();
+    expect(screen.getByTestId('roomless-state')).toBeInTheDocument();
+  });
+
+  it('creates a room with the typed name on submission and selects the created room', async () => {
+    setupRooms();
+    createRoom.mockImplementation(async (variables: { data?: { name?: string } }) => {
+      const created = roomDetail([], variables.data?.name ?? 'Untitled Fitting Room', 'room-created');
+      rooms.push(roomSummary(created));
+      vi.mocked(useGetFittingRoomsFittingRoomId).mockImplementation((id: string) => ({
+        data: id === created.id ? created : undefined,
+        isLoading: false,
+        isError: false,
+        refetch: refetchRoom,
+      } as never));
+      return created;
+    });
+    renderRouted();
+    const opener = screen.getByRole('button', { name: 'New room' });
+    await checkDialogDismissal(opener, () => screen.getByLabelText('Room name'));
+    expect(createRoom).not.toHaveBeenCalled();
+    fireEvent.click(opener);
+    fireEvent.change(screen.getByLabelText('Room name'), { target: { value: '  Dressing  ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create room' }));
+    await waitFor(() => expect(createRoom).toHaveBeenCalledWith({ data: { name: 'Dressing' } }));
+    await waitFor(() => expect(screen.getByTestId('active-room-name')).toHaveTextContent('Dressing'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('creates a room with no name at all, which the Service stores as Untitled Fitting Room', async () => {
+    renderRouted();
     fireEvent.click(screen.getByRole('button', { name: 'New room' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create room' }));
+    await waitFor(() => expect(createRoom).toHaveBeenCalledWith({ data: {} }));
+  });
 
-    // Beside an existing room the create is not the default, so the hint keeps
-    // stating the ordinary name-less result.
+  it('keeps the create dialog open with the Service refusal message', async () => {
+    createRoom.mockRejectedValueOnce({
+      response: { status: 400, data: { message: 'This room name is not available.' } },
+    });
+    renderRouted();
+    fireEvent.click(screen.getByRole('button', { name: 'New room' }));
+    fireEvent.change(screen.getByLabelText('Room name'), { target: { value: 'Dressing' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create room' }));
+
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'New fitting room' })).toBeInTheDocument());
+    expect(screen.getByRole('alert')).toHaveTextContent('This room name is not available.');
+    expect(createRoom).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds the pending dialog and states the unnamed label when the caller already owns a room', () => {
+    const { rerenderPage } = renderRouted();
+    fireEvent.click(screen.getByRole('button', { name: 'New room' }));
     expect(screen.getByText(/Leave the name blank to store it as “Untitled Fitting Room”/)).toBeInTheDocument();
     expect(screen.getByLabelText('Room name')).toHaveAttribute('placeholder', 'Untitled Fitting Room');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create room' }));
+    expect(createRoom).toHaveBeenCalledTimes(1);
+    vi.mocked(usePostFittingRooms).mockReturnValue({ mutateAsync: createRoom, isPending: true } as never);
+    rerenderPage();
+    expect(screen.getByLabelText('Room name')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Creating...' })).toBeDisabled();
+    checkPendingDialog(screen.getByRole('dialog', { name: 'New fitting room' }));
   });
 
   it('states the default label for a blank name when the create would be the first room', () => {
-    mockRoom(undefined);
-    renderPage();
-
+    rooms = [];
+    vi.mocked(useGetFittingRooms).mockReturnValue({ data: { fittingRooms: [] }, isLoading: false, isError: false } as never);
+    renderRouted();
     fireEvent.click(screen.getByRole('button', { name: 'New room' }));
-
-    // The hint states what will actually be stored: a first room is the default,
-    // and the default is now labelled distinctly from a room the person named.
     expect(screen.getByText(/Leave the name blank to store it as “Default Fitting Room”/)).toBeInTheDocument();
     expect(screen.getByLabelText('Room name')).toHaveAttribute('placeholder', 'Default Fitting Room');
   });

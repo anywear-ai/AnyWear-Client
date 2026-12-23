@@ -280,7 +280,7 @@ const CAPABILITY_NOTICE = '[data-slot="chat-capability-notice"]';
 const NOTICE_ROUTES = [
   { path: '/dashboard', heading: 'Today' },
   { path: '/wardrobe', heading: 'Wardrobe' },
-  { path: '/fitting-room', heading: 'Fitting Room' },
+  { path: '/fitting-room', heading: 'Fitting Rooms' },
   { path: '/settings', heading: 'Settings' },
   { path: '/settings/account', heading: 'Account information' },
 ] as const;
@@ -1194,7 +1194,10 @@ test.describe('acceptance — Workbench state retention and desktop scroll/focus
     state.wardrobeItems = [wardrobeItem(1), wardrobeItem(2)];
     await installService(page, state);
     await page.goto('/fitting-room');
-    await expect(page.getByRole('heading', { name: 'Fitting Room', exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Rooms', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Default Fitting Room', exact: true })).toBeVisible({ timeout: 15_000 });
     const prompt = page.getByLabel('Describe optional style preferences');
     await prompt.fill('unsaved fitting room draft');
     const trySwitch = page.getByRole('switch', { name: 'Try it on now (1 credit)' });

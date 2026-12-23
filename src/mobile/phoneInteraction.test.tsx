@@ -240,6 +240,15 @@ describe('shell route helpers', () => {
     expect(topRowTitle('/settings')).toBe('Settings');
     expect(topRowTitle('/settings/device')).toBe('Settings');
     expect(topRowTitle('/wardrobe/add-photo')).toBe('Wardrobe');
+    expect(topRowTitle('/fitting-room')).toBe('Fitting Rooms');
+    expect(topRowTitle('/fitting-room/')).toBe('Fitting Rooms');
+    expect(topRowTitle('/fitting-room/wizard')).toBe('Fitting Room');
+    expect(topRowTitle('/fitting-room/wizard/1')).toBe('Fitting Room');
+    expect(topRowTitle('/fitting-room/wizard/1/add-from-outfit')).toBe('Fitting Room');
+    // The destination label and the root predicate keep the singular root name.
+    expect(activeShellRoot('/fitting-room')?.label).toBe('Fitting Room');
+    expect(activeShellRoot('/fitting-room/wizard')?.to).toBe('/fitting-room');
+    expect(topRowTitle('/fitting-room')).not.toBe(activeShellRoot('/fitting-room')?.label);
     // `/stylist` has no shell-specific label or ownership: it is just unmatched.
     expect(topRowTitle('/stylist')).toBe(topRowTitle('/mirror'));
     expect(topRowTitle('/stylist')).not.toBe('Stylist');
@@ -247,7 +256,9 @@ describe('shell route helpers', () => {
     expect(isPhoneOwnedRoute('/wardrobe/items/1')).toBe(true);
     expect(isPhoneOwnedRoute('/wardrobe/outfits/1')).toBe(true);
     expect(isPhoneOwnedRoute('/fitting-room/wizard/3')).toBe(true);
-    expect(isPhoneOwnedRoute('/fitting-room/wizard/2/add-from-outfit')).toBe(true);
+    expect(isPhoneOwnedRoute('/fitting-room/wizard/1/add-from-outfit')).toBe(true);
+    expect(isPhoneOwnedRoute('/fitting-room/wizard/2/add-from-outfit')).toBe(false);
+    expect(isPhoneOwnedRoute('/fitting-room/wizard')).toBe(false);
     expect(isPhoneOwnedRoute('/wardrobe')).toBe(false);
     expect(isPhoneOwnedRoute('/fitting-room')).toBe(false);
     expect(isPhoneOwnedRoute('/mirror')).toBe(false);
@@ -267,7 +278,7 @@ describe('shell route helpers', () => {
     }
     for (const nonRoot of [
       '/mirror', '/wardrobe/add-photo', '/wardrobe/items/1', '/wardrobe/outfits/1',
-      '/fitting-room/wizard/1', '/fitting-room/wizard/2/add-from-outfit', '/settings/account',
+      '/fitting-room/wizard/1', '/fitting-room/wizard/1/add-from-outfit', '/settings/account',
       '/dashboard/extra', '/wardrobe-extra', '/settingsfoo',
     ]) {
       expect(isTopLevelRoot(nonRoot)).toBe(false);

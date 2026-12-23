@@ -61,12 +61,14 @@ test('wardrobe and Fitting Room layouts fit target browser widths', async ({ pag
     await page.screenshot({ path: testInfo.outputPath(`wardrobe-${layout.width}.png`), fullPage: true });
 
     await page.goto('/fitting-room');
-    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Rooms' })).toBeVisible();
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
+    await expect(page).toHaveURL(layout.width < 768 ? /\/fitting-room\/wizard\/1$/ : /\/fitting-room\/wizard$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Default Fitting Room', exact: true })).toBeVisible();
     if (layout.width < 768) {
-      // Phone `/fitting-room` is the hub; Step 1 is the first pushed wizard page.
-      await page.getByRole('button', { name: 'Start', exact: true }).click();
+      // Phone `/fitting-room` is the landing; Step 1 is the first pushed detail page.
       await expect(page.getByText('Step 1 of 5')).toBeVisible();
-      await expect(page.getByRole('heading', { level: 1, name: 'Wardrobe', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { level: 2, name: 'Wardrobe', exact: true })).toBeVisible();
     } else {
       await expect(page.getByRole('heading', { level: 2, name: 'Wardrobe', exact: true })).toBeVisible();
       await expect(page.getByRole('heading', { level: 2, name: 'To try on', exact: true })).toBeVisible();

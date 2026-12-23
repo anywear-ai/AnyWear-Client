@@ -16,7 +16,7 @@ import {
 
 /**
  * One base-photo upload owned by the persistent Fitting Room session controller,
- * not by the Step 3 React tree. Leaving Step 3 (Back/hub navigation) cannot
+ * not by the Step 3 React tree. Leaving Step 3 (Back/landing navigation) cannot
  * abort the upload or lose its failure; every late write is bound to the draft
  * epoch that started it, so a room reset that replaces the draft is never
  * touched by the previous room's result.

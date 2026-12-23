@@ -48,7 +48,7 @@ export type PhoneGenerationKind = 'compose' | 'retry';
 
 /**
  * The controller's active generation attempt, shared by Compose, the terminal
- * Retry and hub History Retry. There is exactly one `submitting` attempt (the
+ * Retry and History Retry. There is exactly one `submitting` attempt (the
  * single-flight latch). Ambiguous failures move their original key/body into
  * the per-scope unresolved map so no later scope can overwrite them.
  */

@@ -1364,26 +1364,38 @@ test.describe('width-scoped phone target floor at a narrow fine pointer', () => 
   });
 });
 
-test.describe('Fitting Room phone hub and five-step wizard', () => {
-  test('walks the five pushed steps with gates, state persistence and terminal result', async ({ page }) => {
+test.describe('Fitting Rooms landing and the five-step Fitting Room detail', () => {
+  test('lands on Fitting Rooms, enters the room-name-first detail and walks the five pushed steps', async ({ page }) => {
     const state = await setupPhone(page);
     await page.goto('/fitting-room');
-    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room', exact: true })).toBeVisible();
-    await expect(page.getByRole('group', { name: 'Fitting rooms' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'History' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Start', exact: true })).toBeVisible();
-    const start = page.getByRole('button', { name: 'Start', exact: true });
+    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Rooms', exact: true })).toBeVisible();
+    await expect(page.getByTestId('shell-top-row')).toContainText('Fitting Rooms');
+    await expect(bar(page).getByRole('link', { name: 'Fitting Room', exact: true })).toBeVisible();
+    const switcher = page.getByRole('combobox');
+    await expect(switcher).toHaveAttribute('aria-haspopup', 'listbox');
+    await expect(switcher).toContainText('Default Fitting Room');
+    await expect(page.getByRole('heading', { name: 'History' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Rename', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'View current result', exact: true })).toHaveCount(0);
+    const start = page.getByRole('button', { name: 'Start try-on', exact: true });
+    await expect(start).toBeVisible();
     const historyBefore = await page.evaluate(() => history.length);
     await start.click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
     expect(await page.evaluate(() => history.length)).toBe(historyBefore + 1);
     await expect(page.getByText('Step 1 of 5')).toBeVisible();
-    await expect(page.getByRole('heading', { level: 1, name: 'Wardrobe' })).toBeVisible();
+    await expect(page.getByTestId('wizard-context-label')).toHaveText('Fitting Room');
+    await expect(page.getByRole('heading', { level: 1, name: 'Default Fitting Room', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2, name: 'Wardrobe', exact: true })).toBeVisible();
+    await expect(page.getByTestId('shell-top-row')).toContainText('Fitting Room');
+    await expect(page.getByTestId('shell-top-row')).not.toContainText('Fitting Rooms');
     await expect(bar(page).getByRole('link', { name: 'Fitting Room', exact: true })).toHaveAttribute('aria-current', 'location');
     await expect(page.getByTestId('top-row-back')).toHaveAccessibleName('Back');
     const next1 = page.getByRole('button', { name: 'Next: To try on', exact: true });
     await expect(next1).toBeEnabled();
-    await expect(page.getByText('Stage pieces here, or choose a saved outfit in the next step.')).toBeVisible();
+    await expect(page.getByText('Stage pieces here, or choose a saved outfit with Add from Outfit above.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Add from Outfit', exact: true })).toHaveCount(1);
 
     await page.getByRole('button', { name: 'Add T-Shirt to try on', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Remove T-Shirt from try on', exact: true })).toBeVisible();
@@ -1392,8 +1404,9 @@ test.describe('Fitting Room phone hub and five-step wizard', () => {
 
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/2$/);
     await expect(page.getByText('Step 2 of 5')).toBeVisible();
-    await expect(page.getByRole('heading', { level: 1, name: 'To try on' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Add from Outfit', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Default Fitting Room', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2, name: 'To try on', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Add from Outfit', exact: true })).toHaveCount(0);
     const next2 = page.getByRole('button', { name: 'Next: Choose base photo', exact: true });
     await expect(next2).toBeDisabled();
     await expect(page.getByText('Select 1 to 5 pieces to continue.')).toBeVisible();
@@ -1404,14 +1417,16 @@ test.describe('Fitting Room phone hub and five-step wizard', () => {
 
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/3$/);
     await expect(page.getByText('Step 3 of 5')).toBeVisible();
-    await expect(page.getByRole('heading', { level: 1, name: 'Choose a base photo' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Default Fitting Room', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2, name: 'Choose a base photo', exact: true })).toBeVisible();
     const next3 = page.getByRole('button', { name: 'Next: Compose outfit', exact: true });
     await expect(next3).toBeEnabled();
     await next3.click();
 
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/4$/);
     await expect(page.getByText('Step 4 of 5')).toBeVisible();
-    await expect(page.getByRole('heading', { level: 1, name: 'Compose your outfit' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Default Fitting Room', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2, name: 'Compose your outfit', exact: true })).toBeVisible();
     expect(await page.getByRole('button', { name: /^Next/ }).count()).toBe(0);
     const prompt = page.getByLabel('Describe optional style preferences');
     await prompt.fill('studio lighting');
@@ -1425,7 +1440,8 @@ test.describe('Fitting Room phone hub and five-step wizard', () => {
 
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
     await expect(page.getByText('Step 5 of 5')).toBeVisible();
-    await expect(page.getByRole('heading', { level: 1, name: 'Your try-on result' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Default Fitting Room', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2, name: 'Your try-on result', exact: true })).toBeVisible();
     await expect(page.getByRole('img', { name: 'Try-on result' })).toBeVisible();
     expect(await page.getByRole('button', { name: /^Next/ }).count()).toBe(0);
     await expect(page.getByRole('radio', { name: '5 stars' })).toBeVisible();
@@ -1437,26 +1453,26 @@ test.describe('Fitting Room phone hub and five-step wizard', () => {
     await expect(page.getByLabel('Describe optional style preferences')).toHaveValue('studio lighting');
     await expect(page.getByRole('button', { name: 'Generating...', exact: true }).or(page.getByRole('button', { name: 'Generate try-on', exact: true }))).toBeVisible();
 
-    // Back through the prior steps reaches the hub; Continue resumes the draft.
+    // Back through the prior steps reaches the landing; Start try-on resumes the draft.
     for (const target of [3, 2, 1]) {
       await page.getByTestId('top-row-back').click();
       await expect(page).toHaveURL(new RegExp(`/fitting-room/wizard/${target}$`));
     }
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/fitting-room$/);
-    const continueButton = page.getByRole('button', { name: 'Continue', exact: true });
-    await expect(continueButton).toBeVisible();
-    await continueButton.click();
+    const startAgain = page.getByRole('button', { name: 'Start try-on', exact: true });
+    await expect(startAgain).toBeVisible();
+    await startAgain.click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
     await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeEnabled();
     await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Selected T-Shirt', exact: true })).toBeVisible();
 
-    // A cold/direct wizard step without a draft replaces to the hub with a passive notice.
+    // A cold/direct wizard step without a draft replaces to the landing with a passive notice.
     await page.goto('/fitting-room/wizard/3');
     await expect(page).toHaveURL(/\/fitting-room$/);
-    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room', exact: true })).toBeVisible();
-    await expect(page.getByText('Start a try-on from the Fitting Room hub to continue.')).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Rooms', exact: true })).toBeVisible();
+    await expect(page.getByText('Start a try-on from Fitting Rooms to continue.')).toBeVisible();
     await expect(page.getByTestId('top-row-back')).toHaveCount(0);
   });
 
@@ -1464,7 +1480,7 @@ test.describe('Fitting Room phone hub and five-step wizard', () => {
     const state = makeState({ basePhotos: [] });
     await setupPhone(page, state);
     await page.goto('/fitting-room');
-    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
     await page.getByRole('button', { name: 'Add T-Shirt to try on', exact: true }).click();
     await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
     await page.getByRole('button', { name: 'Select T-Shirt', exact: true }).click();
@@ -1484,7 +1500,7 @@ test.describe('Fitting Room phone hub and five-step wizard', () => {
     await save.click();
     await expect.poll(() => state.mutations.filter((entry) => entry.path === '/outfits')).toHaveLength(1);
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/4$/);
-    await expect(page.getByRole('heading', { level: 1, name: 'Compose your outfit' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2, name: 'Compose your outfit', exact: true })).toBeVisible();
   });
 
   test('a 400 refusal from Generate untickes the named rows and keeps the draft on Step 4', async ({ page }) => {
@@ -1495,7 +1511,7 @@ test.describe('Fitting Room phone hub and five-step wizard', () => {
     };
     await setupPhone(page, state);
     await page.goto('/fitting-room');
-    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
     await page.getByRole('button', { name: 'Add T-Shirt to try on', exact: true }).click();
     await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
     await page.getByRole('button', { name: 'Select T-Shirt', exact: true }).click();
@@ -1529,12 +1545,60 @@ test.describe('Fitting Room phone hub and five-step wizard', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Wardrobe' })).toBeVisible();
   });
 
-  test('hub room controls use an inline New room form, a Rename Drawer and Delete Dialog; room change resets the draft', async ({ page }) => {
+  test('the landing uses the official room switcher and an inline New room form; it has no Rename, Delete or History', async ({ page }) => {
     const state = makeState();
     state.rooms.push({ id: ROOM_ID_2, name: 'Second room' });
     await setupPhone(page, state);
     await page.goto('/fitting-room');
-    await expect(page.getByRole('button', { name: /Second room/ })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Rooms', exact: true })).toBeVisible();
+    const switcher = page.getByRole('combobox');
+    await expect(switcher).toHaveAttribute('aria-haspopup', 'listbox');
+    await expect(switcher).toHaveAttribute('aria-expanded', 'false');
+    await expect(switcher).toContainText('Default Fitting Room');
+    await expect(switcher).toHaveAccessibleName(/Fitting room: Default Fitting Room/);
+    const firstInteractive = await page.evaluate(() => {
+      const region = document.querySelector('[data-testid="route-region"]') ?? document;
+      const candidates = [...region.querySelectorAll('a, button, input, select, textarea, [role="combobox"], [role="button"]')]
+        .filter((element) => !element.hasAttribute('hidden')
+          && element.getAttribute('aria-hidden') !== 'true'
+          && (element as HTMLElement).tabIndex >= 0);
+      return {
+        id: candidates[0]?.id ?? null,
+        role: candidates[0]?.getAttribute('role') ?? null,
+      };
+    });
+    expect(firstInteractive).toEqual({ id: 'fitting-room-switcher', role: 'combobox' });
+    const switcherBox = await switcher.boundingBox();
+    expect(switcherBox!.height).toBeGreaterThanOrEqual(44);
+    await expect(page.getByRole('group', { name: 'Fitting rooms' })).toHaveCount(0);
+    for (const name of ['Rename', 'Delete', 'View current result', 'Add from Outfit']) {
+      await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
+    }
+    await expect(page.getByRole('heading', { name: 'History' })).toHaveCount(0);
+
+    await switcher.click();
+    const listbox = page.getByRole('listbox');
+    await expect(listbox).toBeVisible();
+    await expect(switcher).toHaveAttribute('aria-expanded', 'true');
+    await expect(listbox.getByRole('option')).toHaveCount(2);
+    const current = listbox.getByRole('option', { name: 'Default Fitting Room', exact: true });
+    const other = listbox.getByRole('option', { name: 'Second room', exact: true });
+    await expect(current).toHaveAttribute('aria-selected', 'true');
+    await expect(other).toHaveAttribute('aria-selected', 'false');
+    await expect(current.locator('svg')).toHaveCount(1);
+    await expect(other.locator('svg')).toHaveCount(0);
+    for (const option of await listbox.getByRole('option').all()) {
+      const box = await option.boundingBox();
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+    }
+    await page.keyboard.press('Escape');
+    await expect(listbox).toHaveCount(0);
+    await expect(switcher).toBeFocused();
+
+    await switcher.click();
+    await page.getByRole('option', { name: 'Second room', exact: true }).click();
+    await expect(switcher).toContainText('Second room');
+    await expect(page.getByTestId('active-room-name')).toHaveText('Second room');
 
     // Inline creation — page-owned form, not a dialog or drawer.
     await page.getByRole('button', { name: 'New room', exact: true }).click();
@@ -1542,29 +1606,30 @@ test.describe('Fitting Room phone hub and five-step wizard', () => {
     await expect(nameInput).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.locator('[data-slot="drawer-content"]')).toHaveCount(0);
+    await expect(page.getByText(/Leave the name blank to store it as “Untitled Fitting Room”/)).toBeVisible();
     await nameInput.fill('Third room');
     await page.getByRole('button', { name: 'Create room', exact: true }).click();
-    await expect(page.getByRole('button', { name: /Third room/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: /Third room/ })).toHaveAttribute('aria-pressed', 'true');
+    await expect(switcher).toContainText('Third room');
+    await expect(page.getByTestId('active-room-name')).toHaveText('Third room');
+  });
 
-    // Rename stays a Drawer on phone.
-    await page.getByRole('button', { name: 'Rename', exact: true }).click();
-    const renameDialog = page.getByRole('dialog', { name: 'Rename fitting room' });
-    await expect(renameDialog).toBeVisible();
-    await expect(page.locator('[data-slot="drawer-content"]')).toBeVisible();
-    await page.getByLabel('Room name', { exact: true }).fill('Renamed room');
-    await page.getByRole('button', { name: 'Save name', exact: true }).click();
-    await expect(renameDialog).toHaveCount(0);
-    await expect(page.getByRole('button', { name: /Renamed room/ })).toHaveAttribute('aria-pressed', 'true');
+  test('phone exact /fitting-room/wizard redirects to the landing', async ({ page }) => {
+    await setupPhone(page);
+    await page.goto('/fitting-room/wizard');
+    await expect(page).toHaveURL(/\/fitting-room$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Rooms', exact: true })).toBeVisible();
+    await expect(page.getByText('Step 1 of 5')).toHaveCount(0);
+  });
 
-    // Delete is the registered destructive confirmation Dialog.
-    await page.getByRole('button', { name: 'Delete', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: /Delete Renamed room\?/ })).toBeVisible();
-    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(page.getByRole('dialog', { name: /Delete Renamed room\?/ })).toHaveCount(0);
+  test('the old Step-2 Add from Outfit chooser route is no longer registered', async ({ page }) => {
+    await setupPhone(page);
+    await page.goto('/fitting-room/wizard/2/add-from-outfit');
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/2\/add-from-outfit$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Add from Outfit', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('radiogroup')).toHaveCount(0);
+    await expect(page.getByText('Step 2 of 5')).toHaveCount(0);
   });
 });
-
 test.describe('phone full-page Edit Outfit and Dialog register', () => {
   test('the full page stays mounted under the Generate Look Dialog; cancel sends nothing and restores focus', async ({ page }) => {
     const state = await setupPhone(page);
@@ -1605,7 +1670,7 @@ test.describe('phone full-page Edit Outfit and Dialog register', () => {
 });
 
 async function walkToCompose(page: Page) {
-  await page.getByRole('button', { name: 'Start', exact: true }).click();
+  await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
   await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
   await page.getByRole('button', { name: 'Add T-Shirt to try on', exact: true }).click();
   await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
@@ -1685,10 +1750,61 @@ test.describe('desktop direct-ID surfaces stay desktop and keep Dialog-over-Ward
 
     await page.goto('/fitting-room/wizard/3');
     await expect(page).toHaveURL(/\/fitting-room$/);
-    await expect(page.getByRole('heading', { level: 2, name: 'To try on', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Rooms', exact: true })).toBeVisible();
     await expect(page.getByText('Step 3 of 5')).toHaveCount(0);
     await expect(page.getByRole('navigation', { name: 'Mobile navigation' })).toHaveCount(0);
     await expect(page.getByTestId('top-row-back')).toHaveCount(0);
+  });
+
+  test('desktop Fitting Rooms landing enters the stacked detail at /fitting-room/wizard with the selected room', async ({ page }) => {
+    const state = makeState({ stagedIds: [ITEM_ID] });
+    state.rooms.push({ id: ROOM_ID_2, name: 'Weekend Edit' });
+    state.selection = [ITEM_ID_2];
+    await setupPhone(page, state);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/fitting-room');
+    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Rooms', exact: true })).toBeVisible();
+    await expect(page.getByTestId('shell-top-row')).toContainText('Fitting Rooms');
+    await expect(page.getByRole('navigation', { name: 'Primary navigation' })
+      .getByRole('link', { name: 'Fitting Room', exact: true })).toBeVisible();
+    const switcher = page.getByRole('combobox');
+    await expect(switcher).toContainText('Default Fitting Room');
+    await expect(switcher).toHaveAttribute('aria-haspopup', 'listbox');
+    await expect(switcher).toHaveAttribute('aria-expanded', 'false');
+    await switcher.click();
+    const listbox = page.getByRole('listbox');
+    await expect(listbox).toBeVisible();
+    await expect(switcher).toHaveAttribute('aria-expanded', 'true');
+    await expect(listbox.getByRole('option')).toHaveCount(2);
+    await expect(listbox.getByRole('option', { name: 'Default Fitting Room', exact: true }))
+      .toHaveAttribute('aria-selected', 'true');
+    await expect(listbox.getByRole('option', { name: 'Weekend Edit', exact: true }))
+      .toHaveAttribute('aria-selected', 'false');
+    await listbox.getByRole('option', { name: 'Weekend Edit', exact: true }).click();
+    await expect(switcher).toContainText('Weekend Edit');
+    await expect(page.getByTestId('active-room-name')).toHaveText('Weekend Edit');
+    await expect(page.getByTestId('room-clothes-grid')).toContainText('Jeans');
+    await expect(page.getByTestId('room-clothes-grid')).not.toContainText('T-Shirt');
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Weekend Edit', exact: true })).toBeVisible();
+    await expect(page.getByTestId('detail-context-label')).toHaveText('Fitting Room');
+    for (const title of ['Wardrobe', 'To try on', 'Choose a base photo', 'Compose your outfit', 'Your try-on result']) {
+      await expect(page.getByRole('heading', { level: 2, name: title, exact: true })).toBeVisible();
+    }
+    await expect(page.getByText('Step 1', { exact: true })).toBeVisible();
+    await expect(page.getByText('Step 5', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Add from Outfit', exact: true })).toHaveCount(1);
+    await expect(page.getByRole('link', { name: 'Back to Fitting Rooms', exact: true })).toHaveAttribute('href', '/fitting-room');
+    const routeState = await page.evaluate(() => {
+      const state = (window.history.state as { usr?: { fittingRoomId?: string } } | null)?.usr;
+      return state ?? null;
+    });
+    expect(routeState).toMatchObject({ fittingRoomId: ROOM_ID_2 });
+    expect(state.mutations).toEqual([]);
+    await page.getByRole('link', { name: 'Back to Fitting Rooms', exact: true }).click();
+    await expect(page).toHaveURL(/\/fitting-room$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Rooms', exact: true })).toBeVisible();
   });
 
   test('desktop direct outfit Generate Look uses one modal at a time and cancel restores the editor and focus', async ({ page }) => {
@@ -1806,7 +1922,7 @@ test.describe('desktop direct-ID surfaces stay desktop and keep Dialog-over-Ward
 });
 
 test.describe('phone wizard review fixes', () => {
-  test('accepted pending generation survives room switch/create/delete; View current result never rewrites the reset draft', async ({ page }) => {
+  test('accepted pending generation stays detached across room switch and creation; View current result is omitted', async ({ page }) => {
     const state = makeState({ generationStatus: 'Pending' });
     state.rooms.push({ id: ROOM_ID_2, name: 'Second room' });
     await setupPhone(page, state);
@@ -1818,7 +1934,7 @@ test.describe('phone wizard review fixes', () => {
     await expect(page.getByText('Step 5 of 5')).toBeVisible();
     await expect(page.getByText(/Creating your preview/)).toBeVisible();
 
-    // Back to Compose, then walk back to the hub while the accepted run is pending.
+    // Back to Compose, then walk back to the landing while the accepted run is pending.
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/4$/);
     await page.getByLabel('Describe optional style preferences').fill('unsaved draft prompt');
@@ -1829,68 +1945,62 @@ test.describe('phone wizard review fixes', () => {
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/fitting-room$/);
 
-    // 202 already accepted: room controls are NOT locked by polling.
-    const viewResult = page.getByRole('button', { name: 'View current result', exact: true });
-    await expect(viewResult).toBeVisible();
-    await expect(viewResult).toBeEnabled();
-    for (const name of ['New room', 'Rename', 'Delete']) {
-      await expect(page.getByRole('button', { name, exact: true })).toBeEnabled();
-    }
-    await expect(page.getByRole('button', { name: /Second room/ })).toBeEnabled();
-    await expect(page.getByRole('button', { name: /Default Fitting Room/ })).toBeEnabled();
+    // 202 already accepted: polling does not lock the landing or its room switcher.
+    await expect(page.getByRole('button', { name: 'View current result', exact: true })).toHaveCount(0);
+    const switcher = page.getByRole('combobox');
+    await expect(switcher).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'New room', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Start try-on', exact: true })).toBeEnabled();
 
-    // Room switch resets the draft but leaves the accepted outcome visible.
-    await page.getByRole('button', { name: /Second room/ }).click();
-    await expect(page.getByRole('button', { name: /Second room/ })).toHaveAttribute('aria-pressed', 'true');
-    await expect(viewResult).toBeVisible();
-    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    // The switcher replaces the whole scope and resets only the room-bound draft.
+    await switcher.click();
+    await page.getByRole('option', { name: 'Second room', exact: true }).click();
+    await expect(switcher).toContainText('Second room');
+    await expect(page.getByTestId('active-room-name')).toHaveText('Second room');
+    const afterSwitch = await page.evaluate(async () => {
+      const session = await import('/src/mobile/fittingRoomSession.ts');
+      const current = session.getFittingRoomSession();
+      return {
+        roomId: current.draft?.roomId,
+        step: current.draft?.step,
+        prompt: current.draft?.prompt,
+        accepted: current.accepted?.generationId,
+      };
+    });
+    expect(afterSwitch).toEqual({
+      roomId: ROOM_ID_2,
+      step: 1,
+      prompt: '',
+      accepted: state.generationIds[0],
+    });
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
-    await expect(page.getByText('Step 1 of 5')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeEnabled();
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/fitting-room$/);
 
-    // Viewing the accepted result must not turn the reset draft back into Step 5.
-    await viewResult.click();
-    await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
-    await expect(page.getByText('Step 5 of 5')).toBeVisible();
-    await expect(page.getByText(/Creating your preview/)).toBeVisible();
-    await page.getByTestId('top-row-back').click();
-    await expect(page).toHaveURL(/\/fitting-room$/);
-    await page.getByRole('button', { name: 'Continue', exact: true }).click();
-    await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
-    await expect(page.getByText('Step 1 of 5')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeEnabled();
-    await page.getByTestId('top-row-back').click();
-    await expect(page).toHaveURL(/\/fitting-room$/);
-
-    // Create while the accepted run is pending: creation is guarded while pending
-    // and View current result is disabled by the same route-leave guard.
+    // Inline creation is guarded while pending; its success selects the new room
+    // without touching the detached accepted outcome.
     const createGate = deferred();
     state.roomCreateWait = createGate.promise;
     await page.getByRole('button', { name: 'New room', exact: true }).click();
     await page.getByLabel('Room name', { exact: true }).fill('Third room');
     await page.getByRole('button', { name: 'Create room', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Creating...', exact: true })).toBeVisible();
-    await expect(viewResult).toBeDisabled();
+    await expect(switcher).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Start try-on', exact: true })).toBeDisabled();
     await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled();
     await expect(page).toHaveURL(/\/fitting-room$/);
     createGate.resolve();
-    await expect(page.getByRole('button', { name: /Third room/ })).toHaveAttribute('aria-pressed', 'true');
-    await expect(viewResult).toBeEnabled();
-    await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeEnabled();
-    await expect(viewResult).toBeVisible();
-
-    // Deleting that new room resets the draft only; the accepted outcome stays.
-    await page.getByRole('button', { name: 'Delete', exact: true }).click();
-    const deleteDialog = page.getByRole('dialog', { name: 'Delete Third room?' });
-    await expect(deleteDialog).toBeVisible();
-    await deleteDialog.getByRole('button', { name: 'Delete room', exact: true }).click();
-    await expect(deleteDialog).toHaveCount(0);
-    await expect(page.getByRole('button', { name: /Third room/ })).toHaveCount(0);
-    await expect(viewResult).toBeVisible();
-    await expect(viewResult).toBeEnabled();
-    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(switcher).toContainText('Third room');
+    await expect(page.getByTestId('active-room-name')).toHaveText('Third room');
+    await expect(page.getByRole('button', { name: 'Start try-on', exact: true })).toBeEnabled();
+    const acceptedAfterCreate = await page.evaluate(async () => {
+      const session = await import('/src/mobile/fittingRoomSession.ts');
+      return session.getFittingRoomSession().accepted?.generationId ?? null;
+    });
+    expect(acceptedAfterCreate).toBe(state.generationIds[0]);
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
   });
 
@@ -1918,8 +2028,10 @@ test.describe('phone wizard review fixes', () => {
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/fitting-room$/);
 
-    await page.getByRole('button', { name: /Second room/ }).click();
-    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await page.getByRole('combobox').click();
+    await page.getByRole('option', { name: 'Second room', exact: true }).click();
+    await expect(page.getByTestId('active-room-name')).toHaveText('Second room');
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
     await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeEnabled();
     await page.getByRole('button', { name: 'Add T-Shirt to try on', exact: true }).click();
@@ -1969,7 +2081,7 @@ test.describe('phone wizard review fixes', () => {
     });
     expect(state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
 
-    // In flight: hub room controls are locked. Back out to the hub while held.
+    // In flight: the landing room controls and Start stay locked. Back out while held.
     for (const step of [3, 2, 1]) {
       await page.getByTestId('top-row-back').click();
       await expect(page).toHaveURL(new RegExp(`/fitting-room/wizard/${step}$`));
@@ -1977,22 +2089,25 @@ test.describe('phone wizard review fixes', () => {
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/fitting-room$/);
     await expect(page.getByRole('button', { name: 'New room', exact: true })).toBeDisabled();
-    await expect(page.getByRole('button', { name: 'Rename', exact: true })).toBeDisabled();
-    await expect(page.getByRole('button', { name: /Default Fitting Room/ })).toBeDisabled();
+    await expect(page.getByRole('combobox')).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Start try-on', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Rename', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'View current result', exact: true })).toHaveCount(0);
 
     gate.resolve();
     await expect(page.getByRole('button', { name: 'New room', exact: true })).toBeEnabled();
-    await expect(page.getByRole('button', { name: 'View current result', exact: true })).toBeVisible();
+    await expect(page.getByRole('combobox')).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Start try-on', exact: true })).toBeEnabled();
     await expect(page).toHaveURL(/\/fitting-room$/);
     expect(state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
     expect(state.generationIds).toHaveLength(1);
 
-    // Visiting the accepted result and returning never creates another POST.
-    await page.getByRole('button', { name: 'View current result', exact: true }).click();
+    // Reopening the accepted outcome never creates another POST.
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/fitting-room$/);
-    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
     expect(state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
     expect(state.generationIds).toHaveLength(1);
@@ -2016,7 +2131,7 @@ test.describe('phone wizard review fixes', () => {
     const state = makeState({ basePhotos: [] });
     await setupPhone(page, state);
     await page.goto('/fitting-room');
-    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
     await page.getByRole('button', { name: 'Add T-Shirt to try on', exact: true }).click();
     await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
     await page.getByRole('button', { name: 'Select T-Shirt', exact: true }).click();
@@ -2061,12 +2176,15 @@ test.describe('phone wizard review fixes', () => {
     await expect(page).toHaveURL(/\/fitting-room$/);
     await expect(page.getByRole('button', { name: 'Creating...', exact: true })).toBeDisabled();
     await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled();
+    await expect(page.getByRole('combobox')).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Start try-on', exact: true })).toBeDisabled();
 
     createGate.resolve();
-    await expect(page.getByRole('button', { name: /Guarded room/ })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('combobox')).toContainText('Guarded room');
+    await expect(page.getByTestId('active-room-name')).toHaveText('Guarded room');
     await expect(page.getByRole('button', { name: 'Creating...', exact: true })).toHaveCount(0);
     // Resolution restores normal navigation: the wizard entry pushes Step 1.
-    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
     await expect(page.getByText('Step 1 of 5')).toBeVisible();
   });
@@ -2076,7 +2194,7 @@ test.describe('post-audit fixes', () => {
   test('a base-photo upload survives Back/revisit and resolves into the same draft', async ({ page }) => {
     const state = await setupPhone(page);
     await page.goto('/fitting-room');
-    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
     await page.getByRole('button', { name: 'Add T-Shirt to try on', exact: true }).click();
     await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
     await page.getByRole('button', { name: 'Select T-Shirt', exact: true }).click();
@@ -2111,7 +2229,7 @@ test.describe('post-audit fixes', () => {
     state.rooms.push({ id: ROOM_ID_2, name: 'Second room' });
     await setupPhone(page, state);
     await page.goto('/fitting-room');
-    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
     await page.getByRole('button', { name: 'Add T-Shirt to try on', exact: true }).click();
     await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
     await page.getByRole('button', { name: 'Select T-Shirt', exact: true }).click();
@@ -2128,8 +2246,10 @@ test.describe('post-audit fixes', () => {
     }
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/fitting-room$/);
-    await page.getByRole('button', { name: /Second room/ }).click();
-    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await page.getByRole('combobox').click();
+    await page.getByRole('option', { name: 'Second room', exact: true }).click();
+    await expect(page.getByTestId('active-room-name')).toHaveText('Second room');
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
     await page.getByRole('button', { name: 'Add T-Shirt to try on', exact: true }).click();
     await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
     await page.getByRole('button', { name: 'Select T-Shirt', exact: true }).click();
@@ -2196,8 +2316,10 @@ test.describe('post-audit fixes', () => {
     }
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/fitting-room$/);
-    await page.getByRole('button', { name: /Second room/ }).click();
-    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await page.getByRole('combobox').click();
+    await page.getByRole('option', { name: 'Second room', exact: true }).click();
+    await expect(page.getByTestId('active-room-name')).toHaveText('Second room');
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
     const savedNotice = page.getByText(/Weekend Casual is saved in My Outfits/);
     await expect(savedNotice).toHaveCount(0);
@@ -2211,78 +2333,85 @@ test.describe('post-audit fixes', () => {
     await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeEnabled();
   });
 
-  for (const width of [360, 390]) {
-    test(`long and unbroken room names stay contained on the hub and Delete dialog at ${width}px`, async ({ page }) => {
+  for (const width of [320, 390]) {
+    test(`long and unbroken room names wrap in the switcher and heading without overflow at ${width}px`, async ({ page }) => {
       const state = makeState();
       const longName = `Room-${'W'.repeat(110)}${'室'.repeat(70)}`;
       state.rooms[0].name = longName;
+      state.rooms.push({ id: ROOM_ID_2, name: `Second-${'长'.repeat(120)}${'L'.repeat(80)}` });
       await setupPhone(page, state);
       await page.setViewportSize({ width, height: 800 });
       await page.goto('/fitting-room');
-      await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room', exact: true })).toBeVisible();
-      const roomButton = page.locator('[role="group"][aria-label="Fitting rooms"] button').first();
-      await expect(roomButton).toBeVisible();
-      const roomFit = await roomButton.evaluate((element) => {
-        const name = element.querySelector('[data-room-name]') as HTMLElement | null;
+      await expect(page.getByRole('heading', { level: 1, name: 'Fitting Rooms', exact: true })).toBeVisible();
+      const switcher = page.getByRole('combobox');
+      await expect(switcher).toBeVisible();
+      const triggerFit = await switcher.evaluate((element) => {
+        const value = element.querySelector('[data-slot="select-value"]') as HTMLElement | null;
         const rect = element.getBoundingClientRect();
-        const nameRect = name?.getBoundingClientRect();
         return {
-          buttonWidth: rect.width,
-          buttonRight: rect.right,
-          buttonHeight: rect.height,
-          buttonScrollWidth: element.scrollWidth,
-          buttonClientWidth: element.clientWidth,
-          nameText: name?.textContent ?? '',
-          nameScrollWidth: name?.scrollWidth ?? 0,
-          nameClientWidth: name?.clientWidth ?? 0,
-          nameRight: nameRect?.right ?? 0,
-          viewport: window.innerWidth,
-          documentScrollWidth: document.documentElement.scrollWidth,
-          documentClientWidth: document.documentElement.clientWidth,
-        };
-      });
-      expect(roomFit.nameText).toBe(longName);
-      expect(roomFit.buttonHeight).toBeGreaterThanOrEqual(44);
-      expect(roomFit.buttonRight).toBeLessThanOrEqual(width + 1);
-      expect(roomFit.nameRight).toBeLessThanOrEqual(width + 1);
-      expect(roomFit.buttonScrollWidth).toBeLessThanOrEqual(roomFit.buttonClientWidth + 1);
-      expect(roomFit.nameScrollWidth).toBeLessThanOrEqual(roomFit.nameClientWidth + 1);
-      expect(roomFit.documentScrollWidth).toBeLessThanOrEqual(roomFit.documentClientWidth);
-
-      await page.getByRole('button', { name: 'Delete', exact: true }).click();
-      const dialog = page.getByRole('dialog');
-      await expect(dialog).toBeVisible();
-      await page.waitForTimeout(350);
-      const dialogFit = await dialog.evaluate((element) => {
-        const title = element.querySelector('[data-slot="dialog-title"]') as HTMLElement | null;
-        const rect = element.getBoundingClientRect();
-        const titleRect = title?.getBoundingClientRect();
-        return {
+          text: value?.textContent ?? '',
+          width: rect.width,
           right: rect.right,
-          left: rect.left,
-          titleText: title?.textContent ?? '',
-          titleScrollWidth: title?.scrollWidth ?? 0,
-          titleClientWidth: title?.clientWidth ?? 0,
-          titleRight: titleRect?.right ?? 0,
+          height: rect.height,
+          scrollWidth: element.scrollWidth,
+          clientWidth: element.clientWidth,
+          valueScrollWidth: value?.scrollWidth ?? 0,
+          valueClientWidth: value?.clientWidth ?? 0,
           documentScrollWidth: document.documentElement.scrollWidth,
           documentClientWidth: document.documentElement.clientWidth,
         };
       });
-      expect(dialogFit.titleText).toContain('Room-WWWW');
-      expect(dialogFit.titleText).toContain('室');
-      expect(dialogFit.left).toBeGreaterThanOrEqual(-1);
-      expect(dialogFit.right).toBeLessThanOrEqual(width + 1);
-      expect(dialogFit.titleRight).toBeLessThanOrEqual(width + 1);
-      expect(dialogFit.titleScrollWidth).toBeLessThanOrEqual(dialogFit.titleClientWidth + 1);
-      expect(dialogFit.documentScrollWidth).toBeLessThanOrEqual(dialogFit.documentClientWidth);
-      for (const name of ['Cancel', 'Delete room']) {
-        const control = dialog.getByRole('button', { name, exact: true });
-        await expect(control).toBeVisible();
-        const box = await control.boundingBox();
-        expect(box!.width, `${name} width`).toBeGreaterThanOrEqual(44);
-        expect(box!.height, `${name} height`).toBeGreaterThanOrEqual(44);
-        expect(box!.x + box!.width).toBeLessThanOrEqual(width + 1);
+      expect(triggerFit.text).toBe(longName);
+      expect(triggerFit.height).toBeGreaterThanOrEqual(44);
+      expect(triggerFit.right).toBeLessThanOrEqual(width + 1);
+      expect(triggerFit.scrollWidth).toBeLessThanOrEqual(triggerFit.clientWidth + 1);
+      expect(triggerFit.valueScrollWidth).toBeLessThanOrEqual(triggerFit.valueClientWidth + 1);
+      expect(triggerFit.documentScrollWidth).toBeLessThanOrEqual(triggerFit.documentClientWidth);
+
+      await switcher.click();
+      const listbox = page.getByRole('listbox');
+      await expect(listbox).toBeVisible();
+      for (const option of await listbox.getByRole('option').all()) {
+        const fit = await option.evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          return {
+            text: (element.textContent ?? '').trim(),
+            height: rect.height,
+            left: rect.left,
+            right: rect.right,
+            scrollWidth: element.scrollWidth,
+            clientWidth: element.clientWidth,
+            documentScrollWidth: document.documentElement.scrollWidth,
+            documentClientWidth: document.documentElement.clientWidth,
+          };
+        });
+        expect([longName, `Second-${'长'.repeat(120)}${'L'.repeat(80)}`]).toContain(fit.text);
+        expect(fit.height).toBeGreaterThanOrEqual(44);
+        expect(fit.left).toBeGreaterThanOrEqual(-1);
+        expect(fit.right).toBeLessThanOrEqual(width + 1);
+        expect(fit.scrollWidth).toBeLessThanOrEqual(fit.clientWidth + 1);
+        expect(fit.documentScrollWidth).toBeLessThanOrEqual(fit.documentClientWidth);
       }
+      await page.keyboard.press('Escape');
+      await expect(listbox).toHaveCount(0);
+      await expect(switcher).toBeFocused();
+
+      const headingFit = await page.getByTestId('active-room-name').evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return {
+          text: element.textContent ?? '',
+          right: rect.right,
+          scrollWidth: element.scrollWidth,
+          clientWidth: element.clientWidth,
+          documentScrollWidth: document.documentElement.scrollWidth,
+          documentClientWidth: document.documentElement.clientWidth,
+        };
+      });
+      expect(headingFit.text).toBe(longName);
+      expect(headingFit.right).toBeLessThanOrEqual(width + 1);
+      expect(headingFit.scrollWidth).toBeLessThanOrEqual(headingFit.clientWidth + 1);
+      expect(headingFit.documentScrollWidth).toBeLessThanOrEqual(headingFit.documentClientWidth);
+      await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
     });
   }
 
@@ -2434,9 +2563,8 @@ test.describe('final re-audit fixes', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Settings', exact: true })).toBeFocused();
   });
 
-  test('view-only Step 5 Retry keeps its latch/error outcome-owned and leaves the replacement room draft at Step 1', async ({ page }) => {
+  test('Step 5 Retry stays single-flight and outcome-owned after a failed retry', async ({ page }) => {
     const state = await setupPhone(page, makeState({ generationStatus: 'Processing' }));
-    state.rooms.push({ id: ROOM_ID_2, name: 'Second room' });
     const streamGate = deferred();
     state.vtoStreamGate = streamGate.promise;
     await page.goto('/fitting-room');
@@ -2444,22 +2572,6 @@ test.describe('final re-audit fixes', () => {
     await page.getByRole('button', { name: 'Generate try-on', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
     await expect(page.getByText(/Creating your preview/)).toBeVisible();
-    for (const step of [4, 3, 2, 1]) {
-      await page.getByTestId('top-row-back').click();
-      await expect(page).toHaveURL(new RegExp(`/fitting-room/wizard/${step}$`));
-    }
-    await page.getByTestId('top-row-back').click();
-    await expect(page).toHaveURL(/\/fitting-room$/);
-    await page.getByRole('button', { name: /Second room/ }).click();
-    await page.getByRole('button', { name: 'Continue', exact: true }).click();
-    await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
-
-    await page.getByTestId('top-row-back').click();
-    await expect(page).toHaveURL(/\/fitting-room$/);
-    const viewResult = page.getByRole('button', { name: 'View current result', exact: true });
-    await expect(viewResult).toBeVisible();
-    await viewResult.click();
-    await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
     state.generationStatus = 'Failed';
     state.generationStateVersion = 2;
     streamGate.resolve();
@@ -2471,30 +2583,20 @@ test.describe('final re-audit fixes', () => {
     state.generationFailuresRemaining = 1;
     await retry.click();
     await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(2);
-    await expect(page.getByText('Starting a new look…')).toBeVisible();
     await expect(retry).toBeDisabled();
-
-    // One shared generation latch locks the hub's room/continue controls while
-    // the retry is pending, and unlocks them when its outcome settles.
-    await page.getByTestId('top-row-back').click();
-    await expect(page).toHaveURL(/\/fitting-room$/);
-    await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeDisabled();
-    await expect(page.getByRole('button', { name: /Second room/ })).toBeDisabled();
-    await page.goForward();
-    await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
-    await expect(page.getByText('Starting a new look…')).toBeVisible();
+    // A duplicate activation while the retry is pending sends nothing.
+    await retry.dispatchEvent('click');
+    expect(state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(2);
 
     retryGate.resolve();
     await expect(page.getByText('Look request could not be confirmed')).toBeVisible();
-    await expect(page.getByText('Starting a new look…')).toHaveCount(0);
-
-    await page.getByTestId('top-row-back').click();
-    await expect(page).toHaveURL(/\/fitting-room$/);
-    await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeEnabled();
-    await page.getByRole('button', { name: 'Continue', exact: true }).click();
-    await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
-    await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeEnabled();
-    await expect(page.getByText('Look request could not be confirmed')).toHaveCount(0);
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
+    await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeEnabled();
+    const accepted = await page.evaluate(async () => {
+      const session = await import('/src/mobile/fittingRoomSession.ts');
+      return session.getFittingRoomSession().accepted?.generationId ?? null;
+    });
+    expect(accepted).toBe(state.generationIds[0]);
   });
 
   test('desktop direct Item Details shows a modal loading Dialog and blocks another dialog while the read is held', async ({ page }) => {
@@ -2629,7 +2731,7 @@ test.describe('independent Development review remediation', () => {
     await expect(page).toHaveURL(/\/dashboard$/);
     await bar(page).getByRole('link', { name: 'Fitting Room', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room$/);
-    await expect(page.getByRole('button', { name: 'Start', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Start try-on', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'View current result', exact: true })).toHaveCount(0);
   });
 
@@ -2784,36 +2886,11 @@ test.describe('independent Development review remediation', () => {
     await expect(page).toHaveURL(/\/wardrobe$/);
   });
 
-  test('phone Try-on details Retry is single-flight, guards dismissal while pending and navigates on acceptance', async ({ page }) => {
-    const state = await setupPhone(page, makeState({
-      generations: [{ ...structuredClone(historyRow), status: 'Failed' }],
-    }));
-    await page.goto('/fitting-room');
-    await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room', exact: true })).toBeVisible();
-    const gate = deferred();
-    state.generationWait = gate.promise;
-    await page.getByRole('button', { name: /^Open try-on details/ }).first().click();
-    const details = page.getByRole('dialog', { name: 'Try-on details', exact: true });
-    await details.getByRole('button', { name: 'Retry', exact: true }).click();
-    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
-    await expect(details.getByRole('button', { name: 'Retrying…', exact: true })).toHaveAttribute('aria-disabled', 'true');
-    // A second attempt while the first is in flight sends nothing.
-    await details.getByRole('button', { name: 'Retrying…', exact: true }).dispatchEvent('click');
-    expect(state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
-    // Dismissal is guarded only while the finite submission is pending.
-    await page.keyboard.press('Escape');
-    await expect(details).toBeVisible();
-    await expect(page).toHaveURL(/\/fitting-room$/);
-    gate.resolve();
-    await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
-    await expect(page.getByText('Step 5 of 5')).toBeVisible();
-  });
-
   test('a held incomplete base-photo gallery refetch keeps Next blocked until the confirmed photo is selectable', async ({ page }) => {
     const state = await setupPhone(page);
     state.basePhotoListOmitUploaded = true;
     await page.goto('/fitting-room');
-    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
     await page.getByRole('button', { name: 'Add T-Shirt to try on', exact: true }).click();
     await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
     await page.getByRole('button', { name: 'Select T-Shirt', exact: true }).click();
@@ -2909,96 +2986,6 @@ test.describe('focused final remediation', () => {
     await expect(page).toHaveURL(/\/wardrobe$/);
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByTestId(`outfit-status-row-${OUTFIT_ID}`)).toContainText('Generating');
-  });
-
-  test('Step 5 Retry ambiguous scope is replayed by hub History Retry for the same generation', async ({ page }) => {
-    const generatedId = `${GENERATION_ID}-1`;
-    const state = await setupPhone(page, makeState({
-      generations: [{ ...structuredClone(historyRow), id: generatedId, status: 'Failed' }],
-      generationStatus: 'Failed',
-    }));
-    await page.goto('/fitting-room');
-    await walkToCompose(page);
-    await page.getByRole('button', { name: 'Generate try-on', exact: true }).click();
-    await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
-    const retry = page.getByRole('button', { name: 'Retry', exact: true });
-    await expect(retry).toBeVisible();
-    const firstGate = deferred();
-    state.generationWait = firstGate.promise;
-    state.generationFailuresRemaining = 1;
-    await retry.click();
-    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(2);
-    const firstRetry = state.mutations.filter((entry) => entry.path === '/vto/generations')[1];
-    expect(firstRetry?.idempotencyKey).toBeTruthy();
-    firstGate.resolve();
-    await expect(retry).toBeEnabled();
-
-    for (const step of [4, 3, 2, 1]) {
-      await page.getByTestId('top-row-back').click();
-      await expect(page).toHaveURL(new RegExp(`/fitting-room/wizard/${step}$`));
-    }
-    await page.getByTestId('top-row-back').click();
-    await expect(page).toHaveURL(/\/fitting-room$/);
-    const secondGate = deferred();
-    state.generationWait = secondGate.promise;
-    await page.getByRole('button', { name: /^Open try-on details/ }).first().click();
-    const secondDetails = page.getByRole('dialog', { name: 'Try-on details', exact: true });
-    await secondDetails.getByRole('button', { name: 'Retry', exact: true }).click();
-    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(3);
-    const posts = state.mutations.filter((entry) => entry.path === '/vto/generations');
-    expect(posts[2]?.idempotencyKey).toBe(firstRetry?.idempotencyKey);
-    expect(posts[2]?.body).toEqual(firstRetry?.body);
-    secondGate.resolve();
-    await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
-  });
-
-  test('hub History Retry for a different generation never replays an ambiguous Compose request', async ({ page }) => {
-    const state = await setupPhone(page, makeState({
-      generations: [{
-        ...structuredClone(historyRow),
-        status: 'Failed',
-        items: [{ id: ITEM_ID_2, name: 'Jeans', category: 'Bottom', images: itemTwo.images }],
-      }],
-      generationFailuresRemaining: 1,
-    }));
-    await page.goto('/fitting-room');
-    await walkToCompose(page);
-    await page.getByRole('button', { name: 'Generate try-on', exact: true }).click();
-    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(1);
-    const composePost = state.mutations.find((entry) => entry.path === '/vto/generations');
-    expect(composePost?.idempotencyKey).toBeTruthy();
-    for (const step of [3, 2, 1]) {
-      await page.getByTestId('top-row-back').click();
-      await expect(page).toHaveURL(new RegExp(`/fitting-room/wizard/${step}$`));
-    }
-    await page.getByTestId('top-row-back').click();
-    await expect(page).toHaveURL(/\/fitting-room$/);
-
-    const gate = deferred();
-    state.generationWait = gate.promise;
-    await page.getByRole('button', { name: /^Open try-on details/ }).first().click();
-    const hubDetails = page.getByRole('dialog', { name: 'Try-on details', exact: true });
-    await hubDetails.getByRole('button', { name: 'Retry', exact: true }).click();
-    await expect.poll(() => state.mutations.filter((entry) => entry.path === '/vto/generations')).toHaveLength(2);
-    const posts = state.mutations.filter((entry) => entry.path === '/vto/generations');
-    expect(posts[1]?.idempotencyKey).toBeTruthy();
-    expect(posts[1]?.idempotencyKey).not.toBe(composePost?.idempotencyKey);
-    expect(posts[1]?.body).toMatchObject({ wearable_item_ids: [ITEM_ID_2] });
-    expect(posts[1]?.body).not.toEqual(composePost?.body);
-    gate.resolve();
-    await expect(page).toHaveURL(/\/fitting-room\/wizard\/5$/);
-    const retained = await page.evaluate(async () => {
-      const session = await import('/src/mobile/fittingRoomSession.ts');
-      return Object.values(session.getFittingRoomSession().unresolvedGenerationAttempts)
-        .map((attempt) => ({
-          idempotencyKey: attempt.idempotencyKey,
-          body: attempt.body,
-          scopeKey: attempt.scopeKey,
-        }));
-    });
-    const original = retained.find((attempt) => attempt.idempotencyKey === composePost?.idempotencyKey);
-    expect(original?.body).toEqual(composePost?.body);
-    expect(original?.scopeKey).toMatch(/^compose:/);
   });
 
   test('browser Forward to Compose while the base-photo upload is unresolved refuses Generate until the confirmed photo is selected', async ({ page }) => {

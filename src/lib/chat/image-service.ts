@@ -5,6 +5,10 @@ import type {
   PostImagesUploadUrl200,
   PostImagesUploadUrlBody,
 } from '../../api/model';
+import {
+  parseTryOnSelectionCapability,
+  type TryOnSelectionCapability,
+} from './capabilities';
 
 // The framework-free Service client for the four chat image routes (#500).
 //
@@ -71,6 +75,8 @@ export interface ChatImageCapabilities {
 export interface ChatCapabilities {
   readonly imageInput: ChatImageCapabilities;
   readonly imageOutput: { readonly maxImagesPerMessage: number };
+  /** The #529 per-gate try-on selection capability, or null when not advertised. */
+  readonly tryOnSelection: TryOnSelectionCapability | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -107,6 +113,7 @@ export function parseChatCapabilities(body: unknown): ChatCapabilities | null {
     imageOutput: {
       maxImagesPerMessage: finiteNumber(output.max_images_per_message, 4),
     },
+    tryOnSelection: parseTryOnSelectionCapability(body),
   };
 }
 

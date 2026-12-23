@@ -6,11 +6,40 @@ import { fetchAuthSession, signOut } from 'aws-amplify/auth';
 
 vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn(), signOut: vi.fn() }));
 
+// #529: the picker reads the owner-scoped Service options through the existing
+// generated hooks. These tests replace only those two reads with fixtures.
+const vtoApi = vi.hoisted(() => ({
+  outfits: [] as unknown[],
+  wardrobe: [] as unknown[],
+  archived: [] as unknown[],
+}));
+
+vi.mock('@/api/endpoints/outfits/outfits', () => ({
+  useGetOutfits: () => ({
+    data: { outfits: vtoApi.outfits },
+    isLoading: false,
+    isError: false,
+    isFetching: false,
+    refetch: vi.fn(),
+  }),
+}));
+
+vi.mock('@/api/endpoints/wardrobe/wardrobe', () => ({
+  useGetWardrobe: (params?: { archive_status?: string }) => ({
+    data: params?.archive_status === 'archived' ? vtoApi.archived : vtoApi.wardrobe,
+    isLoading: false,
+    isError: false,
+    isFetching: false,
+    refetch: vi.fn(),
+  }),
+}));
+
 import StylistConversationHarness from './stylistConversationTestHarness';
 import { useChatStore } from '../../store/chatStore';
 import { useAuthStore } from '../../store/authStore';
 import { clearChatImageUrlCache } from '../../lib/chat/image-url-cache';
 import { PENDING_REPLACEMENT_NOTICE } from '../../components/stylist/VerifiedAssistantMessage';
+import { lastStylistRuntime } from './stylistRuntimeTestHook';
 
 const THREAD = '11111111-1111-4111-8111-111111111111';
 const RUN = '22222222-2222-4222-8222-222222222222';
@@ -50,10 +79,13 @@ const CAPABILITIES = {
   image_output: { max_images_per_message: 4 },
 };
 
+/** Swappable capability body for the #529 capability-gate cases. */
+let testCapabilities: unknown = CAPABILITIES;
+
 /** The two auxiliary reads every cold mount now makes (#500). */
 function auxiliaryRead(url: string, init?: RequestInit): Response | null {
   if ((init?.method ?? 'GET') !== 'GET') return null;
-  if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+  if (url.endsWith('/chat/capabilities')) return json(testCapabilities);
   if (url.includes('/chat/threads/')) {
     // Canonical GET projects every admitted user occurrence (Option B) and the
     // run's committed root steps.
@@ -286,6 +318,10 @@ beforeEach(() => {
   vi.unstubAllGlobals();
   localStorage.clear();
   lastSentText = null;
+  testCapabilities = CAPABILITIES;
+  vtoApi.outfits = [];
+  vtoApi.wardrobe = [];
+  vtoApi.archived = [];
   useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
   useAuthStore.setState({ isAuthenticated: true, isSigningOut: false, logoutError: null });
   vi.mocked(fetchAuthSession).mockResolvedValue({
@@ -2650,5 +2686,494 @@ describe('StylistPage — ordinary pending terminal-success recovery (I+B accept
     expect(screen.getAllByText('Retry this question.')).toHaveLength(1);
     expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
       .toHaveLength(0);
+  });
+});
+
+describe('StylistPage — #529 explicit try-on selection revision', () => {
+  const SELECTION_CAPABILITIES = {
+    ...CAPABILITIES,
+    try_on_selection: { version: 1, min_client_version: 24 },
+  };
+  const VTO_OUTFIT_1 = 'a1111111-1111-4111-8111-111111111111';
+  const VTO_OUTFIT_2 = 'b2222222-2222-4222-8222-222222222222';
+  const VTO_ITEM_1 = 'c1111111-1111-4111-8111-111111111111';
+  const VTO_ITEM_2 = 'c2222222-2222-4222-8222-222222222222';
+  const FUTURE = '2030-01-01T00:00:00.000Z';
+  const WEEKEND_MEMBERS = [
+    { id: VTO_ITEM_1, name: 'White Shirt' },
+    { id: VTO_ITEM_2, name: 'Blue Jeans' },
+  ];
+  const EVENING_MEMBERS = [{ id: VTO_ITEM_1, name: 'White Shirt' }];
+
+  interface VtoGate {
+    readonly id: string;
+    readonly toolCallId: string;
+    readonly message: string;
+    readonly args: Record<string, unknown>;
+    readonly expiresAt?: string;
+    readonly toolName?: string;
+  }
+
+  interface VtoServerState {
+    gate: VtoGate;
+    siblings: readonly VtoGate[];
+  }
+
+  function outfitMessage(name: string, members: readonly string[]): string {
+    const count = members.length;
+    return `Try on saved Outfit "${name}" — ${count} ${count === 1 ? 'garment' : 'garments'}: ${members.join(', ')}. `
+      + 'One daily AI credit is the estimated cost when you choose Allow. '
+      + 'The virtual try-on starts only when you choose Allow. '
+      + 'Nothing is generated or charged without your approval.';
+  }
+
+  function garmentsMessage(members: readonly string[]): string {
+    const count = members.length;
+    return `Try on ${count} selected ${count === 1 ? 'garment' : 'garments'}: ${members.join(', ')}. `
+      + 'After you choose Allow, the existing Service reuses a matching saved Outfit if one exists; '
+      + 'otherwise it creates and saves a new Outfit, then starts one try-on generation. '
+      + 'One daily AI credit is the estimated cost when you choose Allow. '
+      + 'The virtual try-on starts only when you choose Allow. '
+      + 'Nothing is generated or charged without your approval.';
+  }
+
+  function vtoGate(overrides: Partial<VtoGate> = {}): VtoGate {
+    return {
+      id: 'approval-vto-1',
+      toolCallId: 'call-vto',
+      message: outfitMessage('Weekend Casual', WEEKEND_MEMBERS.map((member) => member.name)),
+      args: { outfit_id: VTO_OUTFIT_1 },
+      expiresAt: FUTURE,
+      ...overrides,
+    };
+  }
+
+  function wardrobeItem(id: string, name: string) {
+    return {
+      id,
+      ownerId: 'owner',
+      name,
+      images: [{ imageId: `image-${id}`, url: 'https://example.test/image' }],
+      category: 'Top',
+      taggingStatus: 'ready',
+      taggingStateVersion: 1,
+      taggingErrorCode: null,
+      taggingErrorMessage: null,
+      weatherTags: null,
+      styleAttributes: null,
+      isPublic: false,
+      imageEmbedding: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      archivedAt: null,
+    };
+  }
+
+  function outfitOption(
+    id: string,
+    name: string,
+    members: readonly { readonly id: string; readonly name: string }[],
+  ) {
+    return {
+      id,
+      userId: 'owner',
+      name,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      wearableItems: members.map((member) => ({
+        id: member.id,
+        name: member.name,
+        category: 'Top',
+        images: [{ imageId: `image-${member.id}`, url: 'https://example.test/image' }],
+        archivedAt: null,
+      })),
+    };
+  }
+
+  function configureVtoOptions(): void {
+    vtoApi.outfits = [
+      outfitOption(VTO_OUTFIT_1, 'Weekend Casual', WEEKEND_MEMBERS),
+      outfitOption(VTO_OUTFIT_2, 'Evening Look', EVENING_MEMBERS),
+    ];
+    vtoApi.wardrobe = [
+      wardrobeItem(VTO_ITEM_1, 'White Shirt'),
+      wardrobeItem(VTO_ITEM_2, 'Blue Jeans'),
+    ];
+    vtoApi.archived = [];
+  }
+
+  function vtoSignalGate(gate: VtoGate): Record<string, unknown> {
+    return {
+      id: gate.id,
+      reason: 'tool_call',
+      message: gate.message,
+      toolCallId: gate.toolCallId,
+      expiresAt: gate.expiresAt ?? FUTURE,
+      responseSchema: {
+        type: 'object',
+        properties: { approved: { type: 'boolean' }, reason: { type: 'string' } },
+        required: ['approved'],
+      },
+    };
+  }
+
+  function vtoJournal(state: VtoServerState): Response {
+    const all = [state.gate, ...state.siblings];
+    return sse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+      event(2, {
+        type: 'MESSAGES_SNAPSHOT',
+        messages: [
+          { id: 'u-vto', role: 'user', content: 'Try on my Weekend Casual outfit.' },
+          {
+            id: 'a-vto',
+            role: 'assistant',
+            content: 'Let me check your selection.',
+            toolCalls: all.map((gate) => ({
+              id: gate.toolCallId,
+              type: 'function',
+              function: { name: gate.toolName ?? 'start_vto', arguments: JSON.stringify(gate.args) },
+            })),
+          },
+        ],
+      }),
+      event(3, {
+        type: 'RUN_FINISHED',
+        threadId: THREAD,
+        runId: `${RUN}#1`,
+        outcome: { type: 'interrupt', interrupts: all.map(vtoSignalGate) },
+      }),
+    ]);
+  }
+
+  function vtoColdFetch(
+    state: VtoServerState,
+    revision?: (body: Record<string, unknown>) => Response | Promise<Response>,
+  ) {
+    return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'POST' && url.includes('/selection')) {
+        if (revision === undefined) throw new Error('unexpected selection revision');
+        return revision(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      }
+      const auxiliary = auxiliaryRead(url, init);
+      if (auxiliary !== null) return auxiliary;
+      const accept = new Headers(init?.headers).get('accept') ?? '';
+      if (url.includes('/chat/runs/')) {
+        if (accept.includes('text/event-stream')) return vtoJournal(state);
+        return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
+          run_id: RUN,
+          status: 'waiting_approval',
+          terminal: false,
+          last_seq: 3,
+          events: [],
+        });
+      }
+      if (url.endsWith('/chat/approvals')) {
+        return json({
+          approvals: [state.gate, ...state.siblings].map((gate) => approval(gate.id)),
+        });
+      }
+      throw new Error(`unexpected request: ${method} ${url}`);
+    });
+  }
+
+  function revisionSummary(
+    gate: VtoGate,
+    kind: 'outfit' | 'garments',
+    name: string | null,
+    items: readonly { readonly id: string; readonly name: string }[],
+  ) {
+    return {
+      kind,
+      outfit_name: kind === 'outfit' ? name : null,
+      outfit_display_name: kind === 'outfit' ? name : null,
+      items: items.map((item) => ({
+        id: item.id,
+        name: item.name,
+        display_name: item.name,
+        category: 'Top',
+        archived: false,
+        has_image: true,
+      })),
+      item_count: items.length,
+      reuse: kind === 'outfit' ? 'saved_outfit' : 'existing_or_new_outfit',
+      credit_cost: 'one daily AI credit',
+      message: gate.message,
+    };
+  }
+
+  function revisionResponse(gate: VtoGate, summary: unknown): Response {
+    return json({
+      approval_id: gate.id,
+      tool_call_id: gate.toolCallId,
+      summary,
+      credit_cost: 'one daily AI credit',
+      expires_at: gate.expiresAt ?? FUTURE,
+      last_seq: 5,
+    });
+  }
+
+  const summaryGroups = () => screen.queryAllByRole('group', { name: 'Try-on selection summary' });
+
+  it('shows the app-owned summary for a current explicit gate and nothing for a legacy {} gate', async () => {
+    seedRun();
+    testCapabilities = SELECTION_CAPABILITIES;
+    configureVtoOptions();
+    const explicit = vtoGate();
+    vi.stubGlobal('fetch', vtoColdFetch({ gate: explicit, siblings: [] }));
+    render(<StylistConversationHarness />);
+
+    const summary = await screen.findByRole('group', { name: 'Try-on selection summary' });
+    expect(within(summary).getByText(explicit.message)).toBeInTheDocument();
+    expect(within(summary).getByText('Waiting for your decision')).toBeInTheDocument();
+    expect(within(summary).getByText(/one daily AI credit/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Change selection' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+
+    cleanup();
+    vi.stubGlobal('fetch', vtoColdFetch({
+      gate: vtoGate({ id: 'approval-legacy', message: 'approval required for start_vto', args: {} }),
+      siblings: [],
+    }));
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument());
+    expect(summaryGroups()).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: 'Change selection' })).toBeNull();
+  });
+
+  const closedCapabilities: Array<[string, unknown]> = [
+    ['missing', CAPABILITIES],
+    ['wrong-version', { ...CAPABILITIES, try_on_selection: { version: 2, min_client_version: 24 } }],
+    ['below-minimum', { ...CAPABILITIES, try_on_selection: { version: 1, min_client_version: 25 } }],
+    ['malformed', { ...CAPABILITIES, try_on_selection: { version: 1, min_client_version: '24' } }],
+  ];
+  it.each(closedCapabilities)(
+    'fails closed for a %s try_on_selection capability while official Allow/Deny stays usable',
+    async (_label, capabilities) => {
+      seedRun();
+      testCapabilities = capabilities;
+      configureVtoOptions();
+      vi.stubGlobal('fetch', vtoColdFetch({ gate: vtoGate(), siblings: [] }));
+      render(<StylistConversationHarness />);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument());
+      expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+      expect(summaryGroups()).toHaveLength(0);
+      expect(screen.queryByRole('button', { name: 'Change selection' })).toBeNull();
+    },
+  );
+
+  it('re-reads the current projection after 200, repaints only the new gate, and creates no turn or branch', async () => {
+    seedRun();
+    testCapabilities = SELECTION_CAPABILITIES;
+    configureVtoOptions();
+    const gate1 = vtoGate();
+    const gate2 = vtoGate({
+      id: 'approval-vto-2',
+      message: outfitMessage('Evening Look', ['White Shirt']),
+    });
+    const state: VtoServerState = { gate: gate1, siblings: [] };
+    const revisionBodies: unknown[] = [];
+    const fetchMock = vtoColdFetch(state, (body) => {
+      revisionBodies.push(body);
+      state.gate = gate2;
+      return revisionResponse(gate2, revisionSummary(gate2, 'outfit', 'Evening Look', EVENING_MEMBERS));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+
+    const summary = await screen.findByRole('group', { name: 'Try-on selection summary' });
+    expect(within(summary).getByText(gate1.message)).toBeInTheDocument();
+    const runtime = lastStylistRuntime();
+    expect(runtime).not.toBeNull();
+    const before = runtime!.thread.getState().messages.map((message) => message.id);
+    const eventReads = () => fetchMock.mock.calls.filter(([input, init]) => (
+      String(input).includes('/chat/runs/')
+      && (new Headers(init?.headers).get('accept') ?? '').includes('text/event-stream')
+    )).length;
+    const eventReadsBefore = eventReads();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change selection' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Change try-on selection' });
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'Evening Look, 1 garment' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Update selection' }));
+
+    await waitFor(() => expect(revisionBodies).toHaveLength(1));
+    expect(revisionBodies[0]).toEqual({ mode: 'outfit', outfit_id: VTO_OUTFIT_2 });
+    await waitFor(() => {
+      expect(summaryGroups()).toHaveLength(1);
+      expect(summaryGroups()[0]).toHaveTextContent(gate2.message);
+    });
+    const refreshed = summaryGroups()[0]!;
+    expect(refreshed).toHaveAttribute('data-vto-approval-id', 'approval-vto-2');
+    await waitFor(() => expect(refreshed).toHaveFocus());
+    expect(screen.queryByText(gate1.message)).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: /Style Prompt|base photo|room/i })).toBeNull();
+    expect(screen.queryByText(/Style Prompt/)).toBeNull();
+    expect(document.querySelector('[data-slot="stylist-vto-selection-status"]'))
+      .toHaveTextContent('Selection updated. Review the new try-on summary, then choose Allow or Deny.');
+
+    const after = runtime!.thread.getState().messages.map((message) => message.id);
+    expect(after).toEqual(before);
+    expect(runtime!.thread.getState().messages.filter((message) => message.role === 'user'))
+      .toHaveLength(0);
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+      .toHaveLength(1);
+    expect(document.querySelector('.aui-branch-picker-root')).toBeNull();
+    expect(document.querySelector('[data-slot="aui_branch-picker-root"]')).toBeNull();
+    expect(runtime!.unstable_getPendingInterrupts().map((interrupt) => interrupt.id))
+      .toEqual(['approval-vto-2']);
+    expect(fetchMock.mock.calls.filter(([input, init]) => (
+      String(input).endsWith('/chat') && init?.method === 'POST'
+    ))).toHaveLength(0);
+    expect(eventReads()).toBeGreaterThan(eventReadsBefore);
+    expect(fetchMock.mock.calls.filter(([input, init]) => (
+      String(input).includes('/chat/threads/') && (init?.method ?? 'GET') !== 'GET'
+    ))).toHaveLength(0);
+  });
+
+  it('reconciles a 409 by re-reading the projection and accepting only the server winner', async () => {
+    seedRun();
+    testCapabilities = SELECTION_CAPABILITIES;
+    configureVtoOptions();
+    const gate1 = vtoGate();
+    const winner = vtoGate({
+      id: 'approval-vto-winner',
+      message: outfitMessage('Evening Look', ['White Shirt']),
+    });
+    const state: VtoServerState = { gate: gate1, siblings: [] };
+    const fetchMock = vtoColdFetch(state, () => {
+      state.gate = winner;
+      return json({ error: 'selection_conflict', reason: 'approval_superseded' }, 409);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+    await screen.findByRole('group', { name: 'Try-on selection summary' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change selection' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Change try-on selection' });
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'Evening Look, 1 garment' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Update selection' }));
+
+    await waitFor(() => {
+      expect(summaryGroups()).toHaveLength(1);
+      expect(summaryGroups()[0]).toHaveTextContent(winner.message);
+    });
+    await waitFor(() => expect(summaryGroups()[0]).toHaveFocus());
+    expect(screen.queryByText(gate1.message)).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.querySelector('[data-slot="stylist-vto-selection-status"]'))
+      .toHaveTextContent('This try-on proposal changed. The latest proposal is shown.');
+    const runtime = lastStylistRuntime();
+    expect(runtime!.unstable_getPendingInterrupts().map((interrupt) => interrupt.id))
+      .toEqual(['approval-vto-winner']);
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeEnabled();
+  });
+
+  it('reconciles a lost revision response by re-reading and showing only the server state', async () => {
+    seedRun();
+    testCapabilities = SELECTION_CAPABILITIES;
+    configureVtoOptions();
+    const gate1 = vtoGate();
+    const winner = vtoGate({
+      id: 'approval-vto-3',
+      message: garmentsMessage(['Blue Jeans', 'White Shirt']),
+      args: { wearable_item_ids: [VTO_ITEM_2, VTO_ITEM_1] },
+    });
+    const state: VtoServerState = { gate: gate1, siblings: [] };
+    const fetchMock = vtoColdFetch(state, () => {
+      state.gate = winner;
+      throw new TypeError('network dropped');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+    await screen.findByRole('group', { name: 'Try-on selection summary' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change selection' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Change try-on selection' });
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Garments' }));
+    fireEvent.click(await within(dialog).findByRole('checkbox', { name: 'White Shirt' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Update selection' }));
+
+    await waitFor(() => {
+      expect(summaryGroups()).toHaveLength(1);
+      expect(summaryGroups()[0]).toHaveTextContent(winner.message);
+    });
+    await waitFor(() => expect(summaryGroups()[0]).toHaveFocus());
+    expect(screen.queryByText(gate1.message)).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.querySelector('[data-slot="stylist-vto-selection-status"]'))
+      .toHaveTextContent('We couldn’t confirm the change. The latest try-on proposal is shown.');
+    const runtime = lastStylistRuntime();
+    expect(runtime!.unstable_getPendingInterrupts().map((interrupt) => interrupt.id))
+      .toEqual(['approval-vto-3']);
+    // The lost response never decided anything: the official generic receipt
+    // is absent and the new gate still offers Allow/Deny + Change selection.
+    expect(screen.queryByText('Approved by user')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Change selection' })).toBeEnabled();
+  });
+
+  it('cold reload shows only the current gate while a same-run sibling gate stays untouched', async () => {
+    seedRun();
+    testCapabilities = SELECTION_CAPABILITIES;
+    configureVtoOptions();
+    const current = vtoGate({
+      id: 'approval-vto-current',
+      message: outfitMessage('Evening Look', ['White Shirt']),
+    });
+    const sibling: VtoGate = {
+      id: 'approval-vto-sibling',
+      toolCallId: 'call-vto-sibling',
+      toolName: 'add_wardrobe_item',
+      args: { imageId: 'image-1' },
+      message: 'approval required for add_wardrobe_item',
+    };
+    vi.stubGlobal('fetch', vtoColdFetch({ gate: current, siblings: [sibling] }));
+    render(<StylistConversationHarness />);
+
+    await waitFor(() => expect(summaryGroups()).toHaveLength(1));
+    expect(summaryGroups()[0]).toHaveTextContent(current.message);
+    expect(screen.queryByText(vtoGate().message)).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Allow' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Deny' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Change selection' })).toHaveLength(1);
+    expect(screen.getByText(sibling.message)).toBeInTheDocument();
+    const runtime = lastStylistRuntime();
+    const parts = runtime!.thread.getState().messages.flatMap((message) => (
+      message.role === 'assistant' ? message.content : []
+    ));
+    const siblingPart = parts.find((part) => (
+      part.type === 'tool-call' && part.toolCallId === 'call-vto-sibling'
+    ));
+    expect(siblingPart?.type === 'tool-call' ? siblingPart.approval?.id : undefined)
+      .toBe('approval-vto-sibling');
+    const currentPart = parts.find((part) => (
+      part.type === 'tool-call' && part.toolCallId === 'call-vto'
+    ));
+    expect(currentPart?.type === 'tool-call' ? currentPart.approval?.id : undefined)
+      .toBe('approval-vto-current');
+  });
+
+  it('gives an expired gate no live summary, picker or official decision control', async () => {
+    seedRun();
+    testCapabilities = SELECTION_CAPABILITIES;
+    vi.stubGlobal('fetch', vtoColdFetch({
+      gate: vtoGate({ expiresAt: '2000-01-01T00:00:00.000Z' }),
+      siblings: [],
+    }));
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Let me check your selection.')).toBeInTheDocument());
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(summaryGroups()).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: 'Change selection' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
   });
 });

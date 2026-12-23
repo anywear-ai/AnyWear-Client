@@ -1,0 +1,101 @@
+import { describe, expect, it } from 'vitest';
+
+import clientVersion from '../../../client-version.json';
+import { CLIENT_VERSION } from '../client-version';
+import {
+  TRY_ON_SELECTION_VERSION,
+  parseTryOnSelectionCapability,
+  tryOnSelectionEnabled,
+} from './capabilities';
+import { parseChatCapabilities } from './image-service';
+
+/** The delivered #529 Client value (client-version.json) and Agent minimum. */
+const DELIVERED_CLIENT_VERSION = 24;
+
+const SELECTION = { version: 1, min_client_version: 24 } as const;
+
+describe('#529 try_on_selection capability', () => {
+  it('ships client_version 24 and compiles the same value into the build constant', () => {
+    expect(clientVersion.schema_version).toBe(1);
+    expect(clientVersion.client_version).toBe(DELIVERED_CLIENT_VERSION);
+    expect(CLIENT_VERSION).toBe(DELIVERED_CLIENT_VERSION);
+    expect(TRY_ON_SELECTION_VERSION).toBe(1);
+  });
+
+  it('parses the exact top-level member out of the capabilities body', () => {
+    const parsed = parseTryOnSelectionCapability({
+      image_input: { available: true },
+      image_output: { max_images_per_message: 4 },
+      try_on_selection: SELECTION,
+    });
+    expect(parsed).toEqual({ version: 1, minClientVersion: 24 });
+    // The Agent advertises the Client version it was built against.
+    expect(parsed?.minClientVersion).toBe(clientVersion.client_version);
+    expect(parsed?.version).toBe(TRY_ON_SELECTION_VERSION);
+  });
+
+  it.each([
+    ['missing body', undefined],
+    ['null body', null],
+    ['array body', []],
+    ['missing member', {}],
+    ['null member', { try_on_selection: null }],
+    ['array member', { try_on_selection: [] }],
+    ['missing version', { try_on_selection: { min_client_version: 24 } }],
+    ['wrong version 2', { try_on_selection: { version: 2, min_client_version: 24 } }],
+    ['wrong version 0', { try_on_selection: { version: 0, min_client_version: 24 } }],
+    ['string version', { try_on_selection: { version: '1', min_client_version: 24 } }],
+    ['missing min', { try_on_selection: { version: 1 } }],
+    ['string min', { try_on_selection: { version: 1, min_client_version: '24' } }],
+    ['fractional min', { try_on_selection: { version: 1, min_client_version: 24.5 } }],
+    ['negative min', { try_on_selection: { version: 1, min_client_version: -1 } }],
+    ['infinite min', { try_on_selection: { version: 1, min_client_version: Infinity } }],
+    ['NaN min', { try_on_selection: { version: 1, min_client_version: Number.NaN } }],
+  ])('fails closed on a %s capability', (_label, body) => {
+    expect(parseTryOnSelectionCapability(body)).toBeNull();
+  });
+
+  it('enables the picker only for version 1 and compiled CLIENT_VERSION >= min', () => {
+    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 24 }, 24)).toBe(true);
+    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 24 }, 25)).toBe(true);
+    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 24 }, 23)).toBe(false);
+    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 25 }, 24)).toBe(false);
+    expect(tryOnSelectionEnabled(null, 24)).toBe(false);
+    expect(tryOnSelectionEnabled(undefined, 24)).toBe(false);
+    expect(tryOnSelectionEnabled({ version: 2 as 1, minClientVersion: 1 }, 24)).toBe(false);
+    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 1 }, Number.NaN)).toBe(false);
+    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 1 }, -1)).toBe(false);
+    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 24 }, CLIENT_VERSION)).toBe(
+      CLIENT_VERSION >= 24,
+    );
+    expect(tryOnSelectionEnabled(
+      parseTryOnSelectionCapability({ try_on_selection: SELECTION }),
+      CLIENT_VERSION,
+    )).toBe(true);
+  });
+
+  it('extends the existing capabilities parse without disturbing the image capability', () => {
+    const body = {
+      image_input: {
+        available: true,
+        types: ['image/jpeg'],
+        max_bytes: 10,
+        min_side_px: 1,
+        max_side_px: 2,
+        max_pixels: 3,
+        max_images_per_message: 4,
+        vision_model_configured: true,
+      },
+      image_output: { max_images_per_message: 2 },
+      try_on_selection: SELECTION,
+    };
+    const parsed = parseChatCapabilities(body);
+    expect(parsed?.imageInput).toMatchObject({ available: true, maxImagesPerMessage: 4 });
+    expect(parsed?.imageOutput.maxImagesPerMessage).toBe(2);
+    expect(parsed?.tryOnSelection).toEqual({ version: 1, minClientVersion: 24 });
+
+    const legacy = parseChatCapabilities({ image_input: { available: true }, image_output: {} });
+    expect(legacy).not.toBeNull();
+    expect(legacy?.tryOnSelection).toBeNull();
+  });
+});

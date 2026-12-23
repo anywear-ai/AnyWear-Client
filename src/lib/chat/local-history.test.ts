@@ -179,3 +179,58 @@ describe('settleUnattachedActionState — no local approval controls without an 
     expect(settleUnattachedActionState(messages)[1]).toBe(messages[1]);
   });
 });
+
+describe('#529 selection revision projection — only the current gate is live', () => {
+  const REVISED = {
+    ...GATE,
+    id: 'approval-2',
+    message: 'Try on saved Outfit "Weekend Casual" — 2 garments: White Shirt, Blue Jeans. '
+      + 'One daily AI credit is the estimated cost when you choose Allow. '
+      + 'The virtual try-on starts only when you choose Allow. '
+      + 'Nothing is generated or charged without your approval.',
+  };
+
+  it('attaches only the current pending approval id when an older interrupt id is no longer pending', () => {
+    const annotated = withAuthoritativeInterrupts(MESSAGES, state({
+      interrupts: [GATE, REVISED],
+      approvals: [{ id: 'approval-2' }],
+    }));
+    expect(interruptsOf(annotated, 1)).toEqual([REVISED]);
+    expect(interruptsOf(annotated, 1)).not.toContainEqual(GATE);
+  });
+
+  it('repaints the revised server message on the same wire call owner with no new message record', () => {
+    const annotated = withAuthoritativeInterrupts(MESSAGES, state({
+      interrupts: [REVISED],
+      approvals: [{ id: 'approval-2' }],
+    }));
+    const attached = interruptsOf(annotated, 1) as Array<{ message: string }>;
+    expect(attached[0]?.message).toBe(REVISED.message);
+    expect(attached[0]?.message).not.toBe(GATE.message);
+    // The revision supersedes the approval metadata only: the canonical
+    // transcript (same two records, same wire tool call id) is unchanged.
+    expect(annotated).toHaveLength(MESSAGES.length);
+    expect((annotated[1] as { toolCalls: Array<{ id: string }> }).toolCalls[0]?.id).toBe('call-1');
+  });
+
+  it('keeps a same-run sibling gate attached alongside the revised current gate', () => {
+    const second = {
+      id: 'a2',
+      role: 'assistant',
+      content: 'More.',
+      toolCalls: [{ id: 'call-2', type: 'function', function: { name: 'add_wardrobe_item', arguments: '{"imageId":"x"}' } }],
+    };
+    const sibling = {
+      ...GATE,
+      id: 'approval-sibling',
+      toolCallId: 'call-2',
+      message: 'approval required for add_wardrobe_item',
+    };
+    const annotated = withAuthoritativeInterrupts([...MESSAGES, second], state({
+      interrupts: [REVISED, sibling],
+      approvals: [{ id: 'approval-2' }, { id: 'approval-sibling' }],
+    }));
+    expect(interruptsOf(annotated, 1)).toEqual([REVISED]);
+    expect(interruptsOf(annotated, 2)).toEqual([sibling]);
+  });
+});

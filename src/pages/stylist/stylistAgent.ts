@@ -9,6 +9,7 @@ import {
 import { imageAdmissionCodeFrom } from '../../lib/chat/image-admission';
 import { ChatImageService } from '../../lib/chat/image-service';
 import { ChatSessionClient } from '../../lib/chat/chat-session-api';
+import { VtoSelectionRevisionClient } from '../../lib/chat/vto-selection';
 import type { ChatPointerHost } from '../../lib/chat/chat-pointer-host';
 
 // The page's agent, built outside the component so the module has one job and the
@@ -118,6 +119,18 @@ export function createStylistImageService(
   fetchImpl?: (url: string, init: RequestInit) => Promise<Response>,
 ): ChatImageService {
   return new ChatImageService({
+    baseUrl: stylistBaseUrl(),
+    clientVersion: __CLIENT_VERSION__,
+    getAuthToken: amplifyAccessToken,
+    ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }),
+  });
+}
+
+/** The non-decision #529 selection revision client (`POST .../selection`). */
+export function createStylistVtoSelectionClient(
+  fetchImpl?: (url: string, init: RequestInit) => Promise<Response>,
+): VtoSelectionRevisionClient {
+  return new VtoSelectionRevisionClient({
     baseUrl: stylistBaseUrl(),
     clientVersion: __CLIENT_VERSION__,
     getAuthToken: amplifyAccessToken,

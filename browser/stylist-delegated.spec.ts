@@ -1,5 +1,5 @@
 import { expect, test, type Page } from './fixtures';
-import { installLayerRoutes, openStylistLayer } from './stylist-layer-harness';
+import { installLayerRoutes, installStylistWireRecorder, openStylistLayer } from './stylist-layer-harness';
 
 // Client-owned browser coverage for #509: the delegated reply through the shared
 // session conversation runtime in Chromium. Service and Agent boundaries are mocked
@@ -343,32 +343,62 @@ test('a parked delegated reload shows Waiting for your approval and Allow resume
   ];
 
   const posts: Array<Record<string, any>> = [];
+  // #528: the canonical reads advance with the test. After the Allow resume
+  // the run is terminal success, the gate is answered and the canonical user
+  // occurrence + committed reply are what GET returns (no stale parked page).
+  let resumedYet = false;
   await page.route('http://localhost:3000/chat', (route) => {
     if (route.request().method() !== 'POST') return route.fallback();
     posts.push(route.request().postDataJSON() as Record<string, any>);
+    resumedYet = true;
     return route.fulfill({ contentType: 'text/event-stream', body: sse(resumed) });
   });
   await page.route(/http:\/\/localhost:3000\/chat\/runs\/[^/]+\/events/, (route) => {
     if ((route.request().headers().accept ?? '').includes('text/event-stream')) {
-      return route.fulfill({ contentType: 'text/event-stream', body: sse(journal) });
+      return route.fulfill({
+        contentType: 'text/event-stream',
+        body: sse(resumedYet ? [...journal, ...resumed] : journal),
+      });
     }
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN_ID, status: 'waiting_approval', terminal: false, last_seq: 10, events: [] }),
+      body: JSON.stringify({
+        replacement: { version: 1, kind: 'ordinary', target: null },
+        run_id: RUN_ID,
+        status: resumedYet ? 'succeeded' : 'waiting_approval',
+        terminal: resumedYet,
+        last_seq: resumedYet ? 31 : 10,
+        events: [],
+      }),
     });
   });
   await page.route('http://localhost:3000/chat/approvals', (route) => route.fulfill({
     status: 200, contentType: 'application/json',
     body: JSON.stringify({
-      approvals: [{ id: 'approval-1', run_id: RUN_ID, tool_name: 'start_vto', args_hash: 'h', expires_at: GATE.expiresAt }],
+      approvals: resumedYet
+        ? []
+        : [{ id: 'approval-1', run_id: RUN_ID, tool_name: 'start_vto', args_hash: 'h', expires_at: GATE.expiresAt }],
     }),
   }));
   await page.route(/http:\/\/localhost:3000\/chat\/threads\/[^/]+\/messages/, (route) => route.fulfill({
     status: 200, contentType: 'application/json',
     body: JSON.stringify({
       thread_id: THREAD_ID,
-      messages: [{ run_id: RUN_ID, message: { id: `history:${RUN_ID}:0`, role: 'assistant', content: 'placeholder' } }],
+      transcript_revision: resumedYet ? '6' : '5',
+      operations: resumedYet
+        ? { send: true, edit: true, retry: true }
+        : { send: false, edit: false, retry: false },
+      messages: resumedYet
+        ? [
+          {
+            run_id: RUN_ID,
+            message: { id: `user:${RUN_ID}:0`, role: 'user', content: 'show me my clothes' },
+            occurrence_id: `user:${RUN_ID}:0`,
+          },
+          { run_id: RUN_ID, message: { id: `history:${RUN_ID}:0`, role: 'assistant', content: 'Wear the coat with the boots.' } },
+        ]
+        : [{ run_id: RUN_ID, message: { id: `history:${RUN_ID}:0`, role: 'assistant', content: 'placeholder' } }],
       next_cursor: null,
     }),
   }));
@@ -443,6 +473,7 @@ test('an explicit Stop during a live delegated run shows no error banner and dis
       return original(input, init);
     };
   }, RUN_ID);
+  await installStylistWireRecorder(page);
 
   await openStylistLayer(page);
   await send(page, 'show me my clothes');
@@ -925,14 +956,20 @@ test('a stream drop while the delegated child is still active keeps the card Rec
       return original(input, init);
     };
   });
+  await installStylistWireRecorder(page);
 
   const prefix = activeDelegatedPrefix();
   const suffix = activeDelegatedSuffix();
   let suffixAvailable = false;
-  await page.route(/http:\/\/localhost:3000\/chat\/runs\/[^/]+\/events/, (route) => {
+  // The post-drop authoritative resync is a network read the test holds until
+  // its Reconnecting… assertions are done, so the transient state is not raced.
+  let resyncGate: Promise<void> | null = null;
+  let releaseResync: (() => void) | null = null;
+  await page.route(/http:\/\/localhost:3000\/chat\/runs\/[^/]+\/events/, async (route) => {
     const accept = route.request().headers().accept ?? '';
     const after = Number(new URL(route.request().url()).searchParams.get('after_seq') ?? '0');
     if (accept.includes('text/event-stream')) {
+      if (resyncGate !== null) await resyncGate;
       if (after === 0) {
         return route.fulfill({
           contentType: 'text/event-stream', body: sse(suffixAvailable ? [...prefix, ...suffix] : prefix),
@@ -979,6 +1016,7 @@ test('a stream drop while the delegated child is still active keeps the card Rec
 
   // The connection drops BEFORE any child terminal event and BEFORE the task
   // result. The authoritative resync read says the run is still running.
+  resyncGate = new Promise<void>((resolve) => { releaseResync = resolve; });
   await page.evaluate(() => {
     const harness = (window as unknown as { __activeHarness: Harness }).__activeHarness;
     harness.controller?.error(new TypeError('network connection dropped'));
@@ -998,6 +1036,15 @@ test('a stream drop while the delegated child is still active keeps the card Rec
   // delivered pending slot or delivered pending copy).
   await expect(assistantRoots(page)).toHaveCount(1);
   await expect(pendingRoots(page)).toHaveCount(0);
+  // Let the held authoritative resync actually finish its canonical read
+  // before the person presses Reconnect, so the two reads do not interleave.
+  const resyncHistoryRead = page.waitForResponse((response) => (
+    response.url().includes('/chat/threads/') && response.url().includes('/messages')
+  ));
+  releaseResync?.();
+  resyncGate = null;
+  await resyncHistoryRead;
+  await page.waitForTimeout(50);
 
   // Authoritative state resolves: Reconnect reads the remainder of the turn.
   suffixAvailable = true;
@@ -1036,6 +1083,7 @@ test('a held resync still shows Reconnecting… (Working) from the first post-dr
       return original(input, init);
     };
   });
+  await installStylistWireRecorder(page);
 
   const prefix = activeDelegatedPrefix();
   const suffix = activeDelegatedSuffix();
@@ -1170,6 +1218,7 @@ test('a SUBAGENT_ERROR arriving only in the warm Reconnect suffix settles the de
       return original(input, init);
     };
   });
+  await installStylistWireRecorder(page);
 
   const prefix = activeDelegatedPrefix();
   const suffix = activeDelegatedFailureSuffix();
@@ -1268,6 +1317,7 @@ test('a held warm-suffix SUBAGENT_ERROR rebuild stays Reconnecting… (never Don
       return original(input, init);
     };
   });
+  await installStylistWireRecorder(page);
 
   const prefix = activeDelegatedPrefix();
   const suffix = activeDelegatedFailureSuffix();
@@ -1377,6 +1427,7 @@ test('an unreachable resync then a terminal RUN_ERROR reconnect is failed withou
       return original(input, init);
     };
   });
+  await installStylistWireRecorder(page);
 
   const prefix = activeDelegatedPrefix();
   let suffixAvailable = false;

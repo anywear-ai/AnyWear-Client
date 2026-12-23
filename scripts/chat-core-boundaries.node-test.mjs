@@ -335,14 +335,26 @@ test('[c2] the transcript is the official vendored Thread, not an app-drawn fold
   assert.equal(existsSync(join(sourceRoot, 'components', 'stylist', 'StylistThread.tsx')), false, 'the delivered StylistThread route composition is removed');
   assert.equal(existsSync(join(sourceRoot, 'layouts', 'shell', 'ChatEntry.tsx')), false, 'the retired top-row Ask Stylist entry is removed');
   // #521/#528: the session Thread is the app-owned official-primitive composition;
-  // phone Actions use the documented `autohide` prop and the #528-excluded
-  // edit/refresh/branch controls are not rendered at all.
+  // phone Actions use the documented `autohide` prop. It composes the official
+  // Edit affordance for the destructive confirmation and a newest-only Retry,
+  // but never renders a BranchPicker, a message-level Refresh/Reload or sends
+  // the retired `reloadTarget` wire member.
   const sessionThread = read(join(sourceRoot, 'components', 'stylist', 'SessionThread.tsx'));
   assert.match(sessionThread, /ThreadPrimitive\.Root/, 'the session Thread uses the official root');
   assert.match(sessionThread, /ThreadPrimitive\.Messages/, 'the session Thread uses official Messages');
   assert.match(sessionThread, /autohide=\{isPhone \|\| focusWithin \? "never" : "not-last"\}/, 'session ActionBars use the official autohide prop');
-  assert.doesNotMatch(sessionThread, /ActionBarPrimitive\.Edit|ActionBarPrimitive\.RefreshRun|BranchPickerPrimitive/, 'the #528-excluded controls are not part of the session Thread');
-  assert.match(page, /const replyRefreshControls = useMemo<ReplyRefreshControls>\(\(\) => \(\{[\s\S]*?\}\), \[refreshOrchestrator\]\);/);
+  assert.doesNotMatch(sessionThread, /BranchPickerPrimitive|ActionBarPrimitive\.RefreshRun|reloadTarget/, 'no branch picker, message Refresh or reloadTarget is part of the session Thread');
+  assert.match(sessionThread, /ActionBarPrimitive\.Edit/, 'the official Edit affordance is composed for the destructive confirmation');
+  assert.match(sessionThread, /tooltip="Retry"/, 'the newest committed assistant reply offers Retry');
+  const verified = read(join(sourceRoot, 'components', 'stylist', 'VerifiedAssistantMessage.tsx'));
+  assert.doesNotMatch(verified, /BranchPickerPrimitive|BranchPicker\b|reloadTarget|beginVerifiedRefresh/, 'no app-owned branch picker or arbitrary-reply Refresh composition remains');
+  const dialog = read(join(sourceRoot, 'components', 'stylist', 'EditConfirmDialog.tsx'));
+  assert.match(dialog, /Replace this message\?/, 'the destructive confirmation title is exact');
+  assert.match(dialog, /Editing replaces this message and everything after it\. This cannot be undone\./, 'the destructive confirmation warning is exact');
+  assert.match(dialog, /Replace message/, 'the destructive confirmation action is exact');
+  assert.match(page, /const replyRefreshControls = useMemo<ReplyRefreshControls>\(\(\) => \(\{[\s\S]*?\}\), \[beginVerifiedRetry, canRetry, canEdit, requestEdit\]\);/);
+  assert.doesNotMatch(page, /reloadTarget|verifiedReloadRunConfig/, 'no app code sends the retired reloadTarget');
+  assert.doesNotMatch(page, /ordinaryCanonicalMembership|replyReplacementMembership|tailRetirementMembership|alternateUserRoots|importThreadSnapshot/, 'no branch-preserving canonical membership remains');
   assert.match(page, /<SessionThread autoFocus=\{false\} components=\{sessionThreadComponents\} \/>/);
   assert.doesNotMatch(
     page,

@@ -268,7 +268,7 @@ describe('conversation-wide history parsing and paging', () => {
       },
     });
 
-    const entries = await agent.readThreadHistory(THREAD);
+    const entries = (await agent.readThreadHistory(THREAD)).entries;
 
     expect(urls).toEqual([
       `http://agent.test/chat/threads/${THREAD}/messages?limit=100`,

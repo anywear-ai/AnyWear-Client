@@ -4,6 +4,7 @@ import { fromAgUiMessages, fromAgUiSnapshotMessages } from '@assistant-ui/react-
 
 import {
   ANYWEAR_USER_IMAGE_DATA_PART,
+  dedupeThreadHistoryEntries,
   historyEntriesExcludingRun,
   hydrateMessageImages,
   type AnywearUserImagePlaceholder,
@@ -13,11 +14,7 @@ import type { ChatImageUrlLookup } from '../../lib/chat/image-service';
 import { imageIdFromRef } from '../../lib/chat/image-limits';
 import { settleUnattachedActionState } from '../../lib/chat/local-history';
 import type { ColdRebuild } from '../../lib/chat/agent-adapter';
-import {
-  replacementWithheldRange,
-  resolveActiveReplacementDescriptor,
-  type ReplacementDescriptor,
-} from '../../lib/chat/replacement-identity';
+import type { ReplacementDescriptor } from '../../lib/chat/replacement-identity';
 
 export type StylistThreadMessage = ReturnType<typeof fromAgUiMessages>[number];
 
@@ -597,11 +594,28 @@ export function coalesceActivityOnlyRunMessages(
 export async function buildConversationHistory(
   input: ConversationHistoryInput,
 ): Promise<StylistThreadMessage[]> {
-  const priorEntries = historyEntriesExcludingRun(input.historyEntries, input.currentRunId);
+  // #528 Option B: canonical history now emits every admitted user occurrence,
+  // including the current run's text-only prompt(s). Keep those canonical user
+  // rows and let the current run's journal supply its assistant/activity rows;
+  // when no journal is supplied (a committed read), the canonical rows stand
+  // alone. Nothing is deduped by content and no live wire id is guessed.
+  const currentRunId = input.currentRunId;
+  const historyEntries = dedupeThreadHistoryEntries(input.historyEntries);
+  const outsideCurrent = currentRunId === null
+    ? historyEntries
+    : historyEntries.filter((entry) => entry.runId !== currentRunId);
+  const currentCanonical = currentRunId === null
+    ? []
+    : historyEntries.filter((entry) => entry.runId === currentRunId);
+  const currentJournal = (input.currentMessages as readonly Message[])
+    .filter((message) => message.role !== 'user');
+  const fromHistoryCurrent = currentJournal.length > 0
+    ? currentCanonical.filter((entry) => entry.message.role === 'user')
+    : currentCanonical;
+  const priorEntries = [...outsideCurrent, ...fromHistoryCurrent];
   const priorRaw: readonly Message[] = priorEntries.map((entry) => entry.message);
-  const currentRaw = input.currentMessages as readonly Message[];
   const { messages, unavailable } = await hydrateMessageImages(
-    [...priorRaw, ...currentRaw],
+    [...priorRaw, ...currentJournal],
     input.resolveImages,
   );
   const priorHydrated = messages.slice(0, priorRaw.length);
@@ -657,59 +671,20 @@ export interface PendingConversationView {
 export async function buildPendingConversationView(
   input: PendingConversationInput,
 ): Promise<PendingConversationView> {
-  const assistantIdsOf = (messages: readonly StylistThreadMessage[]): string[] => messages.flatMap((message) => (
-    message.role === 'assistant' && typeof message.id === 'string' ? [message.id] : []
-  ));
-  const identity = resolveActiveReplacementDescriptor(input.read.replacement, input.historyEntries);
-  if (identity.kind === 'unknown') {
-    const messages = await buildPriorHistory(
-      input.historyEntries,
-      null,
-      input.showThinking,
-      input.resolveImages,
-    );
-    return {
-      messages: [...messages],
-      committedAssistantIds: assistantIdsOf(messages),
-      identity,
-      recovery: true,
-    };
-  }
-
-  let visibleEntries: readonly ThreadHistoryEntry[];
-  if (identity.kind === 'ordinary') {
-    visibleEntries = historyEntriesExcludingRun(input.historyEntries, input.currentRunId);
-    if (!(input.read.messages as readonly Message[]).some((message) => message.role === 'user')) {
-      // The admitted user may exist only as the canonical current-run row
-      // while the journal snapshot contains assistant output alone. Keep one
-      // canonical occurrence so the turn still has its normal user position.
-      const admitted = input.historyEntries.find((entry) => (
-        entry.runId === input.currentRunId
-        && entry.message.role === 'user'
-      ));
-      if (admitted !== undefined) visibleEntries = [...visibleEntries, admitted];
-    }
-  } else {
-    const range = replacementWithheldRange(input.historyEntries, identity.target);
-    if (range === null) {
-      const messages = await buildPriorHistory(input.historyEntries, null, input.showThinking, input.resolveImages);
-      return {
-        messages: [...messages],
-        committedAssistantIds: input.historyEntries
-          .filter((entry) => entry.message.role === 'assistant')
-          .map((entry) => entry.message.id)
-          .filter((id, index, ids) => ids.indexOf(id) === index),
-        identity: { version: 1, kind: 'unknown', target: null },
-        recovery: true,
-      };
-    }
-    visibleEntries = historyEntriesExcludingRun(
-      [...input.historyEntries.slice(0, range.start), ...input.historyEntries.slice(range.end + 1)],
-      input.currentRunId,
-    );
-  }
+  // #528: one linear transcript. There is no branch to withhold or restore:
+  // the canonical prefix is every run's rows plus this run's canonical user
+  // occurrence(s); the pending region is the current run's journal assistant.
+  const historyEntries = dedupeThreadHistoryEntries(input.historyEntries);
+  const visibleEntries: readonly ThreadHistoryEntry[] = [
+    ...historyEntries.filter((entry) => entry.runId !== input.currentRunId),
+    ...historyEntries.filter((entry) => (
+      entry.runId === input.currentRunId && entry.message.role === 'user'
+    )),
+  ];
+  const identity: ReplacementDescriptor = { version: 1, kind: 'ordinary', target: null };
   const priorRaw = visibleEntries.map((entry) => entry.message);
-  const currentRaw = input.read.messages as readonly Message[];
+  const currentRaw = (input.read.messages as readonly Message[])
+    .filter((message) => message.role !== 'user');
   const { messages: hydrated, unavailable } = await hydrateMessageImages(
     [...priorRaw, ...currentRaw],
     input.resolveImages,

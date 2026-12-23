@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures';
-import { installLayerRoutes, openStylistLayer } from './stylist-layer-harness';
+import { installLayerRoutes, installStylistWireRecorder, openStylistLayer } from './stylist-layer-harness';
 
 const THREAD_ID = '11111111-1111-4111-8111-111111111111';
 const RUN_ID = '22222222-2222-4222-8222-222222222222';
@@ -59,6 +59,7 @@ test('Stop before RUN_STARTED shows Stopping…, issues cancel only after the du
       return original(input, init);
     };
   }, RUN_ID);
+  await installStylistWireRecorder(page);
 
   await openStylistLayer(page);
   const input = page.getByRole('textbox', { name: 'Message input', exact: true });

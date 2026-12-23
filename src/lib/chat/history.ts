@@ -30,25 +30,52 @@ export interface AnywearUserImagePlaceholder {
 export interface ThreadHistoryEntry {
   readonly runId: string;
   readonly message: Message;
+  /**
+   * #528 Option B: the canonical admitted user-occurrence identity. Every
+   * canonical user entry (text-only or image-bearing) exposes it; the Edit
+   * action targets this value only.
+   */
+  readonly occurrenceId?: string | null;
 }
+
+/** What the server allows the conversation to do right now (#528). */
+export interface ThreadHistoryOperations {
+  readonly send: boolean;
+  readonly edit: boolean;
+  readonly retry: boolean;
+}
+
+/** The conservative answer when a server does not advertise operations. */
+export const NO_HISTORY_OPERATIONS: ThreadHistoryOperations = Object.freeze({
+  send: true,
+  edit: false,
+  retry: false,
+});
 
 /** One parsed page of the conversation-wide history read. */
 export interface ThreadHistoryPage {
   readonly threadId: string;
   readonly entries: readonly ThreadHistoryEntry[];
   readonly nextCursor: string | null;
+  /** The conversation's opaque `transcript_revision` decimal string. */
+  readonly transcriptRevision: string | null;
+  /** Server-advertised availability of send/edit/retry. */
+  readonly operations: ThreadHistoryOperations | null;
 }
 
 /** A failed history read, with the HTTP status and error code the Agent named. */
 export class HistoryReadError extends Error {
   readonly status: number;
   readonly code: string | null;
+  /** `409 revision_conflict` carries the current transcript revision. */
+  readonly transcriptRevision: string | null;
 
-  constructor(status: number, code: string | null = null) {
+  constructor(status: number, code: string | null = null, transcriptRevision: string | null = null) {
     super(`The conversation history read failed with status ${status}${code === null ? '' : ` (${code})`}`);
     this.name = 'HistoryReadError';
     this.status = status;
     this.code = code;
+    this.transcriptRevision = transcriptRevision;
   }
 }
 
@@ -63,6 +90,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function revisionText(value: unknown): string | null {
+  if (typeof value === 'string' && /^(?:0|[1-9][0-9]*)$/.test(value)) return value;
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value);
+  return null;
+}
+
+function parseOperations(value: unknown): ThreadHistoryOperations | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.send !== 'boolean' || typeof value.edit !== 'boolean' || typeof value.retry !== 'boolean') {
+    return null;
+  }
+  return { send: value.send, edit: value.edit, retry: value.retry };
+}
+
 /** Parses one page defensively; malformed entries are skipped, never trusted. */
 export function parseThreadHistoryPage(body: unknown, fallbackThreadId = ''): ThreadHistoryPage {
   if (!isRecord(body) || !Array.isArray(body.messages)) {
@@ -75,13 +116,22 @@ export function parseThreadHistoryPage(body: unknown, fallbackThreadId = ''): Th
     const message = raw.message;
     if (runId === '' || !isRecord(message)) continue;
     if (typeof message.role !== 'string' || typeof message.id !== 'string') continue;
-    entries.push({ runId, message: message as unknown as Message });
+    const occurrenceId = typeof raw.occurrence_id === 'string' && raw.occurrence_id !== ''
+      ? raw.occurrence_id
+      : null;
+    entries.push({
+      runId,
+      message: message as unknown as Message,
+      ...(occurrenceId === null ? {} : { occurrenceId }),
+    });
   }
   const nextCursor = typeof body.next_cursor === 'string' && body.next_cursor !== '' ? body.next_cursor : null;
   return {
     threadId: typeof body.thread_id === 'string' ? body.thread_id : fallbackThreadId,
     entries: dedupeThreadHistoryEntries(entries),
     nextCursor,
+    transcriptRevision: revisionText(body.transcript_revision),
+    operations: parseOperations(body.operations),
   };
 }
 
@@ -90,13 +140,21 @@ export function historyEntryKey(entry: ThreadHistoryEntry): string {
   return `${entry.runId}\u0000${entry.message.id}`;
 }
 
-/** Keeps the first occurrence of each `(run_id, message.id)` pair, in page order. */
+/**
+ * Keeps the first occurrence of each `(run_id, message.id)` pair and each
+ * canonical `occurrence_id`, in page order. Never dedupes by content.
+ */
 export function dedupeThreadHistoryEntries(entries: readonly ThreadHistoryEntry[]): ThreadHistoryEntry[] {
   const seen = new Set<string>();
+  const seenOccurrences = new Set<string>();
   const kept: ThreadHistoryEntry[] = [];
   for (const entry of entries) {
     const key = historyEntryKey(entry);
     if (seen.has(key)) continue;
+    if (typeof entry.occurrenceId === 'string' && entry.occurrenceId !== '') {
+      if (seenOccurrences.has(entry.occurrenceId)) continue;
+      seenOccurrences.add(entry.occurrenceId);
+    }
     seen.add(key);
     kept.push(entry);
   }

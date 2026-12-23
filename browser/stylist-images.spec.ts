@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures';
-import { installLayerRoutes, openStylistLayer } from './stylist-layer-harness';
+import { installLayerRoutes, openStylistLayer, waitForCanonicalSettle } from './stylist-layer-harness';
 
 // Client-owned browser coverage for #500: real Chromium decode/dimension checks,
 // the official composer attachment flow, the official ToolFallback approval gate
@@ -155,6 +155,7 @@ test('attaches and sends a real PNG, loads the user bubble and Agent image, then
   await expect(page.getByText('Wool Coat', { exact: true })).toBeVisible();
   expect(urlRequests.flat()).toContain(WARDROBE_IMAGE);
   expect(await page.evaluate(() => localStorage.getItem('anywear-chat') ?? '')).not.toContain('https://');
+  await waitForCanonicalSettle(page);
 
   // Reload: the history read returns a prior run, the current durable run comes from its journal.
   await page.route(/http:\/\/localhost:3000\/chat\/threads\/[^/]+\/messages/, (route) => route.fulfill({
@@ -162,9 +163,26 @@ test('attaches and sends a real PNG, loads the user bubble and Agent image, then
     contentType: 'application/json',
     body: JSON.stringify({
       thread_id: 'thread',
+      transcript_revision: '2',
+      operations: { send: true, edit: true, retry: true },
       messages: [
         { run_id: 'run-prior', message: { id: 'history:prior:0', role: 'assistant', content: 'Earlier reply.' } },
         { run_id: 'run-prior', message: { id: 'history:prior:0:image', role: 'activity', activityType: 'anywear.image', content: { version: 1, images: [{ imageId: WARDROBE_IMAGE, name: 'Silk Scarf' }] } } },
+        // #528 Option B: the canonical user occurrence is the history page's
+        // row for the current run; its reply/activity come from the journal.
+        {
+          run_id: RUN_BASE,
+          message: {
+            ...liveUserMessage!,
+            id: `user:${RUN_BASE}:0`,
+            content: ((liveUserMessage!.content as Array<Record<string, unknown>>) ?? []).map((part) => (
+              part.type === 'image'
+                ? { ...part, source: { ...(part.source as Record<string, unknown>), value: `anywear-image:${CHAT_IMAGE}` } }
+                : part
+            )),
+          },
+          occurrence_id: `user:${RUN_BASE}:0`,
+        },
         { run_id: RUN_BASE, message: { id: `history:${RUN_BASE}:0`, role: 'assistant', content: 'SHOULD NOT APPEAR' } },
       ],
       next_cursor: null,
@@ -339,6 +357,10 @@ test('shows the explicit Image unavailable placeholder with Retry when signing f
   await expect(page.getByText('Image unavailable', { exact: true })).toBeVisible();
   await expect(page.getByText('Deleted Coat', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+  // The canonical settle re-hydrates the committed reply; wait for it before
+  // flipping signing so both the placeholder and the retry target the settled
+  // repository rather than the live paint.
+  await waitForCanonicalSettle(page);
 
   state.unavailable = false;
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
@@ -383,6 +405,7 @@ test.describe('phone coarse-pointer official ImageZoom', () => {
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
     const image = page.locator('[data-slot="anywear-image-item"] img').first();
     await expectImageLoaded(image, CHAT_DISPLAY);
+    await waitForCanonicalSettle(page);
     const trigger = page.getByRole('button', { name: 'Click to zoom image', exact: true });
     await expect(trigger).toBeVisible();
     const triggerBox = await trigger.boundingBox();
@@ -471,6 +494,7 @@ test.describe('phone coarse-pointer official ImageZoom', () => {
     const deny = page.getByRole('button', { name: 'Deny', exact: true });
     await expect(allow).toBeVisible();
     await expect(deny).toBeVisible();
+    await waitForCanonicalSettle(page);
     for (const control of [allow, deny]) {
       const box = await control.boundingBox();
       // Chromium can report the 44 CSS px control a few millionths short.

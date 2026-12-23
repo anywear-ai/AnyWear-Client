@@ -7,6 +7,7 @@ import {
   mockFittingRoom,
 } from './mock-boundaries';
 import { WEATHER_CURRENT_FIXTURE } from './fixtures';
+import { waitForCanonicalSettle } from './stylist-layer-harness';
 
 // Issue #517 follow-up — a second ordinary user turn in the summoned Stylist layer.
 //
@@ -281,6 +282,7 @@ test.describe('summoned layer — desktop action-bar focus reveal', () => {
 
     const roots = page.locator('[data-slot="aui_assistant-message-root"][data-role="assistant"]');
     await expect(roots).toHaveCount(3);
+    await waitForCanonicalSettle(page);
     const actionBar = (index: number) => roots.nth(index).locator('.aui-assistant-action-bar-root');
     const assertNoWithdrawnControls = async (index: number) => {
       for (const name of ['Edit', 'Refresh', 'Reload', 'Previous', 'Next', 'More']) {
@@ -340,6 +342,7 @@ test.describe('summoned layer — phone action bars', () => {
     }
     const roots = page.locator('[data-slot="aui_assistant-message-root"][data-role="assistant"]');
     await expect(roots).toHaveCount(2);
+    await waitForCanonicalSettle(page);
     // Phone #521 behavior: every visible action is shown at rest (autohide="never").
     await expect(page.getByRole('button', { name: 'Copy', exact: true })).toHaveCount(2);
     for (let index = 0; index < 2; index += 1) {

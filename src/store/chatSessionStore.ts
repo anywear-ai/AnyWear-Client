@@ -3,14 +3,21 @@ import { create } from 'zustand';
 import {
   CHAT_LEGACY_STORAGE_KEY,
   CHAT_V4_STORAGE_PREFIX,
+  CHAT_V5_STORAGE_PREFIX,
+  legacyChatStorageKeyFor,
 } from '../lib/chat/auth-subject';
 
-export { CHAT_LEGACY_STORAGE_KEY, CHAT_V4_STORAGE_PREFIX };
+export { CHAT_LEGACY_STORAGE_KEY, CHAT_V4_STORAGE_PREFIX, CHAT_V5_STORAGE_PREFIX };
 
 // The #517 per-subject chat-session record (ADR-0053 §9, stylist_chat_frontend
 // §5.1). One key per Cognito access-token issuer + subject:
 //
-//   anywear-chat:v4:<url-safe-iss>:<sub>
+//   anywear-chat:v5:<url-safe-iss>:<sub>
+//
+// #528 bumped the record to v5 as the upgrade build: a v4 record's pointers,
+// selection and recovery state are dropped (the Beta cutover cleared every
+// server conversation), while `thinkingVisible` is carried over and the old
+// record is removed. Authentication is a separate Amplify store and untouched.
 //
 // The persisted value carries ONLY the reasoning preference, the last
 // list-backed selection and at most 20 per-thread recovery pointers. There is
@@ -123,6 +130,37 @@ function readStoredSession(key: string): ChatSessionPersisted {
   }
 }
 
+/**
+ * #528 one-time upgrade for one subject: keep ONLY the `thinkingVisible`
+ * preference from the v4 record (and the legacy unkeyed pointer), drop every
+ * chat pointer/selection/recovery state, and remove the old records.
+ */
+function upgradeFromV4(key: string): ChatSessionPersisted | null {
+  const legacyKey = legacyChatStorageKeyFor(key);
+  if (legacyKey === null) return null;
+  let thinkingVisible: boolean | null = null;
+  try {
+    const raw = localStorage.getItem(legacyKey);
+    if (raw !== null) thinkingVisible = sanitizeChatSessionPersisted(JSON.parse(raw)).thinkingVisible;
+  } catch {
+    thinkingVisible = null;
+  }
+  const legacyPointer = readLegacyChatPointer();
+  if (thinkingVisible === null && legacyPointer !== null) thinkingVisible = legacyPointer.thinkingVisible;
+  try {
+    localStorage.removeItem(legacyKey);
+    localStorage.removeItem(CHAT_LEGACY_STORAGE_KEY);
+  } catch {
+    // Storage may be unavailable; nothing was adopted either.
+  }
+  if (thinkingVisible === null) return null;
+  return {
+    thinkingVisible,
+    selectedThreadId: null,
+    pointers: {},
+  };
+}
+
 function writeStoredSession(key: string | null, state: ChatSessionPersisted): void {
   if (key === null) return;
   try {
@@ -160,7 +198,23 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
     const current = get();
     if (current.subjectKey === key && key !== null) return;
     if (current.subjectKey === null && key === null) return;
-    const loaded = key === null ? sanitizeChatSessionPersisted(undefined) : readStoredSession(key);
+    let loaded = key === null ? sanitizeChatSessionPersisted(undefined) : readStoredSession(key);
+    if (key !== null) {
+      const hasRecord = (() => {
+        try {
+          return localStorage.getItem(key) !== null;
+        } catch {
+          return false;
+        }
+      })();
+      if (!hasRecord) {
+        const upgraded = upgradeFromV4(key);
+        if (upgraded !== null) {
+          loaded = upgraded;
+          writeStoredSession(key, upgraded);
+        }
+      }
+    }
     set({
       ...loaded,
       subjectKey: key,
@@ -259,7 +313,8 @@ export function clearChatSessionStorage(): void {
     for (let index = 0; index < localStorage.length; index += 1) {
       const key = localStorage.key(index);
       if (key === null) continue;
-      if (key.startsWith(CHAT_V4_STORAGE_PREFIX) || key === CHAT_LEGACY_STORAGE_KEY) keys.push(key);
+      if (key.startsWith(CHAT_V5_STORAGE_PREFIX) || key.startsWith(CHAT_V4_STORAGE_PREFIX)
+        || key === CHAT_LEGACY_STORAGE_KEY) keys.push(key);
     }
     for (const key of keys) localStorage.removeItem(key);
   } catch {

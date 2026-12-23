@@ -7,6 +7,7 @@ import {
   mockFittingRoom,
 } from './mock-boundaries';
 import { WEATHER_CURRENT_FIXTURE } from './fixtures';
+import { MOCK_CHAT_V4_KEY } from './stylist-layer-harness';
 
 // Issue #517 — the summoned Stylist layer over the Workbench.
 //
@@ -141,6 +142,21 @@ async function installService(
           thread_id: historyMatch[1],
           messages: found?.history ?? [],
           next_cursor: null,
+        });
+      }
+      const runEventsMatch = /^\/chat\/runs\/([^/]+)\/events$/.exec(path);
+      if (runEventsMatch !== null) {
+        const accept = request.headers().accept ?? '';
+        if (accept.includes('text/event-stream')) {
+          return route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' });
+        }
+        return json({
+          replacement: { version: 1, kind: 'ordinary', target: null },
+          run_id: runEventsMatch[1],
+          status: 'succeeded',
+          terminal: true,
+          last_seq: 0,
+          events: [],
         });
       }
       if (path === '/chat/approvals') return json({ approvals: [] });
@@ -561,7 +577,7 @@ test.describe('desktop 1440×900 — the summoned right-hand window', () => {
       };
     });
     expect(storage.keys).toHaveLength(1);
-    expect(storage.keys[0]).toMatch(/^anywear-chat:v4:[A-Za-z0-9_-]+:test-user-id$/);
+    expect(storage.keys[0]).toMatch(/^anywear-chat:v5:[A-Za-z0-9_-]+:test-user-id$/);
     const parsed = JSON.parse(storage.values[0]!) as Record<string, unknown>;
     expect(Object.keys(parsed).sort()).toEqual(['pointers', 'selectedThreadId', 'thinkingVisible']);
     const serialized = storage.values[0]!;
@@ -571,32 +587,81 @@ test.describe('desktop 1440×900 — the summoned right-hand window', () => {
     expect(serialized).not.toContain('http');
   });
 
-  test('legacy anywear-chat pointer is server-verified; durableRunId only when latest_run matches; turnId never', async ({ page }) => {
-    await page.addInitScript(() => {
+  test('the one-way v4→v5 upgrade drops old chat selection/pointers while preserving thinkingVisible and auth', async ({ page }) => {
+    const LEGACY_RUN = '44444444-4444-4444-8444-444444444444';
+    await page.addInitScript(({ v4Key }) => {
       localStorage.setItem('anywear-chat', JSON.stringify({
         state: {
           thinkingVisible: true,
           threadId: '11111111-1111-4111-8111-111111111111',
-          durableRunId: '33333333-3333-4333-8333-333333333333',
+          durableRunId: '44444444-4444-4444-8444-444444444444',
           turnId: 'legacy-turn-id',
         },
         version: 3,
       }));
-    });
+      localStorage.setItem(v4Key, JSON.stringify({
+        thinkingVisible: false,
+        selectedThreadId: '11111111-1111-4111-8111-111111111111',
+        pointers: {
+          '11111111-1111-4111-8111-111111111111': {
+            durableRunId: '44444444-4444-4444-8444-444444444444',
+            turnId: 'legacy-turn-id',
+          },
+        },
+      }));
+    }, { v4Key: MOCK_CHAT_V4_KEY });
     const state = defaultState();
-    state.threads[0]!.latestRun = { run_id: RUN_A, status: 'running', terminal: false };
+    state.threads[0]!.latestRun = { run_id: RUN_A, status: 'succeeded', terminal: true };
+    state.threads[0]!.history = [{
+      run_id: RUN_A,
+      message: { id: `history:${RUN_A}:0`, role: 'assistant', content: 'Earlier reply.' },
+    }];
     await installService(page, state);
     await page.goto('/dashboard');
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+    const authBefore = await page.evaluate(() => Object.fromEntries(
+      Object.keys(localStorage)
+        .filter((key) => key.startsWith('CognitoIdentityServiceProvider.'))
+        .map((key) => [key, localStorage.getItem(key)]),
+    ));
 
+    // Both old records are removed, and the upgrade adopts neither pointer:
+    // no server read is made for the legacy thread or its durable run.
     await expect.poll(async () => page.evaluate(() => localStorage.getItem('anywear-chat'))).toBeNull();
+    await expect.poll(async () => page.evaluate((key) => localStorage.getItem(key), MOCK_CHAT_V4_KEY)).toBeNull();
+    expect(state.requests.filter((request) => request.path === `/chat/threads/${THREAD_A}`)).toHaveLength(0);
+    expect(state.requests.filter((request) => request.path === `/chat/threads/${THREAD_A}/messages`)).toHaveLength(0);
     const stored = await page.evaluate(() => {
-      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v4:'));
+      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v5:'));
       return key === undefined ? null : JSON.parse(localStorage.getItem(key) ?? '{}');
     });
-    expect(stored.selectedThreadId).toBe(THREAD_A);
-    expect(stored.pointers[THREAD_A].durableRunId).toBe(RUN_A);
-    expect(stored.pointers[THREAD_A].turnId).toBeNull();
+    expect(stored.thinkingVisible).toBe(false);
+    expect(stored.selectedThreadId).toBeNull();
+    expect(stored.pointers).toEqual({});
+    expect(await page.evaluate(() => Object.fromEntries(
+      Object.keys(localStorage)
+        .filter((key) => key.startsWith('CognitoIdentityServiceProvider.'))
+        .map((key) => [key, localStorage.getItem(key)]),
+    ))).toEqual(authBefore);
+    expect(Object.keys(authBefore).length).toBeGreaterThan(0);
+
+    // Selecting the chat afterwards uses the server list/detail, and the
+    // durable pointer comes only from the server's latest_run (RUN_A), never
+    // from the legacy RUN id or turn id.
+    await page.getByRole('button', { name: 'Ask Stylist' }).click();
+    await expect(page.locator('[data-slot="stylist-layer"]')).toBeVisible();
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    await expect.poll(async () => page.evaluate(() => {
+      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v5:'));
+      return key === undefined ? null : JSON.parse(localStorage.getItem(key) ?? '{}').selectedThreadId;
+    })).toBe(THREAD_A);
+    const opened = await page.evaluate(() => {
+      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v5:'));
+      return key === undefined ? null : JSON.parse(localStorage.getItem(key) ?? '{}');
+    });
+    expect(opened.pointers[THREAD_A].durableRunId).toBe(RUN_A);
+    expect(opened.pointers[THREAD_A].durableRunId).not.toBe(LEGACY_RUN);
+    expect(opened.pointers[THREAD_A].turnId).toBeNull();
   });
 
   test('capability absent shows the inline non-chat notice on Workbench and /stylist is simply unmatched', async ({ page }) => {
@@ -976,7 +1041,7 @@ test.describe('acceptance — desktop 1440×900 missing, race, cleanup, focus an
     await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toHaveCount(0);
     await expect(layer.getByRole('button', { name: /^Beta chat/ })).toHaveCount(0);
     const stored = await page.evaluate(() => {
-      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v4:'));
+      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v5:'));
       return key === undefined ? null : JSON.parse(localStorage.getItem(key) ?? '{}');
     });
     expect(stored.selectedThreadId).toBeNull();
@@ -1881,7 +1946,7 @@ test.describe('acceptance — desktop window resize and Maximize/Restore', () =>
     await expect(layer.getByRole('button', { name: 'Maximize Stylist window', exact: true }))
       .toHaveAttribute('aria-pressed', 'false');
     const stored = await page.evaluate(() => {
-      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v4:'));
+      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v5:'));
       return key === undefined ? null : JSON.parse(localStorage.getItem(key) ?? '{}');
     });
     expect(Object.keys(stored).sort()).toEqual(['pointers', 'selectedThreadId', 'thinkingVisible']);

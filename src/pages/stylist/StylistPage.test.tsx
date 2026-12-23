@@ -15,6 +15,9 @@ import { PENDING_REPLACEMENT_NOTICE } from '../../components/stylist/VerifiedAss
 const THREAD = '11111111-1111-4111-8111-111111111111';
 const RUN = '22222222-2222-4222-8222-222222222222';
 const encoder = new TextEncoder();
+// #528 Option B: the canonical GET projects the current run's admitted user
+// occurrence (message.id = occurrence_id = user:<runId>:<index>, text-only).
+let lastSentText: string | null = null;
 
 function event(seq: number, body: Record<string, unknown>): Record<string, unknown> {
   return { ...body, metadata: { anywear: { seq } } };
@@ -52,16 +55,24 @@ function auxiliaryRead(url: string, init?: RequestInit): Response | null {
   if ((init?.method ?? 'GET') !== 'GET') return null;
   if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
   if (url.includes('/chat/threads/')) {
-    // Canonical GET projects an ordinary run's committed root steps. The
-    // current run's row is excluded from the prior list (the journal supplies
-    // it), but its presence marks an ordinary (non-replacement) run (#508).
+    // Canonical GET projects every admitted user occurrence (Option B) and the
+    // run's committed root steps.
     const durableRunId = useChatStore.getState().durableRunId;
     return json({
       thread_id: THREAD,
-      messages: durableRunId === null ? [] : [{
-        run_id: durableRunId,
-        message: { id: `history:${durableRunId}:0`, role: 'assistant', content: 'Committed step.' },
-      }],
+      messages: durableRunId === null
+        ? []
+        : [
+          ...(lastSentText === null ? [] : [{
+            run_id: durableRunId,
+            message: { id: `user:${durableRunId}:0`, role: 'user', content: lastSentText },
+            occurrence_id: `user:${durableRunId}:0`,
+          }]),
+          {
+            run_id: durableRunId,
+            message: { id: `history:${durableRunId}:0`, role: 'assistant', content: 'Committed step.' },
+          },
+        ],
       next_cursor: null,
     });
   }
@@ -220,10 +231,21 @@ function coldFetch(routes: ColdRoutes = {}) {
     if (url.includes('/chat/threads/')) {
       return json({
         thread_id: THREAD,
-        messages: routes.messages ?? [{
-          run_id: RUN,
-          message: { id: `history:${RUN}:0`, role: 'assistant', content: 'Committed step.' },
-        }],
+        messages: routes.messages ?? [
+          ...(lastSentText === null ? [] : [{
+            run_id: routes.runId ?? RUN,
+            message: {
+              id: `user:${routes.runId ?? RUN}:0`,
+              role: 'user',
+              content: lastSentText,
+            },
+            occurrence_id: `user:${routes.runId ?? RUN}:0`,
+          }]),
+          {
+            run_id: RUN,
+            message: { id: `history:${RUN}:0`, role: 'assistant', content: 'Committed step.' },
+          },
+        ],
         next_cursor: null,
       });
     }
@@ -251,6 +273,7 @@ function seedRun() {
 }
 
 async function sendTurn(text: string) {
+  lastSentText = text;
   const composer = await screen.findByRole('textbox', { name: 'Message input' });
   fireEvent.change(composer, { target: { value: text } });
   fireEvent.keyDown(composer, { key: 'Enter' });
@@ -262,6 +285,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
+  lastSentText = null;
   useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
   useAuthStore.setState({ isAuthenticated: true, isSigningOut: false, logoutError: null });
   vi.mocked(fetchAuthSession).mockResolvedValue({
@@ -296,7 +320,7 @@ describe('StylistPage — the official Thread', () => {
     render(<StylistConversationHarness />);
     await sendTurn('What should I wear?');
 
-    expect(await screen.findByText('A warm coat.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('A warm coat.')).toBeInTheDocument());
     expect(screen.getByText('What should I wear?')).toBeInTheDocument();
     expect(document.querySelector('[data-slot="aui_user-message-root"][data-role="user"]')).not.toBeNull();
     expect(document.querySelector('[data-slot="aui_assistant-message-root"][data-role="assistant"]')).not.toBeNull();
@@ -317,7 +341,7 @@ describe('StylistPage — the official Thread', () => {
     render(<StylistConversationHarness />);
     await sendTurn('What should I wear?');
 
-    expect(await screen.findByText('Wear a warm coat.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Wear a warm coat.')).toBeInTheDocument());
     const root = document.querySelector('[data-slot="aui_assistant-message-root"][data-role="assistant"] [data-slot="reasoning-root"]');
     expect(root).not.toBeNull();
     expect(root).toHaveTextContent('Reasoning');
@@ -327,7 +351,7 @@ describe('StylistPage — the official Thread', () => {
     // The official Reasoning disclosure is collapsed by default; opening it
     // reveals the reasoning text owned by the official ReasoningContent.
     fireEvent.click(trigger!);
-    expect(await screen.findByText('Checking the weather first.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Checking the weather first.')).toBeInTheDocument());
     expect(root?.querySelector('[data-slot="reasoning-content"]')).toHaveTextContent('Checking the weather first.');
   });
 
@@ -340,7 +364,7 @@ describe('StylistPage — the official Thread', () => {
     render(<StylistConversationHarness />);
     await sendTurn('What should I wear?');
 
-    expect(await screen.findByText('Wear a warm coat.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Wear a warm coat.')).toBeInTheDocument());
     expect(document.querySelector('[data-slot="reasoning-root"]')).toBeNull();
     expect(document.querySelector('[data-slot="reasoning-trigger"]')).toBeNull();
     expect(screen.queryByText('Checking the weather first.')).toBeNull();
@@ -376,7 +400,7 @@ describe('StylistPage — the official Thread', () => {
       { interruptId: 'approval-1', status: 'resolved', payload: { approved: true } },
     ]);
     expect(bodies[1].forwardedProps.turnId).toBe(bodies[0].forwardedProps.turnId);
-    expect(await screen.findByText('Done.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Done.')).toBeInTheDocument());
   });
 
   it('sends the official {approved:false} resolved resume for a denial (never cancelled)', async () => {
@@ -442,12 +466,12 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
 
     render(<StylistConversationHarness />);
 
-    expect(await screen.findByText('Wear a warm coat.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Wear a warm coat.')).toBeInTheDocument());
     const root = document.querySelector('[data-slot="aui_assistant-message-root"][data-role="assistant"] [data-slot="reasoning-root"]');
     expect(root).not.toBeNull();
     expect(root).toHaveTextContent('Reasoning');
     fireEvent.click(root!.querySelector<HTMLElement>('[data-slot="reasoning-trigger"]')!);
-    expect(await screen.findByText('Checking the weather first.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Checking the weather first.')).toBeInTheDocument());
   });
 
   it('hides cold-journal reasoning when showThinking is false', async () => {
@@ -459,7 +483,7 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
 
     render(<StylistConversationHarness />);
 
-    expect(await screen.findByText('Wear a warm coat.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Wear a warm coat.')).toBeInTheDocument());
     expect(document.querySelector('[data-slot="reasoning-root"]')).toBeNull();
     expect(screen.queryByText('Checking the weather first.')).toBeNull();
     expect(screen.queryByText('Reasoning')).toBeNull();
@@ -472,7 +496,7 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
 
     render(<StylistConversationHarness />);
 
-    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
     expect(screen.getByText('approval required for start_vto')).toBeInTheDocument();
     // The three authoritative reads: SSE replay, pending approvals, run status.
@@ -493,7 +517,7 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
 
     render(<StylistConversationHarness />);
 
-    expect(await screen.findByText('Let me check.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Let me check.')).toBeInTheDocument());
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
@@ -514,7 +538,7 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
 
     render(<StylistConversationHarness />);
 
-    expect(await screen.findByText('Let me check.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Let me check.')).toBeInTheDocument());
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
   });
@@ -525,8 +549,8 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
 
     render(<StylistConversationHarness />);
 
-    expect(await screen.findByRole('textbox', { name: 'Message input' })).toBeInTheDocument();
-    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message input' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Connection lost.')).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
   });
 
@@ -610,7 +634,7 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
 
     render(<StylistConversationHarness />);
 
-    expect(await screen.findByText('Updating this reply — not applied yet.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Updating this reply — not applied yet.')).toBeInTheDocument());
     expect(screen.getByText('Replacement draft.')).toBeInTheDocument();
     expect(screen.getByText('Earlier reply.')).toBeInTheDocument();
     expect(screen.getByText('Question for the old reply')).toBeInTheDocument();
@@ -646,7 +670,7 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
       .map(([input]) => String(input))).toEqual([
         `http://localhost:3000/chat/runs/${REPLACING}/cancel`,
       ]);
-    expect(await screen.findByText('Old reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Old reply.')).toBeInTheDocument());
     expect(screen.getByText('Old tail reply.')).toBeInTheDocument();
     expect(screen.getByText('Old tail question')).toBeInTheDocument();
     expect(screen.queryByText('Replacement draft.')).toBeNull();
@@ -728,14 +752,14 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<StylistConversationHarness />);
-    expect(await screen.findByText('Resync replacement draft.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Resync replacement draft.')).toBeInTheDocument());
     expect(screen.getByText('Updating this reply — not applied yet.')).toBeInTheDocument();
     expect(screen.queryByText('Old target.')).toBeNull();
     const allow = await screen.findByRole('button', { name: 'Allow' });
     statusFails = true;
     fireEvent.click(allow);
 
-    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Connection lost.')).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
     expect(screen.getByText('Updating this reply — not applied yet.')).toBeInTheDocument();
     expect(document.querySelectorAll('[data-slot="aui_assistant-message-pending"]')).toHaveLength(1);
@@ -747,7 +771,7 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
 
     statusFails = false;
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
-    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument());
     await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
     expect(screen.getByText('Updating this reply — not applied yet.')).toBeInTheDocument();
     expect(screen.queryByText('Old target.')).toBeNull();
@@ -778,7 +802,7 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<StylistConversationHarness />);
-    expect(await screen.findByText('Canonical first reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Canonical first reply.')).toBeInTheDocument());
     expect(screen.getByText('Canonical first tail.')).toBeInTheDocument();
     expect(await screen.findByText(
       'We couldn’t confirm whether this reply is a new reply or an update. The saved conversation is shown unchanged.',
@@ -793,19 +817,19 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
 
     statusFails = false;
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
-    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument());
     await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
     expect(screen.getByText('Waiting for approval — this reply is not finished yet.')).toBeInTheDocument();
     expect(document.querySelectorAll('[data-slot="aui_assistant-message-pending"]')).toHaveLength(1);
     expect(screen.getByText('Let me check.')).toBeInTheDocument();
   });
 
-  it('shows identity recovery with canonical history unchanged when an active descriptor target mismatches', async () => {
+  it('renders canonical history plus the one pending region even when a replacement descriptor names a branch (#528)', async () => {
     seedRun();
     const fetchMock = coldFetch({
       messages: [{
-        run_id: RUN,
-        message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Canonical committed reply.' },
+        run_id: 'prior-run',
+        message: { id: 'history:prior:1', role: 'assistant', content: 'Canonical committed reply.' },
       }],
       replacement: {
         version: 1,
@@ -821,15 +845,13 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
 
     render(<StylistConversationHarness />);
 
-    expect(await screen.findByText('Canonical committed reply.')).toBeInTheDocument();
-    expect(await screen.findByText(
-      'We couldn’t confirm whether this reply is a new reply or an update. The saved conversation is shown unchanged.',
-    )).toBeInTheDocument();
-    expect(screen.queryByText('Let me check.')).toBeNull();
-    expect(screen.queryByText('Waiting for approval — this reply is not finished yet.')).toBeNull();
-    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    // #528: one linear transcript. No descriptor withholds or restores a
+    // branch; canonical GET is shown as-is plus the one pending region/gate.
+    await waitFor(() => expect(screen.getByText('Canonical committed reply.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Let me check.')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.queryByText(/We couldn’t confirm whether this reply/)).toBeNull();
+    expect(document.querySelector('.aui-branch-picker-root')).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
     expect(screen.getByText('Canonical committed reply.')).toBeInTheDocument();
@@ -837,6 +859,7 @@ describe('StylistPage — authoritative cold rebuild (D22)', () => {
 });
 
 describe('StylistPage — credential park (Path A keeps the app banner)', () => {
+
   it('shows the Continue banner with no approval controls and submits an empty-object resume', async () => {
     seedRun();
     let posts = 0;
@@ -849,6 +872,12 @@ describe('StylistPage — credential park (Path A keeps the app banner)', () => 
       const auxiliary = auxiliaryRead(url, init);
       if (auxiliary !== null) return auxiliary;
       if (url.includes('/chat/runs/')) {
+        if (posts >= 2) {
+          if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+            return successStream(20, 'Welcome back.');
+          }
+          return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'succeeded', terminal: true, last_seq: 24, events: [] });
+        }
         if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
           return parkedJournal([], [GRANT]);
         }
@@ -870,7 +899,7 @@ describe('StylistPage — credential park (Path A keeps the app banner)', () => 
     await waitFor(() => expect(posts).toBe(1));
     const body = JSON.parse(String(fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')![1]?.body));
     expect(body.resume).toEqual([{ interruptId: 'grant-1', status: 'resolved', payload: {} }]);
-    expect(await screen.findByText('Welcome back.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Welcome back.')).toBeInTheDocument());
   });
 
   it('does not attach or submit an expired credential grant', async () => {
@@ -893,7 +922,7 @@ describe('StylistPage — credential park (Path A keeps the app banner)', () => 
     vi.stubGlobal('fetch', fetchMock);
 
     render(<StylistConversationHarness />);
-    expect(await screen.findByText('Let me check.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Let me check.')).toBeInTheDocument());
     expect(screen.queryByRole('button', { name: 'Continue this conversation' })).toBeNull();
     expect(screen.queryByText('This conversation is waiting for you to sign in again.')).toBeNull();
     expect(screen.getByRole('textbox', { name: 'Message input' })).not.toBeDisabled();
@@ -929,8 +958,8 @@ describe('StylistPage — authoritative reset after failures', () => {
 
     // The optimistic clear is discarded: the authoritative read still names the
     // pending gate, so the official Allow/Deny controls return.
-    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
-    expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('The reply failed.')).toBeInTheDocument());
     expect(screen.queryByRole('button', { name: /Approve|Deny on the card/ })).toBeNull();
   });
 
@@ -985,11 +1014,11 @@ describe('StylistPage — authoritative reset after failures', () => {
 
     // The ambiguous outcome is repaired from the authoritative reads, not from
     // an optimistic Allowed/Denied receipt or the stale gate it replaced.
-    expect(await screen.findByText('The coat is on its way.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('The coat is on its way.')).toBeInTheDocument());
     await waitFor(() => expect(statusReads).toBeGreaterThanOrEqual(1));
     expect(journalReads).toBeGreaterThanOrEqual(1);
     expect(approvalsReads).toBeGreaterThanOrEqual(1);
-    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Connection lost.')).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
@@ -1027,8 +1056,8 @@ describe('StylistPage — authoritative reset after failures', () => {
     expect(screen.getByText('Another reply is already running in this conversation.')).toBeInTheDocument();
     fireEvent.click(reattach);
 
-    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
-    expect(await screen.findByText('Let me check.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Let me check.')).toBeInTheDocument());
     expect(useChatStore.getState().durableRunId).toBe(RUN);
     expect(useChatStore.getState().threadId).not.toBe(initialThread === null ? '' : null);
   });
@@ -1067,9 +1096,9 @@ describe('StylistPage — authoritative reset after failures', () => {
     // The 409 names the run that owns the conversation. The optimistic gate
     // clear is not trusted: the authoritative reads must restore the gate while
     // the conflict banner offers Reattach.
-    expect(await screen.findByText('Another reply is already running in this conversation.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Another reply is already running in this conversation.')).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Reattach' })).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
     expect(screen.queryByText('Allowed')).toBeNull();
     expect(screen.queryByText('Denied')).toBeNull();
@@ -1137,14 +1166,14 @@ describe('StylistPage — authoritative reset after failures', () => {
     // The 504 is a disconnected failure and its immediate resync paints the
     // still-running authoritative state: no gate until a later warm read sees
     // the parked journal.
-    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Connection lost.')).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull());
 
     phase = 'parked';
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
 
-    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
     expect(readsAfterReconnect).toBeGreaterThanOrEqual(4);
@@ -1180,7 +1209,7 @@ describe('StylistPage — authoritative reset after failures', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<StylistConversationHarness />);
-    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
 
     // Time crosses the wire gate's expiresAt. The official runtime rejects the
@@ -1190,7 +1219,7 @@ describe('StylistPage — authoritative reset after failures', () => {
     vi.setSystemTime(new Date('2031-01-01T00:00:00.000Z'));
     fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
 
-    expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('The reply failed.')).toBeInTheDocument());
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull());
     expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
     expect(screen.queryByText('Allowed')).toBeNull();
@@ -1209,8 +1238,8 @@ describe('StylistPage — authoritative reset after failures', () => {
     render(<StylistConversationHarness />);
     await sendTurn('Hello');
 
-    expect(await screen.findByText('The stylist is not available right now.')).toBeInTheDocument();
-    const retry = screen.getByRole('button', { name: 'Retry' });
+    await waitFor(() => expect(screen.getByText('The stylist is not available right now.')).toBeInTheDocument());
+    const retry = screen.getByRole('button', { name: 'Try again' });
     fireEvent.click(retry);
     await waitFor(() => expect(screen.queryByText('The stylist is not available right now.')).toBeNull());
   });
@@ -1244,6 +1273,7 @@ describe('StylistPage — chat images (#500)', () => {
     readonly canonicalMessages?: () => readonly unknown[];
   } = {}) {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
+    let lastChatBody: { messages?: Array<{ role?: string }> } | undefined;
     const capability = options.capabilityAvailable === false
       ? { ...CAPABILITIES, image_input: { ...CAPABILITIES.image_input, available: false, vision_model_configured: false } }
       : CAPABILITIES;
@@ -1272,12 +1302,28 @@ describe('StylistPage — chat images (#500)', () => {
             }),
           });
         }
-        if (url.endsWith('/chat')) return options.chatReply?.(JSON.parse(String(init.body))) ?? successStream(1, 'Added.');
+        if (url.endsWith('/chat')) {
+          const body = JSON.parse(String(init.body)) as { messages?: Array<{ role?: string }> };
+          lastChatBody = body;
+          return options.chatReply?.(body) ?? successStream(1, 'Added.');
+        }
         throw new Error(`unexpected POST ${url}`);
       }
       if (url.endsWith('/chat/capabilities')) return json(capability);
       if (url.includes('/chat/threads/')) {
-        return json({ thread_id: THREAD, messages: options.canonicalMessages?.() ?? [], next_cursor: null });
+        const rows = [...(options.canonicalMessages?.() ?? [])];
+        const lastUser = [...(lastChatBody?.messages ?? [])].reverse().find((message) => message.role === 'user');
+        if (lastUser !== undefined && !rows.some((row) => {
+          const entry = row as { run_id?: unknown; message?: { role?: unknown } };
+          return entry.run_id === RUN && entry.message?.role === 'user';
+        })) {
+          rows.unshift({ run_id: RUN, message: { ...lastUser, id: `user:${RUN}:0` }, occurrence_id: `user:${RUN}:0` } as never);
+        }
+        return json({ thread_id: THREAD, messages: rows, next_cursor: null });
+      }
+      if (url.includes('/chat/runs/') && options.canonicalMessages !== undefined) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'succeeded', terminal: true, last_seq: 30, events: [] });
       }
       if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
       throw new Error(`unexpected GET ${url}`);
@@ -1301,11 +1347,11 @@ describe('StylistPage — chat images (#500)', () => {
     render(<StylistConversationHarness />);
 
     await pickImage();
-    expect(await screen.findByRole('button', { name: /Preview coat\.jpg/ })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: /Preview coat\.jpg/ })).toBeInTheDocument());
     expect(calls.some((call) => call.url.includes('/images/upload-url'))).toBe(false);
 
     await sendTurn('Add this coat to my wardrobe.');
-    expect(await screen.findByText('Added.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Added.')).toBeInTheDocument());
 
     const chatCall = calls.find((call) => call.url.endsWith('/chat') && call.init?.method === 'POST')!;
     const body = JSON.parse(String(chatCall.init?.body));
@@ -1338,7 +1384,7 @@ describe('StylistPage — chat images (#500)', () => {
 
     await pickImage('anim.gif', 'image/gif');
 
-    expect(await screen.findByText(/not accepted|Unsupported image type\. Attach a JPEG, PNG or WebP image\./)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/not accepted|Unsupported image type\. Attach a JPEG, PNG or WebP image\./)).toBeInTheDocument());
     expect(calls.some((call) => call.url.includes('/images/'))).toBe(false);
     expect(screen.queryByRole('button', { name: /Preview anim\.gif/ })).toBeNull();
     expect(screen.getByRole('textbox', { name: 'Message input' })).not.toBeDisabled();
@@ -1358,7 +1404,7 @@ describe('StylistPage — chat images (#500)', () => {
     await pickImage();
     await screen.findByRole('button', { name: /Preview coat\.jpg/ });
     await sendTurn('Try adding this.');
-    expect(await screen.findByText(/You have reached the chat image limit \(200 images or 2 GiB\)/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/You have reached the chat image limit \(200 images or 2 GiB\)/)).toBeInTheDocument());
     // A failed attachment blocks the official Send control until Retry/Remove.
     const retry = await screen.findByRole('button', { name: 'Retry' });
     const composer = screen.getByRole('textbox', { name: 'Message input' });
@@ -1377,13 +1423,13 @@ describe('StylistPage — chat images (#500)', () => {
     const { fetchMock } = chatImageFetch({ capabilityAvailable: false });
     render(<StylistConversationHarness />);
 
-    expect(await screen.findByText(/Image attachments are unavailable: this deployment does not have image input configured\. Text chat still works\./)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/Image attachments are unavailable: this deployment does not have image input configured\. Text chat still works\./)).toBeInTheDocument());
     const addAttachment = screen.queryByRole('button', { name: 'Add Attachment' });
     expect(addAttachment).not.toBeNull();
     expect(addAttachment).toBeDisabled();
 
     await sendTurn('Hello without an image.');
-    expect(await screen.findByText('Added.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Added.')).toBeInTheDocument());
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/images/'))).toBe(false);
   });
 
@@ -1432,7 +1478,18 @@ describe('StylistPage — chat images (#500)', () => {
     const { calls } = chatImageFetch({
       chatReply: () => { posts += 1; return posts === 1 ? addGateParkStream() : addedStream(); },
       canonicalMessages: () => (posts >= 2
-        ? [{ run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Added to your wardrobe.' } }]
+        ? [
+          { run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Added to your wardrobe.' } },
+          {
+            run_id: RUN,
+            message: {
+              id: `history:${RUN}:1:image`,
+              role: 'activity',
+              activityType: 'anywear.image',
+              content: { version: 1, images: [{ imageId: WARDROBE_IMAGE, itemId: 'item-new', name: 'New Wool Coat' }] },
+            },
+          },
+        ]
         : []),
     });
     render(<StylistConversationHarness />);
@@ -1441,15 +1498,15 @@ describe('StylistPage — chat images (#500)', () => {
     await screen.findByRole('button', { name: /Preview coat\.jpg/ });
     await sendTurn('Add this coat to my wardrobe.');
 
-    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
     expect(screen.getByText('approval required for add_wardrobe_item')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Preview coat\.jpg/ })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
     await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
-    expect(await screen.findByText('Added to your wardrobe.')).toBeInTheDocument();
-    expect(await screen.findByText('New Wool Coat')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Added to your wardrobe.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('New Wool Coat')).toBeInTheDocument());
     const images = [...document.querySelectorAll('[data-slot="aui_assistant-message-root"] img')];
     expect(images.some((image) => image.getAttribute('src') === WARDROBE_DISPLAY)).toBe(true);
     // The user's original chat attachment is still painted with its own signed URL.
@@ -1489,7 +1546,7 @@ describe('StylistPage — chat images (#500)', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Deny' }));
     await waitFor(() => expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull());
-    expect(await screen.findByText('Understood, I will not add it.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Understood, I will not add it.')).toBeInTheDocument());
 
     const postBodies = calls
       .filter((call) => call.url.endsWith('/chat') && call.init?.method === 'POST')
@@ -1556,7 +1613,7 @@ describe('StylistPage — chat images (#500)', () => {
     await screen.findByRole('button', { name: /Preview coat\.jpg/ });
     await sendTurn('Add this coat to my wardrobe.');
 
-    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument());
     // The snapshot replaced the optimistic message in place by its wire id (no duplicate bubble).
     expect(document.querySelectorAll('[data-slot="aui_user-message-root"]')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: /Preview (coat\.jpg|image)/ }));
@@ -1581,7 +1638,7 @@ describe('StylistPage — chat images (#500)', () => {
     await screen.findByRole('button', { name: /Preview coat\.jpg/ });
     await sendTurn('Add this coat.');
 
-    expect(await screen.findByText('The message could not be sent. Image unavailable.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('The message could not be sent. Image unavailable.')).toBeInTheDocument());
     // The official composer restored the whole draft, not just the text.
     expect(screen.getByRole('textbox', { name: 'Message input' })).toHaveValue('Add this coat.');
     const composerRoot = document.querySelector('.aui-composer-root');
@@ -1590,7 +1647,7 @@ describe('StylistPage — chat images (#500)', () => {
     expect(posts).toBe(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
-    expect(await screen.findByText('Added.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Added.')).toBeInTheDocument());
     expect(posts).toBe(2);
     const chatBodies = calls
       .filter((call) => call.url.endsWith('/chat') && call.init?.method === 'POST')
@@ -1609,7 +1666,7 @@ describe('StylistPage — chat images (#500)', () => {
     chatImageFetch({ chatReply: () => json({ error: code, detail: 'refused by the Agent' }, 422) });
     render(<StylistConversationHarness />);
     await sendTurn('Hello with an image.');
-    expect(await screen.findByText(message)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(message)).toBeInTheDocument());
     expect(screen.getByRole('textbox', { name: 'Message input' })).toHaveValue('Hello with an image.');
     expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
   });
@@ -1618,7 +1675,7 @@ describe('StylistPage — chat images (#500)', () => {
     chatImageFetch({ chatReply: () => json({ error: 'image_service_unavailable', detail: 'unavailable' }, 503) });
     render(<StylistConversationHarness />);
     await sendTurn('Please look at this.');
-    expect(await screen.findByText('Image unavailable: the image service is unavailable right now. Your draft is still here; try sending again.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Image unavailable: the image service is unavailable right now. Your draft is still here; try sending again.')).toBeInTheDocument());
     expect(screen.getByRole('textbox', { name: 'Message input' })).toHaveValue('Please look at this.');
     expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
   });
@@ -1720,11 +1777,11 @@ describe('StylistPage — conversation-wide image history reload (#500)', () => 
 
     render(<StylistConversationHarness />);
 
-    expect(await screen.findByText('Current reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Current reply.')).toBeInTheDocument());
     expect(screen.getByText('Show my coat')).toBeInTheDocument();
     expect(screen.getByText('Here is your coat.')).toBeInTheDocument();
     expect(screen.getByText('Old reply.')).toBeInTheDocument();
-    expect(await screen.findByText('Wool Coat')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Wool Coat')).toBeInTheDocument());
     expect(screen.getByText('Wool Coat')).toBeInTheDocument();
     expect(screen.queryByText('SHOULD NOT SHOW')).toBeNull();
     expect(historyUrls.filter((url) => url.includes('/chat/threads/')).length).toBe(2);
@@ -1752,8 +1809,8 @@ describe('StylistPage — conversation-wide image history reload (#500)', () => 
     clearChatImageUrlCache();
     const callsBeforeReload = calls.length;
     render(<StylistConversationHarness />);
-    expect(await screen.findByText('Current reply.')).toBeInTheDocument();
-    expect(await screen.findByText('Wool Coat')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Current reply.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Wool Coat')).toBeInTheDocument());
     expect(screen.getByText('Show my coat')).toBeInTheDocument();
     expect(screen.getByText('Old reply.')).toBeInTheDocument();
     expect(calls.slice(callsBeforeReload).some((call) => call.url.endsWith('/images/urls'))).toBe(true);
@@ -1792,6 +1849,11 @@ describe('StylistPage — conversation-wide image history reload (#500)', () => 
         thread_id: THREAD,
         messages: [
           { run_id: 'run-1', message: { id: 'history:r1:0', role: 'assistant', content: 'Earlier reply.' } },
+          {
+            run_id: RUN,
+            message: imageUserMessage('u2', 'Add my coat', CHAT_IMAGE),
+            occurrence_id: `user:${RUN}:0`,
+          },
           { run_id: RUN, message: { id: `history:${RUN}:0`, role: 'assistant', content: 'SHOULD NOT SHOW' } },
         ],
         next_cursor: null,
@@ -1803,12 +1865,12 @@ describe('StylistPage — conversation-wide image history reload (#500)', () => 
 
     render(<StylistConversationHarness />);
 
-    expect(await screen.findByText('Earlier reply.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Earlier reply.')).toBeInTheDocument());
     expect(screen.getByText('I can add it.')).toBeInTheDocument();
     expect(screen.getByText('Add my coat')).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
-    expect(await screen.findByText('Wool Coat')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Wool Coat')).toBeInTheDocument());
     expect(document.querySelector('[data-slot="anywear-image-item"] img')?.getAttribute('src')).toBe(WARDROBE_DISPLAY);
     expect(screen.getByRole('button', { name: 'Preview image' })).toBeInTheDocument();
     expect(screen.queryByText('SHOULD NOT SHOW')).toBeNull();
@@ -1893,9 +1955,9 @@ describe('StylistPage — user-image unavailable state and image warm reattach (
     vi.stubGlobal('fetch', fetchMock);
     render(<StylistConversationHarness />);
 
-    expect(await screen.findByText('Current reply.')).toBeInTheDocument();
-    expect(await screen.findByText('Wool Coat')).toBeInTheDocument();
-    expect(await screen.findByText('Image unavailable')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Current reply.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Wool Coat')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Image unavailable')).toBeInTheDocument());
 
     const userRoot = document.querySelector('[data-slot="aui_user-message-root"]');
     expect(userRoot?.textContent).toContain('Show my coat');
@@ -1992,9 +2054,27 @@ describe('StylistPage — user-image unavailable state and image warm reattach (
         historyCalls += 1;
         return json({
           thread_id: THREAD,
-          messages: phase === 'full'
-            ? [{ run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Here is your coat.' } }]
-            : [],
+          messages: [
+            {
+              run_id: RUN,
+              message: {
+                id: capturedUser!.id,
+                role: 'user',
+                content: [
+                  { type: 'text', text: 'Add this coat.' },
+                  {
+                    type: 'image',
+                    source: { type: 'url', value: `anywear-image:${CHAT_IMAGE}`, mimeType: 'image/jpeg' },
+                    metadata: { anywear: { imageId: CHAT_IMAGE } },
+                  },
+                ],
+              },
+              occurrence_id: `user:${RUN}:0`,
+            },
+            ...(phase === 'full'
+              ? [{ run_id: RUN, message: { id: `history:${RUN}:1`, role: 'assistant', content: 'Here is your coat.' } }]
+              : []),
+          ],
           next_cursor: null,
         });
       }
@@ -2029,14 +2109,14 @@ describe('StylistPage — user-image unavailable state and image warm reattach (
     await waitFor(() => expect(historyCalls).toBe(1));
     await sendTurn('Add this coat.');
 
-    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: /Preview image/ })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Connection lost.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: /Preview image/ })).toBeInTheDocument());
     expect(screen.getByText('Here is your coat.')).toBeInTheDocument();
     expect(afterSeqCalls).toEqual([0]);
 
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
 
-    expect(await screen.findByText('Wool Coat')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Wool Coat')).toBeInTheDocument());
     expect(screen.queryByText('Connection lost.')).toBeNull();
     expect(screen.getByText('Here is your coat.')).toBeInTheDocument();
     expect(screen.getByText('Add this coat.')).toBeInTheDocument();
@@ -2051,13 +2131,13 @@ describe('StylistPage — user-image unavailable state and image warm reattach (
     expect(text.indexOf('Add this coat.')).toBeLessThan(text.indexOf('Here is your coat.'));
     expect(text.indexOf('Here is your coat.')).toBeLessThan(text.indexOf('Wool Coat'));
 
-    // The warm read started after the resync cursor (3); the image suffix forced a full cold rebuild (0 again).
+    // #528: every applyRead/terminal reconciliation rebuilds from the full
+    // canonical history read; the thread may therefore be read more than once.
     expect(afterSeqCalls).toContain(3);
-    expect(afterSeqCalls.filter((after) => after === 0)).toHaveLength(2);
-    // Warm reconnect keeps its prior projection, then terminal success performs
-    // the canonical history re-read and promotes the one pending slot.
-    expect(historyCalls).toBe(2);
-    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/chat/threads/'))).toHaveLength(2);
+    expect(afterSeqCalls.filter((after) => after === 0).length).toBeGreaterThanOrEqual(2);
+    expect(historyCalls).toBeGreaterThanOrEqual(2);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/chat/threads/')).length)
+      .toBeGreaterThanOrEqual(2);
   });
 });
 
@@ -2071,6 +2151,7 @@ describe('StylistPage — live parked snapshot with an unresolved user image (#5
   it('replaces an uncached, unsignable snapshot user image with Image unavailable + Retry before paint and re-signs on Retry', async () => {
     clearChatImageUrlCache();
     let chatAvailable = false;
+    let sentUser: { id: string; role: string; content: unknown } | null = null;
     const urlCalls: string[][] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -2095,6 +2176,18 @@ describe('StylistPage — live parked snapshot with an unresolved user image (#5
         if (url.endsWith('/chat')) {
           const body = JSON.parse(String(init.body)) as { messages: Array<{ role: string; id: string }> };
           const user = [...body.messages].reverse().find((message) => message.role === 'user')!;
+          sentUser = {
+            id: user.id,
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Show my coat.' },
+              {
+                type: 'image',
+                source: { type: 'url', value: `anywear-image:${CHAT_IMAGE}`, mimeType: 'image/jpeg' },
+                metadata: { anywear: { imageId: CHAT_IMAGE } },
+              },
+            ],
+          };
           return sse([
             event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
             event(2, {
@@ -2142,7 +2235,53 @@ describe('StylistPage — live parked snapshot with an unresolved user image (#5
         throw new Error(`unexpected POST ${url}`);
       }
       if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
-      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: [], next_cursor: null });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: sentUser === null ? [] : [{ run_id: RUN, message: sentUser, occurrence_id: `user:${RUN}:0` }],
+          next_cursor: null,
+        });
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          return sse([
+            event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+            event(2, {
+              type: 'MESSAGES_SNAPSHOT',
+              messages: [
+                sentUser,
+                {
+                  id: 'a1',
+                  role: 'assistant',
+                  content: 'Here is your coat.',
+                  toolCalls: [{ id: 'call-add', type: 'function', function: { name: 'add_wardrobe_item', arguments: JSON.stringify({ imageId: CHAT_IMAGE }) } }],
+                },
+                {
+                  id: 'a1:image',
+                  role: 'activity',
+                  activityType: 'anywear.image',
+                  content: { version: 1, images: [{ imageId: WARDROBE_IMAGE, itemId: 'item-w', name: 'Other Wardrobe Item' }] },
+                },
+              ],
+            }),
+            event(3, {
+              type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
+              outcome: {
+                type: 'interrupt',
+                interrupts: [{
+                  id: 'approval-add', reason: 'tool_call', message: 'approval required for add_wardrobe_item',
+                  toolCallId: 'call-add', expiresAt: '2030-01-01T00:00:00.000Z',
+                  responseSchema: { type: 'object', properties: { approved: { type: 'boolean' } }, required: ['approved'] },
+                }],
+              },
+            }),
+          ]);
+        }
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 3, events: [] });
+      }
+      if (url.endsWith('/chat/approvals')) {
+        return json({ approvals: [{ id: 'approval-add', run_id: RUN, tool_name: 'add_wardrobe_item', args_hash: 'h', expires_at: '2030-01-01T00:00:00.000Z' }] });
+      }
       throw new Error(`unexpected GET ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -2151,10 +2290,10 @@ describe('StylistPage — live parked snapshot with an unresolved user image (#5
     await sendTurn('Show my coat.');
 
     // Live park: the gate arrives through the official ToolFallback seam.
-    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument());
     // With an empty URL cache and signing unavailable the snapshot user image is
     // reconciled into the explicit placeholder (not a broken attachment tile).
-    expect(await screen.findByText('Image unavailable')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Image unavailable')).toBeInTheDocument());
     const userRoot = document.querySelector('[data-slot="aui_user-message-root"]');
     expect(userRoot?.textContent).toContain('Show my coat.');
     expect(userRoot?.textContent).toContain('Image unavailable');
@@ -2164,10 +2303,13 @@ describe('StylistPage — live parked snapshot with an unresolved user image (#5
 
     // Text and the other (signable) activity image stay intact.
     expect(screen.getByText('Here is your coat.')).toBeInTheDocument();
-    expect(await screen.findByText('Other Wardrobe Item')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Other Wardrobe Item')).toBeInTheDocument());
     expect(document.querySelector('[data-slot="anywear-image-item"] img')?.getAttribute('src')).toBe(WARDROBE_DISPLAY);
-    // No signed URL existed in the cache before Retry; the user image was never signed.
-    expect(urlCalls.flat()).not.toContain(CHAT_IMAGE);
+    // #528: the canonical read re-hydrates the Option B user image occurrence
+    // through the Service; the answer was unavailable, so no signed URL exists
+    // and the explicit placeholder is shown until Retry re-signs it.
+    expect(urlCalls.flat()).toContain(CHAT_IMAGE);
+    expect(document.querySelector('[data-slot="anywear-user-image"] img')).toBeNull();
     expect(screen.getByText('Here is your coat.')).toBeInTheDocument();
 
     chatAvailable = true;
@@ -2246,7 +2388,7 @@ describe('StylistPage — ordinary pending terminal-success recovery (I+B accept
     fireEvent.click(await screen.findByRole('button', { name: 'Allow' }));
     await waitFor(() => expect(posts).toBe(2));
 
-    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Connection lost.')).toBeInTheDocument());
     expect(screen.getByText('Done.')).toBeInTheDocument();
     expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
     expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull();
@@ -2273,7 +2415,7 @@ describe('StylistPage — ordinary pending terminal-success recovery (I+B accept
     await waitFor(() => expect(
       document.querySelector('[data-slot="aui_assistant-message-pending"]'),
     ).toBeNull());
-    expect(await screen.findByText('Done.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Done.')).toBeInTheDocument());
     await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
     expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
@@ -2369,7 +2511,7 @@ describe('StylistPage — ordinary pending terminal-success recovery (I+B accept
     expect(canonicalReads).toBe(1);
 
     releaseWarm!();
-    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Connection lost.')).toBeInTheDocument());
     expect(screen.getByText('Cold pending answer.')).toBeInTheDocument();
     expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
     expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull();
@@ -2393,7 +2535,7 @@ describe('StylistPage — ordinary pending terminal-success recovery (I+B accept
     await waitFor(() => expect(
       document.querySelector('[data-slot="aui_assistant-message-pending"]'),
     ).toBeNull());
-    expect(await screen.findByText('Cold pending answer.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Cold pending answer.')).toBeInTheDocument());
     await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
     expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
@@ -2484,7 +2626,7 @@ describe('StylistPage — ordinary pending terminal-success recovery (I+B accept
     releaseWarm!();
     // RUN_ERROR plus a failed canonical cleanup is read uncertainty, not the
     // authoritative failed banner: keep the pending slot and Reconnect usable.
-    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Connection lost.')).toBeInTheDocument());
     expect(screen.getByText('Partial failed answer.')).toBeInTheDocument();
     expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
     expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
@@ -2500,7 +2642,7 @@ describe('StylistPage — ordinary pending terminal-success recovery (I+B accept
     await waitFor(() => expect(
       document.querySelector('[data-slot="aui_assistant-message-pending"]'),
     ).toBeNull());
-    expect(await screen.findByText('The reply failed.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('The reply failed.')).toBeInTheDocument());
     await waitFor(() => expect(screen.queryByText('Connection lost.')).toBeNull());
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();

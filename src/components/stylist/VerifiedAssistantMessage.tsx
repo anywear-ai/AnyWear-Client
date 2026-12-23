@@ -5,23 +5,18 @@ import {
   ActionBarMorePrimitive,
   ActionBarPrimitive,
   AuiIf,
-  BranchPickerPrimitive,
   ErrorPrimitive,
   groupPartByType,
   MessagePrimitive,
-  useAui,
   useAuiState,
   type ToolCallMessagePartComponent,
 } from '@assistant-ui/react';
 import {
   CheckIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
   CopyIcon,
   DownloadIcon,
   MoreHorizontalIcon,
   PlayIcon,
-  RefreshCwIcon,
   ThumbsDownIcon,
   ThumbsUpIcon,
   TriangleAlertIcon,
@@ -47,11 +42,8 @@ import {
 import { TooltipIconButton } from '@/components/assistant-ui/elements/tooltip-icon-button';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { COARSE_TARGET } from '@/mobile/touch';
 import { DESKTOP_MEDIA_QUERY, useAppMode } from '@/mobile/widthPolicy';
 import type { FileMessagePartComponent, ImageMessagePartComponent } from '@assistant-ui/react';
-import { verifiedReloadRunConfig, visibleReplyAnchor } from '@/lib/chat/reply-refresh';
-import { useReplyRefreshControls } from './reply-refresh-context';
 import {
   PendingReplacementDenyContext,
   usePendingReplyDisplay,
@@ -61,14 +53,10 @@ import { useStylistRunTruth } from './stylist-run-activity-context';
 
 // The official Thread's `components.AssistantMessage` composition point.
 //
-// The vendored Thread's own AssistantMessage wires `ActionBarPrimitive.Reload`
-// with no run config, so it cannot carry the validated whole-reply anchor
-// (#508). This app-owned component composes the same official primitives and
-// vendored elements, and replaces only the two Refresh controls with the
-// public `message.reload({ runConfig: { custom: { anywear: { reloadTarget } } } })`
-// seam. It is not a reasoning UI, a failure banner or a second transcript: the
-// official Reasoning, ToolFallback, MessageError and action bar components are
-// used unchanged.
+// #528: the delivered thread composition has no branch picker and no
+// arbitrary-reply Refresh/Reload. Message actions (newest-only Retry and the
+// destructive confirmed Edit) live in the active `SessionThread` composition;
+// this file keeps the same official primitives and vendored elements.
 
 const messageGroupBy = groupPartByType({
   reasoning: ['group-chainOfThought', 'group-reasoning'],
@@ -117,82 +105,6 @@ const reasoningDuration = (timing: ThreadGroupPart['timing']) =>
     ? undefined
     : Math.round((timing.completedAt - timing.startedAt) / 1000);
 
-function reloadDisabled(state: {
-  readonly thread: {
-    readonly isRunning: boolean;
-    readonly isDisabled: boolean;
-    readonly voice: unknown;
-    readonly capabilities: { readonly reload: boolean };
-  };
-  readonly message: { readonly role: string };
-}): boolean {
-  return state.thread.isRunning
-    || state.thread.isDisabled
-    || state.thread.voice !== undefined
-    || state.message.role !== 'assistant'
-    || !state.thread.capabilities.reload;
-}
-
-/** The verified whole-reply Refresh action in the official action bar. */
-const VerifiedReloadButton: FC = () => {
-  const aui = useAui();
-  const messageId = useAuiState((state) => visibleReplyAnchor(state.message));
-  const disabled = useAuiState(reloadDisabled);
-  const controls = useReplyRefreshControls();
-  return (
-    <TooltipIconButton
-      tooltip="Refresh"
-      disabled={disabled}
-      onClick={() => {
-        const reload = (): void => {
-          aui.message.reload({ runConfig: verifiedReloadRunConfig(messageId) });
-        };
-        if (controls === null) {
-          reload();
-          return;
-        }
-        controls.beginVerifiedRefresh(messageId, reload);
-      }}
-    >
-      <RefreshCwIcon />
-    </TooltipIconButton>
-  );
-};
-
-/** The verified Refresh shown beside a message-level run error. */
-const VerifiedRefreshRunButton: FC = () => {
-  const aui = useAui();
-  const messageId = useAuiState((state) => visibleReplyAnchor(state.message));
-  const disabled = useAuiState(
-    (state) => state.thread.isRunning
-      || state.thread.runState !== 'in-progress'
-      || !state.message.isLast,
-  );
-  const controls = useReplyRefreshControls();
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      className={cn('h-7 gap-1.5 disabled:hidden', COARSE_TARGET)}
-      disabled={disabled}
-      onClick={() => {
-        const reload = (): void => {
-          aui.message.reload({ runConfig: verifiedReloadRunConfig(messageId) });
-        };
-        if (controls === null) {
-          reload();
-          return;
-        }
-        controls.beginVerifiedRefresh(messageId, reload);
-      }}
-    >
-      <RefreshCwIcon className="size-3.5" />
-      Refresh
-    </Button>
-  );
-};
-
 const MessageError: FC = () => {
   const truth = useStylistRunTruth();
   // A dropped stream makes the pinned runtime synthesize RUN_ERROR and mark
@@ -207,7 +119,6 @@ const MessageError: FC = () => {
       <TriangleAlertIcon className="hidden size-4 shrink-0 group-data-[run-state=stale]/error:block" />
       <Loader2Icon className="hidden size-4 shrink-0 animate-spin group-data-[run-state=in-progress]/error:block motion-reduce:animate-none" />
       <ErrorPrimitive.Message className="aui-message-error-message line-clamp-2 min-w-0 flex-1" />
-      <VerifiedRefreshRunButton />
       <AuiIf
         condition={(state) =>
           state.message.isLast && state.thread.runState === 'interrupted'
@@ -295,7 +206,6 @@ const AssistantActionBar: FC<{ focusWithin: boolean }> = ({ focusWithin }) => {
         </TooltipIconButton>
       </ActionBarPrimitive.FeedbackNegative>
     </AuiIf>
-    <VerifiedReloadButton />
     <ActionBarMorePrimitive.Root>
       <ActionBarMorePrimitive.Trigger asChild>
         <TooltipIconButton
@@ -322,34 +232,6 @@ const AssistantActionBar: FC<{ focusWithin: boolean }> = ({ focusWithin }) => {
     </ActionBarPrimitive.Root>
   );
 };
-
-const BranchPicker: FC<BranchPickerPrimitive.Root.Props> = ({
-  className,
-  ...rest
-}) => (
-  <BranchPickerPrimitive.Root
-    hideWhenSingleBranch
-    className={cn(
-      'aui-branch-picker-root text-muted-foreground -ms-2 me-2 inline-flex items-center text-xs',
-      className,
-    )}
-    {...rest}
-  >
-    <BranchPickerPrimitive.Previous asChild>
-      <TooltipIconButton tooltip="Previous">
-        <ChevronLeftIcon />
-      </TooltipIconButton>
-    </BranchPickerPrimitive.Previous>
-    <span className="aui-branch-picker-state font-medium">
-      <BranchPickerPrimitive.Number /> / <BranchPickerPrimitive.Count />
-    </span>
-    <BranchPickerPrimitive.Next asChild>
-      <TooltipIconButton tooltip="Next">
-        <ChevronRightIcon />
-      </TooltipIconButton>
-    </BranchPickerPrimitive.Next>
-  </BranchPickerPrimitive.Root>
-);
 
 const StylistToolFallback: ToolCallMessagePartComponent = (props) => {
   const pending = usePendingReplyDisplay();
@@ -434,8 +316,7 @@ const AssistantMessageContent: FC<{ readonly withError?: boolean }> = ({ withErr
  * The app-owned committed assistant root.
  *
  * The official Thread's own `AssistantMessage` remains vendored verbatim; this
- * component mirrors its composition to bind the Refresh controls to the
- * validated whole-reply anchor.
+ * component mirrors its composition without any Refresh/Reload or branch picker.
  */
 export const PENDING_REPLACEMENT_NOTICE = 'The original reply and any later replies this update would replace are temporarily hidden, not deleted. They will be restored if the update is denied, fails, is cancelled, expires or otherwise does not take effect.';
 
@@ -516,7 +397,6 @@ const AssistantMessageFrame: FC<{ readonly pending: boolean }> = ({ pending }) =
           data-slot="aui_assistant-message-footer"
           className={cn('ms-2 flex items-center', ACTION_BAR_HEIGHT)}
         >
-          <BranchPicker />
           <AssistantActionBar focusWithin={actionBarFocusWithin} />
         </div>
       )}
@@ -528,8 +408,7 @@ const AssistantMessageFrame: FC<{ readonly pending: boolean }> = ({ pending }) =
  * The app-owned committed assistant root.
  *
  * The official Thread's own `AssistantMessage` remains vendored verbatim; this
- * component mirrors its composition to bind the Refresh controls to the
- * validated whole-reply anchor.
+ * component mirrors its composition without any Refresh/Reload or branch picker.
  */
 const VerifiedAssistantMessage: FC = () => <AssistantMessageFrame pending={false} />;
 

@@ -27,10 +27,10 @@ beforeEach(() => {
 
 describe('the single chat-session reset boundary', () => {
   it('clears the per-subject records, legacy pointer, drafts, layer state, image URL cache and chat queries', () => {
-    localStorage.setItem('anywear-chat:v4:issuer:subject', '{}');
+    localStorage.setItem('anywear-chat:v5:issuer:subject', '{}');
     localStorage.setItem('anywear-chat', '{}');
     localStorage.setItem('other', 'keep');
-    useChatSessionStore.getState().activateSubject('anywear-chat:v4:issuer:subject');
+    useChatSessionStore.getState().activateSubject('anywear-chat:v5:issuer:subject');
     useChatSessionStore.getState().selectThread('11111111-1111-4111-8111-111111111111');
     useChatLayerStore.setState({
       phase: 'summoned',
@@ -44,12 +44,12 @@ describe('the single chat-session reset boundary', () => {
     });
     useChatCapabilityStore.setState({ loaded: true, conversationsEnabled: true });
     chatImageUrlCache.set('image-1', 'https://signed.example/image');
-    queryClient.setQueryData([CHAT_QUERY_ROOT, 'threads', 'anywear-chat:v4:issuer:subject'], { pages: [] });
+    queryClient.setQueryData([CHAT_QUERY_ROOT, 'threads', 'anywear-chat:v5:issuer:subject'], { pages: [] });
     queryClient.setQueryData(['unrelated'], 1);
 
     resetChatSessionState();
 
-    expect(localStorage.getItem('anywear-chat:v4:issuer:subject')).toBeNull();
+    expect(localStorage.getItem('anywear-chat:v5:issuer:subject')).toBeNull();
     expect(localStorage.getItem('anywear-chat')).toBeNull();
     expect(localStorage.getItem('other')).toBe('keep');
     expect(useChatSessionStore.getState().selectedThreadId).toBeNull();
@@ -62,7 +62,7 @@ describe('the single chat-session reset boundary', () => {
     expect(useChatLayerStore.getState().desktopMaximized).toBe(false);
     expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(false);
     expect(chatImageUrlCache.size).toBe(0);
-    expect(queryClient.getQueryData([CHAT_QUERY_ROOT, 'threads', 'anywear-chat:v4:issuer:subject'])).toBeUndefined();
+    expect(queryClient.getQueryData([CHAT_QUERY_ROOT, 'threads', 'anywear-chat:v5:issuer:subject'])).toBeUndefined();
     expect(queryClient.getQueryData(['unrelated'])).toBe(1);
   });
 
@@ -76,7 +76,7 @@ describe('the single chat-session reset boundary', () => {
     } as never);
     await activateChatSubjectFromSession();
     const firstKey = useChatSessionStore.getState().subjectKey;
-    expect(firstKey).toMatch(/^anywear-chat:v4:/);
+    expect(firstKey).toMatch(/^anywear-chat:v5:/);
     useChatSessionStore.getState().selectThread('11111111-1111-4111-8111-111111111111');
     useChatLayerStore.setState({
       phase: 'summoned',

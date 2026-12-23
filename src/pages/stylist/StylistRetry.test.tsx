@@ -1,0 +1,558 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fetchAuthSession, signOut } from 'aws-amplify/auth';
+
+vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn(), signOut: vi.fn() }));
+
+import StylistConversationHarness from './stylistConversationTestHarness';
+import { lastStylistRuntime } from './stylistRuntimeTestHook';
+import { useChatStore } from '../../store/chatStore';
+import { useAuthStore } from '../../store/authStore';
+
+const THREAD = '11111111-1111-4111-8111-111111111111';
+const RUN1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const RUN2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const RETRY_RUN = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+const encoder = new TextEncoder();
+
+function event(seq: number, body: Record<string, unknown>): Record<string, unknown> {
+  return { ...body, metadata: { anywear: { seq } } };
+}
+
+function sse(events: readonly Record<string, unknown>[]): Response {
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (const payload of events) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+      controller.close();
+    },
+  }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+}
+
+function assistant(id: string, text: string) {
+  return { id, role: 'assistant', content: text };
+}
+
+const PRIOR = [
+  {
+    run_id: RUN1,
+    message: { id: `user:${RUN1}:0`, role: 'user', content: 'First question' },
+    occurrence_id: `user:${RUN1}:0`,
+  },
+  { run_id: RUN1, message: assistant(`history:${RUN1}:1`, 'First reply.') },
+  {
+    run_id: RUN2,
+    message: { id: `user:${RUN2}:0`, role: 'user', content: 'Second question' },
+    occurrence_id: `user:${RUN2}:0`,
+  },
+  { run_id: RUN2, message: assistant(`history:${RUN2}:1`, 'Second reply.') },
+];
+
+const AFTER = [
+  PRIOR[0],
+  PRIOR[1],
+  PRIOR[2],
+  { run_id: RETRY_RUN, message: assistant(`history:${RETRY_RUN}:1`, 'Retried reply.') },
+];
+
+function retryStream(text = 'Retried reply.'): Response {
+  return sse([
+    event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#1` }),
+    event(2, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
+    event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: text }),
+    event(4, { type: 'TEXT_MESSAGE_END', messageId: 'retry-message' }),
+    event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`, outcome: { type: 'success' } }),
+  ]);
+}
+
+interface RetryCtx {
+  readonly getChatPosts: () => Array<Record<string, any>>;
+  readonly getCancelUrls: () => string[];
+  readonly getHistoryRevisions: () => string[];
+}
+
+function installRetryFetch(options: {
+  readonly chatReply?: (body: Record<string, any>) => Response | Promise<Response>;
+  readonly canonicalAfter?: () => readonly unknown[];
+  readonly runStatus?: string;
+  readonly terminal?: boolean;
+  /** Whether the retry was committed canonically (default: any accepted POST). */
+  readonly canonicalAccepted?: () => boolean;
+  /** The server's stop reason for a confirmed cancel (default `client_cancel`). */
+  readonly cancelStopReason?: string;
+  /** The committed journal events the run-events read returns (SSE/JSON). */
+  readonly journalEvents?: readonly Record<string, unknown>[];
+} = {}): RetryCtx {
+  let accepted = false;
+  const posts: Array<Record<string, any>> = [];
+  const cancels: string[] = [];
+  const revisions: string[] = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === 'POST') {
+      if (url.endsWith('/images/urls')) return json({ items: [] });
+      if (url.endsWith('/chat')) {
+        const body = JSON.parse(String(init.body)) as Record<string, any>;
+        posts.push(body);
+        if (options.runStatus === undefined) accepted = true;
+        return options.chatReply?.(body) ?? retryStream();
+      }
+      const cancelMatch = /\/chat\/runs\/([^/]+)\/cancel$/.exec(url);
+      if (cancelMatch !== null) {
+        cancels.push(url);
+        return json({
+          run_id: decodeURIComponent(cancelMatch[1]!),
+          status: 'cancelled',
+          terminal: true,
+          outcome: 'cancelled',
+          stop_reason: options.cancelStopReason ?? 'client_cancel',
+          error_code: null,
+          last_seq: 9,
+        });
+      }
+      throw new Error(`unexpected POST ${url}`);
+    }
+    if (url.endsWith('/chat/capabilities')) {
+      return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
+    }
+    if (url.includes('/chat/threads/')) {
+      const canonicalAccepted = options.canonicalAccepted === undefined
+        ? accepted
+        : options.canonicalAccepted();
+      const revision = canonicalAccepted ? '6' : '5';
+      revisions.push(revision);
+      return json({
+        thread_id: THREAD,
+        transcript_revision: revision,
+        operations: { send: true, edit: true, retry: true },
+        messages: canonicalAccepted ? (options.canonicalAfter?.() ?? AFTER) : PRIOR,
+        next_cursor: null,
+      });
+    }
+    if (url.includes('/chat/runs/')) {
+      if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+        return sse(options.journalEvents ?? []);
+      }
+      return json({
+        replacement: { version: 1, kind: 'ordinary', target: null },
+        run_id: RETRY_RUN,
+        status: options.runStatus ?? 'succeeded',
+        terminal: options.terminal ?? true,
+        last_seq: options.journalEvents?.length ?? 5,
+        events: [],
+      });
+    }
+    if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+    throw new Error(`unexpected GET ${url}`);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return { getChatPosts: () => posts, getCancelUrls: () => cancels, getHistoryRevisions: () => revisions };
+}
+
+function seed(): void {
+  useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+}
+
+/** #528: one canonical chain only — no alternate root, no off-path sibling. */
+function expectSingleChain(ids: readonly string[]): void {
+  const runtime = lastStylistRuntime();
+  expect(runtime).not.toBeNull();
+  const repository = runtime!.thread.export() as {
+    readonly messages: ReadonlyArray<{ readonly message: { readonly id: string }; readonly parentId: string | null }>;
+  };
+  const nodes = repository.messages;
+  const byParent = new Map<string | null, string[]>();
+  for (const node of nodes) {
+    const list = byParent.get(node.parentId) ?? [];
+    list.push(node.message.id);
+    byParent.set(node.parentId, list);
+  }
+  // Exactly one root and at most one child per node: the whole repository is a
+  // single linear chain, not just the active path.
+  expect(byParent.get(null) ?? []).toHaveLength(1);
+  for (const children of byParent.values()) expect(children.length).toBeLessThanOrEqual(1);
+  expect(nodes).toHaveLength(ids.length);
+  // The chain order from the root equals the canonical projection.
+  const order: string[] = [];
+  let cursor: string | null = null;
+  for (let index = 0; index < nodes.length; index += 1) {
+    const children: string[] = byParent.get(cursor) ?? [];
+    expect(children).toHaveLength(1);
+    const next: string = children[0]!;
+    cursor = next;
+    order.push(next);
+  }
+  expect(order).toEqual(ids);
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+  useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
+  useAuthStore.setState({ isAuthenticated: true, isSigningOut: false, logoutError: null });
+  vi.mocked(fetchAuthSession).mockResolvedValue({
+    tokens: { accessToken: { toString: () => 'access-token' } },
+  } as never);
+  vi.mocked(signOut).mockResolvedValue(undefined);
+});
+
+afterEach(() => cleanup());
+
+describe('StylistPage — newest-leaf Retry (#528)', () => {
+  it('offers Retry only on the newest committed assistant reply and sends retryTarget with the expected revision', async () => {
+    seed();
+    const context = installRetryFetch();
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+
+    const roots = [...document.querySelectorAll<HTMLElement>('[data-slot="aui_assistant-message-root"]')];
+    expect(roots).toHaveLength(2);
+    // Older reply: hover reveals its action bar (Copy/More) but never Retry.
+    fireEvent.mouseEnter(roots[0]!);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(within(roots[0]!).queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(within(roots[1]!).getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+    for (const name of ['Refresh', 'Reload', 'Previous', 'Next']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    const body = context.getChatPosts()[0]!;
+    const anywear = body.forwardedProps.runConfig.anywear as Record<string, unknown>;
+    expect(anywear.retryTarget).toEqual({ version: 1, targetAssistantId: `history:${RUN2}:1` });
+    expect(anywear.expectedRevision).toBe('5');
+    expect(anywear.reloadTarget).toBeUndefined();
+    expect(typeof body.forwardedProps.turnId).toBe('string');
+    // Retry carries no new user occurrence.
+    const messages = body.messages as Array<{ role?: string }>;
+    expect(messages.filter((message) => message.role === 'user')).toHaveLength(2);
+    expect(messages[messages.length - 1]?.role).toBe('assistant');
+
+    await waitFor(() => expect(screen.getByText('Retried reply.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('Second reply.')).toBeNull());
+    expect(screen.getAllByText('Retried reply.')).toHaveLength(1);
+    expect(screen.getByText('First reply.')).toBeInTheDocument();
+    expect(screen.getByText('First question')).toBeInTheDocument();
+    expect(screen.getByText('Second question')).toBeInTheDocument();
+    expectSingleChain([`user:${RUN1}:0`, `history:${RUN1}:1`, `user:${RUN2}:0`, `history:${RETRY_RUN}:1`]);
+
+    // Reload agrees: the retried reply is canonical and appears in place once.
+    cleanup();
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Retried reply.')).toBeInTheDocument());
+    expect(screen.queryByText('Second reply.')).toBeNull();
+    expect(screen.getAllByText('Retried reply.')).toHaveLength(1);
+    expectSingleChain([`user:${RUN1}:0`, `history:${RUN1}:1`, `user:${RUN2}:0`, `history:${RETRY_RUN}:1`]);
+    expect(context.getChatPosts()).toHaveLength(1);
+  });
+
+  it('restores the still-canonical old reply when the Retry candidate fails (no ghost, overlay cleared)', async () => {
+    seed();
+    const context = installRetryFetch({
+      chatReply: () => sse([
+        event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#1` }),
+        event(2, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
+        event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Retry candidate partial.' }),
+        event(4, { type: 'RUN_ERROR', message: 'The stylist failed.', code: 'model_error' }),
+      ]),
+      runStatus: 'failed',
+    });
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await waitFor(() => expect(screen.getByText('The reply failed.')).toBeInTheDocument());
+
+    // The old reply is still canonical: the candidate is gone, exactly once.
+    expect(screen.getByText('Second reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Retry candidate partial.')).toBeNull();
+    expect(screen.queryByText('Retried reply.')).toBeNull();
+    const roots = document.querySelectorAll('[data-slot="aui_assistant-message-root"]');
+    expect(roots).toHaveLength(2);
+    expectSingleChain([`user:${RUN1}:0`, `history:${RUN1}:1`, `user:${RUN2}:0`, `history:${RUN2}:1`]);
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+
+  it('hides Retry and Edit while a Retry admission is pending (pending-overlay guard)', async () => {
+    seed();
+    let release: ((response: Response) => void) | null = null;
+    const pending = new Promise<Response>((resolve) => { release = resolve; });
+    const context = installRetryFetch({ chatReply: () => pending });
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+
+    // While pending there is exactly one reply slot and no message action can
+    // start another admission.
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull());
+    const roots = document.querySelectorAll('[data-slot="aui_assistant-message-root"]');
+    expect(roots.length).toBeLessThanOrEqual(3);
+    expect(document.querySelectorAll('.aui-branch-picker-root')).toHaveLength(0);
+
+    release!(retryStream());
+    await waitFor(() => expect(screen.getByText('Retried reply.')).toBeInTheDocument());
+    expect(screen.queryByText('Second reply.')).toBeNull();
+    expect(context.getChatPosts()).toHaveLength(1);
+    expectSingleChain([`user:${RUN1}:0`, `history:${RUN1}:1`, `user:${RUN2}:0`, `history:${RETRY_RUN}:1`]);
+  });
+
+  it('Stop during a live Retry candidate cancels it and restores the still-canonical old reply', async () => {
+    seed();
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const payload of [
+          event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#1` }),
+          event(2, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
+          event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Retry candidate partial.' }),
+        ]) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+      },
+    });
+    const context = installRetryFetch({
+      chatReply: () => new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      canonicalAccepted: () => false,
+    });
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await screen.findByText('Retry candidate partial.');
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop generating' }));
+    await waitFor(() => expect(context.getCancelUrls()).toHaveLength(1));
+    expect(context.getCancelUrls()[0]).toContain(`/chat/runs/${RETRY_RUN}/cancel`);
+
+    // Confirmed cancellation is not a success: the candidate and its partial
+    // output are gone, the old reply is canonical and the whole repository is
+    // the one linear chain again.
+    await waitFor(() => expect(screen.queryByText('Retry candidate partial.')).toBeNull());
+    expect(screen.getByText('Second reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Retried reply.')).toBeNull();
+    expect(context.getChatPosts()).toHaveLength(1);
+    expectSingleChain([`user:${RUN1}:0`, `history:${RUN1}:1`, `user:${RUN2}:0`, `history:${RUN2}:1`]);
+  });
+
+  it('hides Edit and Retry while a Retry candidate is running, with no branch picker', async () => {
+    seed();
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const payload of [
+          event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#1` }),
+          event(2, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
+          event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Retry candidate partial.' }),
+        ]) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+      },
+    });
+    const context = installRetryFetch({
+      chatReply: () => new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      canonicalAccepted: () => false,
+    });
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await screen.findByText('Retry candidate partial.');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(document.querySelectorAll('.aui-user-action-edit')).toHaveLength(0);
+    expect(document.querySelectorAll('.aui-branch-picker-root')).toHaveLength(0);
+  });
+
+  it('hides Edit and Retry after a 409 run_active conflict', async () => {
+    seed();
+    const context = installRetryFetch({
+      chatReply: () => json({ error: 'run_active', run_id: RETRY_RUN, status: 'running' }, 409),
+      canonicalAccepted: () => false,
+    });
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    expect(await screen.findByText('Another reply is already running in this conversation.'))
+      .toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(screen.getByText('Second reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Retried reply.')).toBeNull();
+  });
+
+  it('Deny on a parked Retry candidate sends resume[] approved:false and the retry_denied cancellation restores the old canonical reply', async () => {
+    seed();
+    const gate = {
+      id: 'approval-retry',
+      reason: 'tool_call',
+      message: 'approval required for start_vto',
+      toolCallId: 'call-retry',
+      expiresAt: '2030-01-01T00:00:00.000Z',
+      responseSchema: {
+        type: 'object',
+        properties: { approved: { type: 'boolean' } },
+        required: ['approved'],
+      },
+    };
+    const parkedRetry = (): Response => sse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Retry candidate draft.' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'retry-message' }),
+      event(5, { type: 'TOOL_CALL_START', toolCallId: 'call-retry', toolCallName: 'start_vto', parentMessageId: 'retry-message' }),
+      event(6, { type: 'TOOL_CALL_ARGS', toolCallId: 'call-retry', delta: '{}' }),
+      event(7, { type: 'TOOL_CALL_END', toolCallId: 'call-retry' }),
+      event(8, {
+        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`,
+        outcome: { type: 'interrupt', interrupts: [gate] },
+      }),
+    ]);
+    // The Agent's answer to approved:false on a Retry candidate: an atomic
+    // server-side cancellation (cancelled / retry_denied), never a reply.
+    const deniedRetry = (): Response => sse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#1` }),
+      event(2, {
+        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`,
+        outcome: { type: 'cancelled', stopReason: 'retry_denied' },
+      }),
+    ]);
+    const context = installRetryFetch({
+      chatReply: (body) => (
+        Array.isArray(body.resume) && body.resume.length > 0 ? deniedRetry() : parkedRetry()
+      ),
+      runStatus: 'waiting_approval',
+      terminal: false,
+      canonicalAccepted: () => false,
+    });
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+    expect(context.getHistoryRevisions().at(-1)).toBe('5');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    expect(await screen.findByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(2));
+    // The parked candidate is denied through the official server path: a
+    // resume[] entry with approved:false, never a local success or a cancel.
+    expect(context.getChatPosts()[1]?.resume).toEqual([
+      { interruptId: 'approval-retry', status: 'resolved', payload: { approved: false } },
+    ]);
+    expect(context.getCancelUrls()).toHaveLength(0);
+
+    // The server's terminal cancelled/retry_denied outcome is not success: the
+    // old canonical reply returns once, the overlay and gate are gone, and the
+    // transcript revision is unchanged.
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull());
+    await waitFor(() => expect(screen.queryByText('Retry candidate draft.')).toBeNull());
+    expect(screen.getAllByText('Second reply.')).toHaveLength(1);
+    expect(screen.queryByText('Retried reply.')).toBeNull();
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-pending"]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]')).toHaveLength(2);
+    expect(screen.getByText('First reply.')).toBeInTheDocument();
+    expect(screen.getAllByText('Second question')).toHaveLength(1);
+    expectSingleChain([`user:${RUN1}:0`, `history:${RUN1}:1`, `user:${RUN2}:0`, `history:${RUN2}:1`]);
+    expect(new Set(context.getHistoryRevisions())).toEqual(new Set(['5']));
+    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
+    expect(document.querySelectorAll('.aui-branch-picker-root')).toHaveLength(0);
+  });
+
+  it('successful Retry keeps the delegated task attribution and the authoritative child error on the in-place swap', async () => {
+    seed();
+    const events = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Let me check your wardrobe.' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'retry-message' }),
+      event(5, { type: 'TOOL_CALL_START', toolCallId: 'tc-retry-task', toolCallName: 'task', parentMessageId: 'retry-message' }),
+      event(6, { type: 'TOOL_CALL_ARGS', toolCallId: 'tc-retry-task', delta: '{"subagent_type":"wardrobe_scout"}' }),
+      event(7, { type: 'TOOL_CALL_END', toolCallId: 'tc-retry-task' }),
+      event(8, {
+        type: 'SUBAGENT_STARTED', subagentRunId: 'child-retry', name: 'wardrobe_scout',
+        parentToolCallId: 'tc-retry-task', parentMessageId: 'retry-message',
+      }),
+      event(9, { type: 'TEXT_MESSAGE_START', messageId: 'child-retry-text', role: 'assistant', subagentRunId: 'child-retry' }),
+      event(10, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'child-retry-text', delta: 'CHILD TRACE.', subagentRunId: 'child-retry' }),
+      event(11, { type: 'TEXT_MESSAGE_END', messageId: 'child-retry-text', subagentRunId: 'child-retry' }),
+      event(12, { type: 'SUBAGENT_ERROR', subagentRunId: 'child-retry', message: 'Scout failed.', code: 'child_failed' }),
+      event(13, {
+        type: 'TOOL_CALL_RESULT', toolCallId: 'tc-retry-task', content: 'null',
+        role: 'tool', messageId: 'tc-retry-task:result',
+      }),
+      event(14, { type: 'TEXT_MESSAGE_START', messageId: 'retry-final', role: 'assistant' }),
+      event(15, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-final', delta: 'Retried delegated reply.' }),
+      event(16, { type: 'TEXT_MESSAGE_END', messageId: 'retry-final' }),
+      event(17, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`, outcome: { type: 'success' } }),
+    ];
+    const context = installRetryFetch({
+      chatReply: () => sse(events),
+      journalEvents: events,
+      canonicalAfter: () => [
+        PRIOR[0], PRIOR[1], PRIOR[2],
+        { run_id: RETRY_RUN, message: assistant(`history:${RETRY_RUN}:1`, 'Retried delegated reply.') },
+      ],
+    });
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+
+    await waitFor(() => expect(screen.getByText('Retried delegated reply.')).toBeInTheDocument());
+    expect(screen.queryByText('Second reply.')).toBeNull();
+
+    const card = document.querySelector<HTMLElement>('[data-slot="task-card"]');
+    expect(card).not.toBeNull();
+    // #509 child attribution survived the retry activation: the task card is
+    // nested in the one reply and names the subagent, never a sibling reply.
+    expect(card!.textContent).toContain('Wardrobe scout');
+    const header = card!.querySelector<HTMLElement>('button[aria-expanded]');
+    expect(header?.textContent).toContain('Couldn’t finish');
+    expect(card).toHaveAttribute('data-state', 'failed');
+    expect(card!.querySelector('[data-slot="task-card-result"]')).toHaveTextContent('Scout failed.');
+    expect(card!.textContent).not.toContain('CHILD TRACE.');
+    // Two committed replies remain (the earlier turn and the retried reply);
+    // the delegated task card is nested in the newest one only.
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]')).toHaveLength(2);
+    expect(document.querySelectorAll('[data-slot="task-card"]')).toHaveLength(1);
+    fireEvent.click(header!);
+    await waitFor(() => expect(document.querySelector('[data-slot="task-card-transcript"]')).not.toBeNull());
+    expect(document.querySelector('[data-slot="task-card-transcript"]')!.textContent).toContain('CHILD TRACE.');
+
+    // The whole repository is still one rooted linear chain: the nested child
+    // is not an alternate root or an off-path sibling.
+    const runtime = lastStylistRuntime();
+    const repository = runtime!.thread.export() as {
+      readonly messages: ReadonlyArray<{
+        readonly message: { readonly id: string };
+        readonly parentId: string | null;
+      }>;
+    };
+    const nodes = repository.messages;
+    const byParent = new Map<string | null, string[]>();
+    for (const node of nodes) {
+      const list = byParent.get(node.parentId) ?? [];
+      list.push(node.message.id);
+      byParent.set(node.parentId, list);
+    }
+    expect(byParent.get(null) ?? []).toHaveLength(1);
+    for (const children of byParent.values()) expect(children.length).toBeLessThanOrEqual(1);
+    expect(new Set(nodes.map((node) => node.message.id)).size).toBe(nodes.length);
+  });
+});

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
   CHAT_LEGACY_STORAGE_KEY,
-  CHAT_V4_STORAGE_PREFIX,
+  CHAT_V5_STORAGE_PREFIX,
   clearChatSessionStorage,
   readLegacyChatPointer,
   removeLegacyChatPointer,
@@ -43,9 +43,9 @@ describe('per-subject v4 chat-session record', () => {
       sub: 'user-123',
     });
     const key = chatStorageKeyFor(subject!);
-    expect(key.startsWith(CHAT_V4_STORAGE_PREFIX)).toBe(true);
+    expect(key.startsWith(CHAT_V5_STORAGE_PREFIX)).toBe(true);
     expect(key.endsWith(':user-123')).toBe(true);
-    expect(key.slice(CHAT_V4_STORAGE_PREFIX.length, -':user-123'.length)).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(key.slice(CHAT_V5_STORAGE_PREFIX.length, -':user-123'.length)).toMatch(/^[A-Za-z0-9_-]+$/);
     expect(key).not.toContain('example.com');
     expect(key).not.toContain('://');
   });
@@ -86,7 +86,7 @@ describe('per-subject v4 chat-session record', () => {
   });
 
   it('bounds pointers to 20 entries, evicting the least-recently-used non-selected thread', () => {
-    useChatSessionStore.getState().activateSubject('anywear-chat:v4:iss:sub');
+    useChatSessionStore.getState().activateSubject('anywear-chat:v5:iss:sub');
     useChatSessionStore.getState().selectThread(THREAD_A);
     for (let index = 1; index <= 20; index += 1) {
       useChatSessionStore.getState().setThreadPointer(uuidFor(index), { durableRunId: `run-${index}` });
@@ -109,7 +109,7 @@ describe('per-subject v4 chat-session record', () => {
   });
 
   it('persists only thinkingVisible, selectedThreadId and pointers under the subject key', () => {
-    const key = 'anywear-chat:v4:issuer-a:subject-a';
+    const key = 'anywear-chat:v5:issuer-a:subject-a';
     useChatSessionStore.getState().activateSubject(key);
     useChatSessionStore.getState().selectThread(THREAD_A);
     useChatSessionStore.getState().setThreadPointer(THREAD_A, {
@@ -132,8 +132,8 @@ describe('per-subject v4 chat-session record', () => {
   });
 
   it('keeps two subjects apart and loads the record of the newly activated subject', () => {
-    const keyA = 'anywear-chat:v4:issuer-a:subject-a';
-    const keyB = 'anywear-chat:v4:issuer-a:subject-b';
+    const keyA = 'anywear-chat:v5:issuer-a:subject-a';
+    const keyB = 'anywear-chat:v5:issuer-a:subject-b';
     useChatSessionStore.getState().activateSubject(keyA);
     useChatSessionStore.getState().selectThread(THREAD_A);
     useChatSessionStore.getState().setThreadPointer(THREAD_A, { durableRunId: 'run-a' });
@@ -152,7 +152,7 @@ describe('per-subject v4 chat-session record', () => {
   });
 
   it('clears the selection and the pointer when a thread is removed', () => {
-    useChatSessionStore.getState().activateSubject('anywear-chat:v4:iss:sub');
+    useChatSessionStore.getState().activateSubject('anywear-chat:v5:iss:sub');
     useChatSessionStore.getState().selectThread(THREAD_A);
     useChatSessionStore.getState().setThreadPointer(THREAD_A, { durableRunId: 'run-a' });
     useChatSessionStore.getState().removeThread(THREAD_A);
@@ -193,5 +193,64 @@ describe('per-subject v4 chat-session record', () => {
     expect(localStorage.getItem('anywear-chat:v4:iss:two')).toBeNull();
     expect(localStorage.getItem(CHAT_LEGACY_STORAGE_KEY)).toBeNull();
     expect(localStorage.getItem('other-app')).toBe('keep');
+  });
+});
+
+describe('#528 upgrade clears chat pointers but keeps the preference', () => {
+  it('drops v4 selection/pointers/recovery state, keeps thinkingVisible and removes the old records', () => {
+    const subject = { iss: 'https://issuer', sub: 'subject-a' };
+    const v5Key = chatStorageKeyFor(subject);
+    const v4Key = v5Key.replace('anywear-chat:v5:', 'anywear-chat:v4:');
+    localStorage.setItem(v4Key, JSON.stringify({
+      thinkingVisible: false,
+      selectedThreadId: THREAD_A,
+      pointers: { [THREAD_A]: { durableRunId: 'run-a', turnId: 'turn-a' } },
+    }));
+    localStorage.setItem('anywear-chat', JSON.stringify({
+      state: { thinkingVisible: true, threadId: THREAD_A, durableRunId: 'run-b', turnId: 'turn-b' },
+      version: 3,
+    }));
+    useChatSessionStore.getState().activateSubject(v5Key);
+    const state = useChatSessionStore.getState();
+    expect(state.thinkingVisible).toBe(false);
+    expect(state.selectedThreadId).toBeNull();
+    expect(state.pointers).toEqual({});
+    expect(localStorage.getItem(v4Key)).toBeNull();
+    expect(localStorage.getItem('anywear-chat')).toBeNull();
+    const storedV5 = stored(v5Key);
+    expect(storedV5.pointers).toEqual({});
+    expect(storedV5.selectedThreadId).toBeNull();
+    expect(storedV5.thinkingVisible).toBe(false);
+    expect(JSON.stringify(storedV5)).not.toContain('run-a');
+    expect(JSON.stringify(storedV5)).not.toContain('turn-a');
+  });
+});
+describe('#528 upgrade keeps auth and the preference, never migrates chat content', () => {
+  it('preserves unrelated auth storage and thinkingVisible while dropping v4 pointers/selection and pending state', () => {
+    const subject = { iss: 'https://issuer', sub: 'subject-b' };
+    const v5Key = chatStorageKeyFor(subject);
+    const v4Key = v5Key.replace('anywear-chat:v5:', 'anywear-chat:v4:');
+    const authKey = 'CognitoIdentityServiceProvider.fictitious.user.accessToken';
+    localStorage.setItem(authKey, 'auth-token-value');
+    localStorage.setItem(v4Key, JSON.stringify({
+      thinkingVisible: true,
+      selectedThreadId: THREAD_A,
+      pointers: { [THREAD_A]: { durableRunId: 'run-a', turnId: 'turn-a', pendingEdit: 'x', snapshot: 'y' } },
+      transcript: [{ role: 'user', content: 'old transcript' }],
+      snapshot: { messages: ['old'] },
+    }));
+    localStorage.setItem('anywear-chat', JSON.stringify({ state: { thinkingVisible: false, durableRunId: 'run-b' }, version: 3 }));
+    useChatSessionStore.getState().activateSubject(v5Key);
+    expect(localStorage.getItem(authKey)).toBe('auth-token-value');
+    expect(useChatSessionStore.getState().thinkingVisible).toBe(true);
+    expect(useChatSessionStore.getState().selectedThreadId).toBeNull();
+    expect(useChatSessionStore.getState().pointers).toEqual({});
+    expect(localStorage.getItem(v4Key)).toBeNull();
+    expect(localStorage.getItem('anywear-chat')).toBeNull();
+    const storedV5 = stored(v5Key);
+    expect(storedV5.thinkingVisible).toBe(true);
+    expect(JSON.stringify(storedV5)).not.toContain('run-a');
+    expect(JSON.stringify(storedV5)).not.toContain('old transcript');
+    expect(JSON.stringify(storedV5)).not.toContain('snapshot');
   });
 });

@@ -323,7 +323,7 @@ test.describe('phone Fitting Room room management — tiered card', () => {
       await expect(active).toBeDisabled();
       await expect(card.getByRole('button', { name: 'Rename', exact: true })).toBeDisabled();
       await expect(nextAction.getByRole('button', { name: 'Start', exact: true })).toBeDisabled();
-      await page.getByRole('link', { name: 'Ask Stylist', exact: true }).click();
+      await expect(page.getByRole('link', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
       await expect(page).toHaveURL(/\/fitting-room$/);
       createGate.resolve();
       await expect(group.getByRole('button', { name: 'Weekend room, 0 items, Current', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -535,7 +535,8 @@ test.describe('phone Step-2 Add from Outfit', () => {
   });
 });
 
-test.describe('phone /stylist ActionBars', () => {
+// Retired in the no-fallback revision: the delivered /stylist ActionBars (Edit/Refresh/BranchPicker) are not a #517 layer surface.
+test.describe.skip('phone /stylist ActionBars', () => {
   test.use({ hasTouch: true, isMobile: true });
 
   for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 844 }]) {
@@ -1101,7 +1102,7 @@ test.describe('desktop Wardrobe three TabsList geometry', () => {
       await expect(tablist).toHaveCount(1);
       await expect(page.getByTestId('shell-top-row').getByRole('tablist')).toHaveCount(0);
       await expect(page.getByTestId('shell-top-row')).toContainText('Wardrobe');
-      await expect(page.getByText('Ask Stylist', { exact: true })).toBeVisible();
+      await expect(page.getByText('Ask Stylist', { exact: true })).toHaveCount(0);
       await page.evaluate(() => document.fonts.ready);
 
       const measured = await tablist.evaluate((element) => {
@@ -1279,7 +1280,8 @@ test.describe('desktop Wardrobe tabs and pending confirmation', () => {
   });
 });
 
-test.describe('desktop /stylist ActionBar parity', () => {
+// Retired in the no-fallback revision: delivered ActionBar parity is not a #517 layer surface.
+test.describe.skip('desktop /stylist ActionBar parity', () => {
   test('keeps hover/focus reveal for non-last assistant bars and earlier-user Edit, while phone keeps the official never prop', async ({ page }) => {
     await mockClientBoundaries(page);
     await mockAmplifySession(page);

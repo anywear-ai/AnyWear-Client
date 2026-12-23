@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures';
+import { installLayerRoutes, openStylistLayer } from './stylist-layer-harness';
 
 const THREAD_ID = '11111111-1111-4111-8111-111111111111';
 const RUN_ID = '22222222-2222-4222-8222-222222222222';
@@ -20,6 +21,7 @@ interface StopHarness {
  * is involved.
  */
 test('Stop before RUN_STARTED shows Stopping…, issues cancel only after the durable run id arrives, and confirms to the user-only view', async ({ authenticatedPage: page }) => {
+  await installLayerRoutes(page, { threadId: THREAD_ID });
   await page.addInitScript((runId: string) => {
     const w = window as unknown as {
       fetch: typeof window.fetch;
@@ -58,7 +60,7 @@ test('Stop before RUN_STARTED shows Stopping…, issues cancel only after the du
     };
   }, RUN_ID);
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   const input = page.getByRole('textbox', { name: 'Message input', exact: true });
   await input.fill('Can you stop this?');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();

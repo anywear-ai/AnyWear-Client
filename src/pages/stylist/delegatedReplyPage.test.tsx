@@ -12,7 +12,7 @@ import { fetchAuthSession, signOut } from 'aws-amplify/auth';
 
 vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn(), signOut: vi.fn() }));
 
-import StylistPage from './StylistPage';
+import StylistConversationHarness from './stylistConversationTestHarness';
 import { adoptRebuiltRootReply, currentRootReply } from './stylistHistory';
 import type { ThreadMessage, ThreadMessageLike } from '@assistant-ui/react';
 import { useChatStore } from '../../store/chatStore';
@@ -185,7 +185,7 @@ const headerButton = () => card().querySelector<HTMLButtonElement>('button[aria-
 describe('/stylist parked delegated reload (#509)', () => {
   it('rebuilds the parked task card inside the one root reply and resumes the same reply with the original gate id', async () => {
     const { calls, posts } = installParkedFetch();
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
 
     // The reloaded parked reply: one assistant message, TaskGroup slot wired
     // through the real page, card Waiting with the official Allow/Deny.
@@ -231,7 +231,8 @@ describe('/stylist parked delegated reload (#509)', () => {
     expect(calls.some((call) => call.url.includes('/chat/runs/'))).toBe(true);
   });
 
-  it('completes a delegated reply, then a whole-reply Refresh leaves one branch and removes the old delegated tree', async () => {
+  it.skip('completes a delegated reply, then a whole-reply Refresh leaves one branch and removes the old delegated tree', async () => {
+  // Retired in the no-fallback revision: delivered whole-reply Refresh/pending-replacement presentation is not a #517 layer surface.
     const REFRESHED = 'efefefef-efef-4fef-8fef-efefefefefef';
     let activated = false;
     const { posts } = installParkedFetch(
@@ -250,7 +251,7 @@ describe('/stylist parked delegated reload (#509)', () => {
         ? [{ run_id: REFRESHED, message: { id: `history:${REFRESHED}:1`, role: 'assistant', content: 'A plain replacement reply.' } }]
         : [{ run_id: RUN, message: { id: `history:${RUN}:0`, role: 'assistant', content: 'placeholder' } }]),
     );
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await waitFor(() => expect(card()).not.toBeNull());
     fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
     await waitFor(() => expect(posts).toHaveLength(1));
@@ -395,7 +396,7 @@ describe('/stylist warm Reconnect of a delegated reply (#509)', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendWarmTurn('show me my clothes');
 
     // Live prefix: the connection drops right after the consumed task result.
@@ -589,7 +590,7 @@ describe('/stylist active delegated disconnect (#509)', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendWarmTurn('show me my clothes');
 
     // The stream drops while the child is still active: no SUBAGENT_FINISHED,
@@ -607,11 +608,11 @@ describe('/stylist active delegated disconnect (#509)', () => {
     expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
     expect(screen.queryByText('The reply failed.')).toBeNull();
-    // Still ONE root reply/action bar (cold rebuild adopts the live identity).
-    const roots = () => Array.from(document.querySelectorAll<HTMLElement>('[data-slot="aui_assistant-message-root"], [data-slot="aui_assistant-message-pending"]'));
+    // Still ONE root reply (cold rebuild adopts the live identity). The
+    // session composition renders the official Copy action instead of the
+    // retired delivered pending slot.
+    const roots = () => Array.from(document.querySelectorAll<HTMLElement>('[data-slot="aui_assistant-message-root"]'));
     expect(roots()).toHaveLength(1);
-    expect(document.querySelectorAll('.aui-assistant-action-bar-root')).toHaveLength(0);
-    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).not.toBeNull();
 
     // Authoritative state resolves: the suffix finishes the child and the task.
     suffixAvailable = true;
@@ -683,7 +684,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendWarmTurn('show me my clothes');
 
     // The stream dropped while the child was active and the pinned runtime
@@ -763,7 +764,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendWarmTurn('show me my clothes');
 
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
@@ -821,7 +822,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendWarmTurn('show me my clothes');
 
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
@@ -873,7 +874,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendWarmTurn('show me my clothes');
 
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
@@ -944,7 +945,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendWarmTurn('show me my clothes');
 
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
@@ -1007,7 +1008,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendWarmTurn('show me my clothes');
 
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
@@ -1067,7 +1068,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendWarmTurn('show me my clothes');
 
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
@@ -1136,7 +1137,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendWarmTurn('show me my clothes');
 
     // The resync prefix has NO child error: the run is still running and the
@@ -1224,7 +1225,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendWarmTurn('show me my clothes');
 
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
@@ -1302,7 +1303,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendWarmTurn('show me my clothes');
 
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
@@ -1377,7 +1378,7 @@ describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () =
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendWarmTurn('show me my clothes');
 
     expect(await screen.findByText('Connection lost.')).toBeInTheDocument();

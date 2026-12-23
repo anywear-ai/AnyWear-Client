@@ -39,6 +39,8 @@ describe('the single chat-session reset boundary', () => {
       draftThreadId: '22222222-2222-4222-8222-222222222222',
       composerDrafts: { x: 'unsent' },
       renamingThreadId: 'x',
+      desktopWidth: 980,
+      desktopMaximized: true,
     });
     useChatCapabilityStore.setState({ loaded: true, conversationsEnabled: true });
     chatImageUrlCache.set('image-1', 'https://signed.example/image');
@@ -56,6 +58,8 @@ describe('the single chat-session reset boundary', () => {
     expect(useChatLayerStore.getState().everOpened).toBe(false);
     expect(useChatLayerStore.getState().composerDrafts).toEqual({});
     expect(useChatLayerStore.getState().historyOpen).toBe(false);
+    expect(useChatLayerStore.getState().desktopWidth).toBe(800);
+    expect(useChatLayerStore.getState().desktopMaximized).toBe(false);
     expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(false);
     expect(chatImageUrlCache.size).toBe(0);
     expect(queryClient.getQueryData([CHAT_QUERY_ROOT, 'threads', 'anywear-chat:v4:issuer:subject'])).toBeUndefined();

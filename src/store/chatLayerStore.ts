@@ -9,6 +9,21 @@ import { create } from 'zustand';
 
 export type ChatLayerPhase = 'closed' | 'summoned' | 'minimized';
 
+/** Desktop-only window bounds (ADR-0053 §resize/maximize). */
+export const CHAT_LAYER_MIN_WIDTH = 640;
+export const CHAT_LAYER_MAX_WIDTH = 1120;
+export const CHAT_LAYER_DEFAULT_WIDTH = 800;
+
+/** The computed desktop upper bound at a viewport width. */
+export function chatLayerMaxWidth(viewportWidth: number): number {
+  return Math.max(CHAT_LAYER_MIN_WIDTH, Math.min(CHAT_LAYER_MAX_WIDTH, viewportWidth - 32 - 240));
+}
+
+/** Clamp a chosen normal width into the current viewport's allowed range. */
+export function clampChatLayerWidth(width: number, viewportWidth: number): number {
+  return Math.min(Math.max(width, CHAT_LAYER_MIN_WIDTH), chatLayerMaxWidth(viewportWidth));
+}
+
 export interface ChatLayerSelection {
   readonly kind: 'thread' | 'draft';
   readonly id: string;
@@ -45,6 +60,10 @@ export interface ChatLayerState {
   legacyAdoption: 'idle' | 'pending' | 'done' | 'failed';
   /** Layer-level transient notice (e.g. the exact delete-success copy). */
   notice: string | null;
+  /** Desktop-only chosen normal width; memory-only session state. */
+  desktopWidth: number;
+  /** Desktop-only Maximize/Restore flag; memory-only session state. */
+  desktopMaximized: boolean;
 
   summon: () => void;
   minimize: () => void;
@@ -63,6 +82,8 @@ export interface ChatLayerState {
   setOpenMenuThreadId: (id: string | null) => void;
   setLegacyAdoption: (state: 'idle' | 'pending' | 'done' | 'failed') => void;
   setNotice: (notice: string | null) => void;
+  setDesktopWidth: (width: number) => void;
+  setDesktopMaximized: (maximized: boolean) => void;
   reset: () => void;
 }
 
@@ -81,6 +102,8 @@ const CLOSED = {
   openMenuThreadId: null as string | null,
   legacyAdoption: 'idle' as 'idle' | 'pending' | 'done' | 'failed',
   notice: null as string | null,
+  desktopWidth: CHAT_LAYER_DEFAULT_WIDTH,
+  desktopMaximized: false,
 };
 
 function mintDraftId(): string {
@@ -201,6 +224,14 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
     set({ notice });
   },
 
+  setDesktopWidth: (width) => {
+    set({ desktopWidth: width });
+  },
+
+  setDesktopMaximized: (maximized) => {
+    set({ desktopMaximized: maximized });
+  },
+
   reset: () => {
     set({
       ...CLOSED,
@@ -211,6 +242,8 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
       pointerReadyThreadId: null,
       legacyAdoption: 'idle',
       notice: null,
+      desktopWidth: CHAT_LAYER_DEFAULT_WIDTH,
+      desktopMaximized: false,
     });
   },
 }));

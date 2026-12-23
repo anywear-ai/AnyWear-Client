@@ -87,8 +87,8 @@ interface SmokeResult {
   dashboardLinkDisplay: string;
   settingUpWardrobeAfterClick: boolean;
   navigationViolations: CapturedViolation[];
-  stylistLinkVisibleBeforeClick: boolean;
-  stylistLocationAfterClick: string;
+  stylistLauncherVisibleBeforeOpen: boolean;
+  stylistLocationAfterOpen: string;
   chatMessageVisible: boolean;
   sendButtonVisible: boolean;
   stylistViolations: CapturedViolation[];
@@ -291,9 +291,9 @@ function dashboardFacts() {
 
 function stylistFacts() {
   return {
-    stylistLocationAfterClick: window.location.pathname,
-    chatMessageVisible: isVisible(document.querySelector('main textarea[aria-label="Message input"]')),
-    sendButtonVisible: isVisible(document.querySelector('main button[aria-label="Send message"]')),
+    stylistLocationAfterOpen: window.location.pathname,
+    chatMessageVisible: isVisible(document.querySelector('[data-slot="stylist-layer"] textarea[aria-label="Message input"]')),
+    sendButtonVisible: isVisible(document.querySelector('[data-slot="stylist-layer"] button[aria-label="Send message"]')),
   };
 }
 
@@ -348,6 +348,14 @@ async function run(): Promise<void> {
       NAVIGATION_TIMEOUT_MS,
       'the dashboard did not render after clicking the primary navigation Dashboard link',
     );
+    await waitFor(
+      () => {
+        const launcher = document.querySelector<HTMLButtonElement>('[data-slot="stylist-launcher"]');
+        return launcher !== null && isVisible(launcher);
+      },
+      NAVIGATION_TIMEOUT_MS,
+      'the capability-gated app-shell Stylist launcher did not render on the dashboard',
+    );
 
     const facts = dashboardFacts();
     const locationAfterClick = window.location.pathname;
@@ -357,16 +365,18 @@ async function run(): Promise<void> {
       ?.includes('Setting up your wardrobe...') ?? false;
     await flushViolationEvents();
 
-    // Phase 3 starts before the click so lazy module loads are included.
-    const stylistLink = [...document.querySelectorAll<HTMLAnchorElement>('a[href="/stylist"]')]
-      .find((link) => isVisible(link) && link.innerText.trim() === 'Ask Stylist');
+    // Phase 3 starts before the click so lazy module loads are included. The
+    // retired `/stylist` link no longer exists: the capability-gated app-shell
+    // launcher is the only chat entry and opens in place without navigation.
+    const stylistLauncher = document.querySelector<HTMLButtonElement>('[data-slot="stylist-launcher"]');
+    const stylistLauncherVisible = stylistLauncher !== null && isVisible(stylistLauncher);
     const stylistViolationStart = violations.length;
-    if (stylistLink) {
-      stylistLink.click();
+    if (stylistLauncher && stylistLauncherVisible) {
+      stylistLauncher.click();
       await waitFor(() => {
-        const { stylistLocationAfterClick, chatMessageVisible, sendButtonVisible } = stylistFacts();
-        return stylistLocationAfterClick === '/stylist' && chatMessageVisible && sendButtonVisible;
-      }, NAVIGATION_TIMEOUT_MS, 'the Stylist surface did not render its official composer after clicking Ask Stylist');
+        const { stylistLocationAfterOpen, chatMessageVisible, sendButtonVisible } = stylistFacts();
+        return stylistLocationAfterOpen === '/dashboard' && chatMessageVisible && sendButtonVisible;
+      }, NAVIGATION_TIMEOUT_MS, 'the summoned Stylist layer did not render its official composer after clicking the launcher');
     }
     const stylist = stylistFacts();
     await flushViolationEvents();
@@ -399,7 +409,7 @@ async function run(): Promise<void> {
       dashboardLinkDisplay,
       settingUpWardrobeAfterClick,
       navigationViolations: violations.slice(navigationViolationStart, stylistViolationStart),
-      stylistLinkVisibleBeforeClick: stylistLink !== undefined,
+      stylistLauncherVisibleBeforeOpen: stylistLauncherVisible,
       ...stylist,
       stylistViolations: violations.slice(stylistViolationStart),
     };

@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures';
+import { installLayerRoutes, openStylistLayer, seedThinkingVisible } from './stylist-layer-harness';
 
 const THREAD_ID = '11111111-1111-4111-8111-111111111111';
 const RUN_ID = '22222222-2222-4222-8222-222222222222#1';
@@ -28,7 +29,8 @@ async function answerWithReasoning(page: import('@playwright/test').Page) {
       return `data: ${JSON.stringify({ ...event, metadata })}\n\n`;
     }).join(''),
   }));
-  await page.goto('/stylist');
+  await installLayerRoutes(page, { threadId: THREAD_ID });
+  await openStylistLayer(page);
   const input = page.getByRole('textbox', { name: 'Message input', exact: true });
   await input.fill('What should I wear?');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
@@ -57,7 +59,8 @@ test('the /stylist surface mounts the official Thread and answers through the of
     }).join(''),
   }));
 
-  await page.goto('/stylist');
+  await installLayerRoutes(page, { threadId });
+  await openStylistLayer(page);
 
   const thread = page.locator('.aui-thread-root');
   const viewport = thread.locator('[data-slot="aui_thread-viewport"]');
@@ -104,12 +107,7 @@ test('showThinking=true renders the official Reasoning component for reasoning p
 });
 
 test('showThinking=false hides reasoning while keeping the final reply', async ({ authenticatedPage: page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('anywear-chat', JSON.stringify({
-      state: { thinkingVisible: false, threadId: null, durableRunId: null, turnId: null },
-      version: 3,
-    }));
-  });
+  await seedThinkingVisible(page, false);
 
   const assistant = await answerWithReasoning(page);
   await expect(assistant.getByText('A warm coat.', { exact: true })).toBeVisible();

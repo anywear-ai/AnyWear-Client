@@ -48,7 +48,6 @@ export default function MainLayout() {
   const inertWorkbench = conversationsEnabled && appMode === 'phone' && layerPhase === 'summoned';
   const pathname = normalizePathname(location.pathname);
   const isPhone = isPhonePresentation(pathname, appMode);
-  const isStylist = pathname.toLowerCase() === '/stylist';
   const routeRegionRef = useRef<HTMLDivElement>(null);
   const modeRef = useRef(appMode);
   const transition = useRouteTransition();
@@ -140,7 +139,6 @@ export default function MainLayout() {
         inert={inertWorkbench ? true : undefined}
         className={cn(
           isPhone ? 'flex h-dvh flex-col overflow-hidden' : undefined,
-          !isPhone && isStylist ? 'flex h-svh flex-col overflow-hidden' : undefined,
         )}
       >
         <RouteHistoryObserver />
@@ -150,7 +148,6 @@ export default function MainLayout() {
         <SidebarProvider
           className={cn(
             isPhone ? 'h-full min-h-0 min-w-0 overflow-hidden' : undefined,
-            !isPhone && isStylist ? 'h-full min-h-0' : undefined,
           )}
         >
           <RootNavigation />
@@ -158,7 +155,6 @@ export default function MainLayout() {
           <SidebarInset
             className={cn(
               isPhone ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden' : undefined,
-              !isPhone && isStylist ? 'min-h-0' : undefined,
             )}
           >
             <ShellTopRow />
@@ -167,12 +163,8 @@ export default function MainLayout() {
               ref={routeRegionRef}
               data-testid="route-region"
               className={isPhone
-                ? isStylist
-                  ? 'flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4'
-                  : 'flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto overscroll-contain p-4'
-                : isStylist
-                  ? 'flex min-h-0 flex-1 flex-col gap-4 p-4 lg:p-6'
-                  : 'flex flex-1 flex-col gap-4 p-4 lg:p-6'}
+                ? 'flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto overscroll-contain p-4'
+                : 'flex flex-1 flex-col gap-4 p-4 lg:p-6'}
             >
               <ProfileSyncStatus />
               {/* Keyed by path so a navigation mounts a boundary with no revealed

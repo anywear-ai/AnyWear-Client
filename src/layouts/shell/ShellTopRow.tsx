@@ -7,7 +7,6 @@ import { cn } from '@/lib/utils';
 import { useAppMode } from '@/mobile/widthPolicy';
 import { normalizePathname } from '@/mobile/pathname';
 
-import ChatEntry from './ChatEntry';
 import TopRowBack from './TopRowBack';
 import { isPhonePresentation, sectionForPath, topRowState, topRowTitle } from './shellRoutes';
 import { setPhoneTopRowOutlet } from '@/mobile/phoneTopRowOutlet';
@@ -16,10 +15,12 @@ import { setPhoneTopRowOutlet } from '@/mobile/phoneTopRowOutlet';
  * The row above the routed content.
  *
  * Desktop keeps the official `SidebarTrigger` and the section/title row exactly
- * as it was. On phone a non-root screen is `[fixed 44×44 slot] [title]
- * [Ask Stylist]`; a top-level root owns no slot. The exact phone `/wardrobe`
- * root is `[TabsList outlet] [Ask Stylist]`, where the page's one official
- * TabsList is portalled into the slot so the page keeps the Tabs context.
+ * as it was. On phone a non-root screen is `[fixed 44×44 slot] [title]`;
+ * a top-level root owns no slot. The exact phone `/wardrobe` root is
+ * `[TabsList outlet]`, where the page's one official TabsList is portalled
+ * into the slot so the page keeps the Tabs context. There is no top-row chat
+ * entry in any width or capability state; the #517 app-shell launcher is the
+ * only chat entry.
  * Settings children carry the stable `Settings` title and their three route
  * links move into a separate full-width wrapped strip immediately below the
  * row — links, not tabs.
@@ -39,7 +40,7 @@ export default function ShellTopRow() {
       data-testid="shell-top-row"
       className={cn(
         isPhone
-          ? 'flex shrink-0 items-center gap-2 px-4 py-1'
+          ? 'flex min-h-[52px] shrink-0 items-center gap-2 px-4 py-1'
           : 'sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 border-b bg-background px-4',
       )}
     >
@@ -81,7 +82,6 @@ export default function ShellTopRow() {
           {isPhone ? topRowTitle(pathname) : state.kind === 'tabs' ? '' : state.label}
         </span>
       )}
-      <ChatEntry />
     </header>
   );
 

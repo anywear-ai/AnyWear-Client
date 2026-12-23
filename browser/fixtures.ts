@@ -51,7 +51,7 @@ export const test = base.extend<MyFixtures>({
   authenticatedPage: async ({ page }, use) => {
     await mockClientBoundaries(page);
     await mockAmplifySession(page);
-    // Every `/stylist` mount reads the Agent's image-input capability (#500).
+    // Every chat-enabled shell mount reads the Agent's image-input capability (#500).
     await mockChatCapabilities(page);
 
     // Global Mocks for common endpoints

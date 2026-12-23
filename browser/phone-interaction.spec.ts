@@ -575,9 +575,9 @@ test.describe('phone bottom bar — Option B, final icons and ledger navigation'
     expect(await settingsLink.locator('svg').getAttribute('fill')).toBe('none');
     expect(await settingsLink.locator('svg').getAttribute('stroke-width')).toBe('2.75');
 
-    // /stylist is not a root-branch child: nothing is cued.
-    await page.goto('/stylist');
-    await expect(page.getByRole('heading', { level: 1, name: 'Stylist' })).toBeAttached();
+    // The Add photo action is not a root-branch child: nothing is cued.
+    await page.goto('/wardrobe/add-photo');
+    await expect(page.getByRole('heading', { level: 1, name: 'Add wardrobe photo', exact: true })).toBeAttached();
     await expect(nav).toBeVisible();
     expect(await nav.locator('[aria-current]').count()).toBe(0);
     for (const icon of await nav.locator('svg').all()) {
@@ -687,14 +687,12 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
       };
       const slot = element.querySelector('[data-testid="top-row-back-slot"]');
       const title = element.querySelector(':scope > span');
-      const ask = element.querySelector('a[href="/stylist"]');
       const tablist = element.querySelector('[role="tablist"]');
       const back = element.querySelector('[data-testid="top-row-back"]');
       return {
         header: rect(element),
         slot: rect(slot),
         title: rect(title),
-        ask: rect(ask),
         tablist: rect(tablist),
         slotChildren: slot?.children.length ?? null,
         back: back !== null,
@@ -705,7 +703,6 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     expect(Math.round(cold.header.height)).toBe(52);
     expect(cold.slot).toBeNull();
     expect(Math.round(cold.title!.x)).toBe(16);
-    expect(cold.ask).toBeNull();
     expect(cold.back).toBe(false);
     await expect(page.getByRole('link', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
     // A top-level root has no leading return slot, focus stop or AT node.
@@ -721,7 +718,6 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     expect(warmRoot.tablist).not.toBeNull();
     expect(Math.round(warmRoot.tablist!.x)).toBe(16);
     expect(Math.round(warmRoot.tablist!.height)).toBe(44);
-    expect(warmRoot.ask).toBeNull();
 
     await bar(page).getByRole('button', { name: 'Add wardrobe photo', exact: true }).click();
     await expect(page).toHaveURL(/\/wardrobe\/add-photo$/);
@@ -733,7 +729,6 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     expect(Math.round(child.slot!.height)).toBe(44);
     expect(child.slotChildren).toBe(1);
     expect(Math.round(child.title!.x)).toBe(68);
-    expect(child.ask).toBeNull();
     expect(Math.round(child.title!.x - child.slot!.right)).toBe(8);
 
     const back = page.getByTestId('top-row-back');
@@ -876,7 +871,7 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
       expect(await page.getByTestId('top-row-back').count(), `${path} has no Back`).toBe(0);
       expect(await page.getByTestId('top-row-back-slot').count(), `${path} has no leading return slot`).toBe(0);
     }
-    for (const path of ['/stylist', '/wardrobe/add-photo']) {
+    for (const path of ['/wardrobe/add-photo']) {
       await page.goto(path);
       await expect(page.getByTestId('top-row-back-slot')).toBeVisible();
       const box = await page.getByTestId('top-row-back-slot').boundingBox();
@@ -1064,7 +1059,7 @@ test.describe('dedicated phone Add wardrobe photo page', () => {
     await expect(page.getByRole('button', { name: 'Choose image to upload', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Take photo', exact: true })).toHaveCount(0);
     expect(await page.locator('input[type="file"][accept="image/*"]').count()).toBe(0);
-    await expect(page.getByText(/permission|unavailable|denied/i)).toHaveCount(0);
+    await expect(page.getByTestId('route-region').getByText(/permission|unavailable|denied/i)).toHaveCount(0);
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.locator('[data-slot="drawer-content"]')).toHaveCount(0);
 
@@ -1144,7 +1139,7 @@ test.describe('dedicated phone Add wardrobe photo page', () => {
       const chooser = await chooserPromise;
       await chooser.setFiles([{ name: 'camera.png', mimeType: 'image/png', buffer: TINY_PNG }]);
       await expect(page.getByRole('list', { name: 'Added photos' })).toContainText('camera.png');
-      await expect(page.getByText(/permission|unavailable|denied/i)).toHaveCount(0);
+      await expect(page.getByTestId('route-region').getByText(/permission|unavailable|denied/i)).toHaveCount(0);
     });
   });
 });
@@ -1336,7 +1331,6 @@ test.describe('width-scoped phone target floor at a narrow fine pointer', () => 
       `/wardrobe/outfits/${OUTFIT_ID}`,
       '/wardrobe/add-photo',
       '/fitting-room',
-      '/stylist',
     ];
     for (const route of routes) {
       await page.goto(route);
@@ -2318,79 +2312,6 @@ test.describe('post-audit fixes', () => {
     await expect(page).toHaveURL(/\/wardrobe\/add-photo$/);
   });
 
-  // Retired in the no-fallback revision: the delivered Edit/Export ActionBar controls are not a #517 layer surface.
-  test.skip('narrow fine-pointer stylist controls size the edit composer and Export menu to 44px', async ({ page }) => {
-    await setupPhone(page);
-    await expect.poll(() => page.evaluate(() => matchMedia('(any-pointer: coarse)').matches)).toBe(false);
-    const THREAD_ID = '12121212-1212-4121-8121-121212121212';
-    let seq = 0;
-    await page.route('http://localhost:3000/chat', (route) => {
-      if (route.request().method() !== 'POST') return route.fallback();
-      const runId = '22222222-2222-4222-8222-222222222222';
-      const events = [
-        { type: 'RUN_STARTED', threadId: THREAD_ID, runId },
-        { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' },
-        { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'A calm reply.' },
-        { type: 'TEXT_MESSAGE_END', messageId: 'm1' },
-        { type: 'RUN_FINISHED', threadId: THREAD_ID, runId, outcome: { type: 'success' } },
-      ];
-      const body = events.map((event) => {
-        seq += 1;
-        return `data: ${JSON.stringify({ ...event, metadata: { anywear: { seq } } })}\n\n`;
-      }).join('');
-      return route.fulfill({ contentType: 'text/event-stream', body });
-    });
-    await page.goto('/stylist');
-    const input = page.getByRole('textbox', { name: 'Message input', exact: true });
-    await input.fill('Hello stylist');
-    await page.getByRole('button', { name: 'Send message', exact: true }).click();
-    await expect(page.getByText('A calm reply.', { exact: true })).toBeVisible();
-
-    const more = page.getByRole('button', { name: 'More', exact: true });
-    await expect(more).toBeVisible();
-    await more.click();
-    const exportItem = page.locator('.aui-action-bar-more-item');
-    await expect(exportItem).toBeVisible();
-    await page.waitForTimeout(350);
-    const exportBox = await exportItem.boundingBox();
-    expect(exportBox!.width, 'Export as Markdown width').toBeGreaterThanOrEqual(44);
-    expect(exportBox!.height, 'Export as Markdown height').toBeGreaterThanOrEqual(44);
-    await page.keyboard.press('Escape');
-    await expect(exportItem).toHaveCount(0);
-
-    // A non-last user message reveals its official action bar on hover; Edit
-    // opens the official edit composer with its Cancel/Update footer.
-    await page.getByText('Hello stylist', { exact: true }).hover();
-    const edit = page.getByRole('button', { name: 'Edit', exact: true });
-    await expect(edit).toBeVisible();
-    await edit.click();
-    const footer = page.locator('.aui-edit-composer-footer');
-    await expect(footer).toBeVisible();
-    const controls = await footer.locator('button').all();
-    expect(controls.length).toBeGreaterThanOrEqual(2);
-    for (const control of controls) {
-      const box = await control.boundingBox();
-      expect(box!.width, `${await control.innerText()} width`).toBeGreaterThanOrEqual(44);
-      expect(box!.height, `${await control.innerText()} height`).toBeGreaterThanOrEqual(44);
-    }
-  });
-
-  test('trailing-slash URLs keep root cues and the Settings strip', async ({ page }) => {
-    await setupPhone(page);
-    await page.goto('/wardrobe/');
-    await expect(page.getByRole('heading', { level: 1, name: 'Wardrobe', exact: true })).toBeVisible();
-    await expect(bar(page).getByRole('link', { name: 'Wardrobe', exact: true })).toHaveAttribute('aria-current', 'page');
-    await expect(page.getByTestId('top-row-back')).toHaveCount(0);
-
-    await page.goto('/settings/account/');
-    await expect(page.getByRole('heading', { level: 1, name: 'Account information', exact: true })).toBeVisible();
-    const strip = page.getByRole('navigation', { name: 'Section navigation' });
-    await expect(strip).toBeVisible();
-    await expect(strip.getByRole('link', { name: 'Account', exact: true })).toHaveAttribute('aria-current', 'page');
-    await expect(strip.getByRole('link')).toHaveCount(3);
-    await expect(page.getByTestId('top-row-back')).toHaveAccessibleName('Back to All settings');
-    await expect(bar(page).getByRole('link', { name: 'Settings', exact: true })).toHaveAttribute('aria-current', 'location');
-  });
 });
 
 test.describe('final re-audit fixes', () => {

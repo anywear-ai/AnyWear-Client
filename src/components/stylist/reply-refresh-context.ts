@@ -18,7 +18,7 @@ export interface ReplyRefreshControls {
 
 export const ReplyRefreshContext = createContext<ReplyRefreshControls | null>(null);
 
-/** The controls, or `null` outside the `/stylist` page composition. */
+/** The controls, or `null` outside the summoned layer's session conversation composition. */
 export function useReplyRefreshControls(): ReplyRefreshControls | null {
   return useContext(ReplyRefreshContext);
 }

@@ -182,7 +182,7 @@ describe('observed screen ledger transitions', () => {
 });
 
 describe('cold hierarchy fallback', () => {
-  it('names the exact parent destinations and never falls back for roots, stylist or add-photo', () => {
+  it('names the exact parent destinations and never falls back for roots, unknown or add-photo paths', () => {
     expect(coldReturnTarget('/wardrobe/items/abc')).toEqual({
       to: '/wardrobe', accessibleName: 'Back to Wardrobe',
     });
@@ -195,7 +195,7 @@ describe('cold hierarchy fallback', () => {
       });
     }
     for (const path of [
-      '/dashboard', '/wardrobe', '/fitting-room', '/settings', '/stylist',
+      '/dashboard', '/wardrobe', '/fitting-room', '/settings', '/mirror', '/stylist',
       '/wardrobe/add-photo', '/wardrobe/outfits', '/fitting-room/wizard/1',
     ]) {
       expect(coldReturnTarget(path), path).toBeNull();
@@ -229,8 +229,8 @@ describe('cold hierarchy fallback', () => {
 });
 
 describe('shell route helpers', () => {
-  it('never cues /stylist or the cross-route Add page and keeps the wizard under Fitting Room', () => {
-    expect(activeShellRoot('/stylist')).toBeUndefined();
+  it('never cues unknown paths or the cross-route Add page and keeps the wizard under Fitting Room', () => {
+    expect(activeShellRoot('/mirror')).toBeUndefined();
     expect(activeShellRoot('/wardrobe/add-photo')).toBeUndefined();
     expect(activeShellRoot('/wardrobe/add-photo/extra')).toBeUndefined();
     expect(activeShellRoot('/wardrobe/items/1')?.to).toBe('/wardrobe');
@@ -240,7 +240,9 @@ describe('shell route helpers', () => {
     expect(topRowTitle('/settings')).toBe('Settings');
     expect(topRowTitle('/settings/device')).toBe('Settings');
     expect(topRowTitle('/wardrobe/add-photo')).toBe('Wardrobe');
-    expect(topRowTitle('/stylist')).toBe('Stylist');
+    // `/stylist` has no shell-specific label or ownership: it is just unmatched.
+    expect(topRowTitle('/stylist')).toBe(topRowTitle('/mirror'));
+    expect(topRowTitle('/stylist')).not.toBe('Stylist');
     expect(isPhoneOwnedRoute('/wardrobe/add-photo')).toBe(true);
     expect(isPhoneOwnedRoute('/wardrobe/items/1')).toBe(true);
     expect(isPhoneOwnedRoute('/wardrobe/outfits/1')).toBe(true);
@@ -248,7 +250,7 @@ describe('shell route helpers', () => {
     expect(isPhoneOwnedRoute('/fitting-room/wizard/2/add-from-outfit')).toBe(true);
     expect(isPhoneOwnedRoute('/wardrobe')).toBe(false);
     expect(isPhoneOwnedRoute('/fitting-room')).toBe(false);
-    expect(isPhoneOwnedRoute('/stylist')).toBe(false);
+    expect(isPhoneOwnedRoute('/mirror')).toBe(false);
     expect(topRowState('/settings/account')).toEqual({
       kind: 'tabs',
       tabs: [
@@ -264,7 +266,7 @@ describe('shell route helpers', () => {
       expect(isTopLevelRoot(root)).toBe(true);
     }
     for (const nonRoot of [
-      '/stylist', '/wardrobe/add-photo', '/wardrobe/items/1', '/wardrobe/outfits/1',
+      '/mirror', '/wardrobe/add-photo', '/wardrobe/items/1', '/wardrobe/outfits/1',
       '/fitting-room/wizard/1', '/fitting-room/wizard/2/add-from-outfit', '/settings/account',
       '/dashboard/extra', '/wardrobe-extra', '/settingsfoo',
     ]) {
@@ -430,7 +432,7 @@ describe('phone shell component behavior', () => {
     expect(getRouteTransition().suppressDirectional).toBe(false);
   });
 
-  it('cold children replace with exact names and leave no predecessor; stylist and add-photo have no Back', async () => {
+  it('cold children replace with exact names and leave no predecessor; unknown and add-photo paths have no Back', async () => {
     const view = render(<ShellHarness initial="/wardrobe/items/abc" />);
     await screen.findByTestId('path');
     const back = screen.getByTestId('top-row-back');
@@ -449,7 +451,7 @@ describe('phone shell component behavior', () => {
     expect(screen.getByTestId('top-row-back')).toHaveTextContent('');
     cleanup();
 
-    render(<ShellHarness initial="/stylist" />);
+    render(<ShellHarness initial="/mirror" />);
     expect(screen.queryByTestId('top-row-back')).toBeNull();
     expect(screen.getByRole('navigation', { name: 'Mobile navigation' }).querySelector('[aria-current]')).toBeNull();
     cleanup();

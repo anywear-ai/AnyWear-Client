@@ -128,16 +128,17 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
     await expect(strip.getByRole('link', { name: 'Account', exact: true })).toHaveAttribute('aria-current', 'page');
     await expect(strip.getByRole('link')).toHaveCount(3);
 
-    await page.goto('/stylist');
+    // The signed-in Workbench route itself carries the non-chat capability notice.
+    await expect(page.locator('[data-slot="chat-capability-notice"]')).toHaveAttribute('data-state', 'unavailable');
     await expect(page.getByText('Stylist is unavailable')).toBeVisible();
     await expect(bar).toBeVisible();
-    await expect(bar.locator('[aria-current]')).toHaveCount(0);
+    await expect(bar.getByRole('link', { name: 'Settings', exact: true })).toHaveAttribute('aria-current', 'location');
     await expect(page.getByRole('link', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
     await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
 
     // No page-level horizontal scroll across protected routes.
-    for (const path of ['/dashboard', '/wardrobe', '/fitting-room', '/settings', '/settings/account', '/stylist']) {
+    for (const path of ['/dashboard', '/wardrobe', '/fitting-room', '/settings', '/settings/account']) {
       await page.goto(path);
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     }

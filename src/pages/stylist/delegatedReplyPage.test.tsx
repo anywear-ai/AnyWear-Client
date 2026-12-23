@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
-// #509: the parked reload of a delegated reply through the real `/stylist`
-// page. The page wires the official Thread -> app-owned TaskGroup slot and the
+// #509: the parked reload of a delegated reply through the shared session
+// conversation. It wires the official Thread -> app-owned TaskGroup slot and the
 // original-child gate context; a reloaded parked snapshot must show the one
 // root reply with the task card, and Allow must resume the same durable reply
 // with the original approval id in a single resume[] entry.
@@ -182,7 +182,7 @@ afterEach(() => cleanup());
 const card = () => document.querySelector<HTMLElement>('[data-slot="task-card"]')!;
 const headerButton = () => card().querySelector<HTMLButtonElement>('button[aria-expanded]')!;
 
-describe('/stylist parked delegated reload (#509)', () => {
+describe('session conversation parked delegated reload (#509)', () => {
   it('rebuilds the parked task card inside the one root reply and resumes the same reply with the original gate id', async () => {
     const { calls, posts } = installParkedFetch();
     render(<StylistConversationHarness />);
@@ -340,7 +340,7 @@ async function sendWarmTurn(text: string): Promise<void> {
   fireEvent.keyDown(composer, { key: 'Enter' });
 }
 
-describe('/stylist warm Reconnect of a delegated reply (#509)', () => {
+describe('session conversation warm Reconnect of a delegated reply (#509)', () => {
   it('reconciles a warm suffix that starts a new root step into the one existing durable reply (child attribution retained)', async () => {
     useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
     const prefix = delegatedPrefix();
@@ -535,7 +535,7 @@ function activeChildFailureSuffix(): Record<string, unknown>[] {
   ];
 }
 
-describe('/stylist active delegated disconnect (#509)', () => {
+describe('session conversation active delegated disconnect (#509)', () => {
   it('a stream drop while the child is still active keeps the card Reconnecting… (not Done/failed), then Reconnect resolves it to Done', async () => {
     useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
     const prefix = activeChildPrefix();
@@ -628,7 +628,7 @@ describe('/stylist active delegated disconnect (#509)', () => {
   });
 });
 
-describe('/stylist delegated disconnect truth (#509 acceptance follow-up)', () => {
+describe('session conversation delegated disconnect truth (#509 acceptance follow-up)', () => {
   it('shows Reconnecting… (Working) from the first render while the resync is still pending, then Done after a successful reconnect', async () => {
     useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
     const prefix = activeChildPrefix();

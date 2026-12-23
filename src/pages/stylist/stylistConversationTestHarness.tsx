@@ -3,6 +3,7 @@ import { useMemo } from 'react';
 import type { ChatPointerHost, ChatPointerSnapshot } from '../../lib/chat/chat-pointer-host';
 import { useChatStore } from '../../store/chatStore';
 import { StylistConversation } from './StylistPage';
+import { recordStylistRuntime } from './stylistRuntimeTestHook';
 
 /**
  * Test-only harness for the retired single-thread conversation coverage. It
@@ -44,5 +45,10 @@ function createLegacyTestPointerHost(): ChatPointerHost {
 
 export default function StylistConversationHarness() {
   const pointers = useMemo(() => createLegacyTestPointerHost(), []);
-  return <StylistConversation pointers={pointers} />;
+  return (
+    <StylistConversation
+      pointers={pointers}
+      onRuntime={recordStylistRuntime}
+    />
+  );
 }

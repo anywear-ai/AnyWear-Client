@@ -363,6 +363,8 @@ export interface StylistConversationProps {
   readonly onRunningChange?: (running: boolean) => void;
   /** Session only: a conversation-scoped read returned 404 for the selected chat. */
   readonly onMissingThread?: () => void;
+  /** Test/session observer: the live official runtime (repository inspection). */
+  readonly onRuntime?: (runtime: AgUiAssistantRuntime) => void;
 }
 
 /**
@@ -378,6 +380,7 @@ export function StylistConversation({
   onComposerTextChange,
   onRunningChange,
   onMissingThread,
+  onRuntime,
 }: StylistConversationProps) {
   const thinkingVisible = useSyncExternalStore(pointers.subscribe, pointers.getThinkingVisible, () => true);
   // The agent constructor mints the conversation id when the store has none.
@@ -569,6 +572,14 @@ export function StylistConversation({
       if (!hadConversation.current && durableRunId === null) return { messages: [] };
       let read: ColdRebuild | null = null;
       if (durableRunId !== null) read = await agent.coldRebuild(durableRunId);
+      if (read !== null && read.stale !== undefined) {
+        // #528: a reopened run the server retired (`410 run_retired` / stale
+        // revision) is never resumed. Drop the persisted pointer and let the
+        // stale handler reload the canonical transcript.
+        const stale = read.stale;
+        queueMicrotask(() => staleHandlerRef.current({ kind: 'stale', ...stale }));
+        return { messages: [] };
+      }
       let historyEntries: readonly ThreadHistoryEntry[] = [];
       let failed = false;
       if (threadId !== null) {
@@ -758,6 +769,11 @@ export function StylistConversation({
       refreshOrchestrator?.handleCancel();
     },
   });
+
+  // Test/session observer: expose the live official runtime once mounted.
+  useEffect(() => {
+    onRuntime?.(runtime);
+  }, [runtime, onRuntime]);
 
   /**
    * The canonical success check for a pending newest-leaf Retry (#528).

@@ -225,3 +225,32 @@ describe('#528 upgrade clears chat pointers but keeps the preference', () => {
     expect(JSON.stringify(storedV5)).not.toContain('turn-a');
   });
 });
+describe('#528 upgrade keeps auth and the preference, never migrates chat content', () => {
+  it('preserves unrelated auth storage and thinkingVisible while dropping v4 pointers/selection and pending state', () => {
+    const subject = { iss: 'https://issuer', sub: 'subject-b' };
+    const v5Key = chatStorageKeyFor(subject);
+    const v4Key = v5Key.replace('anywear-chat:v5:', 'anywear-chat:v4:');
+    const authKey = 'CognitoIdentityServiceProvider.fictitious.user.accessToken';
+    localStorage.setItem(authKey, 'auth-token-value');
+    localStorage.setItem(v4Key, JSON.stringify({
+      thinkingVisible: true,
+      selectedThreadId: THREAD_A,
+      pointers: { [THREAD_A]: { durableRunId: 'run-a', turnId: 'turn-a', pendingEdit: 'x', snapshot: 'y' } },
+      transcript: [{ role: 'user', content: 'old transcript' }],
+      snapshot: { messages: ['old'] },
+    }));
+    localStorage.setItem('anywear-chat', JSON.stringify({ state: { thinkingVisible: false, durableRunId: 'run-b' }, version: 3 }));
+    useChatSessionStore.getState().activateSubject(v5Key);
+    expect(localStorage.getItem(authKey)).toBe('auth-token-value');
+    expect(useChatSessionStore.getState().thinkingVisible).toBe(true);
+    expect(useChatSessionStore.getState().selectedThreadId).toBeNull();
+    expect(useChatSessionStore.getState().pointers).toEqual({});
+    expect(localStorage.getItem(v4Key)).toBeNull();
+    expect(localStorage.getItem('anywear-chat')).toBeNull();
+    const storedV5 = stored(v5Key);
+    expect(storedV5.thinkingVisible).toBe(true);
+    expect(JSON.stringify(storedV5)).not.toContain('run-a');
+    expect(JSON.stringify(storedV5)).not.toContain('old transcript');
+    expect(JSON.stringify(storedV5)).not.toContain('snapshot');
+  });
+});

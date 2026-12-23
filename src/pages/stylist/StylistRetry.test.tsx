@@ -73,15 +73,19 @@ function retryStream(text = 'Retried reply.'): Response {
 
 interface RetryCtx {
   readonly getChatPosts: () => Array<Record<string, any>>;
+  readonly getCancelUrls: () => string[];
 }
 
 function installRetryFetch(options: {
   readonly chatReply?: (body: Record<string, any>) => Response | Promise<Response>;
   readonly canonicalAfter?: () => readonly unknown[];
   readonly runStatus?: string;
+  /** Whether the retry was committed canonically (default: any accepted POST). */
+  readonly canonicalAccepted?: () => boolean;
 } = {}): RetryCtx {
   let accepted = false;
   const posts: Array<Record<string, any>> = [];
+  const cancels: string[] = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (init?.method === 'POST') {
@@ -92,17 +96,33 @@ function installRetryFetch(options: {
         if (options.runStatus === undefined) accepted = true;
         return options.chatReply?.(body) ?? retryStream();
       }
+      const cancelMatch = /\/chat\/runs\/([^/]+)\/cancel$/.exec(url);
+      if (cancelMatch !== null) {
+        cancels.push(url);
+        return json({
+          run_id: decodeURIComponent(cancelMatch[1]!),
+          status: 'cancelled',
+          terminal: true,
+          outcome: 'cancelled',
+          stop_reason: 'client_cancel',
+          error_code: null,
+          last_seq: 9,
+        });
+      }
       throw new Error(`unexpected POST ${url}`);
     }
     if (url.endsWith('/chat/capabilities')) {
       return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
     }
     if (url.includes('/chat/threads/')) {
+      const canonicalAccepted = options.canonicalAccepted === undefined
+        ? accepted
+        : options.canonicalAccepted();
       return json({
         thread_id: THREAD,
-        transcript_revision: accepted ? '6' : '5',
+        transcript_revision: canonicalAccepted ? '6' : '5',
         operations: { send: true, edit: true, retry: true },
-        messages: accepted ? (options.canonicalAfter?.() ?? AFTER) : PRIOR,
+        messages: canonicalAccepted ? (options.canonicalAfter?.() ?? AFTER) : PRIOR,
         next_cursor: null,
       });
     }
@@ -121,7 +141,7 @@ function installRetryFetch(options: {
     throw new Error(`unexpected GET ${url}`);
   });
   vi.stubGlobal('fetch', fetchMock);
-  return { getChatPosts: () => posts };
+  return { getChatPosts: () => posts, getCancelUrls: () => cancels };
 }
 
 function seed(): void {
@@ -277,5 +297,90 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     expect(screen.queryByText('Second reply.')).toBeNull();
     expect(context.getChatPosts()).toHaveLength(1);
     expectSingleChain([`user:${RUN1}:0`, `history:${RUN1}:1`, `user:${RUN2}:0`, `history:${RETRY_RUN}:1`]);
+  });
+
+  it('Stop during a live Retry candidate cancels it and restores the still-canonical old reply', async () => {
+    seed();
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const payload of [
+          event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#1` }),
+          event(2, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
+          event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Retry candidate partial.' }),
+        ]) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+      },
+    });
+    const context = installRetryFetch({
+      chatReply: () => new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      canonicalAccepted: () => false,
+    });
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await screen.findByText('Retry candidate partial.');
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop generating' }));
+    await waitFor(() => expect(context.getCancelUrls()).toHaveLength(1));
+    expect(context.getCancelUrls()[0]).toContain(`/chat/runs/${RETRY_RUN}/cancel`);
+
+    // Confirmed cancellation is not a success: the candidate and its partial
+    // output are gone, the old reply is canonical and the whole repository is
+    // the one linear chain again.
+    await waitFor(() => expect(screen.queryByText('Retry candidate partial.')).toBeNull());
+    expect(screen.getByText('Second reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Retried reply.')).toBeNull();
+    expect(context.getChatPosts()).toHaveLength(1);
+    expectSingleChain([`user:${RUN1}:0`, `history:${RUN1}:1`, `user:${RUN2}:0`, `history:${RUN2}:1`]);
+  });
+
+  it('hides Edit and Retry while a Retry candidate is running, with no branch picker', async () => {
+    seed();
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const payload of [
+          event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#1` }),
+          event(2, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
+          event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Retry candidate partial.' }),
+        ]) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+      },
+    });
+    const context = installRetryFetch({
+      chatReply: () => new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      canonicalAccepted: () => false,
+    });
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await screen.findByText('Retry candidate partial.');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(document.querySelectorAll('.aui-user-action-edit')).toHaveLength(0);
+    expect(document.querySelectorAll('.aui-branch-picker-root')).toHaveLength(0);
+  });
+
+  it('hides Edit and Retry after a 409 run_active conflict', async () => {
+    seed();
+    const context = installRetryFetch({
+      chatReply: () => json({ error: 'run_active', run_id: RETRY_RUN, status: 'running' }, 409),
+      canonicalAccepted: () => false,
+    });
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    expect(await screen.findByText('Another reply is already running in this conversation.'))
+      .toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(screen.getByText('Second reply.')).toBeInTheDocument();
+    expect(screen.queryByText('Retried reply.')).toBeNull();
   });
 });

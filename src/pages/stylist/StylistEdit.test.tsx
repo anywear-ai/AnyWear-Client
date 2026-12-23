@@ -105,8 +105,11 @@ function installEditFetch(options: {
   readonly acceptedOnPost?: boolean;
   /** Terminal run status the journal/status reads report (default succeeded). */
   readonly runStatus?: string;
+  /** A refused Edit: the POST is 409 `edit_target_retired` and canonical GET shows this newer revision. */
+  readonly refusedEdit?: { readonly revision: string; readonly messages: () => readonly unknown[] };
 } = {}): EditCtx {
   let accepted = false;
+  let refused = false;
   const posts: Array<Record<string, any>> = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -119,6 +122,10 @@ function installEditFetch(options: {
       if (url.endsWith('/chat')) {
         const body = JSON.parse(String(init.body)) as Record<string, any>;
         posts.push(body);
+        if (options.refusedEdit !== undefined) {
+          refused = true;
+          return json({ error: 'edit_target_retired', transcript_revision: options.refusedEdit.revision }, 409);
+        }
         if (options.acceptedOnPost !== false) accepted = true;
         return options.chatReply?.(body) ?? editStream();
       }
@@ -130,11 +137,15 @@ function installEditFetch(options: {
     if (url.includes('/chat/threads/')) {
       return json({
         thread_id: THREAD,
-        transcript_revision: accepted ? '4' : '3',
+        transcript_revision: refused
+          ? options.refusedEdit!.revision
+          : accepted ? '4' : '3',
         operations: { send: true, edit: true, retry: true },
-        messages: accepted
-          ? (options.canonicalAfterAdmission?.() ?? EDITED_ENTRIES)
-          : PRIOR_ENTRIES,
+        messages: refused
+          ? options.refusedEdit!.messages()
+          : accepted
+            ? (options.canonicalAfterAdmission?.() ?? EDITED_ENTRIES)
+            : PRIOR_ENTRIES,
         next_cursor: null,
       });
     }
@@ -349,6 +360,48 @@ describe('StylistPage — destructive Edit (#528)', () => {
     expect(document.body.textContent).toContain('Original reply.');
     expect(document.body.textContent).toContain('First answer.');
     expect(screen.queryByText('Edited reply.')).toBeNull();
+    expect(context.accepted()).toBe(false);
+  });
+
+  it('409 edit_target_retired clears the stale edit state and reloads the newer canonical transcript without a cut', async () => {
+    seedWithHistory();
+    const OTHER_RUN = '55555555-5555-4555-8555-555555555555';
+    const REV5 = [
+      ...PRIOR_ENTRIES,
+      { run_id: OTHER_RUN, message: assistant(`history:${OTHER_RUN}:1`, 'Other device reply.') },
+    ];
+    const context = installEditFetch({
+      refusedEdit: { revision: '5', messages: () => REV5 },
+    });
+    render(<StylistConversationHarness />);
+
+    const input = await openEditComposer();
+    fireEvent.change(input, { target: { value: EDITED } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+    await screen.findByText('Replace this message?');
+    fireEvent.click(screen.getByRole('button', { name: 'Replace message' }));
+
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    const body = context.getChatPosts()[0]!;
+    expect((body.forwardedProps.runConfig.anywear as Record<string, unknown>).editTarget)
+      .toEqual({ version: 1, targetUserId: `user:${RUN}:0` });
+    expect((body.forwardedProps.runConfig.anywear as Record<string, unknown>).expectedRevision).toBe('3');
+
+    // The stale target is refused: the dialog stays with the refusal over the
+    // draft, the stale pointers are dropped and the new canonical revision is
+    // read in full. The unaccepted Edit never cut the old suffix locally.
+    await waitFor(() => expect(screen.getByText(
+      'This conversation changed. Review the latest message and try again.',
+    )).toBeInTheDocument());
+    await waitFor(() => expect(document.body.textContent).toContain('Other device reply.'));
+    // The unaccepted Edit kept the old suffix; only the draft (still in the
+    // official edit composer) holds the edited text.
+    expect(document.body.textContent).toContain('Original reply.');
+    expect(document.body.textContent).not.toContain('Edited reply.');
+    expect(screen.getByRole('textbox', { name: 'Edit message', hidden: true })).toHaveValue(EDITED);
+    expect(useChatStore.getState().durableRunId).toBeNull();
+    expect(useChatStore.getState().turnId).toBeNull();
+    expect(context.getChatPosts()).toHaveLength(1);
     expect(context.accepted()).toBe(false);
   });
 

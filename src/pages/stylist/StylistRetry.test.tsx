@@ -86,6 +86,8 @@ function installRetryFetch(options: {
   readonly canonicalAccepted?: () => boolean;
   /** The server's stop reason for a confirmed cancel (default `client_cancel`). */
   readonly cancelStopReason?: string;
+  /** The committed journal events the run-events read returns (SSE/JSON). */
+  readonly journalEvents?: readonly Record<string, unknown>[];
 } = {}): RetryCtx {
   let accepted = false;
   const posts: Array<Record<string, any>> = [];
@@ -134,13 +136,15 @@ function installRetryFetch(options: {
       });
     }
     if (url.includes('/chat/runs/')) {
-      if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+      if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+        return sse(options.journalEvents ?? []);
+      }
       return json({
         replacement: { version: 1, kind: 'ordinary', target: null },
         run_id: RETRY_RUN,
         status: options.runStatus ?? 'succeeded',
         terminal: options.terminal ?? true,
-        last_seq: 5,
+        last_seq: options.journalEvents?.length ?? 5,
         events: [],
       });
     }
@@ -468,5 +472,87 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     expect(new Set(context.getHistoryRevisions())).toEqual(new Set(['5']));
     expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
     expect(document.querySelectorAll('.aui-branch-picker-root')).toHaveLength(0);
+  });
+
+  it('successful Retry keeps the delegated task attribution and the authoritative child error on the in-place swap', async () => {
+    seed();
+    const events = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Let me check your wardrobe.' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'retry-message' }),
+      event(5, { type: 'TOOL_CALL_START', toolCallId: 'tc-retry-task', toolCallName: 'task', parentMessageId: 'retry-message' }),
+      event(6, { type: 'TOOL_CALL_ARGS', toolCallId: 'tc-retry-task', delta: '{"subagent_type":"wardrobe_scout"}' }),
+      event(7, { type: 'TOOL_CALL_END', toolCallId: 'tc-retry-task' }),
+      event(8, {
+        type: 'SUBAGENT_STARTED', subagentRunId: 'child-retry', name: 'wardrobe_scout',
+        parentToolCallId: 'tc-retry-task', parentMessageId: 'retry-message',
+      }),
+      event(9, { type: 'TEXT_MESSAGE_START', messageId: 'child-retry-text', role: 'assistant', subagentRunId: 'child-retry' }),
+      event(10, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'child-retry-text', delta: 'CHILD TRACE.', subagentRunId: 'child-retry' }),
+      event(11, { type: 'TEXT_MESSAGE_END', messageId: 'child-retry-text', subagentRunId: 'child-retry' }),
+      event(12, { type: 'SUBAGENT_ERROR', subagentRunId: 'child-retry', message: 'Scout failed.', code: 'child_failed' }),
+      event(13, {
+        type: 'TOOL_CALL_RESULT', toolCallId: 'tc-retry-task', content: 'null',
+        role: 'tool', messageId: 'tc-retry-task:result',
+      }),
+      event(14, { type: 'TEXT_MESSAGE_START', messageId: 'retry-final', role: 'assistant' }),
+      event(15, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-final', delta: 'Retried delegated reply.' }),
+      event(16, { type: 'TEXT_MESSAGE_END', messageId: 'retry-final' }),
+      event(17, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`, outcome: { type: 'success' } }),
+    ];
+    const context = installRetryFetch({
+      chatReply: () => sse(events),
+      journalEvents: events,
+      canonicalAfter: () => [
+        PRIOR[0], PRIOR[1], PRIOR[2],
+        { run_id: RETRY_RUN, message: assistant(`history:${RETRY_RUN}:1`, 'Retried delegated reply.') },
+      ],
+    });
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+
+    await waitFor(() => expect(screen.getByText('Retried delegated reply.')).toBeInTheDocument());
+    expect(screen.queryByText('Second reply.')).toBeNull();
+
+    const card = document.querySelector<HTMLElement>('[data-slot="task-card"]');
+    expect(card).not.toBeNull();
+    // #509 child attribution survived the retry activation: the task card is
+    // nested in the one reply and names the subagent, never a sibling reply.
+    expect(card!.textContent).toContain('Wardrobe scout');
+    const header = card!.querySelector<HTMLElement>('button[aria-expanded]');
+    expect(header?.textContent).toContain('Couldn’t finish');
+    expect(card).toHaveAttribute('data-state', 'failed');
+    expect(card!.querySelector('[data-slot="task-card-result"]')).toHaveTextContent('Scout failed.');
+    expect(card!.textContent).not.toContain('CHILD TRACE.');
+    // Two committed replies remain (the earlier turn and the retried reply);
+    // the delegated task card is nested in the newest one only.
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]')).toHaveLength(2);
+    expect(document.querySelectorAll('[data-slot="task-card"]')).toHaveLength(1);
+    fireEvent.click(header!);
+    await waitFor(() => expect(document.querySelector('[data-slot="task-card-transcript"]')).not.toBeNull());
+    expect(document.querySelector('[data-slot="task-card-transcript"]')!.textContent).toContain('CHILD TRACE.');
+
+    // The whole repository is still one rooted linear chain: the nested child
+    // is not an alternate root or an off-path sibling.
+    const runtime = lastStylistRuntime();
+    const repository = runtime!.thread.export() as {
+      readonly messages: ReadonlyArray<{
+        readonly message: { readonly id: string };
+        readonly parentId: string | null;
+      }>;
+    };
+    const nodes = repository.messages;
+    const byParent = new Map<string | null, string[]>();
+    for (const node of nodes) {
+      const list = byParent.get(node.parentId) ?? [];
+      list.push(node.message.id);
+      byParent.set(node.parentId, list);
+    }
+    expect(byParent.get(null) ?? []).toHaveLength(1);
+    for (const children of byParent.values()) expect(children.length).toBeLessThanOrEqual(1);
+    expect(new Set(nodes.map((node) => node.message.id)).size).toBe(nodes.length);
   });
 });

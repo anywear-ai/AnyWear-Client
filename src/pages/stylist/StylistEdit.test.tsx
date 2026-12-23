@@ -7,6 +7,7 @@ import { fetchAuthSession, signOut } from 'aws-amplify/auth';
 vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn(), signOut: vi.fn() }));
 
 import StylistConversationHarness from './stylistConversationTestHarness';
+import { lastStylistRuntime } from './stylistRuntimeTestHook';
 import { useChatStore } from '../../store/chatStore';
 import { useAuthStore } from '../../store/authStore';
 import { clearChatImageUrlCache } from '../../lib/chat/image-url-cache';
@@ -246,6 +247,55 @@ describe('StylistPage — destructive Edit (#528)', () => {
     await waitFor(() => expect(screen.getByText(ORIGINAL)).toBeInTheDocument());
     expect(screen.getByText(ORIGINAL)).toBeInTheDocument();
     expect(screen.getByText('Original reply.')).toBeInTheDocument();
+  });
+
+  it('Enter in the Edit composer opens the destructive confirmation and never reaches the official append-sibling send', async () => {
+    seedWithHistory();
+    const context = installEditFetch();
+    render(<StylistConversationHarness />);
+
+    const messageIds = (): string[] => {
+      const runtime = lastStylistRuntime();
+      expect(runtime).not.toBeNull();
+      return (runtime!.thread.export() as {
+        readonly messages: ReadonlyArray<{ readonly message: { readonly id: string } }>;
+      }).messages.map((node) => node.message.id);
+    };
+    const input = await openEditComposer();
+    const before = messageIds();
+    expect(before).toHaveLength(4);
+    expect(new Set(before).size).toBe(before.length);
+    fireEvent.change(input, { target: { value: EDITED } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(await screen.findByText('Replace this message?')).toBeInTheDocument();
+    expect(screen.getByText(
+      'Editing replaces this message and everything after it. This cannot be undone.',
+    )).toBeInTheDocument();
+    // Enter neither sends a POST nor appends a second occurrence/sibling.
+    expect(context.getChatPosts()).toHaveLength(0);
+    expect(messageIds()).toEqual(before);
+    expect(await screen.findByRole('textbox', { name: 'Edit message', hidden: true })).toHaveValue(EDITED);
+
+    // Escape closes the confirmation without sending or appending anything.
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByText('Replace this message?')).toBeNull());
+    expect(context.getChatPosts()).toHaveLength(0);
+    expect(messageIds()).toEqual(before);
+
+    // The same Enter opens the confirmation again; Confirm still sends the
+    // editTarget admission, never the official append-sibling edit.
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Edit message' }), { key: 'Enter' });
+    await screen.findByText('Replace this message?');
+    fireEvent.click(screen.getByRole('button', { name: 'Replace message' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    const body = context.getChatPosts()[0]!;
+    expect(body.forwardedProps.runConfig.anywear.editTarget)
+      .toEqual({ version: 1, targetUserId: `user:${RUN}:0` });
+    expect(body.forwardedProps.runConfig.anywear.expectedRevision).toBe('3');
+    await waitFor(() => expect(screen.getByText('Edited reply.')).toBeInTheDocument());
+    expect(screen.queryByText(ORIGINAL)).toBeNull();
+    expect(screen.queryByText('Original reply.')).toBeNull();
   });
 
   it('replaces an image-bearing prompt with text + its original authorized image refs, then shows the edited occurrence once', async () => {

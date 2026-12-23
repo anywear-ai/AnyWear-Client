@@ -797,25 +797,40 @@ export function StylistConversation({
       (entry) => entry.runId === runId && entry.message.role === 'assistant',
     );
     let journal: readonly unknown[] = [];
+    let read: ColdRebuild | null = null;
     if (activeReply) {
       try {
-        const read = await agent.coldRebuild(runId);
-        if (read.reachable) journal = read.messages;
+        const rebuilt = await agent.coldRebuild(runId);
+        if (rebuilt.reachable) {
+          read = rebuilt;
+          journal = rebuilt.messages;
+        }
       } catch {
         // The canonical projection alone is a complete committed transcript.
       }
     }
+    // #509: the activated retry rebuild carries the journal's child-run
+    // attribution and authoritative child errors, exactly like the terminal
+    // reconciliation paths. Passing empty maps would drop the delegated task
+    // card nesting and every "Couldn't finish" inline error on the swap.
+    const parentLinks = subagentParentLinks(read?.events ?? []);
+    const childErrors = subagentErrors(read?.events ?? []);
     const messages = await buildConversationHistory({
       historyEntries: entries,
       currentRunId: runId,
       currentMessages: activeReply ? journal : [],
-      currentParentToolCallIds: subagentParentLinks([]),
-      currentSubagentErrors: new Map(),
+      currentParentToolCallIds: parentLinks,
+      currentSubagentErrors: childErrors,
       showThinking: thinkingVisible,
       resolveImages,
     });
     replaceCanonicalThread(runtime, messages);
     canonicalHistoryRef.current = entries;
+    setAuthoritativeChildErrors(childErrors);
+    if (read !== null) {
+      agent.adoptCursor(read.lastSeq);
+      rememberSubagentLinks(subagentLinksRef.current, read.events);
+    }
     applyPendingReplyDisplay(null);
     setRunTruth('live');
     setEpoch((value) => value + 1);
@@ -1005,20 +1020,32 @@ export function StylistConversation({
         refreshOrchestrator?.handleCancel();
       }
       let journal: readonly unknown[] = [];
+      let read: ColdRebuild | null = null;
       try {
-        const read = await agent.coldRebuild(runId);
-        if (read.reachable) journal = read.messages;
+        const rebuilt = await agent.coldRebuild(runId);
+        if (rebuilt.reachable) {
+          read = rebuilt;
+          journal = rebuilt.messages;
+        }
       } catch {
         // canonical history carries the committed rows
       }
+      const parentLinks = subagentParentLinks(read?.events ?? []);
+      const childErrors = subagentErrors(read?.events ?? []);
       const messages = await buildConversationHistory({
         historyEntries: page.entries,
         currentRunId: runId,
         currentMessages: journal,
+        currentParentToolCallIds: parentLinks,
+        currentSubagentErrors: childErrors,
         showThinking: thinkingVisible,
         resolveImages,
       });
       replaceCanonicalThread(runtime, messages);
+      setAuthoritativeChildErrors(childErrors);
+      if (read !== null) {
+        rememberSubagentLinks(subagentLinksRef.current, read.events);
+      }
       applyPendingReplyDisplay(null);
       setRunTruth('live');
       setEpoch((value) => value + 1);
@@ -1043,6 +1070,7 @@ export function StylistConversation({
     applyPendingReplyDisplay,
     pointers,
     readThreadHistory,
+    setAuthoritativeChildErrors,
   ]);
 
   /** `already_terminal` failed: the normal existing failed path. */

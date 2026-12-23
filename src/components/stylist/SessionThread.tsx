@@ -637,8 +637,11 @@ const SessionUserActionBar: FC = () => {
 /**
  * #528 app-owned Edit composer: the official `ComposerPrimitive` editing
  * message is shown, but its Update button opens the destructive confirmation
- * instead of the official append-sibling `edit()` path. Cancel keeps the
- * official cancel. Nothing is sent until `Replace message` is confirmed.
+ * instead of the official append-sibling `edit()` path. The official form's
+ * own Enter submit is intercepted the same way (defaultPrevented stops the
+ * official `composer.send()`), so Enter opens the confirmation and never
+ * reaches `runtime.append({ parentId, sourceId })`. Cancel keeps the official
+ * cancel. Nothing is sent until `Replace message` is confirmed.
  */
 const SessionEditComposer: FC = () => {
   const controls = useReplyRefreshControls();
@@ -650,7 +653,16 @@ const SessionEditComposer: FC = () => {
       data-slot="aui_edit-composer-wrapper"
       className="flex flex-col px-2 [contain-intrinsic-size:auto_200px] [content-visibility:auto]"
     >
-      <ComposerPrimitive.Root className="aui-edit-composer-root border-foreground/10 focus-within:border-foreground/25 ms-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) transition-[border-color]">
+      <ComposerPrimitive.Root
+        onSubmit={(event) => {
+          // Enter (or any native form submit) must open the same destructive
+          // confirmation the Update button opens. preventDefault makes the
+          // official Root skip its composer.send() append-sibling path.
+          event.preventDefault();
+          if (editable) controls?.requestEdit({ messageId, text });
+        }}
+        className="aui-edit-composer-root border-foreground/10 focus-within:border-foreground/25 ms-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) transition-[border-color]"
+      >
         <ComposerPrimitive.Input
           className="aui-edit-composer-input text-foreground min-h-14 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-base outline-none"
           autoFocus

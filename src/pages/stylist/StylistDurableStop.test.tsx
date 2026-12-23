@@ -674,9 +674,8 @@ describe('durable Stop — terminal races', () => {
       type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' },
     }));
     context.stream.close();
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(screen.getByText('Final canonical reply.')).toBeInTheDocument();
-    expect(screen.queryByText('Partial answer.')).toBeNull();
+    await waitFor(() => expect(screen.getByText('Final canonical reply.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('Partial answer.')).toBeNull());
     expect(document.querySelector('.aui-branch-picker-root')).toBeNull();
   });
 

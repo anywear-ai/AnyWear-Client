@@ -99,8 +99,12 @@ interface EditCtx {
  * GET switches to the post-Edit projection once the admission POST arrives.
  */
 function installEditFetch(options: {
-  readonly chatReply?: (body: Record<string, any>) => Response;
+  readonly chatReply?: (body: Record<string, any>) => Response | Promise<Response>;
   readonly canonicalAfterAdmission?: () => readonly unknown[];
+  /** Whether an accepted POST changes the canonical projection (default true). */
+  readonly acceptedOnPost?: boolean;
+  /** Terminal run status the journal/status reads report (default succeeded). */
+  readonly runStatus?: string;
 } = {}): EditCtx {
   let accepted = false;
   const posts: Array<Record<string, any>> = [];
@@ -115,7 +119,7 @@ function installEditFetch(options: {
       if (url.endsWith('/chat')) {
         const body = JSON.parse(String(init.body)) as Record<string, any>;
         posts.push(body);
-        accepted = true;
+        if (options.acceptedOnPost !== false) accepted = true;
         return options.chatReply?.(body) ?? editStream();
       }
       throw new Error(`unexpected POST ${url}`);
@@ -139,7 +143,7 @@ function installEditFetch(options: {
       return json({
         replacement: { version: 1, kind: 'ordinary', target: null },
         run_id: EDIT_RUN,
-        status: 'succeeded',
+        status: options.runStatus ?? 'succeeded',
         terminal: true,
         last_seq: 5,
         events: [],
@@ -291,6 +295,166 @@ describe('StylistPage — destructive Edit (#528)', () => {
     expect(screen.queryByText(ORIGINAL)).toBeNull();
     expect(screen.queryByText('Original reply.')).toBeNull();
     expect(document.querySelectorAll('[data-slot="aui_user-message-root"]')).toHaveLength(2);
+    expect(context.getChatPosts()).toHaveLength(1);
+  });
+
+  it('cannot be dismissed while the Edit admission is submitting', async () => {
+    seedWithHistory();
+    let release: ((response: Response) => void) | null = null;
+    const pending = new Promise<Response>((resolve) => { release = resolve; });
+    const context = installEditFetch({ chatReply: () => pending });
+    render(<StylistConversationHarness />);
+
+    const input = await openEditComposer();
+    fireEvent.change(input, { target: { value: EDITED } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+    await screen.findByText('Replace this message?');
+    fireEvent.click(screen.getByRole('button', { name: 'Replace message' }));
+
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    const dialog = screen.getByRole('dialog');
+    expect(screen.getByText('Replace this message?')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Replace message' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByText('Replace this message?')).toBeInTheDocument();
+
+    release!(editStream());
+    await waitFor(() => expect(screen.queryByText('Replace this message?')).toBeNull());
+    await waitFor(() => expect(screen.getByText('Edited reply.')).toBeInTheDocument());
+  });
+
+  it('keeps the old transcript, draft and error when the Edit is refused before admission (422)', async () => {
+    seedWithHistory();
+    const context = installEditFetch({
+      chatReply: () => json({ error: 'invalid_request' }, 422),
+      acceptedOnPost: false,
+    });
+    render(<StylistConversationHarness />);
+
+    const input = await openEditComposer();
+    fireEvent.change(input, { target: { value: EDITED } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+    await screen.findByText('Replace this message?');
+    fireEvent.click(screen.getByRole('button', { name: 'Replace message' }));
+
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await screen.findByText('The message could not be replaced.', { exact: true });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    // While the modal dialog is open the background is aria-hidden; the draft
+    // still sits in the official edit composer.
+    const draft = screen.getByRole('textbox', { name: 'Edit message', hidden: true }) as HTMLTextAreaElement;
+    expect(draft.value).toBe(EDITED);
+    expect(document.body.textContent).toContain('Original reply.');
+    expect(document.body.textContent).toContain('First answer.');
+    expect(screen.queryByText('Edited reply.')).toBeNull();
+    expect(context.accepted()).toBe(false);
+  });
+
+  it('keeps the cut after a post-admission reply failure and never restores the old suffix', async () => {
+    seedWithHistory();
+    const context = installEditFetch({
+      chatReply: () => sse([
+        event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${EDIT_RUN}#1` }),
+        event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' }),
+        event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Partial edit reply.' }),
+        event(4, { type: 'RUN_ERROR', message: 'The stylist failed.', code: 'model_error' }),
+      ]),
+      runStatus: 'failed',
+      canonicalAfterAdmission: () => [
+        PRIOR_ENTRIES[0],
+        PRIOR_ENTRIES[1],
+        {
+          run_id: EDIT_RUN,
+          message: { id: 'custom-edited-user', role: 'user', content: [{ type: 'text', text: EDITED }, imagePart()] },
+          occurrence_id: `user:${EDIT_RUN}:0`,
+        },
+      ],
+    });
+    render(<StylistConversationHarness />);
+
+    const input = await openEditComposer();
+    fireEvent.change(input, { target: { value: EDITED } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+    await screen.findByText('Replace this message?');
+    fireEvent.click(screen.getByRole('button', { name: 'Replace message' }));
+
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await waitFor(() => expect(screen.getByText(EDITED)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('The reply failed.')).toBeInTheDocument());
+    expect(screen.queryByText('Replace this message?')).toBeNull();
+    expect(screen.queryByText('Partial edit reply.')).toBeNull();
+    expect(screen.queryByText(ORIGINAL)).toBeNull();
+    expect(screen.queryByText('Original reply.')).toBeNull();
+    expect(screen.getAllByText(EDITED)).toHaveLength(1);
+    expect(document.querySelectorAll('[data-slot="aui_user-message-root"]')).toHaveLength(2);
+
+    cleanup();
+    clearChatImageUrlCache();
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText(EDITED)).toBeInTheDocument());
+    expect(screen.queryByText(ORIGINAL)).toBeNull();
+    expect(screen.queryByText('Original reply.')).toBeNull();
+    expect(context.getChatPosts()).toHaveLength(1);
+  });
+
+  it('edits an earlier prompt after reload: the request has only the edited turn and the old suffix never returns', async () => {
+    seedWithHistory();
+    const EDITED_FIRST = 'Edited first question';
+    const context = installEditFetch({
+      canonicalAfterAdmission: () => [
+        {
+          run_id: EDIT_RUN,
+          message: { id: `user:${EDIT_RUN}:0`, role: 'user', content: EDITED_FIRST },
+          occurrence_id: `user:${EDIT_RUN}:0`,
+        },
+        { run_id: EDIT_RUN, message: assistant(`history:${EDIT_RUN}:1`, 'Edited reply.') },
+      ],
+    });
+    const view = render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('First text question')).toBeInTheDocument());
+    view.unmount();
+    clearChatImageUrlCache();
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('First text question')).toBeInTheDocument());
+    expect(screen.getByText('Original coat prompt')).toBeInTheDocument();
+
+    const firstRoot = screen.getByText('First text question').closest('[data-slot="aui_user-message-root"]')!;
+    fireEvent.mouseEnter(firstRoot);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const input = await screen.findByRole('textbox', { name: 'Edit message' });
+    fireEvent.change(input, { target: { value: EDITED_FIRST } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+    await screen.findByText('Replace this message?');
+    fireEvent.click(screen.getByRole('button', { name: 'Replace message' }));
+
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    const body = context.getChatPosts()[0]!;
+    const anywear = body.forwardedProps.runConfig.anywear;
+    expect(anywear.editTarget).toEqual({
+      version: 1,
+      targetUserId: 'user:00000000-0000-4000-8000-000000000000:0',
+    });
+    expect(anywear.expectedRevision).toBe('3');
+    expect(anywear.reloadTarget).toBeUndefined();
+    const messages = body.messages as Array<{ role?: string; content?: unknown }>;
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({ role: 'user', content: EDITED_FIRST });
+
+    await waitFor(() => expect(screen.getByText(EDITED_FIRST)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Edited reply.')).toBeInTheDocument());
+    expect(screen.queryByText('First text question')).toBeNull();
+    expect(screen.queryByText('First answer.')).toBeNull();
+    expect(screen.queryByText('Original coat prompt')).toBeNull();
+    expect(screen.queryByText('Original reply.')).toBeNull();
+    expect(screen.getAllByText(EDITED_FIRST)).toHaveLength(1);
+
+    cleanup();
+    clearChatImageUrlCache();
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText(EDITED_FIRST)).toBeInTheDocument());
+    expect(screen.queryByText('Original reply.')).toBeNull();
     expect(context.getChatPosts()).toHaveLength(1);
   });
 });

@@ -2196,7 +2196,10 @@ export function StylistConversation({
       editTarget: { version: 1, targetUserId: editRequest.occurrenceId },
     });
     try {
-      runtime.thread.startRun({ parentId: null });
+      // The runtime's onError callback owns the refusal presentation; the
+      // promise it returns must not surface as an unhandled rejection.
+      const started: unknown = runtime.thread.startRun({ parentId: null });
+      if (started instanceof Promise) void started.catch(() => undefined);
     } catch {
       agent.clearRunCommand();
       pendingEditRef.current = null;
@@ -2224,7 +2227,8 @@ export function StylistConversation({
       // Start from the current head (the old leaf reply): the adapter sends
       // the retryTarget and the runtime keeps the old reply visible until the
       // server activates the replacement.
-      runtime.thread.startRun({ parentId: null });
+      const pending: unknown = runtime.thread.startRun({ parentId: null });
+      if (pending instanceof Promise) void pending.catch(() => undefined);
     });
     if (!started) agent.clearRunCommand();
     return started;

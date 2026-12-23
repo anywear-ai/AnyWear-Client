@@ -18,8 +18,8 @@ export interface LayerThreadSeed {
 }
 
 /**
- * Browser-only layer harness for specs that previously opened the retired
- * `/stylist` page. It makes the signed-in Workbench capability-enabled and
+ * Browser-only layer harness for specs that exercise the summoned layer. It
+ * makes the signed-in Workbench capability-enabled and
  * seeds one server-backed thread so the shared summoned-layer conversation
  * runtime mounts with that thread selected (and the same conversation id).
  *

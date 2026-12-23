@@ -16,6 +16,7 @@ import { useAppMode } from '@/mobile/widthPolicy';
 import { useChatCapabilityStore } from '@/store/chatCapabilityStore';
 import { useChatLayerStore } from '@/store/chatLayerStore';
 import ChatSessionBridge from '@/components/stylist/ChatSessionBridge';
+import ChatCapabilityNotice from '@/components/stylist/ChatCapabilityNotice';
 import StylistLayerHost from '@/components/stylist/StylistLayer';
 import { resetFittingRoomSession } from '@/mobile/fittingRoomSession';
 import ProfileSyncStatus from '../components/ProfileSyncStatus';
@@ -158,6 +159,7 @@ export default function MainLayout() {
             )}
           >
             <ShellTopRow />
+            <ChatCapabilityNotice />
 
             <div
               ref={routeRegionRef}

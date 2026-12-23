@@ -365,8 +365,8 @@ async function run(): Promise<void> {
       ?.includes('Setting up your wardrobe...') ?? false;
     await flushViolationEvents();
 
-    // Phase 3 starts before the click so lazy module loads are included. The
-    // retired `/stylist` link no longer exists: the capability-gated app-shell
+    // Phase 3 starts before the click so lazy module loads are included. There
+    // is no `/stylist` route or legacy link: the capability-gated app-shell
     // launcher is the only chat entry and opens in place without navigation.
     const stylistLauncher = document.querySelector<HTMLButtonElement>('[data-slot="stylist-launcher"]');
     const stylistLauncherVisible = stylistLauncher !== null && isVisible(stylistLauncher);

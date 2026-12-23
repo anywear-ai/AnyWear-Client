@@ -38,7 +38,7 @@ async function answerWithReasoning(page: import('@playwright/test').Page) {
   return page.locator('[data-slot="aui_assistant-message-root"][data-role="assistant"]').first();
 }
 
-test('the /stylist surface mounts the official Thread and answers through the official composer', async ({
+test('the summoned Stylist layer mounts the official Thread and answers through the official composer', async ({
   authenticatedPage: page,
 }) => {
   const threadId = '11111111-1111-4111-8111-111111111111';

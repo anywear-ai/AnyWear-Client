@@ -11,7 +11,6 @@ import UpdateRequiredScreen from './components/UpdateRequiredScreen';
 import AuthGate from './components/AuthGate';
 import AuthLayout from './layouts/AuthLayout';
 import MainLayout from './layouts/MainLayout';
-import ChatCapabilityGate from './components/stylist/ChatCapabilityGate';
 
 const RegisterPage = lazy(() => import('./pages/auth/RegisterPage'));
 const VerifyEmailPage = lazy(() => import('./pages/auth/VerifyEmailPage'));
@@ -115,12 +114,6 @@ function App() {
                   <Route path="/settings/account" element={<AccountInformationPage />} />
                   <Route path="/settings/location" element={<LocationSettingsPage />} />
                   <Route path="/settings/device" element={<DeviceSettingsPage />} />
-                  {/* There is no `/stylist` chat page in any capability state.
-                      The retired URL remains only as the signed-in capability
-                      guard: checking → unavailable with Refresh → enabled
-                      redirect to the Workbench. It never mounts a Thread,
-                      composer, legacy pointer or chat request. */}
-                  <Route path="/stylist" element={<ChatCapabilityGate />} />
                 </Route>
                 </Routes>
               </Suspense>

@@ -41,7 +41,7 @@ export const SHELL_ROOTS: readonly ShellRoot[] = [
  * Exact identity of a shell root, normalized the same way as the title and
  * destination-cue rules: trailing slashes are ignored, matching is
  * case-insensitive, and `/` names the Dashboard root. Children, wizard steps,
- * Settings sections, `/stylist` and `/wardrobe/add-photo` are never roots.
+ * Settings sections and `/wardrobe/add-photo` are never roots.
  */
 export function isTopLevelRoot(pathname: string): boolean {
   const normalized = topRowTitleNormalized(pathname);
@@ -64,12 +64,11 @@ export const SHELL_SECTIONS: readonly ShellSection[] = [
 ];
 
 /**
- * `/stylist` and the dedicated Add wardrobe photo page are cross-route actions,
- * not descendants of any root: a path prefix alone never creates ownership.
+ * The dedicated Add wardrobe photo page is a cross-route action, not a
+ * descendant of any root: a path prefix alone never creates ownership.
  */
 function isUnownedActionRoute(normalized: string): boolean {
-  return normalized === '/stylist'
-    || normalized === '/wardrobe/add-photo'
+  return normalized === '/wardrobe/add-photo'
     || normalized.startsWith('/wardrobe/add-photo/');
 }
 
@@ -88,7 +87,6 @@ export function sectionForPath(pathname: string): ShellSection | undefined {
  * `/` normalises to `/dashboard` so the index redirect never paints an empty
  * row. A section renders its strip only when the pathname is one of its tabs and
  * the strip has more than one entry; every other route renders a plain label.
- * `/stylist` sits under no root, so it names itself and marks no root current.
  */
 export function topRowState(pathname: string): TopRowState {
   const normalized = topRowTitleNormalized(pathname);
@@ -106,14 +104,13 @@ export function topRowState(pathname: string): TopRowState {
 export function topRowTitle(pathname: string): string {
   const normalized = topRowTitleNormalized(pathname);
   if (normalized === '/settings' || normalized.startsWith('/settings/')) return 'Settings';
-  if (normalized === '/stylist') return 'Stylist';
   const root = SHELL_ROOTS.find(
     (candidate) => normalized === candidate.to || normalized.startsWith(`${candidate.to}/`),
   );
-  return root?.label ?? 'Stylist';
+  return root?.label ?? '';
 }
 
-/** The one root-activity rule: a root or its descendant; `/stylist` matches none. */
+/** The one root-activity rule: a root or its descendant; the Add photo action matches none. */
 export function activeShellRoot(pathname: string): ShellRoot | undefined {
   const normalized = topRowTitleNormalized(pathname);
   if (isUnownedActionRoute(normalized)) return undefined;

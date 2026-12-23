@@ -92,20 +92,31 @@ const FIXTURE_USER = {
   createdAt: '2026-11-10T10:00:00Z',
 };
 
-// The exact values the browser spec uses, so both checks assert the same page.
-const FIXTURE_WEATHER = {
-  locationName: 'Hangzhou, Zhejiang',
-  temperature: '22',
-  feelsLike: '24',
-  icon: '100',
-  conditionText: 'Sunny',
-  humidity: '45',
-  windDir: 'North',
-  windScale: '1',
-  obsTime: '2026-11-10T10:00:00Z',
-  stale: false,
-  clothingIndex: { suggestion: 'Light clothing is enough.' },
-};
+// The browser spec's values, plus the #516 fields that gate the Widget's
+// Clothing Index box. Stamp `obsTime` when the fixture answers: the Widget
+// mirrors the Service's six-hour reading bound from the provider observation,
+// so a fixed past timestamp would hide the whole reading from the smoke.
+function fixtureWeather() {
+  const now = new Date();
+  const hangzhouDate = new Date(now.getTime() + 8 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+  return {
+    locationName: 'Hangzhou, Zhejiang',
+    temperature: '22',
+    feelsLike: '24',
+    icon: '100',
+    conditionText: 'Sunny',
+    humidity: '45',
+    windDir: 'North',
+    windScale: '1',
+    obsTime: now.toISOString(),
+    stale: false,
+    clothingIndexDate: hangzhouDate,
+    clothingIndexIsToday: true,
+    clothingIndex: { suggestion: 'Light clothing is enough.' },
+  };
+}
 
 class SmokeError extends Error {}
 
@@ -206,7 +217,7 @@ async function startFixtureServer() {
       '/wardrobe': [],
       '/wardrobe/categories': { categories: [] },
       '/outfits': { outfits: [] },
-      '/weather/current': FIXTURE_WEATHER,
+      '/weather/current': fixtureWeather(),
     };
     if (pathname in jsonResponses) {
       response.writeHead(200, { ...headers, 'content-type': 'application/json' });

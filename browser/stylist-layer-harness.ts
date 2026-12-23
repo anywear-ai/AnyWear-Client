@@ -79,7 +79,12 @@ export function browserStylistWireRecorder(): void {
   };
   let activeRunId: string | null = null;
   const record = (
-    post: { threadId: string; turnId: string | null; lastUser: Record<string, unknown> | null },
+    post: {
+      threadId: string;
+      turnId: string | null;
+      lastUser: Record<string, unknown> | null;
+      editTargetUserId: string | null;
+    },
     event: Record<string, unknown>,
   ): void => {
     const type = event.type;
@@ -90,6 +95,17 @@ export function browserStylistWireRecorder(): void {
       if (runId === '') return;
       turn = (wire.turns as Array<Record<string, unknown>>).find((candidate) => candidate.runId === runId);
       if (turn === undefined) {
+        // #528 destructive Edit: an accepted editTarget retires the target user
+        // occurrence and every later canonical row before the new run's turn
+        // is admitted. The new run then owns the edited occurrence only.
+        if (post.editTargetUserId !== null) {
+          const target = post.editTargetUserId;
+          const at = (wire.turns as Array<Record<string, unknown>>).findIndex((candidate) => {
+            const user = candidate.user as Record<string, unknown> | null | undefined;
+            return user !== null && user !== undefined && user.id === target;
+          });
+          if (at >= 0) (wire.turns as Array<Record<string, unknown>>).splice(at);
+        }
         turn = {
           runId,
           threadId: post.threadId,
@@ -201,10 +217,17 @@ export function browserStylistWireRecorder(): void {
     const messages = Array.isArray(body.messages) ? body.messages as Array<Record<string, unknown>> : [];
     const lastUser = [...messages].reverse().find((message) => message?.role === 'user') ?? null;
     const forwarded = (body.forwardedProps ?? {}) as Record<string, unknown>;
+    const runConfig = (forwarded.runConfig ?? {}) as Record<string, unknown>;
+    const anywearConfig = (runConfig.anywear ?? {}) as Record<string, unknown>;
+    const editTarget = anywearConfig.editTarget as Record<string, unknown> | undefined;
     const post = {
       threadId: typeof body.threadId === 'string' ? body.threadId : '',
       turnId: typeof forwarded.turnId === 'string' ? forwarded.turnId : null,
       lastUser,
+      editTargetUserId: editTarget !== undefined && editTarget !== null
+        && typeof editTarget.targetUserId === 'string'
+        ? editTarget.targetUserId
+        : null,
     };
     const response = await original(input, init);
     const contentType = response.headers.get('content-type') ?? '';

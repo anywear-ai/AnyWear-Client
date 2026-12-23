@@ -21,9 +21,9 @@ async function capabilityToken(): Promise<string> {
 // `GET /chat/capabilities` is the required enablement gate for the app-shell
 // launcher and summoned layer. Those exist only when `conversations: {version:
 // 1, enabled: true}` is actually served; an absent, false, unsupported or
-// failed read shows the non-chat unavailable guard (there is no legacy
-// `/stylist` page or top-row entry). The result is in-memory session state and
-// is cleared by the chat reset boundary.
+// failed read shows the non-chat unavailable notice on Workbench routes (there
+// is no legacy single-thread page or top-row entry). The result is in-memory
+// session state and is cleared by the chat reset boundary.
 
 export interface ChatCapabilityState {
   loaded: boolean;

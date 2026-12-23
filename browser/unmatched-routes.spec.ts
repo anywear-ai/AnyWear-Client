@@ -1,9 +1,11 @@
 import { test, expect } from './fixtures';
 
-// `/mirror` is referenced intentionally: this spec opens the retired path to
-// prove that no redirect renders, and fails if one returns. The control path is
-// one the router has never known.
+// `/mirror` and `/stylist` are referenced intentionally: these retired paths
+// must render no redirect and no page, exactly like a path the router has never
+// known. The guard route was removed, so `/stylist` is not special in any
+// capability state.
 const RETIRED_PATH = '/mirror';
+const REMOVED_GUARD_PATH = '/stylist';
 const UNKNOWN_PATH = '/this-path-does-not-exist-408';
 
 /**
@@ -13,7 +15,7 @@ const UNKNOWN_PATH = '/this-path-does-not-exist-408';
  * known must land on the same unmatched-route result: the auth bootstrap
  * settles, the route tree renders no page at all, and the URL stays put.
  */
-test('the retired /mirror path renders the same unmatched result as an unknown path', async ({ authenticatedPage: page }) => {
+test('the retired /mirror and removed-guard /stylist paths render the same unmatched result as an unknown path', async ({ authenticatedPage: page }) => {
   async function visit(path: string): Promise<string> {
     await page.goto(path);
     // `Setting up your wardrobe...` is the bootstrap's full-page loading screen.
@@ -34,8 +36,10 @@ test('the retired /mirror path renders the same unmatched result as an unknown p
   }
 
   const retiredHtml = await visit(RETIRED_PATH);
+  const removedGuardHtml = await visit(REMOVED_GUARD_PATH);
   const unknownHtml = await visit(UNKNOWN_PATH);
 
-  // Both are the empty unmatched-route result: nothing declared a page for them.
+  // All three are the empty unmatched-route result: nothing declared a page for them.
   expect(retiredHtml).toBe(unknownHtml);
+  expect(removedGuardHtml).toBe(unknownHtml);
 });

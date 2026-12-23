@@ -259,6 +259,27 @@ async function boxOf(locator: ReturnType<Page['locator']>) {
   return box!;
 }
 
+const CAPABILITY_NOTICE = '[data-slot="chat-capability-notice"]';
+
+const NOTICE_ROUTES = [
+  { path: '/dashboard', heading: 'Today' },
+  { path: '/wardrobe', heading: 'Wardrobe' },
+  { path: '/fitting-room', heading: 'Fitting Room' },
+  { path: '/settings', heading: 'Settings' },
+  { path: '/settings/account', heading: 'Account information' },
+] as const;
+
+/** No Thread, composer, launcher, layer or old single-thread UI is mounted. */
+async function expectNoChatSurface(page: Page) {
+  await expect(page.getByRole('link', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
+  await expect(page.locator('[data-slot="stylist-launcher"]')).toHaveCount(0);
+  await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
+  await expect(page.locator('[data-slot="aui_thread-viewport"]')).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { level: 1, name: 'Stylist', exact: true })).toHaveCount(0);
+}
+
 interface MeasuredControl {
   readonly tag: string;
   readonly label: string;
@@ -406,9 +427,13 @@ test.describe('desktop 1440×900 — the summoned right-hand window', () => {
     await page.keyboard.press('Escape');
     await expect(layerRegion(page)).toBeHidden();
 
-    // With the conversations capability serving, `/stylist` is no longer a chat destination.
+    // With the conversations capability serving, `/stylist` is not a route:
+    // no redirect, shell, guard notice or chat surface appears there.
     await page.goto('/stylist');
-    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page).toHaveURL(/\/stylist$/);
+    await expect(page.locator('main')).toHaveCount(0);
+    await expect(page.locator('nav')).toHaveCount(0);
+    await expect(page.locator(CAPABILITY_NOTICE)).toHaveCount(0);
     await expect(page.getByRole('heading', { level: 1, name: 'Stylist' })).toHaveCount(0);
   });
 
@@ -574,20 +599,30 @@ test.describe('desktop 1440×900 — the summoned right-hand window', () => {
     expect(stored.pointers[THREAD_A].turnId).toBeNull();
   });
 
-  test('capability absent blocks chat with the non-chat guard and has no legacy chat entry', async ({ page }) => {
+  test('capability absent shows the inline non-chat notice on Workbench and /stylist is simply unmatched', async ({ page }) => {
     const state = defaultState();
     await installService(page, state, CHAT_CAPABILITIES);
     await page.goto('/dashboard');
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Ask Stylist' })).toHaveCount(0);
-    await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
-    await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
+    const notice = page.locator(CAPABILITY_NOTICE);
+    await expect(notice).toHaveAttribute('data-state', 'unavailable');
+    await expect(notice.getByText('Stylist is unavailable', { exact: true })).toBeVisible();
+    await expect(notice.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
+    await expectNoChatSurface(page);
     await page.keyboard.press('Control+/');
     await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
+    await expect(page).toHaveURL(/\/dashboard$/);
+
+    // Removing the route means `/stylist` is not a guard page either: it lands
+    // on the normal empty unmatched-route result in every capability state.
     await page.goto('/stylist');
-    await expect(page.getByText('Stylist is unavailable')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/\/stylist$/);
+    await expect(page.locator('main')).toHaveCount(0);
+    await expect(page.locator('nav')).toHaveCount(0);
+    await expect(page.locator(CAPABILITY_NOTICE)).toHaveCount(0);
+    await expect(page.getByText('Stylist is unavailable')).toHaveCount(0);
+    await expect(page.getByText('Checking Stylist…')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(0);
     await expect(page.getByRole('heading', { level: 1, name: 'Stylist', exact: true })).toHaveCount(0);
     await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
     expect(state.requests.filter((request) => request.path === '/chat/threads')).toHaveLength(0);
@@ -1351,16 +1386,50 @@ test.describe('acceptance — phone one scroller, no bottom bar, composer/IME cl
   });
 });
 
-test.describe('acceptance — required capability gate and no legacy fallback', () => {
+test.describe('acceptance — inline capability notice on ordinary Workbench routes and no /stylist route', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test('a delayed capability shows a non-chat checking guard on /stylist and mounts no chat surface or chat request', async ({ page }) => {
+  test('/stylist is unmatched with no shell, capability notice or chat request for enabled, disabled and pending capabilities', async ({ page }) => {
     const state = defaultState();
-    let releaseCapability!: () => void;
-    const capabilityGate = new Promise<void>((resolve) => { releaseCapability = resolve; });
+    await installService(page, state);
+    let mode: 'enabled' | 'disabled' | 'pending' = 'enabled';
+    let releasePending!: () => void;
+    const pendingGate = new Promise<void>((resolve) => { releasePending = resolve; });
+    await page.route('http://localhost:3000/chat/capabilities', async (route) => {
+      if (mode === 'pending') await pendingGate;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(mode === 'disabled'
+          ? { ...CHAT_CAPABILITIES, conversations: { version: 1, enabled: false } }
+          : CONVERSATIONS_CAPABILITIES),
+      });
+    });
+
+    for (const nextMode of ['enabled', 'disabled', 'pending'] as const) {
+      mode = nextMode;
+      await page.goto('/stylist');
+      await page.waitForTimeout(100);
+      await expect(page, nextMode).toHaveURL(/\/stylist$/);
+      await expect(page.locator('main')).toHaveCount(0);
+      await expect(page.locator('nav')).toHaveCount(0);
+      await expect(page.getByRole('heading')).toHaveCount(0);
+      await expect(page.locator(CAPABILITY_NOTICE)).toHaveCount(0);
+      await expect(page.getByText('Stylist is unavailable')).toHaveCount(0);
+      await expect(page.getByText('Checking Stylist…')).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
+    }
+    expect(state.requests.filter((request) => request.path.startsWith('/chat/'))).toEqual([]);
+    releasePending();
+  });
+
+  test('a delayed capability shows a non-chat checking notice on every ordinary Workbench route, which stays usable with no chat surface or request', async ({ page }) => {
+    const state = defaultState();
+    const releases: Array<() => void> = [];
     await installService(page, state);
     await page.route('http://localhost:3000/chat/capabilities', async (route) => {
-      await capabilityGate;
+      await new Promise<void>((resolve) => { releases.push(resolve); });
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -1368,33 +1437,53 @@ test.describe('acceptance — required capability gate and no legacy fallback', 
       });
     });
 
-    await page.goto('/stylist');
-    await expect(page.getByText('Checking Stylist…')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
-    await expect(page.locator('[data-slot="stylist-launcher"]')).toHaveCount(0);
-    await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
-    await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('heading', { level: 1, name: 'Stylist', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('link', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
+    for (const route of NOTICE_ROUTES) {
+      await page.goto(route.path);
+      const notice = page.locator(CAPABILITY_NOTICE);
+      await expect(notice, route.path).toHaveAttribute('data-state', 'checking');
+      await expect(notice.getByText('Checking Stylist…', { exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: route.heading, exact: true })).toBeVisible();
+      await expect(notice.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(0);
+      await expectNoChatSurface(page);
+      await expect(page.getByRole('button', { name: 'Toggle Sidebar' })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), route.path).toBe(true);
+      expect(releases.length, route.path).toBeGreaterThan(0);
+      releases.shift()?.();
+      await expect(notice).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`${route.path}$`));
+    }
+
+    // Workbench controls work while the capability is still pending.
+    await page.goto('/dashboard');
+    const notice = page.locator(CAPABILITY_NOTICE);
+    await expect(notice).toHaveAttribute('data-state', 'checking');
+    await page.getByRole('navigation', { name: 'Primary navigation' })
+      .getByRole('link', { name: 'Wardrobe', exact: true }).click();
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible();
+    await expect(notice).toHaveAttribute('data-state', 'checking');
+    await expectNoChatSurface(page);
+    expect(releases.length).toBeGreaterThan(0);
+    releases.shift()?.();
+    await expect(notice).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/\/wardrobe$/);
     expect(state.requests.filter((request) => request.path.startsWith('/chat/') && request.path !== '/chat/capabilities'))
       .toEqual([]);
-
-    releaseCapability();
-    await expect(page).toHaveURL(/\/dashboard$/);
-    await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
   });
 
-  test('absent, false, unsupported, network and 5xx capabilities show the honest unavailable guard whose Refresh re-reads and enables', async ({ page }) => {
+  test('absent, false, unsupported, network and 5xx capabilities show the unavailable notice; Workbench stays usable and Refresh re-reads to enable on the same route', async ({ page }) => {
     const state = defaultState();
     await installService(page, state);
     let mode: 'absent' | 'false' | 'unsupported' | 'network' | '500' | 'enabled' = 'absent';
     let capabilityReads = 0;
-    await page.route('http://localhost:3000/chat/capabilities', (route) => {
+    let enabledGate: Promise<void> | null = null;
+    await page.route('http://localhost:3000/chat/capabilities', async (route) => {
       capabilityReads += 1;
       if (mode === 'network') return route.abort('failed');
       if (mode === '500') return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"internal"}' });
+      if (mode === 'enabled' && enabledGate !== null) await enabledGate;
       const body = mode === 'absent'
         ? CHAT_CAPABILITIES
         : mode === 'false'
@@ -1405,45 +1494,54 @@ test.describe('acceptance — required capability gate and no legacy fallback', 
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     });
 
+    const notice = page.locator(CAPABILITY_NOTICE);
     for (const nextMode of ['absent', 'false', 'unsupported', 'network', '500'] as const) {
       mode = nextMode;
-      await page.goto('/stylist');
-      await expect(page.getByText('Stylist is unavailable'), `${nextMode}: unavailable state`).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
-      await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
-      await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
-      await expect(page.getByRole('heading', { level: 1, name: 'Stylist', exact: true })).toHaveCount(0);
-      await expect(page.getByRole('link', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
-      expect(state.requests.filter((request) => request.path.startsWith('/chat/') && request.path !== '/chat/capabilities'))
-        .toEqual([]);
+      await page.goto('/dashboard');
+      await expect(notice, nextMode).toHaveAttribute('data-state', 'unavailable');
+      await expect(notice.getByText('Stylist is unavailable', { exact: true })).toBeVisible();
+      await expect(notice.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+      await expectNoChatSurface(page);
+      await expect(page.getByRole('button', { name: 'Toggle Sidebar' })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), nextMode).toBe(true);
     }
+    expect(state.requests.filter((request) => request.path.startsWith('/chat/') && request.path !== '/chat/capabilities'))
+      .toEqual([]);
 
-    // The same signed-in Workbench route is still fully usable with capability absent/failed.
+    // Workbench navigation and Ctrl+/ remain usable with the notice visible.
     mode = 'absent';
     await page.goto('/dashboard');
-    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
-    await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Wardrobe', exact: true }).click();
+    await expect(notice).toHaveAttribute('data-state', 'unavailable');
+    await page.getByRole('navigation', { name: 'Primary navigation' })
+      .getByRole('link', { name: 'Wardrobe', exact: true }).click();
     await expect(page).toHaveURL(/\/wardrobe$/);
     await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible();
+    await expect(notice).toHaveAttribute('data-state', 'unavailable');
     await page.keyboard.press('Control+/');
     await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
     await expect(page).toHaveURL(/\/wardrobe$/);
 
-    // Refresh re-reads GET /chat/capabilities; once it reports conversations.version 1 enabled, the guard redirects.
-    mode = 'absent';
-    await page.goto('/stylist');
-    await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
-    const readsBefore = capabilityReads;
+    // The re-read is a loading/checking state, then enables the launcher on the same route without navigation.
+    let releaseEnabled!: () => void;
+    enabledGate = new Promise<void>((resolve) => { releaseEnabled = resolve; });
     mode = 'enabled';
-    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    const readsBefore = capabilityReads;
+    await notice.getByRole('button', { name: 'Refresh', exact: true }).click();
     await expect.poll(() => capabilityReads).toBeGreaterThan(readsBefore);
-    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(notice).toHaveAttribute('data-state', 'checking');
+    await expect(notice.getByText('Checking Stylist…', { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible();
+    await expectNoChatSurface(page);
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    releaseEnabled();
+    enabledGate = null;
+    await expect(notice).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/\/wardrobe$/);
   });
 
-  test('losing the capability after enabling unmounts the launcher and layer, keeps Workbench usable, and /stylist shows the unavailable guard', async ({ page }) => {
+  test('losing the capability after enabling shows the unavailable notice on the current Workbench route, unmounts the launcher/layer, and keeps Workbench usable', async ({ page }) => {
     const state = defaultState();
     await installService(page, state);
     let enabled = true;
@@ -1458,22 +1556,174 @@ test.describe('acceptance — required capability gate and no legacy fallback', 
     await page.goto('/dashboard');
     await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+    const notice = page.locator(CAPABILITY_NOTICE);
+    await expect(notice).toHaveCount(0);
+    await page.getByRole('button', { name: 'Ask Stylist', exact: true }).click();
+    await expect(layerRegion(page)).toBeVisible();
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
 
-    // The initial capability read has settled (that is why the launcher is
-    // visible), so this focus starts a fresh read for the changed capability.
+    // The initial read has settled (the launcher/layer are visible), so this
+    // focus starts a fresh read for the changed capability.
     enabled = false;
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(notice).toHaveAttribute('data-state', 'unavailable');
+    await expect(notice.getByText('Stylist is unavailable', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
     await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
-    await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Wardrobe', exact: true }).click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expectNoChatSurface(page);
+
+    await page.getByRole('navigation', { name: 'Primary navigation' })
+      .getByRole('link', { name: 'Wardrobe', exact: true }).click();
     await expect(page).toHaveURL(/\/wardrobe$/);
     await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible();
+    await expect(notice).toHaveAttribute('data-state', 'unavailable');
+    await expect(notice.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
+    await page.keyboard.press('Control+/');
+    await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
 
+    // With capability disabled, `/stylist` is still the normal unmatched path.
     await page.goto('/stylist');
-    await expect(page.getByText('Stylist is unavailable')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
-    await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
+    await expect(page).toHaveURL(/\/stylist$/);
+    await expect(page.locator('main')).toHaveCount(0);
+    await expect(page.locator('nav')).toHaveCount(0);
+    await expect(page.locator(CAPABILITY_NOTICE)).toHaveCount(0);
+    await expect(page.getByText('Stylist is unavailable')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(0);
+    await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
+  });
+
+  test('the unavailable notice fits every ordinary signed-in Workbench route without horizontal overflow', async ({ page }) => {
+    await installService(page, defaultState(), CHAT_CAPABILITIES);
+    for (const route of NOTICE_ROUTES) {
+      await page.goto(route.path);
+      const notice = page.locator(CAPABILITY_NOTICE);
+      await expect(notice, route.path).toHaveAttribute('data-state', 'unavailable');
+      await expect(notice.getByText('Stylist is unavailable', { exact: true })).toBeVisible();
+      await expect(notice.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: route.heading, exact: true })).toBeVisible();
+      await expectNoChatSurface(page);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), route.path).toBe(true);
+      const box = await boxOf(notice);
+      expect(box.x, route.path).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, route.path).toBeLessThanOrEqual(1440);
+    }
+  });
+});
+
+test.describe('phone 390×844 — inline capability notice on ordinary Workbench routes', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+  test('a delayed capability shows a checking notice on every ordinary phone route; the bottom bar stays usable and enables the launcher there', async ({ page }) => {
+    const state = defaultState();
+    const releases: Array<() => void> = [];
+    await installService(page, state);
+    await page.route('http://localhost:3000/chat/capabilities', async (route) => {
+      await new Promise<void>((resolve) => { releases.push(resolve); });
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(CONVERSATIONS_CAPABILITIES),
+      });
+    });
+
+    for (const route of NOTICE_ROUTES) {
+      await page.goto(route.path);
+      const notice = page.locator(CAPABILITY_NOTICE);
+      await expect(notice, route.path).toHaveAttribute('data-state', 'checking');
+      await expect(notice.getByText('Checking Stylist…', { exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: route.heading, exact: true })).toBeVisible();
+      await expectNoChatSurface(page);
+      await expect(page.getByRole('navigation', { name: 'Mobile navigation' })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), route.path).toBe(true);
+      const box = await boxOf(notice);
+      expect(box.x, route.path).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, route.path).toBeLessThanOrEqual(390);
+      expect(releases.length, route.path).toBeGreaterThan(0);
+      releases.shift()?.();
+      await expect(notice).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`${route.path}$`));
+    }
+
+    // The phone bottom bar is usable while the capability is still pending.
+    await page.goto('/dashboard');
+    const notice = page.locator(CAPABILITY_NOTICE);
+    await expect(notice).toHaveAttribute('data-state', 'checking');
+    await page.getByRole('navigation', { name: 'Mobile navigation' })
+      .getByRole('link', { name: 'Wardrobe', exact: true }).click();
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible();
+    await expect(notice).toHaveAttribute('data-state', 'checking');
+    await expectNoChatSurface(page);
+    expect(releases.length).toBeGreaterThan(0);
+    releases.shift()?.();
+    await expect(notice).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    expect(state.requests.filter((request) => request.path.startsWith('/chat/') && request.path !== '/chat/capabilities'))
+      .toEqual([]);
+  });
+
+  test('every ordinary phone route fits the unavailable notice with a >=44px Refresh; absent/false/unsupported/network/5xx all stay honest and Refresh enables', async ({ page }) => {
+    const state = defaultState();
+    await installService(page, state);
+    let mode: 'absent' | 'false' | 'unsupported' | 'network' | '500' | 'enabled' = 'absent';
+    await page.route('http://localhost:3000/chat/capabilities', (route) => {
+      if (mode === 'network') return route.abort('failed');
+      if (mode === '500') return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"internal"}' });
+      const body = mode === 'absent'
+        ? CHAT_CAPABILITIES
+        : mode === 'false'
+          ? { ...CHAT_CAPABILITIES, conversations: { version: 1, enabled: false } }
+          : mode === 'unsupported'
+            ? { ...CHAT_CAPABILITIES, conversations: { version: 2, enabled: true } }
+            : CONVERSATIONS_CAPABILITIES;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    });
+    const notice = page.locator(CAPABILITY_NOTICE);
+    const refresh = notice.getByRole('button', { name: 'Refresh', exact: true });
+
+    for (const nextMode of ['absent', 'false', 'unsupported', 'network', '500'] as const) {
+      mode = nextMode;
+      await page.goto('/dashboard');
+      await expect(notice, nextMode).toHaveAttribute('data-state', 'unavailable');
+      await expect(notice.getByText('Stylist is unavailable', { exact: true })).toBeVisible();
+      await expect(refresh).toBeVisible();
+      const refreshBox = await boxOf(refresh);
+      expect(refreshBox.width, nextMode).toBeGreaterThanOrEqual(43.5);
+      expect(refreshBox.height, nextMode).toBeGreaterThanOrEqual(43.5);
+      await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+      await expectNoChatSurface(page);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), nextMode).toBe(true);
+    }
+    expect(state.requests.filter((request) => request.path.startsWith('/chat/') && request.path !== '/chat/capabilities'))
+      .toEqual([]);
+
+    mode = 'absent';
+    for (const route of NOTICE_ROUTES) {
+      await page.goto(route.path);
+      await expect(notice, route.path).toHaveAttribute('data-state', 'unavailable');
+      await expect(page.getByRole('heading', { name: route.heading, exact: true })).toBeVisible();
+      await expect(refresh).toBeVisible();
+      const refreshBox = await boxOf(refresh);
+      expect(refreshBox.width, route.path).toBeGreaterThanOrEqual(43.5);
+      expect(refreshBox.height, route.path).toBeGreaterThanOrEqual(43.5);
+      await expectNoChatSurface(page);
+      await expect(page.getByRole('navigation', { name: 'Mobile navigation' })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), route.path).toBe(true);
+      const box = await boxOf(notice);
+      expect(box.x, route.path).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, route.path).toBeLessThanOrEqual(390);
+    }
+
+    // Refresh on the current route enables the floating launcher without navigation.
+    mode = 'enabled';
+    await refresh.click();
+    await expect(notice).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/\/settings\/account$/);
   });
 });
 

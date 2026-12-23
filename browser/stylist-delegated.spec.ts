@@ -1,8 +1,8 @@
 import { expect, test, type Page } from './fixtures';
 import { installLayerRoutes, openStylistLayer } from './stylist-layer-harness';
 
-// Client-owned browser coverage for #509: the delegated reply through the real
-// `/stylist` runtime in Chromium. Service and Agent boundaries are mocked
+// Client-owned browser coverage for #509: the delegated reply through the shared
+// session conversation runtime in Chromium. Service and Agent boundaries are mocked
 // (Client-owned browser integration); no real model, Service or database runs.
 
 const THREAD_ID = '11111111-1111-4111-8111-111111111111';

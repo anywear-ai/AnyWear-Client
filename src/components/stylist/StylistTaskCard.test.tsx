@@ -3,7 +3,7 @@
 // #509: the official `Thread.components.TaskGroup` composition and the
 // root-only `AssistantMessage` action bar, asserted through real DOM rendered
 // from runtime-produced messages (the pinned `useAgUiRuntime` + scripted
-// AG-UI wire, the same `Thread` components the `/stylist` page passes).
+// AG-UI wire, the same `SessionThread` components the summoned layer passes).
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';

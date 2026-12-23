@@ -90,7 +90,7 @@ function fallback(to: string, accessibleName: string, landing?: 'my-outfits'): C
 /**
  * Cold children and their parent hub/list. `/wardrobe/add-photo` is intentionally
  * absent: it has no declared parent target even though its path shares the
- * Wardrobe prefix. `/stylist` and every fresh root have no fallback either.
+ * Wardrobe prefix. Every fresh root and unmatched path has no fallback either.
  */
 export function coldReturnTarget(pathname: string): ColdReturnTarget | null {
   const normalized = normalizePathname(pathname).toLowerCase();

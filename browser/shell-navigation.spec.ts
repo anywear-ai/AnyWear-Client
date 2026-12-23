@@ -149,12 +149,15 @@ test.describe('aria-current names one level at a time', () => {
     await mockService(page);
     await page.setViewportSize({ width: 1280, height: 720 });
 
-    await page.goto('/stylist');
+    await page.goto('/dashboard');
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+    await expect(page.locator('[data-slot="chat-capability-notice"]')).toHaveAttribute('data-state', 'unavailable');
     await expect(page.getByText('Stylist is unavailable')).toBeVisible();
     await expect(chatEntry(page)).toHaveCount(0);
     await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
     await expect(page.getByRole('navigation', { name: 'Section navigation' })).toHaveCount(0);
-    await expect(primaryNav(page).locator('a[aria-current]')).toHaveCount(0);
+    await expect(primaryNav(page).getByRole('link', { name: 'Dashboard', exact: true }))
+      .toHaveAttribute('aria-current', 'page');
 
     await page.goto('/settings/account');
     await expect(page.getByRole('heading', { level: 1, name: 'Account information' })).toBeVisible();
@@ -196,17 +199,19 @@ test.describe('the account names the cross-repository scenarios keep', () => {
   });
 });
 
-test.describe('the retired /stylist guard fits the viewport inside the shell', () => {
+test.describe('the inline capability notice fits an ordinary Workbench route inside the shell', () => {
   for (const viewport of [
     { width: 1280, height: 720 },
     { width: 640, height: 720 },
     { width: 390, height: 844 },
     { width: 320, height: 568 },
   ]) {
-    test(`the capability guard fits ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    test(`the capability notice fits ${viewport.width}x${viewport.height}`, async ({ page }) => {
       await mockService(page);
       await page.setViewportSize(viewport);
-      await page.goto('/stylist');
+      await page.goto('/dashboard');
+      await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+      await expect(page.locator('[data-slot="chat-capability-notice"]')).toHaveAttribute('data-state', 'unavailable');
       await expect(page.getByText('Stylist is unavailable')).toBeVisible();
       await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
       await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);

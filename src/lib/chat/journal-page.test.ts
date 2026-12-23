@@ -85,6 +85,36 @@ describe('journal messages', () => {
     expect(incremental).toEqual(foldJournalMessages(rows));
     expect(incremental.map((message) => message.content)).toEqual(['A coat.', 'Boots.']);
   });
+
+  it('keeps a reasoning block as the scoped reasoning message the snapshot converter reads (#528)', () => {
+    const reasoning = (messageId: string, delta: string, extra: Record<string, unknown> = {}): JournalEventLike => ({
+      payload: { type: 'REASONING_MESSAGE_CONTENT', messageId, delta, ...extra },
+    });
+    const rows: JournalEventLike[] = [
+      { payload: { type: 'REASONING_START', messageId: 'r1' } },
+      { payload: { type: 'REASONING_MESSAGE_START', messageId: 'r1', role: 'reasoning' } },
+      reasoning('r1', 'Check '),
+      reasoning('r1', 'the forecast.'),
+      { payload: { type: 'REASONING_MESSAGE_END', messageId: 'r1' } },
+      { payload: { type: 'REASONING_END', messageId: 'r1' } },
+      ...block('m1', 'A warm coat.'),
+    ];
+    expect(foldJournalMessages(rows)).toEqual([
+      { id: 'r1', role: 'reasoning', content: 'Check the forecast.' },
+      { id: 'm1', role: 'assistant', content: 'A warm coat.' },
+    ]);
+    expect(foldJournalMessages([reasoning('child-r', 'Child thought.', { subagentRunId: 'child-1' })])).toEqual([
+      { id: 'child-r', role: 'reasoning', content: 'Child thought.', subagentRunId: 'child-1' },
+    ]);
+    // No row appears before its first non-empty delta; lifecycle rows add nothing.
+    expect(applyJournalEvent(EMPTY_JOURNAL_MESSAGES, reasoning('r1', ''))).toBe(EMPTY_JOURNAL_MESSAGES);
+    expect(applyJournalEvent(EMPTY_JOURNAL_MESSAGES, {
+      payload: { type: 'REASONING_MESSAGE_START', messageId: 'r1', role: 'reasoning' },
+    })).toBe(EMPTY_JOURNAL_MESSAGES);
+    expect(applyJournalEvent(EMPTY_JOURNAL_MESSAGES, {
+      payload: { type: 'REASONING_MESSAGE_CONTENT', messageId: 'r1', delta: 7 },
+    })).toBe(EMPTY_JOURNAL_MESSAGES);
+  });
 });
 
 describe('the last journal row', () => {

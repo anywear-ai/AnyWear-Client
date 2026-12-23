@@ -2068,7 +2068,17 @@ export function StylistConversation({
           }
           // #528: rebuild the whole repository from canonical history plus the
           // one pending region instead of adopting a partial root reply.
+          const terminalPending = read.terminal && pendingReplyDisplayRef.current !== null;
           await applyRead(read);
+          // The successful reconnect cleared the transport banner: a resolved
+          // pending slot drops it only once canonical import removed it, and an
+          // ordinary terminal read clears it here (as every other applyRead
+          // caller does).
+          if (terminalPending) {
+            if (pendingReplyDisplayRef.current === null) clearResolvedPendingFailure();
+          } else {
+            setFailure(read.terminal && read.status === 'failed' ? { kind: 'failed' } : { kind: 'none' });
+          }
           return;
         }
       }

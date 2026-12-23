@@ -191,12 +191,15 @@ describe('terminal-success reload of a delegated run (#509)', () => {
     expect(childContent.some((part) => part.type === 'text' && part.text === 'CHILD CATALOG TEXT')).toBe(true);
     const childCall = childContent.find((part) => part.type === 'tool-call' && part.toolCallId === 'tc-child');
     expect(childCall).toMatchObject({ toolName: 'query_wardrobe', result: { items: [] } });
-    // The child reasoning is not folded into a history promise (deferred).
-    expect(JSON.stringify(child)).not.toContain('Child thought.');
+    // #528: the settled rebuild keeps the child reasoning as a reasoning part
+    // inside the child's own nested message; it is never promoted to the root.
+    const childReasoning = childContent.find((part) => part.type === 'reasoning');
+    expect(childReasoning).toMatchObject({ text: 'Child thought.' });
+    expect(textOf(root)).not.toContain('Child thought.');
 
     // The root image activity stays on the root reply after the task card.
-    // The fold carries no historical reasoning text (deferred by the scope
-    // decision), so the reply is preamble, task call, final text, image.
+    // This run's root carries no reasoning row, so the reply is preamble, task
+    // call, final text, image.
     const rootContent = (root as unknown as { content: Array<Record<string, any>> }).content;
     const kinds = rootContent.map((part) => (part.type === 'data' ? `data:${part.name}` : part.type));
     expect(kinds).toEqual(['text', 'tool-call', 'text', 'data:agui-activity/anywear.image']);

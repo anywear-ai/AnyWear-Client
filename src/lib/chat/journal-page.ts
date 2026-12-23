@@ -84,6 +84,23 @@ function putAssistant(state: JournalMessageState, message: AssistantMessage): Jo
 }
 
 /**
+ * A reasoning block is an AG-UI `role: 'reasoning'` message, which the official
+ * snapshot converter turns into a `reasoning` content part of the next
+ * assistant message in its scope. #528 rebuilds the committed thread from the
+ * journal after every terminal settle; without these rows the rebuilt reply
+ * would silently lose the reasoning the live runtime had painted.
+ */
+function putReasoning(state: JournalMessageState, message: Message): JournalMessageState {
+  const messages = [...state.messages];
+  const scope = scopeOf(message);
+  const index = messages.findIndex((item) => item.role === 'reasoning' && item.id === message.id
+    && scopeOf(item) === scope);
+  if (index < 0) messages.push(message);
+  else messages[index] = message;
+  return { messages };
+}
+
+/**
  * The journal-only `CUSTOM anywear.user_message` record carries the admitted
  * user message with its text and image refs. It replaces an earlier copy of the
  * same wire message id, so a replayed journal cannot duplicate the bubble.
@@ -162,6 +179,21 @@ export function applyJournalEvent(state: JournalMessageState, row: JournalEventL
       ...(scope === undefined ? {} : { subagentRunId: scope }),
       content: (existing?.content ?? '') + delta,
     });
+  }
+
+  if (type === EventType.REASONING_MESSAGE_CONTENT) {
+    if (!hasText(messageId) || !hasText(delta)) return state;
+    const scope = subagentRunIdOf(event);
+    const existing = state.messages.find((message) => message.role === 'reasoning'
+      && message.id === messageId && scopeOf(message) === scope);
+    const previous = existing !== undefined && typeof existing.content === 'string' ? existing.content : '';
+    return putReasoning(state, {
+      ...existing,
+      role: 'reasoning',
+      id: messageId,
+      ...(scope === undefined ? {} : { subagentRunId: scope }),
+      content: previous + delta,
+    } as unknown as Message);
   }
 
   if (!hasText(toolCallId)) return state;

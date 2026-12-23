@@ -74,18 +74,23 @@ function retryStream(text = 'Retried reply.'): Response {
 interface RetryCtx {
   readonly getChatPosts: () => Array<Record<string, any>>;
   readonly getCancelUrls: () => string[];
+  readonly getHistoryRevisions: () => string[];
 }
 
 function installRetryFetch(options: {
   readonly chatReply?: (body: Record<string, any>) => Response | Promise<Response>;
   readonly canonicalAfter?: () => readonly unknown[];
   readonly runStatus?: string;
+  readonly terminal?: boolean;
   /** Whether the retry was committed canonically (default: any accepted POST). */
   readonly canonicalAccepted?: () => boolean;
+  /** The server's stop reason for a confirmed cancel (default `client_cancel`). */
+  readonly cancelStopReason?: string;
 } = {}): RetryCtx {
   let accepted = false;
   const posts: Array<Record<string, any>> = [];
   const cancels: string[] = [];
+  const revisions: string[] = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (init?.method === 'POST') {
@@ -104,7 +109,7 @@ function installRetryFetch(options: {
           status: 'cancelled',
           terminal: true,
           outcome: 'cancelled',
-          stop_reason: 'client_cancel',
+          stop_reason: options.cancelStopReason ?? 'client_cancel',
           error_code: null,
           last_seq: 9,
         });
@@ -118,9 +123,11 @@ function installRetryFetch(options: {
       const canonicalAccepted = options.canonicalAccepted === undefined
         ? accepted
         : options.canonicalAccepted();
+      const revision = canonicalAccepted ? '6' : '5';
+      revisions.push(revision);
       return json({
         thread_id: THREAD,
-        transcript_revision: canonicalAccepted ? '6' : '5',
+        transcript_revision: revision,
         operations: { send: true, edit: true, retry: true },
         messages: canonicalAccepted ? (options.canonicalAfter?.() ?? AFTER) : PRIOR,
         next_cursor: null,
@@ -132,7 +139,7 @@ function installRetryFetch(options: {
         replacement: { version: 1, kind: 'ordinary', target: null },
         run_id: RETRY_RUN,
         status: options.runStatus ?? 'succeeded',
-        terminal: true,
+        terminal: options.terminal ?? true,
         last_seq: 5,
         events: [],
       });
@@ -141,7 +148,7 @@ function installRetryFetch(options: {
     throw new Error(`unexpected GET ${url}`);
   });
   vi.stubGlobal('fetch', fetchMock);
-  return { getChatPosts: () => posts, getCancelUrls: () => cancels };
+  return { getChatPosts: () => posts, getCancelUrls: () => cancels, getHistoryRevisions: () => revisions };
 }
 
 function seed(): void {
@@ -382,5 +389,84 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
     expect(screen.getByText('Second reply.')).toBeInTheDocument();
     expect(screen.queryByText('Retried reply.')).toBeNull();
+  });
+
+  it('Deny on a parked Retry candidate sends resume[] approved:false and the retry_denied cancellation restores the old canonical reply', async () => {
+    seed();
+    const gate = {
+      id: 'approval-retry',
+      reason: 'tool_call',
+      message: 'approval required for start_vto',
+      toolCallId: 'call-retry',
+      expiresAt: '2030-01-01T00:00:00.000Z',
+      responseSchema: {
+        type: 'object',
+        properties: { approved: { type: 'boolean' } },
+        required: ['approved'],
+      },
+    };
+    const parkedRetry = (): Response => sse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Retry candidate draft.' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'retry-message' }),
+      event(5, { type: 'TOOL_CALL_START', toolCallId: 'call-retry', toolCallName: 'start_vto', parentMessageId: 'retry-message' }),
+      event(6, { type: 'TOOL_CALL_ARGS', toolCallId: 'call-retry', delta: '{}' }),
+      event(7, { type: 'TOOL_CALL_END', toolCallId: 'call-retry' }),
+      event(8, {
+        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`,
+        outcome: { type: 'interrupt', interrupts: [gate] },
+      }),
+    ]);
+    // The Agent's answer to approved:false on a Retry candidate: an atomic
+    // server-side cancellation (cancelled / retry_denied), never a reply.
+    const deniedRetry = (): Response => sse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#1` }),
+      event(2, {
+        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`,
+        outcome: { type: 'cancelled', stopReason: 'retry_denied' },
+      }),
+    ]);
+    const context = installRetryFetch({
+      chatReply: (body) => (
+        Array.isArray(body.resume) && body.resume.length > 0 ? deniedRetry() : parkedRetry()
+      ),
+      runStatus: 'waiting_approval',
+      terminal: false,
+      canonicalAccepted: () => false,
+    });
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+    expect(context.getHistoryRevisions().at(-1)).toBe('5');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    expect(await screen.findByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(2));
+    // The parked candidate is denied through the official server path: a
+    // resume[] entry with approved:false, never a local success or a cancel.
+    expect(context.getChatPosts()[1]?.resume).toEqual([
+      { interruptId: 'approval-retry', status: 'resolved', payload: { approved: false } },
+    ]);
+    expect(context.getCancelUrls()).toHaveLength(0);
+
+    // The server's terminal cancelled/retry_denied outcome is not success: the
+    // old canonical reply returns once, the overlay and gate are gone, and the
+    // transcript revision is unchanged.
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull());
+    await waitFor(() => expect(screen.queryByText('Retry candidate draft.')).toBeNull());
+    expect(screen.getAllByText('Second reply.')).toHaveLength(1);
+    expect(screen.queryByText('Retried reply.')).toBeNull();
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-pending"]')).toHaveLength(0);
+    expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]')).toHaveLength(2);
+    expect(screen.getByText('First reply.')).toBeInTheDocument();
+    expect(screen.getAllByText('Second question')).toHaveLength(1);
+    expectSingleChain([`user:${RUN1}:0`, `history:${RUN1}:1`, `user:${RUN2}:0`, `history:${RUN2}:1`]);
+    expect(new Set(context.getHistoryRevisions())).toEqual(new Set(['5']));
+    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
+    expect(document.querySelectorAll('.aui-branch-picker-root')).toHaveLength(0);
   });
 });

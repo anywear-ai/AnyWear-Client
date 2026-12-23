@@ -260,7 +260,9 @@ export class VtoSelectionRevisionClient {
       body = undefined;
     }
     const fields = failureFields(body);
-    if (response.ok) {
+    // The contract returns exactly 200 for the new current gate. Any other 2xx
+    // is not a selection revision and is reconciled like a lost response.
+    if (response.status === 200) {
       const parsed = parseVtoSelectionRevisionResponse(body);
       if (parsed !== null) return { kind: 'revised', response: parsed };
       return { kind: 'unavailable', status: response.status, ...fields };

@@ -137,6 +137,7 @@ export default function StartVtoApprovalSummary({
               variant="outline"
               size="sm"
               disabled={submitting}
+              aria-expanded={open}
               onClick={() => {
                 setError(null);
                 setOpen(true);

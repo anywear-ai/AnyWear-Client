@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowDownIcon, ArrowUpIcon, TriangleAlertIcon, XIcon } from 'lucide-react';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -11,7 +12,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useGetOutfits } from '@/api/endpoints/outfits/outfits';
 import { useGetWardrobe } from '@/api/endpoints/wardrobe/wardrobe';
 import { Button } from '@/mobile/TouchButton';
-import { AppDialog } from '@/mobile/ResponsiveOverlay';
 import { COARSE_TARGET } from '@/mobile/touch';
 import { cn } from '@/lib/utils';
 import {
@@ -21,6 +21,7 @@ import {
   type VtoGarmentChoice,
   type VtoSelectionRequest,
 } from '@/lib/chat/vto-selection';
+import { registerActiveVtoSelectionPicker } from './vto-selection-context';
 
 export interface StartVtoSelectionDialogProps {
   readonly open: boolean;
@@ -65,7 +66,10 @@ function RetryPanel({
 }
 
 /**
- * The app-owned, accessible picker for an explicit-selection try-on gate.
+ * The app-owned, accessible inline picker for an explicit-selection try-on
+ * gate. It renders in the pending reply beside the summary and official
+ * `ToolFallback` — never as a Dialog, Drawer, Sheet, popover or route — and
+ * `Change selection` merely reveals or collapses it.
  *
  * It reads the owner-scoped `GET /outfits` and `GET /wardrobe` options through
  * the existing generated hooks only while open. Every read option stays
@@ -84,6 +88,8 @@ export default function StartVtoSelectionDialog({
 }: StartVtoSelectionDialogProps) {
   const idPrefix = useId();
   const errorRef = useRef<HTMLDivElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const onOpenChangeRef = useRef(onOpenChange);
   const [mode, setMode] = useState<SelectionMode>('outfit');
   const [selectedOutfitId, setSelectedOutfitId] = useState<string | null>(null);
   const [selectedGarments, setSelectedGarments] = useState<readonly string[]>([]);
@@ -102,6 +108,21 @@ export default function StartVtoSelectionDialog({
   useEffect(() => {
     if (error !== null) errorRef.current?.focus({ preventScroll: true });
   }, [error]);
+
+  useEffect(() => {
+    onOpenChangeRef.current = onOpenChange;
+  });
+
+  // The inline picker is the first step of the summoned layer's Escape order:
+  // the layer closes it through this registration before any dismissal step.
+  useEffect(() => {
+    if (!open) return undefined;
+    return registerActiveVtoSelectionPicker(() => onOpenChangeRef.current(false));
+  }, [open]);
+
+  useEffect(() => {
+    if (open) containerRef.current?.focus({ preventScroll: true });
+  }, [open]);
 
   const outfitChoices = useMemo(
     () => vtoOutfitChoices(outfitsQuery.data?.outfits ?? []),
@@ -179,38 +200,37 @@ export default function StartVtoSelectionDialog({
     onSubmit({ mode: 'items', wearable_item_ids: [...selectedGarments] });
   };
 
+  if (!open) return null;
+
   return (
-    <AppDialog
-      open={open}
-      onOpenChange={(next) => {
-        if (submitting && !next) return;
-        onOpenChange(next);
+    <div
+      ref={containerRef}
+      role="group"
+      aria-labelledby={`${idPrefix}-heading`}
+      aria-describedby={`${idPrefix}-description`}
+      tabIndex={-1}
+      data-slot="stylist-vto-selection-picker"
+      className="min-w-0 scroll-mt-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.defaultPrevented || submitting) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onOpenChange(false);
       }}
-      title="Change try-on selection"
-      description="Choose one saved Outfit or 1–5 garments. Confirming updates the pending proposal; nothing is generated or charged until you choose Allow."
-      showCloseButton={!submitting}
-      footer={(
-        <>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={submitting}
-            onClick={() => onOpenChange(false)}
-          >
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            disabled={!canSubmit}
-            aria-busy={submitting}
-            onClick={submit}
-          >
-            {submitting ? 'Updating…' : 'Update selection'}
-          </Button>
-        </>
-      )}
     >
-      <div className="flex min-w-0 flex-col gap-3" data-slot="stylist-vto-selection-dialog-body">
+      <Card size="sm" className="min-w-0">
+        <CardHeader className="gap-1">
+          <h4 id={`${idPrefix}-heading`} className="text-sm font-medium">
+            Change try-on selection
+          </h4>
+          <p id={`${idPrefix}-description`} className="text-sm text-muted-foreground">
+            Choose one saved Outfit or 1–5 garments. Confirming updates the pending proposal; nothing is generated or charged until you choose Allow.
+          </p>
+        </CardHeader>
+        <CardContent
+          className="flex min-w-0 flex-col gap-3"
+          data-slot="stylist-vto-selection-picker-body"
+        >
         <Tabs
           value={mode}
           onValueChange={(value) => {
@@ -462,7 +482,26 @@ export default function StartVtoSelectionDialog({
             </AlertDescription>
           </Alert>
         ) : null}
-      </div>
-    </AppDialog>
+        </CardContent>
+        <CardFooter className="flex flex-wrap justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={submitting}
+            onClick={() => onOpenChange(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            disabled={!canSubmit}
+            aria-busy={submitting}
+            onClick={submit}
+          >
+            {submitting ? 'Updating…' : 'Update selection'}
+          </Button>
+        </CardFooter>
+      </Card>
+    </div>
   );
 }

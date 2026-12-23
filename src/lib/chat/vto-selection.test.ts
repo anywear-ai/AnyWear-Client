@@ -273,6 +273,15 @@ describe('#529 selection revision client', () => {
     expect(malformedSuccess.kind).toBe('unavailable');
     expect(malformedSuccess.kind === 'unavailable' && malformedSuccess.status).toBe(200);
   });
+
+  it('accepts only HTTP 200 as a selection revision success', async () => {
+    for (const status of [201, 202]) {
+      const outcome = await client(async () => jsonResponse(revision(), status))
+        .revise(RUN, 'approval-1', { mode: 'outfit', outfit_id: OUTFIT });
+      expect(outcome.kind).toBe('unavailable');
+      expect(outcome.kind === 'unavailable' && outcome.status).toBe(status);
+    }
+  });
 });
 
 describe('#529 picker options are real owner rows with explicit reasons', () => {

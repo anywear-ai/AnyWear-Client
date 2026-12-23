@@ -136,10 +136,14 @@ function renderDialog(overrides: Partial<React.ComponentProps<typeof StartVtoSel
 }
 
 describe('#529 StartVtoSelectionDialog', () => {
-  it('renders the official Dialog with real owner options and disabled invalid choices with reasons', async () => {
+  it('renders the inline picker with real owner options and disabled invalid choices with reasons', async () => {
     renderDialog();
-    const dialog = await screen.findByRole('dialog', { name: 'Change try-on selection' });
+    const dialog = await screen.findByRole('group', { name: 'Change try-on selection' });
     expect(dialog).toBeInTheDocument();
+    // The picker is inline: no modal Dialog role or dimmed overlay was opened.
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.querySelector('[data-slot="dialog-overlay"]')).toBeNull();
+    expect(dialog).toHaveAttribute('tabindex', '-1');
     expect(screen.getByRole('tab', { name: 'Saved Outfits' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('tab', { name: 'Garments' })).toBeInTheDocument();
     expect(dialog).toHaveTextContent(
@@ -187,7 +191,7 @@ describe('#529 StartVtoSelectionDialog', () => {
   it('requires an eligible selection and submits exactly the typed outfit selector', async () => {
     const onSubmit = vi.fn();
     renderDialog({ onSubmit });
-    await screen.findByRole('dialog', { name: 'Change try-on selection' });
+    await screen.findByRole('group', { name: 'Change try-on selection' });
     const submit = screen.getByRole('button', { name: 'Update selection' });
     expect(submit).toBeDisabled();
 
@@ -211,7 +215,7 @@ describe('#529 StartVtoSelectionDialog', () => {
     const onSubmit = vi.fn();
     const onDirty = vi.fn();
     renderDialog({ onSubmit, onDirty });
-    await screen.findByRole('dialog', { name: 'Change try-on selection' });
+    await screen.findByRole('group', { name: 'Change try-on selection' });
     fireEvent.click(screen.getByRole('tab', { name: 'Garments' }));
     await screen.findByRole('checkbox', { name: 'White Shirt' });
 
@@ -251,7 +255,7 @@ describe('#529 StartVtoSelectionDialog', () => {
       garment(F, 'Six'),
     ]);
     renderDialog();
-    await screen.findByRole('dialog', { name: 'Change try-on selection' });
+    await screen.findByRole('group', { name: 'Change try-on selection' });
     fireEvent.click(screen.getByRole('tab', { name: 'Garments' }));
     for (const name of ['One', 'Two', 'Three', 'Four', 'Five']) {
       fireEvent.click(await screen.findByRole('checkbox', { name }));
@@ -269,7 +273,7 @@ describe('#529 StartVtoSelectionDialog', () => {
 
   it('locks every control while submitting and keeps a server refusal in an alert', async () => {
     renderDialog({ submitting: true });
-    await screen.findByRole('dialog', { name: 'Change try-on selection' });
+    await screen.findByRole('group', { name: 'Change try-on selection' });
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
     expect(screen.getByRole('button', { name: /Updating…/ })).toBeDisabled();
     expect(screen.getByRole('tab', { name: 'Saved Outfits' }))
@@ -279,7 +283,7 @@ describe('#529 StartVtoSelectionDialog', () => {
 
     cleanup();
     const second = renderDialog();
-    await screen.findByRole('dialog', { name: 'Change try-on selection' });
+    await screen.findByRole('group', { name: 'Change try-on selection' });
     second.rerender(
       <StartVtoSelectionDialog
         open
@@ -318,12 +322,12 @@ describe('#529 StartVtoSelectionDialog', () => {
     expect(api.archived.refetch).toHaveBeenCalledTimes(1);
   });
 
-  it('shows the no-options state and Escape closes the controlled dialog without submitting', async () => {
+  it('shows the no-options state and Escape collapses the inline picker without submitting', async () => {
     api.outfits = ok({ outfits: [] });
     api.active = ok([]);
     api.archived = ok([]);
     const { onOpenChange, onSubmit } = renderDialog();
-    const dialog = await screen.findByRole('dialog', { name: 'Change try-on selection' });
+    const dialog = await screen.findByRole('group', { name: 'Change try-on selection' });
     expect(screen.getByText('No saved Outfits yet. You can choose 1–5 garments instead.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: 'Garments' }));
     expect(await screen.findByText('No garments yet.')).toBeInTheDocument();

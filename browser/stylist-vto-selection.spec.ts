@@ -326,10 +326,13 @@ async function installVtoReads(page: Page, current: () => VtoServer): Promise<vo
 }
 
 async function expectTouchTarget(locator: Locator): Promise<void> {
-  const box = await locator.boundingBox();
-  expect(box).not.toBeNull();
-  expect(Math.round(box!.width)).toBeGreaterThanOrEqual(44);
-  expect(Math.round(box!.height)).toBeGreaterThanOrEqual(44);
+  // Settled geometry only: poll until the rendered box is at least 44x44
+  // instead of sampling a transient animation frame.
+  await expect.poll(async () => {
+    const box = await locator.boundingBox();
+    if (box === null) return 0;
+    return Math.round(Math.min(box.width, box.height));
+  }).toBeGreaterThanOrEqual(44);
 }
 
 async function expectNoHorizontalOverflow(page: Page): Promise<void> {
@@ -426,13 +429,19 @@ for (const entry of VIEWPORTS) {
         await expectTouchTarget(page.getByRole('button', { name: 'Deny', exact: true }));
       }
 
-      // Keyboard opens the controlled official Dialog and lands focus inside it.
+      // Keyboard reveals the inline picker inside the pending reply and lands
+      // focus inside it. No modal Dialog, backdrop or portal is involved.
       const change = page.getByRole('button', { name: 'Change selection', exact: true });
       await change.focus();
       await page.keyboard.press('Enter');
-      const dialog = page.getByRole('dialog', { name: 'Change try-on selection' });
+      const dialog = page.getByRole('group', { name: 'Change try-on selection' });
       await expect(dialog).toBeVisible();
       expect(await dialog.evaluate((node) => node.contains(document.activeElement))).toBe(true);
+      expect(await page.getByRole('dialog').count()).toBe(0);
+      expect(await page.locator('[data-slot="dialog-overlay"]').count()).toBe(0);
+      expect(await page.locator(
+        '[data-slot="stylist-vto-gate"] [data-slot="stylist-vto-selection-picker"]',
+      ).count()).toBe(1);
       expect(await dialog.evaluate(
         (node) => node.scrollWidth <= node.clientWidth,
       )).toBe(true);
@@ -450,8 +459,13 @@ for (const entry of VIEWPORTS) {
         await expectTouchTarget(dialog.getByRole('button', { name: 'Update selection', exact: true }));
         await expectTouchTarget(dialog.getByRole('button', { name: 'Cancel', exact: true }));
       }
-      await evening.focus();
-      await page.keyboard.press('Space');
+      if (entry.touch) {
+        // Real touch activation at the phone widths (after geometry settles).
+        await evening.tap();
+      } else {
+        await evening.focus();
+        await page.keyboard.press('Space');
+      }
       await expect(evening).toHaveAttribute('aria-checked', 'true');
       const submit = dialog.getByRole('button', { name: 'Update selection', exact: true });
       await submit.focus();
@@ -524,7 +538,7 @@ test.describe('#529 try-on selection — revisions and shared-run state', () => 
     const summary = page.getByRole('group', { name: 'Try-on selection summary' });
     await expect(summary).toContainText('Weekend Casual');
     await page.getByRole('button', { name: 'Change selection', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'Change try-on selection' });
+    const dialog = page.getByRole('group', { name: 'Change try-on selection' });
     await dialog.getByRole('radio', { name: 'Evening Look, 1 garment' }).click();
     await dialog.getByRole('button', { name: 'Update selection', exact: true }).click();
     await expect(dialog).toHaveCount(0);
@@ -558,7 +572,7 @@ test.describe('#529 try-on selection — revisions and shared-run state', () => 
     const summary = page.getByRole('group', { name: 'Try-on selection summary' });
     await expect(summary).toContainText('Weekend Casual');
     await page.getByRole('button', { name: 'Change selection', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'Change try-on selection' });
+    const dialog = page.getByRole('group', { name: 'Change try-on selection' });
     await dialog.getByRole('tab', { name: 'Garments' }).click();
     await dialog.getByRole('checkbox', { name: 'White Shirt' }).click();
     await dialog.getByRole('button', { name: 'Update selection', exact: true }).click();
@@ -660,6 +674,39 @@ test.describe('#529 try-on selection — revisions and shared-run state', () => 
     await expect(page.getByRole('button', { name: 'Deny', exact: true })).toHaveCount(0);
   });
 
+  test('a gate that expires while mounted loses official Allow/Deny and Change selection after a projection re-read', async ({
+    authenticatedPage: page,
+  }) => {
+    await installLayerRoutes(page, { threadId: THREAD_ID });
+    const eventReads: string[] = [];
+    page.on('request', (request) => {
+      if (request.url().includes('/chat/runs/') && request.url().includes('/events')) {
+        eventReads.push(request.url());
+      }
+    });
+    const expiring = gate({ expiresAt: new Date(Date.now() + 6000).toISOString() });
+    await installVtoReads(page, () => ({ gate: expiring, siblings: [] }));
+    await openStylistLayer(page);
+
+    const summary = page.getByRole('group', { name: 'Try-on selection summary' });
+    const allow = page.getByRole('button', { name: 'Allow', exact: true });
+    const deny = page.getByRole('button', { name: 'Deny', exact: true });
+    await expect(summary).toBeVisible();
+    await expect(allow).toBeEnabled();
+    await expect(deny).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Change selection', exact: true })).toBeVisible();
+    const readsBefore = eventReads.length;
+
+    // The timer re-reads the authoritative journal at expiry; local history
+    // filters the expired interrupt, so the official controls leave too.
+    await expect(allow).toHaveCount(0, { timeout: 12000 });
+    await expect(deny).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Change selection', exact: true })).toHaveCount(0);
+    await expect(summary).toHaveCount(0);
+    expect(eventReads.length).toBeGreaterThan(readsBefore);
+    await expect(page.getByText('Let me check your selection.', { exact: true })).toBeVisible();
+  });
+
   test('the picker supports keyboard tabs, checkboxes, order/remove and Escape restore at 1024', async ({
     authenticatedPage: page,
   }) => {
@@ -681,7 +728,7 @@ test.describe('#529 try-on selection — revisions and shared-run state', () => 
     await openStylistLayer(page);
     const change = page.getByRole('button', { name: 'Change selection', exact: true });
     await change.click();
-    const dialog = page.getByRole('dialog', { name: 'Change try-on selection' });
+    const dialog = page.getByRole('group', { name: 'Change try-on selection' });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('tab', { name: 'Saved Outfits' }))
       .toHaveAttribute('aria-selected', 'true');
@@ -732,8 +779,16 @@ test.describe('#529 try-on selection — revisions and shared-run state', () => 
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await expect(change).toBeFocused();
+    await expect(change).toHaveAttribute('aria-expanded', 'false');
+    const layer = page.getByRole('region', { name: 'Stylist' });
+    await expect(layer).toBeVisible();
     await expect(page.getByRole('button', { name: 'Allow', exact: true })).toBeEnabled();
     await expect(page.getByRole('group', { name: 'Try-on selection summary' }))
       .toContainText('Weekend Casual');
+
+    // The collapse consumed only the first Escape; with the picker closed,
+    // the layer's own dismissal step owns the next Escape.
+    await page.keyboard.press('Escape');
+    await expect(layer).toBeHidden();
   });
 });

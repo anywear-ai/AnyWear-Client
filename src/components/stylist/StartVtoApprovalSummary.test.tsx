@@ -179,7 +179,7 @@ describe('#529 StartVtoApprovalSummary', () => {
     expect(screen.queryByRole('group', { name: 'Try-on selection summary' })).toBeNull();
   });
 
-  it('opens the picker, submits the typed selector and closes after the page reconciles a revision', async () => {
+  it('reveals the inline picker, submits the typed selector and collapses after the page reconciles a revision', async () => {
     const revise = vi.fn(async () => ({ kind: 'revised' as const }));
     render(
       <Provider context={value({ revise })}>
@@ -188,16 +188,21 @@ describe('#529 StartVtoApprovalSummary', () => {
     );
     const change = screen.getByRole('button', { name: 'Change selection' });
     fireEvent.click(change);
-    await screen.findByRole('dialog', { name: 'Change try-on selection' });
+    const picker = await screen.findByRole('group', { name: 'Change try-on selection' });
+    expect(change).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(document.querySelector('[data-slot="dialog-overlay"]')).toBeNull();
+    await waitFor(() => expect(picker).toHaveFocus());
     fireEvent.click(screen.getByRole('radio', { name: 'Weekend Casual, 2 garments' }));
     fireEvent.click(screen.getByRole('button', { name: 'Update selection' }));
     await waitFor(() => expect(revise).toHaveBeenCalledTimes(1));
     expect(revise.mock.calls[0]).toEqual([APPROVAL, { mode: 'outfit', outfit_id: OUTFIT }]);
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Change try-on selection' })).toBeNull());
     expect(screen.getByRole('group', { name: 'Try-on selection summary' })).toBeInTheDocument();
   });
 
-  it('sends the ordered garment selector and keeps the dialog open with a 400 server message', async () => {
+  it('sends the ordered garment selector and keeps the inline picker open with a 400 server message', async () => {
     const revise = vi.fn()
       .mockResolvedValueOnce({
         kind: 'invalid' as const,
@@ -210,7 +215,7 @@ describe('#529 StartVtoApprovalSummary', () => {
       </Provider>,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Change selection' }));
-    await screen.findByRole('dialog', { name: 'Change try-on selection' });
+    await screen.findByRole('group', { name: 'Change try-on selection' });
     fireEvent.click(screen.getByRole('tab', { name: 'Garments' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'White Shirt' }));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Blue Jeans' }));
@@ -218,7 +223,7 @@ describe('#529 StartVtoApprovalSummary', () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Garment "Blue Jeans" is archived; choose only active garments.');
-    expect(screen.getByRole('dialog', { name: 'Change try-on selection' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Change try-on selection' })).toBeInTheDocument();
     expect(revise.mock.calls[0]).toEqual([
       APPROVAL,
       { mode: 'items', wearable_item_ids: [A, B] },
@@ -231,7 +236,7 @@ describe('#529 StartVtoApprovalSummary', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Update selection' }));
     await waitFor(() => expect(revise).toHaveBeenCalledTimes(2));
     expect(revise.mock.calls[1]).toEqual([APPROVAL, { mode: 'items', wearable_item_ids: [A] }]);
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Change try-on selection' })).toBeNull());
   });
 
   it('Escape closes the picker and restores focus to Change selection without deciding anything', async () => {
@@ -244,9 +249,9 @@ describe('#529 StartVtoApprovalSummary', () => {
     const change = screen.getByRole('button', { name: 'Change selection' });
     change.focus();
     fireEvent.click(change);
-    const dialog = await screen.findByRole('dialog', { name: 'Change try-on selection' });
-    fireEvent.keyDown(dialog, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const picker = await screen.findByRole('group', { name: 'Change try-on selection' });
+    fireEvent.keyDown(picker, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Change try-on selection' })).toBeNull());
     await waitFor(() => expect(change).toHaveFocus());
     expect(revise).not.toHaveBeenCalled();
   });

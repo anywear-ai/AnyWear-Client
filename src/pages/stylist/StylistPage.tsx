@@ -1720,6 +1720,34 @@ export function StylistConversation({
     }
   }, [agent, pointers]);
 
+  const rereadVtoProjectionRef = useRef(rereadVtoProjection);
+  useEffect(() => {
+    rereadVtoProjectionRef.current = rereadVtoProjection;
+  }, [rereadVtoProjection]);
+
+  /**
+   * The inherited expiry is a projection fact. When the earliest current gate
+   * crosses its `expiresAt` while the reply is mounted, re-read the
+   * authoritative journal so local history drops the expired gate and its
+   * official Allow/Deny controls, not only the app-owned summary. One timer
+   * for the earliest expiry; it is cleared on unmount and when the projection
+   * changes.
+   */
+  useEffect(() => {
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const gate of vtoCurrentGates.values()) {
+      if (gate.expiresAt === null) continue;
+      const at = Date.parse(gate.expiresAt);
+      if (Number.isFinite(at)) earliest = Math.min(earliest, at);
+    }
+    if (!Number.isFinite(earliest)) return undefined;
+    const delay = Math.min(Math.max(0, earliest - Date.now() + 100), 2_147_483_647);
+    const timer = window.setTimeout(() => {
+      void rereadVtoProjectionRef.current();
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [vtoCurrentGates]);
+
   /**
    * The #529 non-decision revision: send only the typed selector, then accept
    * only the server's projection. A 400 leaves the gate untouched; 200/409/404/

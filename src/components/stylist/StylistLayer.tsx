@@ -56,6 +56,7 @@ import {
   useChatThreadDetail,
   useChatThreadList,
 } from './chatSessionQueries';
+import { closeActiveVtoSelectionPicker } from './vto-selection-context';
 
 function FutureContextChip() {
   return (
@@ -539,11 +540,18 @@ export default function StylistLayerHost() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // ── Escape order: menu → Dialog → rename → phone history → dismiss ──
+  // ── Escape order: picker → menu → Dialog → rename → phone history → dismiss ──
   useEffect(() => {
     if (phase !== 'summoned') return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
+      // #529 step 1: collapse the inline try-on selection picker and return
+      // focus to its Change selection trigger before any other transient.
+      if (closeActiveVtoSelectionPicker()) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (document.querySelector('[role="menu"], [role="listbox"]') !== null) return;
       if (document.querySelector('[role="dialog"], [role="alertdialog"], [aria-modal="true"]') !== null) return;
       const insideLayer = layerRef.current?.contains(document.activeElement) === true;
@@ -599,6 +607,7 @@ export default function StylistLayerHost() {
   useEffect(() => {
     if (phase !== 'summoned') return undefined;
     return registerChatLayerBack(() => {
+      if (closeActiveVtoSelectionPicker()) return true;
       const layer = useChatLayerStore.getState();
       if (layer.renamingThreadId !== null) {
         layer.beginRename(null);

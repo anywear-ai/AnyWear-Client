@@ -2996,7 +2996,7 @@ describe('StylistPage — #529 explicit try-on selection revision', () => {
     const eventReadsBefore = eventReads();
 
     fireEvent.click(screen.getByRole('button', { name: 'Change selection' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Change try-on selection' });
+    const dialog = await screen.findByRole('group', { name: 'Change try-on selection' });
     fireEvent.click(within(dialog).getByRole('radio', { name: 'Evening Look, 1 garment' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Update selection' }));
 
@@ -3010,7 +3010,7 @@ describe('StylistPage — #529 explicit try-on selection revision', () => {
     expect(refreshed).toHaveAttribute('data-vto-approval-id', 'approval-vto-2');
     await waitFor(() => expect(refreshed).toHaveFocus());
     expect(screen.queryByText(gate1.message)).toBeNull();
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Change try-on selection' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Deny' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: /Style Prompt|base photo|room/i })).toBeNull();
@@ -3056,7 +3056,7 @@ describe('StylistPage — #529 explicit try-on selection revision', () => {
     await screen.findByRole('group', { name: 'Try-on selection summary' });
 
     fireEvent.click(screen.getByRole('button', { name: 'Change selection' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Change try-on selection' });
+    const dialog = await screen.findByRole('group', { name: 'Change try-on selection' });
     fireEvent.click(within(dialog).getByRole('radio', { name: 'Evening Look, 1 garment' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Update selection' }));
 
@@ -3066,7 +3066,7 @@ describe('StylistPage — #529 explicit try-on selection revision', () => {
     });
     await waitFor(() => expect(summaryGroups()[0]).toHaveFocus());
     expect(screen.queryByText(gate1.message)).toBeNull();
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Change try-on selection' })).toBeNull();
     expect(document.querySelector('[data-slot="stylist-vto-selection-status"]'))
       .toHaveTextContent('This try-on proposal changed. The latest proposal is shown.');
     const runtime = lastStylistRuntime();
@@ -3096,7 +3096,7 @@ describe('StylistPage — #529 explicit try-on selection revision', () => {
     await screen.findByRole('group', { name: 'Try-on selection summary' });
 
     fireEvent.click(screen.getByRole('button', { name: 'Change selection' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Change try-on selection' });
+    const dialog = await screen.findByRole('group', { name: 'Change try-on selection' });
     fireEvent.click(within(dialog).getByRole('tab', { name: 'Garments' }));
     fireEvent.click(await within(dialog).findByRole('checkbox', { name: 'White Shirt' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Update selection' }));
@@ -3107,7 +3107,7 @@ describe('StylistPage — #529 explicit try-on selection revision', () => {
     });
     await waitFor(() => expect(summaryGroups()[0]).toHaveFocus());
     expect(screen.queryByText(gate1.message)).toBeNull();
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Change try-on selection' })).toBeNull();
     expect(document.querySelector('[data-slot="stylist-vto-selection-status"]'))
       .toHaveTextContent('We couldn’t confirm the change. The latest try-on proposal is shown.');
     const runtime = lastStylistRuntime();
@@ -3175,5 +3175,35 @@ describe('StylistPage — #529 explicit try-on selection revision', () => {
     expect(screen.queryByRole('button', { name: 'Change selection' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+  });
+
+  it('re-reads the current projection at expiry so the mounted gate loses official Allow/Deny too', async () => {
+    seedRun();
+    testCapabilities = SELECTION_CAPABILITIES;
+    configureVtoOptions();
+    const expiring = vtoGate({ expiresAt: new Date(Date.now() + 300).toISOString() });
+    const fetchMock = vtoColdFetch({ gate: expiring, siblings: [] });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument());
+    expect(summaryGroups()).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Change selection' })).toBeInTheDocument();
+    const eventReads = () => fetchMock.mock.calls.filter(([input, init]) => (
+      String(input).includes('/chat/runs/')
+      && (new Headers(init?.headers).get('accept') ?? '').includes('text/event-stream')
+    )).length;
+    const readsBefore = eventReads();
+
+    // The expiry timer asks the authoritative journal again; local history
+    // filters the expired interrupt, so the official controls leave as well.
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull(), {
+      timeout: 4000,
+    });
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change selection' })).toBeNull();
+    expect(summaryGroups()).toHaveLength(0);
+    expect(eventReads()).toBeGreaterThan(readsBefore);
+    expect(screen.getByText('Let me check your selection.')).toBeInTheDocument();
   });
 });

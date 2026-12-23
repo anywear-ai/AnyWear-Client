@@ -593,8 +593,8 @@ function assertSmoke(result) {
   if (result.stylistLauncherVisibleBeforeOpen !== true) {
     problems.push('the capability-gated app-shell Ask Stylist launcher was not visible before the Stylist phase');
   }
-  if (result.stylistLocationAfterOpen !== '/stylist') {
-    problems.push(`the location after clicking Ask Stylist was not /stylist: ${String(result.stylistLocationAfterOpen)}`);
+  if (result.stylistLocationAfterOpen !== '/dashboard') {
+    problems.push(`the location after opening the Stylist layer was not /dashboard: ${String(result.stylistLocationAfterOpen)}`);
   }
   if (result.chatMessageVisible !== true) {
     problems.push('the official Stylist Message input was not visible in the summoned layer');

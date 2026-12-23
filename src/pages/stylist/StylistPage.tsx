@@ -460,6 +460,9 @@ export function StylistConversation({
   const verifiedRunIdRef = useRef<string | null>(pointers.getDurableRunId());
   const handledCancelledRunRef = useRef<string | null>(null);
   const terminalCancelledRunRef = useRef<string | null>(null);
+  // A live run-scoped MESSAGES_SNAPSHOT was imported by the pinned controller:
+  // only then does a park need the canonical whole-chain rebuild (#528).
+  const snapshotLiveRef = useRef(false);
   // An already_terminal success whose canonical reply is not imported yet.
   // Kept transiently until the canonical read succeeds, then cleared.
   const lostRaceSuccessRef = useRef<{ readonly runId: string; readonly lastSeq?: number } | null>(null);
@@ -1093,9 +1096,12 @@ export function StylistConversation({
       applyPendingReplyDisplay(null);
       setRecoveryRunId(null);
       setRunTruth(showJournal ? 'live' : runTruthOf(read.status));
-      setFailure(showJournal
-        ? { kind: 'none' }
-        : (read.status === 'failed' || (success && !activeReply)) ? { kind: 'failed' } : { kind: 'none' });
+      // A transport banner raised by the caller (for example the lost ACK of
+      // a resume) stays until the person reconnects; a canonical success here
+      // does not clear it silently.
+      if (!showJournal) {
+        setFailure(read.status === 'failed' || (success && !activeReply) ? { kind: 'failed' } : { kind: 'none' });
+      }
       setEpoch((value) => value + 1);
       return true;
     } catch {
@@ -1208,13 +1214,20 @@ export function StylistConversation({
       readonly type?: unknown;
       readonly outcome?: { readonly type?: unknown } | null;
     };
-    if (record.type === EventType.RUN_STARTED) setRunTruth('live');
+    if (record.type === EventType.RUN_STARTED) {
+      snapshotLiveRef.current = false;
+      setRunTruth('live');
+    }
+    if (record.type === EventType.MESSAGES_SNAPSHOT) snapshotLiveRef.current = true;
     if (record.type === EventType.RUN_FINISHED) {
       const outcome = record.outcome?.type;
       setRunTruth('live');
       const durableRunId = pointers.getDurableRunId();
       const settleFromCanonical = (runId: string): void => {
-        queueMicrotask(() => {
+        // A macrotask lets the pinned runtime finish its own subscriber pass
+        // (and any synchronous UI action) before the canonical whole-chain
+        // rebuild replaces the repository.
+        window.setTimeout(() => {
           void (async () => {
             try {
               const read = await agent.coldRebuild(runId);
@@ -1224,15 +1237,17 @@ export function StylistConversation({
               // The disconnected banner and Reconnect own a failed rebuild.
             }
           })();
-        });
+        }, 0);
       };
       if (outcome === 'interrupt') {
         // #528: a park's run-scoped MESSAGES_SNAPSHOT was imported by the
         // pinned controller. Rebuild the committed repository from canonical
         // history plus the one pending region so no root sibling survives.
-        if (durableRunId !== null && !reading.current && refreshOrchestrator?.pendingReplacement === null) {
+        if (snapshotLiveRef.current && durableRunId !== null && !reading.current
+          && refreshOrchestrator?.pendingReplacement === null) {
           settleFromCanonical(durableRunId);
         }
+        snapshotLiveRef.current = false;
         return;
       }
       if (outcome !== 'interrupt') {
@@ -1448,10 +1463,9 @@ export function StylistConversation({
   // rotates it. A staged Edit/Retry command never leaks into an ordinary send.
   useEffect(
     () => runtime.thread.composer.unstable_on('send', () => {
-      pointers.setTurnId(crypto.randomUUID().toLowerCase());
       agent.clearRunCommand();
     }),
-    [runtime, pointers, agent],
+    [runtime, agent],
   );
 
   // The official runtime takes `isSendDisabled` as an option on each render.

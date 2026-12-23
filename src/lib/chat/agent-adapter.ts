@@ -609,10 +609,13 @@ export class AnyWearChatAgent extends HttpAgent {
   protected override prepareRunAgentInput(parameters?: RunAgentParameters): RunAgentInput {
     const input = super.prepareRunAgentInput(parameters);
     const resuming = (parameters?.resume?.length ?? 0) > 0;
-    // #528: a fresh turn key is minted for each user-initiated admission (the
-    // page rotates it on composer send / Edit confirm / Retry); the same key is
-    // reused while that admission is retried, and never rotated by a resume.
-    if (!resuming && this.#config.getTurnId() === null) this.beginTurn();
+    // D21/D22: each ordinary new run mints its own turn key here. An Edit or
+    // Retry command already carries the fresh key minted at confirmation, so
+    // it is kept across transport retries of that same admission. A resume
+    // never mints or rotates the key.
+    if (!resuming && (this.#runCommand === null || this.#config.getTurnId() === null)) {
+      this.beginTurn();
+    }
     const threadId = this.#config.getThreadId();
     const turnId = this.#config.getTurnId();
     const command = resuming ? null : this.#runCommand;

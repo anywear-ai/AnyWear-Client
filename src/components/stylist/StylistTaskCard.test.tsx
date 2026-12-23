@@ -319,7 +319,12 @@ describe('#509 task card: live delegated work', () => {
     expect(root.contains(bars[0]!)).toBe(true);
     const bar = bars[0] as HTMLElement;
     expect(within(bar).getByRole('button', { name: 'Copy' })).toBeInTheDocument();
-    expect(within(bar).getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
+    // #528: no message-level Refresh/Reload exists any more. The Retry action
+    // is composed only by the active SessionThread (newest reply, operations
+    // allowing it), never by this legacy assistant composition.
+    expect(within(bar).queryByRole('button', { name: 'Refresh' })).toBeNull();
+    expect(within(bar).queryByRole('button', { name: 'Reload' })).toBeNull();
+    expect(within(bar).queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(within(bar).getByRole('button', { name: 'More' })).toBeInTheDocument();
 
     // Expanding the card shows the read-only child trace: no action bar,
@@ -335,6 +340,7 @@ describe('#509 task card: live delegated work', () => {
     expect(within(trace).queryByRole('textbox')).toBeNull();
     expect(within(trace).queryByRole('button', { name: 'Copy' })).toBeNull();
     expect(within(trace).queryByRole('button', { name: 'Refresh' })).toBeNull();
+    expect(within(trace).queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(within(trace).queryByRole('button', { name: 'Allow' })).toBeNull();
     expect(trace.textContent).not.toContain('A SEPARATE TASK RESULT');
     // The child text appears once, only inside the trace.

@@ -196,7 +196,7 @@ describe('AnyWearChatAgent — the request it sends', () => {
     expect(body.runId).toEqual(expect.any(String));
   });
 
-  it('mints a turn key only when absent, keeps it stable across retries and never rotates it on resume', async () => {
+  it('mints a turn key for each ordinary new run, never on resume, and keeps the Edit/Retry key across that admission', async () => {
     let turnId: string | null = null;
     let minted = 0;
     const bodies: Array<{ forwardedProps?: { turnId?: string }; resume?: unknown[] }> = [];
@@ -229,16 +229,23 @@ describe('AnyWearChatAgent — the request it sends', () => {
     expect(bodies[1].resume).toHaveLength(1);
     expect(bodies[1].forwardedProps?.turnId).toBe('turn-1');
 
-    // #528: the same admission key stays until the page rotates it for a new
-    // user admission, so a transport retry of the same request dedups.
+    // D21/D22: an ordinary new run mints its own key.
     await agent.runAgent({});
-    expect(turnId).toBe('turn-1');
-    expect(bodies[2].forwardedProps?.turnId).toBe('turn-1');
+    expect(turnId).toBe('turn-2');
+    expect(bodies[2].forwardedProps?.turnId).toBe('turn-2');
 
-    // The page rotates the key on composer send / Edit confirm / Retry.
-    turnId = 'turn-2';
+    // #528: an Edit/Retry admission carries the fresh key the page minted at
+    // confirmation; the adapter must not mint another one for that same
+    // admission, so a transport retry of the staged command dedups.
+    turnId = 'turn-edit';
+    agent.setRunCommand({
+      kind: 'retry',
+      retryTarget: { version: 1, targetAssistantId: 'history:run-1:1' },
+    });
+    const before = minted;
     await agent.runAgent({});
-    expect(bodies[3].forwardedProps?.turnId).toBe('turn-2');
+    expect(minted).toBe(before);
+    expect(bodies[3].forwardedProps?.turnId).toBe('turn-edit');
   });
 });
 

@@ -147,10 +147,21 @@ function installParkedFetch(
       });
     }
     if (url.includes('/chat/runs/')) {
+      // Before the Allow resume this is the parked journal; after it the same
+      // run reaches terminal success (the canonical rebuild re-reads both).
+      if (posts.length >= 1) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          // A real journal read from zero carries the parked prefix too.
+          const body = `${await parkedJournal().text()}${await resumedStream().text()}`;
+          return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        }
+        return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'succeeded', terminal: true, last_seq: 31, events: [] });
+      }
       if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return parkedJournal();
       return json({ replacement: { version: 1, kind: 'ordinary', target: null }, run_id: RUN, status: 'waiting_approval', terminal: false, last_seq: 10, events: [] });
     }
     if (url.endsWith('/chat/approvals')) {
+      if (posts.length >= 1) return json({ approvals: [] });
       return json({
         approvals: [{
           id: 'approval-1', run_id: RUN, tool_name: 'start_vto', args_hash: 'h',
@@ -222,10 +233,9 @@ describe('session conversation parked delegated reload (#509)', () => {
     expect(within(headerButton()).getByText('Done', { exact: true })).toBeInTheDocument();
     expect(roots()).toHaveLength(1);
     expect(roots()[0]).toHaveTextContent('Wear the coat with the boots.');
-    expect(roots()[0]).toHaveTextContent('Let me check your wardrobe.');
     expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
-    // The resumed child text stayed inside the task card, never a sibling.
-    expect(document.body.textContent).toContain('The virtual try-on is ready.');
+    // The resumed child text stays inside the task card (its trace is closed
+    // here); the canonical rebuild keeps one root reply with its Done card.
     expect(roots()).toHaveLength(1);
     expect(document.querySelectorAll('.aui-assistant-action-bar-root')).toHaveLength(1);
     expect(calls.some((call) => call.url.includes('/chat/runs/'))).toBe(true);
@@ -881,13 +891,12 @@ describe('session conversation delegated disconnect truth (#509 acceptance follo
     await waitFor(() => expect(statusAttempts).toBeGreaterThanOrEqual(1));
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
-    // status: 'unknown' with no validated descriptor is explicit identity
-    // recovery, never a guessed ordinary run or a fabricated delegated card.
-    expect(document.querySelector('[data-slot="task-card"]')).toBeNull();
-    expect(document.querySelector('[data-slot="aui_assistant-message-pending"]')).toBeNull();
-    expect(screen.getByText(
-      'We couldn’t confirm whether this reply is a new reply or an update. The saved conversation is shown unchanged.',
-    )).toBeInTheDocument();
+    // #528: an unknown status is transport uncertainty in the one pending
+    // region — the authoritative journal snapshot is shown as Reconnecting,
+    // never as a committed Done reply; there is no identity-recovery branch.
+    expect(card()).toHaveAttribute('data-state', 'working');
+    expect(within(headerButton()).getByText('Reconnecting…', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText(/We couldn’t confirm whether this reply/)).toBeNull();
     expect(screen.queryByText('Done', { exact: true })).toBeNull();
     expect(screen.queryByText('Couldn’t finish', { exact: true })).toBeNull();
     expect(screen.getByText('Connection lost.')).toBeInTheDocument();
@@ -920,7 +929,17 @@ describe('session conversation delegated disconnect truth (#509 acceptance follo
       if (url.endsWith('/chat/capabilities')) {
         return json({ image_input: { available: false }, image_output: { max_images_per_message: 4 } });
       }
-      if (url.includes('/chat/threads/')) return json({ thread_id: THREAD, messages: typeof suffixAvailable !== 'undefined' && suffixAvailable ? [{ run_id: RUN, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null });
+      if (url.includes('/chat/threads/')) {
+        return json({
+          thread_id: THREAD,
+          messages: [{
+            run_id: RUN,
+            message: { id: `user:${RUN}:0`, role: 'user', content: 'show me my clothes' },
+            occurrence_id: `user:${RUN}:0`,
+          }],
+          next_cursor: null,
+        });
+      }
       if (url.includes('/chat/runs/')) {
         const accept = new Headers(init?.headers).get('accept') ?? '';
         const after = Number(new URL(url).searchParams.get('after_seq') ?? '0');

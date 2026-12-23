@@ -84,6 +84,7 @@ export function browserStylistWireRecorder(): void {
       turnId: string | null;
       lastUser: Record<string, unknown> | null;
       editTargetUserId: string | null;
+      retryTargetAssistantId: string | null;
     },
     event: Record<string, unknown>,
   ): void => {
@@ -95,6 +96,9 @@ export function browserStylistWireRecorder(): void {
       if (runId === '') return;
       turn = (wire.turns as Array<Record<string, unknown>>).find((candidate) => candidate.runId === runId);
       if (turn === undefined) {
+        // #528 newest-leaf Retry: the candidate adds no user occurrence and,
+        // on success, replaces the reply it targets (see RUN_FINISHED below).
+        const retrying = post.retryTargetAssistantId !== null;
         // #528 destructive Edit: an accepted editTarget retires the target user
         // occurrence and every later canonical row before the new run's turn
         // is admitted. The new run then owns the edited occurrence only.
@@ -110,7 +114,8 @@ export function browserStylistWireRecorder(): void {
           runId,
           threadId: post.threadId,
           turnId: post.turnId,
-          user: post.lastUser === null ? null : { ...post.lastUser, id: `user:${runId}:0` },
+          user: retrying || post.lastUser === null ? null : { ...post.lastUser, id: `user:${runId}:0` },
+          retryTargetAssistantId: post.retryTargetAssistantId,
           text: '',
           images: [],
           status: 'running',
@@ -156,6 +161,20 @@ export function browserStylistWireRecorder(): void {
     if (type === 'RUN_FINISHED') {
       const outcome = event.outcome as Record<string, unknown> | undefined;
       if (outcome?.type === 'success') {
+        if (typeof turn.retryTargetAssistantId === 'string') {
+          // Success-only activation: clear the newest preceding committed
+          // assistant reply's text/images; a failed candidate clears nothing.
+          const turns = wire.turns as Array<Record<string, unknown>>;
+          for (let index = turns.indexOf(turn) - 1; index >= 0; index -= 1) {
+            const candidate = turns[index]!;
+            if (String(candidate.text ?? '') !== ''
+              || (Array.isArray(candidate.images) && candidate.images.length > 0)) {
+              candidate.text = '';
+              candidate.images = [];
+              break;
+            }
+          }
+        }
         turn.status = 'succeeded';
         turn.terminal = true;
       } else if (outcome?.type === 'interrupt') {
@@ -220,6 +239,7 @@ export function browserStylistWireRecorder(): void {
     const runConfig = (forwarded.runConfig ?? {}) as Record<string, unknown>;
     const anywearConfig = (runConfig.anywear ?? {}) as Record<string, unknown>;
     const editTarget = anywearConfig.editTarget as Record<string, unknown> | undefined;
+    const retryTarget = anywearConfig.retryTarget as Record<string, unknown> | undefined;
     const post = {
       threadId: typeof body.threadId === 'string' ? body.threadId : '',
       turnId: typeof forwarded.turnId === 'string' ? forwarded.turnId : null,
@@ -227,6 +247,10 @@ export function browserStylistWireRecorder(): void {
       editTargetUserId: editTarget !== undefined && editTarget !== null
         && typeof editTarget.targetUserId === 'string'
         ? editTarget.targetUserId
+        : null,
+      retryTargetAssistantId: retryTarget !== undefined && retryTarget !== null
+        && typeof retryTarget.targetAssistantId === 'string'
+        ? retryTarget.targetAssistantId
         : null,
     };
     const response = await original(input, init);

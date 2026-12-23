@@ -961,10 +961,15 @@ test('a stream drop while the delegated child is still active keeps the card Rec
   const prefix = activeDelegatedPrefix();
   const suffix = activeDelegatedSuffix();
   let suffixAvailable = false;
-  await page.route(/http:\/\/localhost:3000\/chat\/runs\/[^/]+\/events/, (route) => {
+  // The post-drop authoritative resync is a network read the test holds until
+  // its Reconnecting… assertions are done, so the transient state is not raced.
+  let resyncGate: Promise<void> | null = null;
+  let releaseResync: (() => void) | null = null;
+  await page.route(/http:\/\/localhost:3000\/chat\/runs\/[^/]+\/events/, async (route) => {
     const accept = route.request().headers().accept ?? '';
     const after = Number(new URL(route.request().url()).searchParams.get('after_seq') ?? '0');
     if (accept.includes('text/event-stream')) {
+      if (resyncGate !== null) await resyncGate;
       if (after === 0) {
         return route.fulfill({
           contentType: 'text/event-stream', body: sse(suffixAvailable ? [...prefix, ...suffix] : prefix),
@@ -1011,6 +1016,7 @@ test('a stream drop while the delegated child is still active keeps the card Rec
 
   // The connection drops BEFORE any child terminal event and BEFORE the task
   // result. The authoritative resync read says the run is still running.
+  resyncGate = new Promise<void>((resolve) => { releaseResync = resolve; });
   await page.evaluate(() => {
     const harness = (window as unknown as { __activeHarness: Harness }).__activeHarness;
     harness.controller?.error(new TypeError('network connection dropped'));
@@ -1030,6 +1036,15 @@ test('a stream drop while the delegated child is still active keeps the card Rec
   // delivered pending slot or delivered pending copy).
   await expect(assistantRoots(page)).toHaveCount(1);
   await expect(pendingRoots(page)).toHaveCount(0);
+  // Let the held authoritative resync actually finish its canonical read
+  // before the person presses Reconnect, so the two reads do not interleave.
+  const resyncHistoryRead = page.waitForResponse((response) => (
+    response.url().includes('/chat/threads/') && response.url().includes('/messages')
+  ));
+  releaseResync?.();
+  resyncGate = null;
+  await resyncHistoryRead;
+  await page.waitForTimeout(50);
 
   // Authoritative state resolves: Reconnect reads the remainder of the turn.
   suffixAvailable = true;

@@ -34,7 +34,10 @@ export const WEATHER_CURRENT_FIXTURE: GetWeatherCurrent200 = {
   clothingIndexUpdateTime: '2026-11-10T09:30+08:00',
   clothingIndexFxLink: 'https://www.qweather.com/indices/hangzhou-101210101.html',
   clothingIndexRefer: { sources: ['QWeather'], license: ['CC BY-NC 4.0'] },
-  obsTime: '2026-11-10T10:00:00Z',
+  // The Widget renders a reading only while its observation is at most six
+  // hours old. These specs use the real browser clock, so start from the
+  // fixture's load time rather than a fixed past timestamp.
+  obsTime: new Date().toISOString(),
   stale: false,
 };
 

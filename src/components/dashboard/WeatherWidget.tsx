@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { Badge } from '@/components/ui/badge';
@@ -13,6 +14,14 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useGetWeatherCurrent } from '../../api/endpoints/weather/weather';
 import type { GetWeatherCurrent200 } from '../../api/model';
 import { getHttpStatus } from '../../lib/errors';
+import {
+  formatClothingIndexDate,
+  formatReadingAge,
+  MAX_READING_AGE_MS,
+  parseObservationTime,
+  STALE_AFTER_MS,
+  type ParsedObservationTime,
+} from './weatherReading';
 
 /**
  * Maps QWeather icon codes to emoji representations.
@@ -87,24 +96,54 @@ function WeatherWidgetError({ message, onRetry }: { message: string; onRetry: ()
   );
 }
 
-function WeatherWidgetContent({ data }: { data: GetWeatherCurrent200 }) {
+/** Re-renders once a minute so a mounted reading's age keeps advancing. */
+function useMinuteTicker(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return now;
+}
+
+function WeatherWidgetContent({
+  data,
+  observation,
+  ageMs,
+  refreshFailed,
+}: {
+  data: GetWeatherCurrent200;
+  observation: ParsedObservationTime;
+  ageMs: number;
+  refreshFailed: boolean;
+}) {
+  const outdated = data.stale || ageMs > STALE_AFTER_MS;
+  const clothingIndex = data.clothingIndex;
+  const clothingIndexDate = formatClothingIndexDate(data.clothingIndexDate);
+  const showClothingIndex =
+    clothingIndex !== null && data.clothingIndexIsToday === true && clothingIndexDate !== null;
+
   return (
     <Card>
       <CardHeader>
         <CardTitle>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>{data.locationName}</span>
-            <span className="flex items-center gap-2 text-xs font-normal text-muted-foreground">
-              {data.stale && <Badge variant="secondary">Outdated</Badge>}
-              {data.obsTime
-                ? new Date(data.obsTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                : ''}
+            <span className="flex flex-wrap items-center gap-2 text-xs font-normal text-muted-foreground">
+              {outdated && <Badge variant="secondary">Outdated</Badge>}
+              {(outdated || refreshFailed) && <span>{formatReadingAge(ageMs)}</span>}
             </span>
           </div>
         </CardTitle>
+        <CardDescription>{observation.label}</CardDescription>
       </CardHeader>
       <CardContent>
         <div className="flex flex-col gap-4">
+          {refreshFailed && (
+            <p className="text-sm text-muted-foreground">
+              Couldn&apos;t refresh. Showing the last available reading.
+            </p>
+          )}
           {/* Main weather display */}
           <div className="flex items-center gap-6">
             <span className="text-5xl" role="img" aria-label="weather icon">
@@ -125,11 +164,11 @@ function WeatherWidgetContent({ data }: { data: GetWeatherCurrent200 }) {
           </div>
 
           {/* Clothing suggestion — the key value-add */}
-          {data.clothingIndex && (
+          {showClothingIndex && clothingIndex && clothingIndexDate && (
             <Card>
               <CardHeader>
-                <CardTitle>Clothing Suggestion</CardTitle>
-                <CardDescription>{data.clothingIndex.suggestion}</CardDescription>
+                <CardTitle>{`Clothing Suggestion \u00b7 ${clothingIndexDate}`}</CardTitle>
+                <CardDescription>{clothingIndex.suggestion}</CardDescription>
               </CardHeader>
             </Card>
           )}
@@ -147,6 +186,7 @@ export default function WeatherWidget() {
       retry: 1,
     },
   });
+  const now = useMinuteTicker();
 
   if (isLoading) {
     return <WeatherWidgetSkeleton />;
@@ -166,11 +206,31 @@ export default function WeatherWidget() {
     );
   }
 
-  // A failed refresh keeps the cached reading on screen; only a first read with
-  // no data reaches the failure card above.
   if (!data) {
     return <WeatherWidgetEmpty />;
   }
 
-  return <WeatherWidgetContent data={data} />;
+  // The Service bounds a 200 reading to observations of at most six hours, but
+  // a cached response must not outlive that bound while it stays mounted.
+  const observation = parseObservationTime(data.obsTime);
+  const ageMs = observation ? Math.max(0, now - observation.epochMs) : 0;
+  if (!observation || ageMs > MAX_READING_AGE_MS) {
+    return (
+      <WeatherWidgetError
+        message="Unable to load weather data. Please try again later."
+        onRetry={() => { void refetch(); }}
+      />
+    );
+  }
+
+  // A failed refresh keeps the cached reading on screen only while it is still
+  // inside the six-hour bound; the note explains why its age is not resetting.
+  return (
+    <WeatherWidgetContent
+      data={data}
+      observation={observation}
+      ageMs={ageMs}
+      refreshFailed={isError}
+    />
+  );
 }

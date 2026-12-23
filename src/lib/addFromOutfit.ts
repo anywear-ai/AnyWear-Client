@@ -1,7 +1,7 @@
 import type { GetOutfits200OutfitsItem } from '@/api/model/getOutfits200OutfitsItem';
 
 /**
- * The read-only eligibility of one saved outfit for Step 2 `Add from Outfit`.
+ * The read-only eligibility of one saved outfit for Step 1 `Add from Outfit`.
  * Nothing is filtered, truncated, deduplicated or dropped: an unavailable row
  * stays visible with one readable reason, and an eligible outfit exposes its
  * complete original member-ID set in order.

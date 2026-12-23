@@ -104,6 +104,7 @@ export function topRowState(pathname: string): TopRowState {
 export function topRowTitle(pathname: string): string {
   const normalized = topRowTitleNormalized(pathname);
   if (normalized === '/settings' || normalized.startsWith('/settings/')) return 'Settings';
+  if (normalized === '/fitting-room') return 'Fitting Rooms';
   const root = SHELL_ROOTS.find(
     (candidate) => normalized === candidate.to || normalized.startsWith(`${candidate.to}/`),
   );

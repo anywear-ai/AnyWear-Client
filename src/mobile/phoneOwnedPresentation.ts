@@ -11,7 +11,7 @@ export function isPhoneOwnedRoute(pathname: string): boolean {
   return normalized === '/wardrobe/add-photo'
     || /^\/wardrobe\/items\/[^/]+$/.test(normalized)
     || /^\/wardrobe\/outfits\/[^/]+$/.test(normalized)
-    || normalized === '/fitting-room/wizard/2/add-from-outfit'
+    || normalized === '/fitting-room/wizard/1/add-from-outfit'
     || /^\/fitting-room\/wizard\/[^/]+$/.test(normalized);
 }
 

@@ -1,6 +1,6 @@
 import { useState, useCallback, useMemo, useLayoutEffect, useRef, useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Navigate, useInRouterContext, useLocation } from 'react-router-dom';
+import { Link, Navigate, useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/mobile/TouchButton';
@@ -10,15 +10,13 @@ import BasePhotoSelector from '../../components/fitting-room/BasePhotoSelector';
 import StylePromptInput from '../../components/fitting-room/StylePromptInput';
 import ResultArea from '../../components/fitting-room/ResultArea';
 import OutfitLookupNotice from '../../components/fitting-room/OutfitLookupNotice';
-import VtoHistorySection from '../../components/fitting-room/VtoHistorySection';
 import AddFromOutfitChooser from '../../components/fitting-room/AddFromOutfitChooser';
-import RoomSwitcher from '../../components/fitting-room/RoomSwitcher';
+import FittingRoomsLanding from '../../components/fitting-room/FittingRoomsLanding';
 import RoomWardrobeList from '../../components/fitting-room/RoomWardrobeList';
 import ToTryOnList, { MAX_TICKED_ITEMS } from '../../components/fitting-room/ToTryOnList';
 import TryItOnSwitch from '../../components/fitting-room/TryItOnSwitch';
 import ComposeActionButton from '../../components/fitting-room/ComposeActionButton';
 import RoomNameDialog, { DEFAULT_ROOM_NAME, UNNAMED_ROOM_NAME } from '../../components/fitting-room/RoomNameDialog';
-import RoomDeleteDialog from '../../components/fitting-room/RoomDeleteDialog';
 import useVtoGeneration from '../../hooks/useVtoGeneration';
 import useVtoRating from '../../hooks/useVtoRating';
 import { useGetUsersMe } from '../../api/endpoints/users/users';
@@ -26,11 +24,9 @@ import { useGetVtoBasePhotos } from '../../api/endpoints/vto/vto';
 import { useGetOutfitsLookup, usePostOutfits } from '../../api/endpoints/outfits/outfits';
 import {
   getGetFittingRoomsFittingRoomIdQueryKey,
-  useDeleteFittingRoomsFittingRoomId,
   useDeleteFittingRoomsFittingRoomIdItemsWearableItemId,
   useGetFittingRooms,
   useGetFittingRoomsFittingRoomId,
-  usePatchFittingRoomsFittingRoomId,
   usePostFittingRooms,
   usePostFittingRoomsFittingRoomIdItems,
 } from '../../api/endpoints/fitting-rooms/fitting-rooms';
@@ -40,7 +36,6 @@ import { describeSavedOutfitNotice } from '../../lib/outfitCover';
 import { getErrorMessage, getHttpStatus } from '../../lib/errors';
 import { addFromOutfitRefusalMessage } from '../../lib/addFromOutfit';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
-import type { PostVtoGenerationsBody } from '../../api/model/postVtoGenerationsBody';
 import { useAppMode } from '../../mobile/widthPolicy';
 import { useRouteHistoryVersion } from '../../mobile/routeHistory';
 import { isPhoneSurface } from '../../mobile/phoneOwnedPresentation';
@@ -74,24 +69,21 @@ const TOO_MANY_SELECTED = `You can try on up to ${MAX_TICKED_ITEMS} at a time. U
  * Issue 351 — a `Wardrobe` tile stages or unstages the piece it shows, and a
  * `To try on` tile ticks it. The page numbers the whole path in the order it is
  * taken: `Wardrobe` is Step 1, `To try on` Step 2, then the base photo, the
- * compose panel and the result. `Style Prompt` and `History` carry no number.
+ * compose panel and the result. `Style Prompt` carries no number.
  *
  * Both write paths and the lookup share one refusal handler: the Service names the
  * refused ids in `details`, the page unticks exactly those, re-reads the room and
  * asks the user to try again. It never shrinks the request behind the user's back,
  * because a smaller set would compose a different outfit than the one selected.
  */
-export function FittingRoomDesktopPage() {
-  const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
+export function FittingRoomDesktopPage({ initialRoomId = null }: { initialRoomId?: string | null }) {
+  const inRouter = useInRouterContext();
+  const [selectedRoomId] = useState<string | null>(initialRoomId);
   const [tickedIds, setTickedIds] = useState<string[]>([]);
   const [tryItOnNow, setTryItOnNow] = useState(true);
   const [chosenBasePhotoId, setChosenBasePhotoId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
-  const [isNameDialogOpen, setIsNameDialogOpen] = useState(false);
-  const [nameDialogMode, setNameDialogMode] = useState<'create' | 'rename'>('create');
-  const [roomActionError, setRoomActionError] = useState<string | null>(null);
-  const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isAddFromOutfitOpen, setIsAddFromOutfitOpen] = useState(false);
   const [addFromOutfitCommitting, setAddFromOutfitCommitting] = useState(false);
@@ -112,7 +104,7 @@ export function FittingRoomDesktopPage() {
   }, [isAddFromOutfitOpen]);
 
   const queryClient = useQueryClient();
-  const { generate, result, isTerminal, errorMessage, isPolling, isStarting, vtoId } = useVtoGeneration();
+  const { generate, result, errorMessage, isPolling, isStarting, vtoId } = useVtoGeneration();
   const { save: saveRating, failures: ratingFailures, echoResetTokens: ratingEchoResetTokens } = useVtoRating();
   const { data: user } = useGetUsersMe();
   // The same `['/vto/base-photos']` query the selector runs: one request and two
@@ -147,7 +139,10 @@ export function FittingRoomDesktopPage() {
   const roomQuery = useGetFittingRoomsFittingRoomId(activeRoomId ?? '', {
     query: { enabled: activeRoomId !== null, retry: false },
   });
-  const room = activeRoomId ? roomQuery.data ?? null : null;
+  const roomData = activeRoomId ? roomQuery.data ?? null : null;
+  const room = roomData !== null && roomData.id === activeRoomId ? roomData : null;
+  const activeRoomSummary = rooms.find((entry) => entry.id === activeRoomId) ?? null;
+  const roomName = room?.name ?? activeRoomSummary?.name ?? null;
   const stagedItems = useMemo(() => room?.items ?? [], [room]);
   /** The open room's staged ids: what a `Wardrobe` tile reads its own state from. */
   const stagedIds = useMemo(() => stagedItems.map((item) => item.id), [stagedItems]);
@@ -155,9 +150,6 @@ export function FittingRoomDesktopPage() {
 
   const { mutateAsync: stageItems, isPending: isStaging } = usePostFittingRoomsFittingRoomIdItems();
   const { mutateAsync: removeStagedItem, isPending: isRemoving } = useDeleteFittingRoomsFittingRoomIdItemsWearableItemId();
-  const { mutateAsync: createRoom, isPending: isCreatingRoom } = usePostFittingRooms();
-  const { mutateAsync: renameRoom, isPending: isRenamingRoom } = usePatchFittingRoomsFittingRoomId();
-  const { mutateAsync: deleteRoom, isPending: isDeletingRoom } = useDeleteFittingRoomsFittingRoomId();
   const { mutateAsync: saveOutfit } = usePostOutfits();
 
   // Ticks are the user's intent; the effective selection is derived from it and
@@ -292,60 +284,6 @@ export function FittingRoomDesktopPage() {
     setTickedIds([...tickedInRoom, itemId]);
   }, [stagedItems, tickedInRoom, tickableSelectedCount]);
 
-  // ── Room actions ──────────────────────────────────────────────────────────
-  const openCreateRoom = () => {
-    setRoomActionError(null);
-    setNameDialogMode('create');
-    setIsNameDialogOpen(true);
-  };
-
-  const openRenameRoom = () => {
-    setRoomActionError(null);
-    setNameDialogMode('rename');
-    setIsNameDialogOpen(true);
-  };
-
-  const submitRoomName = async (name: string) => {
-    const trimmed = name.trim();
-    setRoomActionError(null);
-    try {
-      if (nameDialogMode === 'create') {
-        // A blank name is a valid create: the Service stores the name the dialog's
-        // hint states (the default label when this room is the caller's first, the
-        // unnamed label otherwise), so the body simply omits it.
-        const created = await createRoom({ data: trimmed ? { name: trimmed } : {} });
-        setSelectedRoomId(created.id);
-        setTickedIds([]);
-      } else if (activeRoomId) {
-        await renameRoom({ fittingRoomId: activeRoomId, data: { name: trimmed } });
-      }
-      setIsNameDialogOpen(false);
-      await queryClient.invalidateQueries({ queryKey: ['/fitting-rooms'] as const });
-      if (activeRoomId) await refetchRoom();
-    } catch (error) {
-      if (isClientVersionRefused()) return;
-      setRoomActionError(getErrorMessage(error, 'The room could not be saved. Try again.'));
-    }
-  };
-
-  const confirmDeleteRoom = async () => {
-    if (!activeRoomId) return;
-    setRoomActionError(null);
-    try {
-      await deleteRoom({ fittingRoomId: activeRoomId });
-      // The deleted room is no longer a selection; the derived active room falls
-      // back to the first surviving one. When the last room was deleted, this
-      // list read is the one that creates a fresh default room.
-      setSelectedRoomId(null);
-      setTickedIds([]);
-      setIsDeleteDialogOpen(false);
-      await queryClient.invalidateQueries({ queryKey: ['/fitting-rooms'] as const });
-    } catch (error) {
-      if (isClientVersionRefused()) return;
-      setRoomActionError(getErrorMessage(error, 'The room could not be deleted. Try again.'));
-    }
-  };
-
   // ── Staging ───────────────────────────────────────────────────────────────
   const handleAddToTryOn = async (itemId: string) => {
     if (!activeRoomId) return;
@@ -405,7 +343,7 @@ export function FittingRoomDesktopPage() {
   };
 
   /**
-   * Step-2 `Add from Outfit` commit: one atomic whole-batch staging POST with
+   * Step-1 `Add from Outfit` commit: one atomic whole-batch staging POST with
    * the chosen outfit's complete original member-ID set. Ticks change to exactly
    * those ids only after acknowledged success on the still-current context; no
    * look, base photo, prompt, switch, outfit binding, generation or save is copied.
@@ -419,7 +357,7 @@ export function FittingRoomDesktopPage() {
     const capturedTickRevision = tickRevisionRef.current;
     const capturedAcceptedId = vtoId;
     const capturedOwner = addFromOutfitOwnerRef.current;
-    const capturedStep2 = addFromOutfitOpenRef.current;
+    const capturedOpen = addFromOutfitOpenRef.current;
     const memberSnapshot = [...memberIds];
     const outfitName = typeof outfit.name === 'string' && outfit.name.trim().length > 0
       ? outfit.name
@@ -434,7 +372,7 @@ export function FittingRoomDesktopPage() {
       && tickRevisionRef.current === capturedTickRevision
       && acceptedGenerationIdRef.current === capturedAcceptedId
       && addFromOutfitOwnerRef.current === capturedOwner
-      && addFromOutfitOpenRef.current === capturedStep2
+      && addFromOutfitOpenRef.current === capturedOpen
       && addFromOutfitOpenRef.current;
 
     try {
@@ -451,7 +389,7 @@ export function FittingRoomDesktopPage() {
       }
       setTickedIds(memberSnapshot);
       const count = memberSnapshot.length;
-      setNotice(`Added ${count} ${count === 1 ? 'item' : 'items'} from “${outfitName}” to To try on.`);
+      setNotice(`Added ${count} ${count === 1 ? 'item' : 'items'} from “${outfitName}” to this room.`);
       addFromOutfitOwnerRef.current += 1;
       addFromOutfitFocusAfterClose.current = true;
       setIsAddFromOutfitOpen(false);
@@ -555,15 +493,6 @@ export function FittingRoomDesktopPage() {
     }
   }, [tickedInRoom, saveOutfit, queryClient, handleRefusal]);
 
-  // The history section builds the retry body from the failed row and the page's
-  // current effective base photo; the page only runs it through the one
-  // generation pipeline, so `vtoId`, `isStarting` and `isPolling` keep a single
-  // owner and the history invalidation stays in one place.
-  const handleRetryGeneration = useCallback(
-    (body: PostVtoGenerationsBody) => generate(body),
-    [generate],
-  );
-
   const hasTicks = tickedInRoom.length > 0;
   const isBusy = isStarting || isPolling || isSaving;
   // The lookup is part of the generate path, so the control is held while it is
@@ -574,22 +503,36 @@ export function FittingRoomDesktopPage() {
     <FittingRoomErrorBoundary>
       <div className="space-y-6 sm:space-y-8">
         <div>
-          <p className="text-sm font-medium text-primary">Your fitting room</p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">Fitting Room</h1>
+          {inRouter ? (
+            <Link
+              to="/fitting-room"
+              className="mb-4 inline-flex min-h-11 items-center text-sm font-medium text-primary underline underline-offset-4 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              Back to Fitting Rooms
+            </Link>
+          ) : (
+            <a
+              href="/fitting-room"
+              className="mb-4 inline-flex min-h-11 items-center text-sm font-medium text-primary underline underline-offset-4 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              Back to Fitting Rooms
+            </a>
+          )}
+          <p data-testid="detail-context-label" className="text-sm font-medium text-primary">Fitting Room</p>
+          {roomName !== null ? (
+            <h1
+              data-testid="detail-room-name"
+              className="mt-1 min-w-0 whitespace-normal break-words text-2xl font-semibold tracking-tight text-foreground [overflow-wrap:anywhere]"
+            >
+              {roomName}
+            </h1>
+          ) : (
+            <p role="status" className="mt-1 text-sm text-muted-foreground">Loading fitting room…</p>
+          )}
           <p className="mt-1 text-sm text-muted-foreground">
             Pick pieces into To try on, then try them on with a base photo or save them as an outfit.
           </p>
         </div>
-
-        <RoomSwitcher
-          rooms={rooms}
-          selectedRoomId={activeRoomId}
-          onSelect={setSelectedRoomId}
-          onCreate={openCreateRoom}
-          onRename={openRenameRoom}
-          onDelete={() => { setRoomActionError(null); setIsDeleteDialogOpen(true); }}
-          isBusy={isCreatingRoom || isRenamingRoom || isDeletingRoom}
-        />
 
         {isRoomsError && (
           <Alert variant="destructive">
@@ -607,6 +550,16 @@ export function FittingRoomDesktopPage() {
               <p className="mb-4 mt-1 text-sm text-muted-foreground">
                 Every piece you own. Click a piece's tile to stage it in To try on; click the tile again to take it out. Staging adds a piece — it does not try it on.
               </p>
+              <Button
+                ref={addFromOutfitButtonRef}
+                type="button"
+                variant="outline"
+                data-testid="add-from-outfit"
+                className="mb-4"
+                onClick={openAddFromOutfit}
+              >
+                Add from Outfit
+              </Button>
               <RoomWardrobeList
                 onToggle={(itemId) => { void handleToggleStaged(itemId); }}
                 stagedIds={stagedIds}
@@ -624,16 +577,6 @@ export function FittingRoomDesktopPage() {
               <p className="mb-4 mt-1 text-sm text-muted-foreground">
                 The pieces staged in this room. Click the tiles to choose up to {MAX_TICKED_ITEMS} for this try-on — the list itself can hold as many as you like. Remove takes a piece out of this room.
               </p>
-              <Button
-                ref={addFromOutfitButtonRef}
-                type="button"
-                variant="outline"
-                data-testid="add-from-outfit"
-                className="mb-4"
-                onClick={openAddFromOutfit}
-              >
-                Add from Outfit
-              </Button>
               <ToTryOnList
                 items={stagedItems}
                 selectedIds={tickedInRoom}
@@ -741,40 +684,6 @@ export function FittingRoomDesktopPage() {
           </Card>
         </section>
 
-        <Card>
-          <CardContent>
-            <h2 className="mb-4 text-lg font-semibold text-foreground">History</h2>
-            <VtoHistorySection
-              onRetryGeneration={handleRetryGeneration}
-              basePhotoId={selectedBasePhotoId}
-              credits={credits ?? null}
-              isGenerating={isStarting || isPolling}
-              settledStatus={isTerminal ? result : null}
-            />
-          </CardContent>
-        </Card>
-
-        <RoomNameDialog
-          key={`${nameDialogMode}-${activeRoomId ?? 'none'}-${isNameDialogOpen ? 'open' : 'closed'}`}
-          isOpen={isNameDialogOpen}
-          mode={nameDialogMode}
-          initialName={nameDialogMode === 'rename' ? room?.name ?? '' : ''}
-          blankRoomName={rooms.length === 0 ? DEFAULT_ROOM_NAME : UNNAMED_ROOM_NAME}
-          isSubmitting={isCreatingRoom || isRenamingRoom}
-          errorMessage={roomActionError}
-          onSubmit={(name) => { void submitRoomName(name); }}
-          onCancel={() => { setIsNameDialogOpen(false); setRoomActionError(null); }}
-        />
-
-        <RoomDeleteDialog
-          isOpen={isDeleteDialogOpen}
-          roomName={room?.name ?? null}
-          isSubmitting={isDeletingRoom}
-          errorMessage={roomActionError}
-          onCancel={() => { setIsDeleteDialogOpen(false); setRoomActionError(null); }}
-          onConfirm={() => { void confirmDeleteRoom(); }}
-        />
-
         {isAddFromOutfitOpen && (
           <AppDialog
             open
@@ -802,25 +711,125 @@ export function FittingRoomDesktopPage() {
   );
 }
 
+/**
+ * Desktop `/fitting-room`: the shared Fitting Rooms landing. Its official
+ * single-select room switcher changes the whole selected-room scope, `New room`
+ * uses the existing `RoomNameDialog` create path, and `Start try-on` enters the
+ * stacked detail with the selected room in route state. No other landing
+ * control writes.
+ */
+export function FittingRoomDesktopLanding() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const {
+    data: roomsResponse,
+    isLoading: isRoomsLoading,
+    isError: isRoomsError,
+  } = useGetFittingRooms();
+  const rooms = useMemo(() => roomsResponse?.fittingRooms ?? [], [roomsResponse]);
+  const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
+  const activeRoomId = selectedRoomId && rooms.some((room) => room.id === selectedRoomId)
+    ? selectedRoomId
+    : rooms[0]?.id ?? null;
+  const roomQuery = useGetFittingRoomsFittingRoomId(activeRoomId ?? '', {
+    query: { enabled: activeRoomId !== null, retry: false },
+  });
+  const roomData = activeRoomId ? roomQuery.data ?? null : null;
+  const room = roomData !== null && roomData.id === activeRoomId ? roomData : null;
+  const { mutateAsync: createRoom, isPending: isCreatingRoom } = usePostFittingRooms();
+  const [isNameDialogOpen, setIsNameDialogOpen] = useState(false);
+  const [roomActionError, setRoomActionError] = useState<string | null>(null);
+
+  const submitRoomName = async (name: string) => {
+    const trimmed = name.trim();
+    setRoomActionError(null);
+    try {
+      // A blank name is valid: the Service stores the default label for a
+      // caller's first room and the unnamed label for a later room, so the body
+      // simply omits it.
+      const created = await createRoom({ data: trimmed ? { name: trimmed } : {} });
+      setSelectedRoomId(created.id);
+      setIsNameDialogOpen(false);
+      await queryClient.invalidateQueries({ queryKey: ['/fitting-rooms'] as const });
+    } catch (error) {
+      if (isClientVersionRefused()) return;
+      setRoomActionError(getErrorMessage(error, 'The room could not be saved. Try again.'));
+    }
+  };
+
+  const handleStartTryOn = () => {
+    if (activeRoomId === null || room === null) return;
+    if (isRoomsLoading || isRoomsError || roomQuery.isLoading || roomQuery.isError) return;
+    navigate('/fitting-room/wizard', { state: { fittingRoomId: activeRoomId } });
+  };
+
+  return (
+    <FittingRoomErrorBoundary>
+      <FittingRoomsLanding
+        rooms={rooms}
+        activeRoomId={activeRoomId}
+        room={room}
+        isRoomsLoading={isRoomsLoading}
+        isRoomsError={isRoomsError}
+        isRoomLoading={roomQuery.isLoading}
+        isRoomError={roomQuery.isError}
+        onSelectRoom={(roomId) => {
+          if (roomId !== activeRoomId) setSelectedRoomId(roomId);
+        }}
+        onNewRoom={() => {
+          setRoomActionError(null);
+          setIsNameDialogOpen(true);
+        }}
+        isNewRoomDisabled={isCreatingRoom}
+        onStartTryOn={handleStartTryOn}
+      />
+      <RoomNameDialog
+        key={`create-${isNameDialogOpen ? 'open' : 'closed'}`}
+        isOpen={isNameDialogOpen}
+        mode="create"
+        blankRoomName={rooms.length === 0 ? DEFAULT_ROOM_NAME : UNNAMED_ROOM_NAME}
+        isSubmitting={isCreatingRoom}
+        errorMessage={roomActionError}
+        onSubmit={(name) => { void submitRoomName(name); }}
+        onCancel={() => {
+          if (isCreatingRoom) return;
+          setIsNameDialogOpen(false);
+          setRoomActionError(null);
+        }}
+      />
+    </FittingRoomErrorBoundary>
+  );
+}
+
+function readInitialRoomId(state: unknown): string | null {
+  const value = (state as { fittingRoomId?: unknown } | null)?.fittingRoomId;
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
 function FittingRoomRoute() {
   const location = useLocation();
   const appMode = useAppMode();
   useRouteHistoryVersion();
   const isPhone = isPhoneSurface(location.pathname, appMode);
   const pathnameKey = normalizePathname(location.pathname).toLowerCase();
+  if (pathnameKey === '/fitting-room/wizard') {
+    if (isPhone) return <Navigate to="/fitting-room" replace />;
+    return <FittingRoomDesktopPage initialRoomId={readInitialRoomId(location.state)} />;
+  }
   if (pathnameKey.startsWith('/fitting-room/wizard/')) {
     if (!isPhone) return <Navigate to="/fitting-room" replace />;
     if (pathnameKey === ADD_FROM_OUTFIT_PATH) return <PhoneAddFromOutfitPage />;
     return <PhoneFittingRoomWizardRoute />;
   }
   if (isPhone) return <PhoneFittingRoomHub />;
-  return <FittingRoomDesktopPage />;
+  return <FittingRoomDesktopLanding />;
 }
 
 /**
- * Desktop keeps the existing stacked Fitting Room page. Phone `/fitting-room`
- * is the hub and `/fitting-room/wizard/1..5` are the five pushed full pages.
- * A router-less unit mount keeps the desktop page, as before.
+ * Both widths open `/fitting-room` on the shared Fitting Rooms landing. Desktop
+ * adds the stacked detail at `/fitting-room/wizard`; phone keeps its five
+ * pushed pages at `/fitting-room/wizard/1..5`. A router-less unit mount keeps
+ * the desktop detail page, as before.
  */
 export default function FittingRoomPage() {
   const inRouter = useInRouterContext();

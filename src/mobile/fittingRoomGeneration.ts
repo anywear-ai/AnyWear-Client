@@ -22,7 +22,7 @@ function isDefinitiveRefusal(error: unknown): boolean {
 
 /**
  * The one controller for every phone generation start: Compose, terminal Retry
- * and the hub's View-current-result Retry. One shared in-flight attempt admits
+ * and the outcome-only retry path. One shared in-flight attempt admits
  * a single POST; an ambiguous failure keeps its original Idempotency-Key and
  * body for the next explicit tap. A session reset invalidates every awaiting
  * continuation before it can publish a late 202 into a signed-in session.
@@ -32,7 +32,7 @@ export async function submitPhoneGeneration(
   options: {
     retry?: boolean;
     outcomeOnly?: boolean;
-    /** Hub History Retry: a stable scope keyed by that history generation. */
+    /** History Retry: a stable scope keyed by that history generation. */
     retrySourceGenerationId?: string;
   } = {},
 ): Promise<PhoneGenerationOutcome> {

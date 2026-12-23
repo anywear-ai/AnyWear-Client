@@ -722,7 +722,10 @@ async function runBoundedNameGate(page: Page) {
   // Fitting Room pick list, To try on rows (Archived + Selected), lookup notice
   // ---------------------------------------------------------------------
   await page.goto('/fitting-room');
-  await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Fitting Rooms', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
+  await expect(page).toHaveURL(/\/fitting-room\/wizard$/);
+  await expect(page.getByTestId('detail-context-label')).toHaveText('Fitting Room');
   const toTryOnRows = page.locator('[data-testid="to-try-on-row"]');
   await expect(toTryOnRows).toHaveCount(6);
   await expectNoDocumentOverflow(page);
@@ -778,8 +781,8 @@ async function runBoundedNameGate(page: Page) {
 
 /**
  * Phone widths use the #520 surfaces: Item Details and Edit Outfit are full
- * pages, Add is the dedicated capture page, and the Fitting Room is the hub +
- * five pushed steps. The long-name assertions stay on every surface reachable
+ * pages, Add is the dedicated capture page, and the Fitting Room is the
+ * landing plus five pushed detail steps. The long-name assertions stay on every surface reachable
  * there; only the container changed.
  */
 async function runPhoneBoundedNameGate(page: Page) {
@@ -854,10 +857,10 @@ async function runPhoneBoundedNameGate(page: Page) {
   await page.getByTestId('top-row-back').click();
   await expect(page).toHaveURL(/\/wardrobe$/);
 
-  // Phone Fitting Room: hub -> wizard Step 1 pick list -> Step 2 rows -> Compose lookup.
+  // Phone Fitting Room: landing -> detail Step 1 pick list -> Step 2 rows -> Compose lookup.
   await page.goto('/fitting-room');
-  await expect(page.getByRole('heading', { level: 1, name: 'Fitting Room', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Start', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Fitting Rooms', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
   await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
   await expect(page.getByText('Step 1 of 5')).toBeVisible();
   const pickGrid = page.getByTestId('room-wardrobe-grid');

@@ -3,7 +3,6 @@ import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-d
 import { useAuthStore } from './store/authStore';
 import { releaseImageSession } from './lib/imageCache';
 import { useClientVersionRefusalStore } from './store/clientVersionRefusalStore';
-import { useChatCapabilityStore } from './store/chatCapabilityStore';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from './lib/queryClient';
 import { Hub } from 'aws-amplify/utils';
@@ -12,6 +11,7 @@ import UpdateRequiredScreen from './components/UpdateRequiredScreen';
 import AuthGate from './components/AuthGate';
 import AuthLayout from './layouts/AuthLayout';
 import MainLayout from './layouts/MainLayout';
+import ChatCapabilityGate from './components/stylist/ChatCapabilityGate';
 
 const RegisterPage = lazy(() => import('./pages/auth/RegisterPage'));
 const VerifyEmailPage = lazy(() => import('./pages/auth/VerifyEmailPage'));
@@ -26,7 +26,6 @@ const SettingsHubPage = lazy(() => import('./pages/settings/SettingsHubPage'));
 const AccountInformationPage = lazy(() => import('./pages/settings/AccountInformationPage'));
 const LocationSettingsPage = lazy(() => import('./pages/settings/LocationSettingsPage'));
 const DeviceSettingsPage = lazy(() => import('./pages/settings/DeviceSettingsPage'));
-const StylistPage = lazy(() => import('./pages/stylist/StylistPage'));
 
 /**
  * The authentication decision only. The profile read no longer gates the shell:
@@ -70,11 +69,6 @@ function App() {
   // listener, the gate, the router, every screen and every retry they own — is
   // replaced by the one screen rather than patched.
   const clientVersionRefused = useClientVersionRefusalStore((state) => state.refusal !== null);
-  // Only the Agent's serving `conversations: {version: 1, enabled: true}`
-  // capability replaces the delivered `/stylist` route with the summoned
-  // layer. Absent/false keeps the delivered single-thread route and link.
-  const conversationsEnabled = useChatCapabilityStore((state) => state.conversationsEnabled);
-  const capabilityLoaded = useChatCapabilityStore((state) => state.loaded);
 
   return (
     <QueryClientProvider client={queryClient}>
@@ -121,17 +115,12 @@ function App() {
                   <Route path="/settings/account" element={<AccountInformationPage />} />
                   <Route path="/settings/location" element={<LocationSettingsPage />} />
                   <Route path="/settings/device" element={<DeviceSettingsPage />} />
-                  {/* The chat surface is a protected destination of its own: it
-                      sits under no root's path, and the top row's entry is its
-                      chrome. */}
-                  <Route
-                    path="/stylist"
-                    element={!capabilityLoaded
-                      ? <FullPageLoading />
-                      : conversationsEnabled
-                        ? <Navigate to="/dashboard" replace />
-                        : <StylistPage />}
-                  />
+                  {/* There is no `/stylist` chat page in any capability state.
+                      The retired URL remains only as the signed-in capability
+                      guard: checking → unavailable with Refresh → enabled
+                      redirect to the Workbench. It never mounts a Thread,
+                      composer, legacy pointer or chat request. */}
+                  <Route path="/stylist" element={<ChatCapabilityGate />} />
                 </Route>
                 </Routes>
               </Suspense>

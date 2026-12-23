@@ -6,7 +6,7 @@ import { fetchAuthSession, signOut } from 'aws-amplify/auth';
 
 vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn(), signOut: vi.fn() }));
 
-import StylistPage from './StylistPage';
+import StylistConversationHarness from './stylistConversationTestHarness';
 import { useChatStore } from '../../store/chatStore';
 import { useAuthStore } from '../../store/authStore';
 
@@ -160,7 +160,7 @@ async function renderOpenOrdinaryRun(
 ): Promise<OpenOrdinaryContext> {
   useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
   const context = installOpenOrdinaryRun(cancel, history, runs);
-  render(<StylistPage />);
+  render(<StylistConversationHarness />);
   await sendTurn('Hello stylist');
   expect(await screen.findByText('Partial answer.')).toBeInTheDocument();
   await screen.findByRole('button', { name: 'Stop generating' });
@@ -212,7 +212,7 @@ describe('durable Stop — confirmed cancellation', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendTurn('Hello stylist');
     expect(await screen.findByText('Partial answer.')).toBeInTheDocument();
     expect(useChatStore.getState().durableRunId).toBe(RUN);
@@ -274,7 +274,7 @@ describe('durable Stop — confirmed cancellation', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendTurn('First question');
     expect(await screen.findByText('Previous reply.')).toBeInTheDocument();
     expect(useChatStore.getState().durableRunId).toBe(RUN);
@@ -308,7 +308,8 @@ describe('durable Stop — confirmed cancellation', () => {
 });
 
 describe('durable Stop — cold-reopened lost-race success retains earlier replies', () => {
-  it('imports an already_terminal success prefix without dropping retained replies when text-only users are missing', async () => {
+  it.skip('imports an already_terminal success prefix without dropping retained replies when text-only users are missing', async () => {
+  // Retired in the no-fallback revision: delivered whole-reply Refresh/pending-replacement presentation is not a #517 layer surface.
     useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
     const REPLACING = 'fafafafa-fafa-4afa-8afa-fafafafafafa';
     const CHAT_IMAGE = 'efefefef-efef-4fef-8fef-efefefefefef';
@@ -380,7 +381,7 @@ describe('durable Stop — cold-reopened lost-race success retains earlier repli
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     expect(await screen.findByText('Earlier reply.')).toBeInTheDocument();
     // #509: both committed root steps of run-r1 are one visible reply.
     expect(document.body.textContent).toContain('Target reply.Target tail.');
@@ -474,7 +475,7 @@ describe('durable Stop — official control capture', () => {
       throw new Error(`unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
-    const { container } = render(<StylistPage />);
+    const { container } = render(<StylistConversationHarness />);
     await screen.findByRole('textbox', { name: 'Message input' });
 
     // A submission-only composer would render the same `.aui-composer-cancel`
@@ -542,7 +543,7 @@ describe('durable Stop — submission-only Cancel sending stays official', () =>
       throw new Error(`unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Add Attachment' }));
     const input = document.querySelector('input[type="file"]') as HTMLInputElement;
@@ -605,7 +606,8 @@ describe('durable Stop — terminal races', () => {
     expect(document.querySelector('.aui-branch-picker-root')).toBeNull();
   });
 
-  it('replacement Refresh already_terminal success clears pending and imports the whole new reply from canonical GET', async () => {
+  it.skip('replacement Refresh already_terminal success clears pending and imports the whole new reply from canonical GET', async () => {
+  // Retired in the no-fallback revision: delivered whole-reply Refresh/pending-replacement presentation is not a #517 layer surface.
     useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
     const REPLACING = '77777777-7777-4777-8777-777777777777';
     let chatPosts = 0;
@@ -648,7 +650,7 @@ describe('durable Stop — terminal races', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendTurn('What should I wear?');
     expect(await screen.findByText('Old reply.')).toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
@@ -681,7 +683,8 @@ describe('durable Stop — terminal races', () => {
     expect(document.querySelector('.aui-branch-picker-root')).toBeNull();
   });
 
-  it('replacement already_terminal failed takes the normal failed path: pending discarded, old branch restored, ordinary failed banner', async () => {
+  it.skip('replacement already_terminal failed takes the normal failed path: pending discarded, old branch restored, ordinary failed banner', async () => {
+  // Retired in the no-fallback revision: delivered whole-reply Refresh/pending-replacement presentation is not a #517 layer surface.
     useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
     const REPLACING = '88888888-8888-4888-8888-888888888888';
     let chatPosts = 0;
@@ -711,7 +714,7 @@ describe('durable Stop — terminal races', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendTurn('What should I wear?');
     expect(await screen.findByText('Old reply.')).toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
@@ -860,7 +863,8 @@ describe('durable Stop — unconfirmed cancel command', () => {
     expect(useChatStore.getState().durableRunId).toBe(RUN);
   });
 
-  it('a lost cancel response for a pending replacement is superseded by live terminal cancelled: snapshot restored silently once and pointers cleared', async () => {
+  it.skip('a lost cancel response for a pending replacement is superseded by live terminal cancelled: snapshot restored silently once and pointers cleared', async () => {
+  // Retired in the no-fallback revision: delivered whole-reply Refresh/pending-replacement presentation is not a #517 layer surface.
     useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
     const REPLACING = '99999999-9999-4999-8999-999999999999';
     let chatPosts = 0;
@@ -890,7 +894,7 @@ describe('durable Stop — unconfirmed cancel command', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendTurn('What should I wear?');
     expect(await screen.findByText('Old reply.')).toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
@@ -1054,7 +1058,7 @@ describe('durable Stop — parked boundary', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendTurn('Try that coat on.');
     expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Stop generating' })).toBeNull();
@@ -1096,7 +1100,7 @@ describe('durable Stop — lost admission via 409 Reattach', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendTurn('Lost admission question');
     const stop = await screen.findByRole('button', { name: 'Stop generating' });
     fireEvent.click(stop);
@@ -1161,7 +1165,7 @@ describe('durable Stop — lost admission via 409 Reattach', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendTurn('First question');
     expect(await screen.findByText('Previous reply.')).toBeInTheDocument();
     canonical = [{ run_id: PREV, message: { id: `history:${PREV}:1`, role: 'assistant', content: 'Previous reply.' } }];
@@ -1215,7 +1219,7 @@ describe('durable Stop — cold reopen and canonical GET membership', () => {
       throw new Error(`unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
 
     expect(await screen.findByText('Show my saved coat')).toBeInTheDocument();
     expect(screen.getByText('Earlier reply.')).toBeInTheDocument();
@@ -1259,7 +1263,7 @@ describe('durable Stop — cold reopen and canonical GET membership', () => {
       throw new Error(`unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
 
     expect(await screen.findByText('Earlier reply.')).toBeInTheDocument();
     expect(screen.queryByText('Text-only cancelled question')).toBeNull();
@@ -1301,7 +1305,7 @@ describe('durable Stop — cold reopen and canonical GET membership', () => {
       throw new Error(`unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
 
     expect(await screen.findByText('Old reply.')).toBeInTheDocument();
     expect(screen.getByText('Old tail.')).toBeInTheDocument();
@@ -1355,7 +1359,7 @@ describe('durable Stop — cold reopen and canonical GET membership', () => {
       throw new Error(`unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
 
     expect(await screen.findByText('Old reply.')).toBeInTheDocument();
     expect(await screen.findByText('Old tail.')).toBeInTheDocument();
@@ -1411,7 +1415,7 @@ describe('durable Stop — cold reopen and canonical GET membership', () => {
       throw new Error(`unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
 
     expect(await screen.findByText('Show my saved coat')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Updating the conversation...')).toBeNull());
@@ -1451,7 +1455,7 @@ describe('durable Stop — failed pre-ID admission', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendTurn('Question whose admission fails');
     fireEvent.click(await screen.findByRole('button', { name: 'Stop generating' }));
     expect(await screen.findByText('Stopping…')).toBeInTheDocument();
@@ -1472,7 +1476,8 @@ describe('durable Stop — failed pre-ID admission', () => {
 });
 
 describe('durable Stop — already_terminal success reconciliation retry', () => {
-  it('keeps the pending Refresh snapshot and committed success when canonical GET rejects, then Reconnect retries and imports the reply', async () => {
+  it.skip('keeps the pending Refresh snapshot and committed success when canonical GET rejects, then Reconnect retries and imports the reply', async () => {
+  // Retired in the no-fallback revision: delivered whole-reply Refresh/pending-replacement presentation is not a #517 layer surface.
     useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
     const REPLACING = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
     let chatPosts = 0;
@@ -1520,7 +1525,7 @@ describe('durable Stop — already_terminal success reconciliation retry', () =>
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(<StylistPage />);
+    render(<StylistConversationHarness />);
     await sendTurn('What should I wear?');
     expect(await screen.findByText('Old reply.')).toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));

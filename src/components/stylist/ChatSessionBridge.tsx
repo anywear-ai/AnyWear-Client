@@ -3,14 +3,14 @@
 import { useEffect } from 'react';
 
 import { activateChatSubjectFromSession } from '../../lib/chat/chat-session-reset';
-import { refreshChatCapabilities, useChatCapabilityStore } from '../../store/chatCapabilityStore';
+import { refreshChatCapabilities } from '../../store/chatCapabilityStore';
 import { useAuthStore } from '../../store/authStore';
 
 /**
  * Signed-in chat-session bootstrapping: resolves the access-token subject (the
  * per-subject v4 store boundary) and reads the additive conversations
- * capability that decides between the delivered `/stylist` surface and the
- * #517 summoned layer. Renders nothing.
+ * capability that is the required enablement gate for the #517 summoned layer.
+ * Renders nothing.
  */
 export default function ChatSessionBridge() {
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
@@ -26,15 +26,21 @@ export default function ChatSessionBridge() {
     };
   }, [isAuthenticated]);
 
-  // A capability that was absent/false (or a transient read failure) is retried
-  // when the window regains focus; an enabled session is never downgraded.
+  // The capability is the required gate at every capability state. Re-read on
+  // focus and when the document becomes visible so an enabled session can be
+  // downgraded (and retried) instead of keeping the launcher/layer exposed on a
+  // stale answer. The store's generation guard drops late old-subject reads.
   useEffect(() => {
-    const onFocus = () => {
-      const state = useChatCapabilityStore.getState();
-      if (state.loaded && !state.conversationsEnabled) void refreshChatCapabilities();
+    const refresh = () => { void refreshChatCapabilities(); };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh();
     };
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, []);
 
   return null;

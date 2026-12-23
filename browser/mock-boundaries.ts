@@ -15,11 +15,12 @@ export async function mockClientBoundaries(page: Page) {
   await page.route('https://example.com/**', (route) => route.fulfill({
     contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1" />',
   }));
-  // Every signed-in shell reads the additive chat capability to decide between
-  // the delivered single-thread page and the #517 summoned layer. The default
-  // answer is the delivered image-capability body without `conversations`; a
-  // spec that needs the session UI registers its own route afterwards (page
-  // routes run last-registered-first).
+  // Every signed-in shell reads the additive chat capability as the required
+  // enablement gate for the #517 summoned layer. The default fixture answer
+  // keeps the image capabilities and omits `conversations`, so ordinary
+  // Workbench specs stay chat-free (no launcher/layer) without blocking any
+  // Workbench route. A spec that needs the layer uses a capability-enabled
+  // route (see stylist-layer-harness.ts); routes run last-registered-first.
   await page.route('http://localhost:3000/chat/capabilities', (route) => route.fulfill({
     status: 200,
     contentType: 'application/json',
@@ -46,7 +47,7 @@ export const CHAT_CAPABILITIES = {
   image_output: { max_images_per_message: 4 },
 };
 
-/** Answers the capability read every `/stylist` mount makes. */
+/** Answers the signed-in shell's capability read (image capabilities only by default). */
 export async function mockChatCapabilities(page: Page, body: unknown = CHAT_CAPABILITIES) {
   await page.route('http://localhost:3000/chat/capabilities', (route) => route.fulfill({
     status: 200,

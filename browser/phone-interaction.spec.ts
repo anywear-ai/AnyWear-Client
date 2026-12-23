@@ -705,10 +705,9 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     expect(Math.round(cold.header.height)).toBe(52);
     expect(cold.slot).toBeNull();
     expect(Math.round(cold.title!.x)).toBe(16);
-    expect(Math.round(cold.ask!.right)).toBe(374);
-    expect(Math.round(cold.ask!.height)).toBe(44);
-    expect(Math.round(cold.ask!.x - cold.title!.right)).toBe(8);
+    expect(cold.ask).toBeNull();
     expect(cold.back).toBe(false);
+    await expect(page.getByRole('link', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
     // A top-level root has no leading return slot, focus stop or AT node.
     expect(await page.getByRole('button', { name: 'Back', exact: true }).count()).toBe(0);
 
@@ -722,9 +721,7 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     expect(warmRoot.tablist).not.toBeNull();
     expect(Math.round(warmRoot.tablist!.x)).toBe(16);
     expect(Math.round(warmRoot.tablist!.height)).toBe(44);
-    expect(Math.round(warmRoot.ask!.right)).toBe(374);
-    expect(Math.round(warmRoot.ask!.height)).toBe(44);
-    expect(Math.round(warmRoot.ask!.x - warmRoot.tablist!.right)).toBe(8);
+    expect(warmRoot.ask).toBeNull();
 
     await bar(page).getByRole('button', { name: 'Add wardrobe photo', exact: true }).click();
     await expect(page).toHaveURL(/\/wardrobe\/add-photo$/);
@@ -736,10 +733,8 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     expect(Math.round(child.slot!.height)).toBe(44);
     expect(child.slotChildren).toBe(1);
     expect(Math.round(child.title!.x)).toBe(68);
-    expect(Math.round(child.ask!.right)).toBe(374);
-    expect(Math.round(child.ask!.height)).toBe(44);
+    expect(child.ask).toBeNull();
     expect(Math.round(child.title!.x - child.slot!.right)).toBe(8);
-    expect(Math.round(child.ask!.x - child.title!.right)).toBe(8);
 
     const back = page.getByTestId('top-row-back');
     await expect(back).toBeVisible();
@@ -762,16 +757,8 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     expect(returned.tablist).not.toBeNull();
   });
 
-  test('pops chronologically to the actually displayed predecessor across roots, stylist and the camera page', async ({ page }) => {
+  test('pops chronologically to the actually displayed predecessor across roots and the camera page', async ({ page }) => {
     await setupPhone(page);
-    await page.route('http://localhost:3000/chat/threads/**', (route) => {
-      const threadId = new URL(route.request().url()).pathname.split('/')[3] ?? 'unknown';
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ thread_id: threadId, messages: [], next_cursor: null }),
-      });
-    });
     await page.goto('/dashboard');
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
     const nav = bar(page);
@@ -793,22 +780,20 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     await expect(page).toHaveURL(/\/dashboard$/);
     expect(await page.getByTestId('top-row-back-slot').count()).toBe(0);
 
-    // Warm /stylist and warm camera page both pop back to the actual invoker.
-    await page.getByRole('link', { name: 'Ask Stylist', exact: true }).click();
-    await expect(page).toHaveURL(/\/stylist$/);
-    await expect(page.getByTestId('top-row-back')).toHaveAccessibleName('Back');
-    await page.getByTestId('top-row-back').click();
-    await expect(page).toHaveURL(/\/dashboard$/);
-
-    await page.getByRole('link', { name: 'Ask Stylist', exact: true }).click();
-    await expect(page).toHaveURL(/\/stylist$/);
+    // Warm camera page pops back to the actual invoker; a warm child also pops to its root predecessor.
     await nav.getByRole('button', { name: 'Add wardrobe photo', exact: true }).click();
     await expect(page).toHaveURL(/\/wardrobe\/add-photo$/);
     await expect(page.getByTestId('top-row-back')).toHaveAccessibleName('Back');
     await page.getByTestId('top-row-back').click();
-    await expect(page).toHaveURL(/\/stylist$/);
-    await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/dashboard$/);
+
+    await nav.getByRole('link', { name: 'Wardrobe', exact: true }).click();
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    await nav.getByRole('button', { name: 'Add wardrobe photo', exact: true }).click();
+    await expect(page).toHaveURL(/\/wardrobe\/add-photo$/);
+    await expect(page.getByTestId('top-row-back')).toHaveAccessibleName('Back');
+    await page.getByTestId('top-row-back').click();
+    await expect(page).toHaveURL(/\/wardrobe$/);
   });
   test('cold children replace to their parent with exact names, no predecessor and heading focus', async ({ page }) => {
     const state = await setupPhone(page);
@@ -931,18 +916,6 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
 
   test('root-to-root travel has no directional class; other pushes and pops animate, reduced motion is instant', async ({ page }) => {
     await setupPhone(page);
-    // A /stylist visit may hydrate the official runtime's thread history after
-    // the transition has settled. It is unrelated to this route-motion test;
-    // answer its empty paged history so the boundary check remains about calls
-    // this flow actually makes.
-    await page.route('http://localhost:3000/chat/threads/**', (route) => {
-      const threadId = new URL(route.request().url()).pathname.split('/')[3] ?? 'unknown';
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ thread_id: threadId, messages: [], next_cursor: null }),
-      });
-    });
     await page.goto('/dashboard');
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
     await page.evaluate(() => {
@@ -967,8 +940,8 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     expect(await page.evaluate(() => Reflect.get(window, '__transitionLog'))).toEqual([]);
 
     // A non-root push still enters from the right.
-    await page.getByRole('link', { name: 'Ask Stylist', exact: true }).click();
-    await expect(page).toHaveURL(/\/stylist$/);
+    await bar(page).getByRole('button', { name: 'Add wardrobe photo', exact: true }).click();
+    await expect(page).toHaveURL(/\/wardrobe\/add-photo$/);
     await expect.poll(() => page.evaluate(() => Reflect.get(window, '__transitionLog'))).toContain('anywear-screen-forward');
     const animation = await page.getByTestId('route-region').evaluate((element) => ({
       name: getComputedStyle(element).animationName,
@@ -986,8 +959,8 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     await bar(page).getByRole('link', { name: 'Settings', exact: true }).click();
     await expect(page).toHaveURL(/\/settings$/);
     expect(await page.evaluate(() => Reflect.get(window, '__transitionLog'))).toEqual([]);
-    await page.getByRole('link', { name: 'Ask Stylist', exact: true }).click();
-    await expect(page).toHaveURL(/\/stylist$/);
+    await bar(page).getByRole('button', { name: 'Add wardrobe photo', exact: true }).click();
+    await expect(page).toHaveURL(/\/wardrobe\/add-photo$/);
     await expect.poll(() => page.evaluate(() => Reflect.get(window, '__transitionLog'))).toContain('anywear-screen-forward');
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/settings$/);
@@ -996,8 +969,8 @@ test.describe('unified top-row Back — reserved slot, chronology and cold fallb
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto('/dashboard');
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
-    await page.getByRole('link', { name: 'Ask Stylist', exact: true }).click();
-    await expect(page).toHaveURL(/\/stylist$/);
+    await bar(page).getByRole('button', { name: 'Add wardrobe photo', exact: true }).click();
+    await expect(page).toHaveURL(/\/wardrobe\/add-photo$/);
     const reduced = await page.getByTestId('route-region').evaluate((element) => ({
       name: getComputedStyle(element).animationName,
       duration: getComputedStyle(element).animationDuration,
@@ -1190,11 +1163,10 @@ test.describe('three-way Wardrobe tabs fit at phone width', () => {
       await expect(page.getByTestId('shell-top-row').getByRole('tablist')).toHaveCount(1);
       await expect(page.getByTestId('top-row-back')).toHaveCount(0);
       await expect(page.getByTestId('top-row-back-slot')).toHaveCount(0);
-      await expect(page.getByText('Ask Stylist', { exact: true })).toBeVisible();
-      const askBox = await page.getByRole('link', { name: 'Ask Stylist', exact: true }).boundingBox();
-      expect(askBox!.height).toBeGreaterThanOrEqual(44);
+      await expect(page.getByText('Ask Stylist', { exact: true })).toHaveCount(0);
       const headerBox = await page.getByTestId('shell-top-row').boundingBox();
       expect(Math.round(headerBox!.height)).toBe(52);
+      const tabsRightLimit = headerBox!.x + headerBox!.width - 16;
 
       const active = page.getByRole('tab', { name: 'Active', exact: true });
       const storage = page.getByRole('tab', { name: 'Storage Box', exact: true });
@@ -1245,7 +1217,7 @@ test.describe('three-way Wardrobe tabs fit at phone width', () => {
         expect(tab.scrollHeight).toBeLessThanOrEqual(tab.clientHeight + 1);
         expect(tab.textOverflow).not.toBe('ellipsis');
         expect(tab.whiteSpace).not.toBe('nowrap');
-        expect(tab.right).toBeLessThanOrEqual(askBox!.x - 8 + 0.5);
+        expect(tab.right).toBeLessThanOrEqual(tabsRightLimit + 0.5);
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
@@ -2084,8 +2056,9 @@ test.describe('phone wizard review fixes', () => {
     await page.getByRole('button', { name: 'Create room', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Creating...', exact: true })).toBeVisible();
 
-    // Button/link-driven route changes are refused while the protected create is pending.
-    await page.getByRole('link', { name: 'Ask Stylist', exact: true }).click();
+    // Button/link-driven route changes are refused while the protected create is pending;
+    // the retired top-row chat entry is absent.
+    await expect(page.getByRole('link', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
     await page.waitForTimeout(200);
     await expect(page).toHaveURL(/\/fitting-room$/);
     expect(state.mutations.filter((entry) => /\/items$/.test(entry.path))).toHaveLength(0);
@@ -2345,7 +2318,8 @@ test.describe('post-audit fixes', () => {
     await expect(page).toHaveURL(/\/wardrobe\/add-photo$/);
   });
 
-  test('narrow fine-pointer stylist controls size the edit composer and Export menu to 44px', async ({ page }) => {
+  // Retired in the no-fallback revision: the delivered Edit/Export ActionBar controls are not a #517 layer surface.
+  test.skip('narrow fine-pointer stylist controls size the edit composer and Export menu to 44px', async ({ page }) => {
     await setupPhone(page);
     await expect.poll(() => page.evaluate(() => matchMedia('(any-pointer: coarse)').matches)).toBe(false);
     const THREAD_ID = '12121212-1212-4121-8121-121212121212';

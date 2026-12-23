@@ -370,7 +370,8 @@ test.describe('desktop 1440×900 — the summoned right-hand window', () => {
     // Workbench stays operable behind the window; its state changes and the layer stays open.
     const sidebar = page.getByRole('navigation', { name: 'Primary navigation' });
     const widthBefore = await boxOf(sidebar);
-    await page.getByRole('button', { name: 'Toggle Sidebar' }).click();
+    await page.getByRole('button', { name: 'Toggle Sidebar' }).focus();
+    await page.keyboard.press('Enter');
     await expect.poll(async () => (await sidebar.boundingBox())?.width ?? 0).toBeLessThan(widthBefore.width - 20);
     await expect(layerRegion(page)).toBeVisible();
     await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
@@ -573,15 +574,22 @@ test.describe('desktop 1440×900 — the summoned right-hand window', () => {
     expect(stored.pointers[THREAD_A].turnId).toBeNull();
   });
 
-  test('capability absent keeps the delivered single-thread /stylist route and top-row link', async ({ page }) => {
+  test('capability absent blocks chat with the non-chat guard and has no legacy chat entry', async ({ page }) => {
     const state = defaultState();
     await installService(page, state, CHAT_CAPABILITIES);
     await page.goto('/dashboard');
-    await expect(page.getByRole('link', { name: 'Ask Stylist', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Ask Stylist' })).toHaveCount(0);
-    await page.getByRole('link', { name: 'Ask Stylist', exact: true }).click();
-    await expect(page).toHaveURL(/\/stylist$/);
-    await expect(page.getByRole('heading', { level: 1, name: 'Stylist' })).toBeAttached();
+    await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
+    await page.keyboard.press('Control+/');
+    await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
+    await page.goto('/stylist');
+    await expect(page.getByText('Stylist is unavailable')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Stylist', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
     expect(state.requests.filter((request) => request.path === '/chat/threads')).toHaveLength(0);
   });
 });
@@ -666,8 +674,8 @@ test.describe('phone 390×844 — touch/coarse/no-hover bottom layer', () => {
     const composer = page.getByRole('textbox', { name: 'Message input' });
     await composer.fill('draft survives resize');
     await page.setViewportSize({ width: 1024, height: 800 });
-    await expect.poll(async () => (await boxOf(layer)).width).toBeCloseTo(800, 0);
-    await expect.poll(async () => (await boxOf(layer)).x).toBeCloseTo(208, 0);
+    await expect.poll(async () => (await boxOf(layer)).width).toBeCloseTo(752, 0);
+    await expect.poll(async () => (await boxOf(layer)).x).toBeCloseTo(256, 0);
     await expect(page.getByRole('heading', { level: 3, name: 'Beta chat' })).toBeVisible();
     await expect(page.getByRole('textbox', { name: 'Message input' })).toHaveValue('draft survives resize');
     const historyBox = await boxOf(page.locator('[data-slot="stylist-history-surface"]'));
@@ -1069,7 +1077,8 @@ test.describe('acceptance — Workbench state retention and desktop scroll/focus
     await expect(storageTab).toHaveAttribute('aria-selected', 'true');
 
     // A Workbench control behind the non-modal window changes state; the layer stays open.
-    await page.getByRole('tab', { name: 'Active' }).click();
+    await page.getByRole('tab', { name: 'Active' }).focus();
+    await page.keyboard.press('Enter');
     await expect(page.getByRole('tab', { name: 'Active' })).toHaveAttribute('aria-selected', 'true');
     await expect(layerRegion(page)).toBeVisible();
     await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
@@ -1339,5 +1348,366 @@ test.describe('acceptance — phone one scroller, no bottom bar, composer/IME cl
     expect(historyScrollers).toHaveLength(1);
     expect(historyScrollers[0]?.slot).toBe('chat-directory-list');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+});
+
+test.describe('acceptance — required capability gate and no legacy fallback', () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test('a delayed capability shows a non-chat checking guard on /stylist and mounts no chat surface or chat request', async ({ page }) => {
+    const state = defaultState();
+    let releaseCapability!: () => void;
+    const capabilityGate = new Promise<void>((resolve) => { releaseCapability = resolve; });
+    await installService(page, state);
+    await page.route('http://localhost:3000/chat/capabilities', async (route) => {
+      await capabilityGate;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(CONVERSATIONS_CAPABILITIES),
+      });
+    });
+
+    await page.goto('/stylist');
+    await expect(page.getByText('Checking Stylist…')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
+    await expect(page.locator('[data-slot="stylist-launcher"]')).toHaveCount(0);
+    await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('heading', { level: 1, name: 'Stylist', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
+    expect(state.requests.filter((request) => request.path.startsWith('/chat/') && request.path !== '/chat/capabilities'))
+      .toEqual([]);
+
+    releaseCapability();
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+  });
+
+  test('absent, false, unsupported, network and 5xx capabilities show the honest unavailable guard whose Refresh re-reads and enables', async ({ page }) => {
+    const state = defaultState();
+    await installService(page, state);
+    let mode: 'absent' | 'false' | 'unsupported' | 'network' | '500' | 'enabled' = 'absent';
+    let capabilityReads = 0;
+    await page.route('http://localhost:3000/chat/capabilities', (route) => {
+      capabilityReads += 1;
+      if (mode === 'network') return route.abort('failed');
+      if (mode === '500') return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"internal"}' });
+      const body = mode === 'absent'
+        ? CHAT_CAPABILITIES
+        : mode === 'false'
+          ? { ...CHAT_CAPABILITIES, conversations: { version: 1, enabled: false } }
+          : mode === 'unsupported'
+            ? { ...CHAT_CAPABILITIES, conversations: { version: 2, enabled: true } }
+            : CONVERSATIONS_CAPABILITIES;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    });
+
+    for (const nextMode of ['absent', 'false', 'unsupported', 'network', '500'] as const) {
+      mode = nextMode;
+      await page.goto('/stylist');
+      await expect(page.getByText('Stylist is unavailable'), `${nextMode}: unavailable state`).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
+      await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
+      await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('heading', { level: 1, name: 'Stylist', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
+      expect(state.requests.filter((request) => request.path.startsWith('/chat/') && request.path !== '/chat/capabilities'))
+        .toEqual([]);
+    }
+
+    // The same signed-in Workbench route is still fully usable with capability absent/failed.
+    mode = 'absent';
+    await page.goto('/dashboard');
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
+    await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Wardrobe', exact: true }).click();
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible();
+    await page.keyboard.press('Control+/');
+    await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
+    await expect(page).toHaveURL(/\/wardrobe$/);
+
+    // Refresh re-reads GET /chat/capabilities; once it reports conversations.version 1 enabled, the guard redirects.
+    mode = 'absent';
+    await page.goto('/stylist');
+    await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
+    const readsBefore = capabilityReads;
+    mode = 'enabled';
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await expect.poll(() => capabilityReads).toBeGreaterThan(readsBefore);
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toBeVisible();
+  });
+
+  test('losing the capability after enabling unmounts the launcher and layer, keeps Workbench usable, and /stylist shows the unavailable guard', async ({ page }) => {
+    const state = defaultState();
+    await installService(page, state);
+    let enabled = true;
+    await page.route('http://localhost:3000/chat/capabilities', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(enabled
+        ? CONVERSATIONS_CAPABILITIES
+        : { ...CHAT_CAPABILITIES, conversations: { version: 1, enabled: false } }),
+    }));
+
+    await page.goto('/dashboard');
+    await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+
+    // The initial capability read has settled (that is why the launcher is
+    // visible), so this focus starts a fresh read for the changed capability.
+    enabled = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
+    await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+    await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Wardrobe', exact: true }).click();
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible();
+
+    await page.goto('/stylist');
+    await expect(page.getByText('Stylist is unavailable')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
+  });
+});
+
+test.describe('acceptance — desktop window resize and Maximize/Restore', () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test('left-edge grip resize, keyboard and drag, Maximize/Restore, clamping, phone non-applicability and memory-only state', async ({ page }) => {
+    const state = defaultState();
+    await installService(page, state);
+    await page.goto('/dashboard');
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+    await summon(page);
+    const layer = layerRegion(page);
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    const width = async () => (await boxOf(layer)).width;
+    expect(await width()).toBeCloseTo(800, 0);
+    const composer = page.getByRole('textbox', { name: 'Message input', exact: true });
+    await composer.fill('resize draft');
+
+    const grip = layer.getByRole('separator', { name: 'Resize Stylist window', exact: true });
+    await expect(grip).toBeVisible();
+    await expect(grip).toHaveAttribute('aria-orientation', 'vertical');
+    await expect(grip).toHaveAttribute('aria-valuemin', '640');
+    await expect(grip).toHaveAttribute('aria-valuenow', '800');
+    await expect(grip).toHaveAttribute('aria-valuemax', '1120');
+
+    // Keyboard steps: ArrowLeft widens, ArrowRight narrows by 16px.
+    await grip.focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect.poll(width).toBeCloseTo(816, 0);
+    await expect(grip).toHaveAttribute('aria-valuenow', '816');
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(width).toBeCloseTo(800, 0);
+
+    // Primary pointer drag: capture stays live outside the grip; left widens, right narrows.
+    const gripBox = await boxOf(grip);
+    const gx = gripBox.x + gripBox.width / 2;
+    const gy = gripBox.y + gripBox.height / 2;
+    await page.mouse.move(gx, gy);
+    await page.mouse.down();
+    await page.mouse.move(gx - 80, gy, { steps: 6 });
+    await expect.poll(width).toBeCloseTo(880, 0);
+    await expect(grip).toHaveAttribute('aria-valuenow', '880');
+    await page.mouse.move(gx + 120, gy, { steps: 6 });
+    await expect.poll(width).toBeCloseTo(680, 0);
+    await page.mouse.up();
+    await expect.poll(width).toBeCloseTo(680, 0);
+    await expect(composer).toHaveValue('resize draft');
+
+    // Home/End reach the 1440x900 bounds: 640 keeps the 272 history + 368 pane; 1120 leaves a 304 strip.
+    await grip.focus();
+    await page.keyboard.press('End');
+    await expect.poll(width).toBeCloseTo(1120, 0);
+    expect((await boxOf(layer)).x).toBeCloseTo(304, 0);
+    await page.keyboard.press('Home');
+    await expect.poll(width).toBeCloseTo(640, 0);
+    expect((await boxOf(layer)).x).toBeCloseTo(784, 0);
+    expect((await boxOf(layer.locator('[data-slot="stylist-history-surface"]'))).width).toBeCloseTo(272, 0);
+    const paneAtMin = await boxOf(layer.locator('[data-slot="stylist-conversation-pane"]'));
+    expect(paneAtMin.width).toBeGreaterThanOrEqual(368);
+    for (let index = 0; index < 5; index += 1) await page.keyboard.press('ArrowLeft');
+    await expect.poll(width).toBeCloseTo(720, 0);
+    await expect(grip).toHaveAttribute('aria-valuenow', '720');
+
+    // The native Maximize/Restore button sits immediately before Minimize.
+    const maximizeButton = layer.getByRole('button', { name: 'Maximize Stylist window', exact: true });
+    expect(await maximizeButton.evaluate((element) => element.nextElementSibling?.getAttribute('aria-label')))
+      .toBe('Minimize');
+    await expect(maximizeButton).toHaveAttribute('aria-pressed', 'false');
+    await maximizeButton.focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(width).toBeCloseTo(1120, 0);
+    const restoreButton = layer.getByRole('button', { name: 'Restore Stylist window', exact: true });
+    await expect(restoreButton).toBeFocused();
+    await expect(restoreButton).toHaveAttribute('aria-pressed', 'true');
+    await expect(grip).toHaveCount(0);
+    expect((await boxOf(layer)).x).toBeCloseTo(304, 0);
+    await expect(composer).toHaveValue('resize draft');
+
+    // Space restores the exact prior normal width (720) and keeps focus on the same button.
+    await page.keyboard.press('Space');
+    await expect.poll(width).toBeCloseTo(720, 0);
+    await expect(layer.getByRole('button', { name: 'Maximize Stylist window', exact: true })).toBeFocused();
+    await expect(layer.getByRole('button', { name: 'Maximize Stylist window', exact: true }))
+      .toHaveAttribute('aria-pressed', 'false');
+    await expect(grip).toBeVisible();
+    await expect(grip).toHaveAttribute('aria-valuenow', '720');
+
+    // Normal width and the maximized flag survive minimize → reopen and dismiss → reopen.
+    await page.keyboard.press('Enter');
+    await expect.poll(width).toBeCloseTo(1120, 0);
+    await layer.getByRole('button', { name: 'Minimize' }).click();
+    const pill = page.locator('[data-slot="stylist-pill"]');
+    await expect(pill).toBeVisible();
+    await pill.click();
+    await expect(layer).toBeVisible();
+    await expect.poll(width).toBeCloseTo(1120, 0);
+    await expect(layer.getByRole('button', { name: 'Restore Stylist window', exact: true }))
+      .toHaveAttribute('aria-pressed', 'true');
+    await layer.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(layer).toBeHidden();
+    await page.getByRole('button', { name: 'Ask Stylist', exact: true }).click();
+    await expect(layer).toBeVisible();
+    await expect.poll(width).toBeCloseTo(1120, 0);
+    await expect(layer.getByRole('button', { name: 'Restore Stylist window', exact: true }))
+      .toHaveAttribute('aria-pressed', 'true');
+
+    // Workbench route change via keyboard keeps the layer, selection, draft and maximized state.
+    await page.getByRole('navigation', { name: 'Primary navigation' })
+      .getByRole('link', { name: 'Wardrobe', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/\/wardrobe$/);
+    await expect(layer).toBeVisible();
+    await expect.poll(width).toBeCloseTo(1120, 0);
+    await expect(layer.getByRole('button', { name: 'Restore Stylist window', exact: true }))
+      .toHaveAttribute('aria-pressed', 'true');
+    await expect(composer).toHaveValue('resize draft');
+    await layer.getByRole('button', { name: 'Restore Stylist window', exact: true }).click();
+    await expect.poll(width).toBeCloseTo(720, 0);
+    await expect(grip).toBeVisible();
+    await expect(grip).toHaveAttribute('aria-valuenow', '720');
+
+    // A chosen normal width clamps for the current viewport and returns when the viewport widens again.
+    await grip.focus();
+    await page.keyboard.press('End');
+    await expect.poll(width).toBeCloseTo(1120, 0);
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await expect.poll(width).toBeCloseTo(752, 0);
+    expect((await boxOf(layer)).x).toBeCloseTo(256, 0);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect.poll(width).toBeCloseTo(1120, 0);
+    await page.setViewportSize({ width: 800, height: 600 });
+    await expect.poll(width).toBeCloseTo(640, 0);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect.poll(width).toBeCloseTo(1120, 0);
+
+    // Boundary switch: the phone layer ignores width/maximize state and exposes no desktop controls.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(width).toBeCloseTo(390, 0);
+    expect((await boxOf(layer)).y).toBeCloseTo(844 * 0.04, 0);
+    await expect(layer.getByRole('separator', { name: 'Resize Stylist window' })).toHaveCount(0);
+    await expect(layer.getByRole('button', { name: /^(Maximize|Restore) Stylist window$/ })).toHaveCount(0);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect.poll(width).toBeCloseTo(1120, 0);
+    await expect(grip).toHaveAttribute('aria-valuenow', '1120');
+    await expect(layer.getByRole('button', { name: 'Maximize Stylist window', exact: true }))
+      .toHaveAttribute('aria-pressed', 'false');
+
+    // Reload resets the memory-only window state to the 800px normal default, and no width/max field is persisted.
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Ask Stylist', exact: true }).click();
+    await expect(layer).toBeVisible();
+    await expect.poll(width).toBeCloseTo(800, 0);
+    await expect(layer.getByRole('button', { name: 'Maximize Stylist window', exact: true }))
+      .toHaveAttribute('aria-pressed', 'false');
+    const stored = await page.evaluate(() => {
+      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith('anywear-chat:v4:'));
+      return key === undefined ? null : JSON.parse(localStorage.getItem(key) ?? '{}');
+    });
+    expect(Object.keys(stored).sort()).toEqual(['pointers', 'selectedThreadId', 'thinkingVisible']);
+    expect(JSON.stringify(stored)).not.toMatch(/desktopWidth|desktopMaximized|maximiz|width/i);
+    expect(page.url()).not.toMatch(/width|maximiz/i);
+  });
+
+  test('outside primary pointerdown minimizes to the pill without cancelling Workbench click/focus; secondary, inside and maximized do not', async ({ page }) => {
+    const state = defaultState();
+    await installService(page, state);
+    await page.goto('/dashboard');
+    await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
+    await summon(page);
+    const layer = layerRegion(page);
+    const width = async () => (await boxOf(layer)).width;
+
+    // Choose the normal width 720 and seed an unsent composer draft.
+    const grip = layer.getByRole('separator', { name: 'Resize Stylist window', exact: true });
+    await grip.focus();
+    await page.keyboard.press('Home');
+    for (let index = 0; index < 5; index += 1) await page.keyboard.press('ArrowLeft');
+    await expect.poll(width).toBeCloseTo(720, 0);
+    const composer = page.getByRole('textbox', { name: 'Message input', exact: true });
+    await composer.fill('outside pointer draft');
+
+    const toggle = page.getByRole('button', { name: 'Toggle Sidebar' });
+    const sidebar = page.getByRole('navigation', { name: 'Primary navigation' });
+    const sidebarWidthBefore = (await boxOf(sidebar)).width;
+    await page.evaluate(() => {
+      Reflect.set(window, '__outsidePointerPrevented', [] as boolean[]);
+      window.addEventListener('pointerdown', (event) => {
+        (Reflect.get(window, '__outsidePointerPrevented') as boolean[]).push(event.defaultPrevented);
+      });
+    });
+
+    await toggle.click();
+    const pill = page.locator('[data-slot="stylist-pill"]');
+    await expect(pill).toBeVisible();
+    await expect(layer).toBeHidden();
+    await expect(toggle).toBeFocused();
+    expect(await page.evaluate(() => Reflect.get(window, '__outsidePointerPrevented'))).toEqual([false]);
+    await expect.poll(async () => (await boxOf(sidebar)).width).toBeLessThan(sidebarWidthBefore - 20);
+    await expect(pill).not.toBeFocused();
+    await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
+
+    // Reopening restores selection, draft, normal width and maximized=false.
+    await pill.click();
+    await expect(layer).toBeVisible();
+    await expect(page.getByRole('heading', { level: 3, name: 'Alpha chat' })).toBeVisible();
+    await expect(composer).toHaveValue('outside pointer draft');
+    await expect.poll(width).toBeCloseTo(720, 0);
+    await expect(layer.getByRole('button', { name: 'Maximize Stylist window', exact: true }))
+      .toHaveAttribute('aria-pressed', 'false');
+
+    // Secondary, non-primary and inside-Stylist pointerdowns never minimize.
+    await page.evaluate(() => {
+      const target = document.querySelector('[data-testid="route-region"]')!;
+      target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 2, isPrimary: true }));
+      target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, isPrimary: false }));
+    });
+    await expect(layer).toBeVisible();
+    await expect(pill).toHaveCount(0);
+    await layer.locator('[data-slot="stylist-layer-header"] h2').click();
+    await expect(layer).toBeVisible();
+
+    // While maximized a Workbench pointerdown neither minimizes nor dismisses; the Workbench click still works.
+    await layer.getByRole('button', { name: 'Maximize Stylist window', exact: true }).click();
+    await expect.poll(width).toBeCloseTo(1120, 0);
+    const sidebarWidthMax = (await boxOf(sidebar)).width;
+    await toggle.click();
+    await expect(layer).toBeVisible();
+    await expect.poll(async () => (await boxOf(sidebar)).width).not.toBeCloseTo(sidebarWidthMax, 0);
+    await expect.poll(width).toBeCloseTo(1120, 0);
+    await expect(page.locator('[data-slot="stylist-pill"]')).toHaveCount(0);
+    await layer.getByRole('button', { name: 'Restore Stylist window', exact: true }).click();
+    await expect.poll(width).toBeCloseTo(720, 0);
+    await expect(composer).toHaveValue('outside pointer draft');
   });
 });

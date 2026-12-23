@@ -18,11 +18,12 @@ async function capabilityToken(): Promise<string> {
   return token;
 }
 
-// `GET /chat/capabilities` decides which chat surface this document shows.
-// The new summoned layer exists only when `conversations: {version: 1,
-// enabled: true}` is actually served; an absent, false or failed read keeps the
-// delivered single-thread `/stylist` route and top-row entry. The result is
-// in-memory session state, cleared by the chat reset boundary.
+// `GET /chat/capabilities` is the required enablement gate for the app-shell
+// launcher and summoned layer. Those exist only when `conversations: {version:
+// 1, enabled: true}` is actually served; an absent, false, unsupported or
+// failed read shows the non-chat unavailable guard (there is no legacy
+// `/stylist` page or top-row entry). The result is in-memory session state and
+// is cleared by the chat reset boundary.
 
 export interface ChatCapabilityState {
   loaded: boolean;
@@ -47,8 +48,8 @@ let inFlight: Promise<boolean> | null = null;
 let capabilityGeneration = 0;
 
 /**
- * A bearer-only capability read. Any failure is the safe delivered-surface
- * state, never an enabled empty conversation list.
+ * A bearer-only capability read. Any failure is the honest unavailable state,
+ * never an enabled empty conversation list or a legacy chat surface.
  */
 export async function readConversationsCapability(
   fetchImpl: (url: string, init: RequestInit) => Promise<Response> = (url, init) => fetch(url, init),

@@ -129,14 +129,12 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
     await expect(strip.getByRole('link')).toHaveCount(3);
 
     await page.goto('/stylist');
-    await expect(page.getByRole('heading', { level: 1, name: 'Stylist' })).toBeAttached();
+    await expect(page.getByText('Stylist is unavailable')).toBeVisible();
     await expect(bar).toBeVisible();
     await expect(bar.locator('[aria-current]')).toHaveCount(0);
-    const ask = page.getByRole('link', { name: 'Ask Stylist', exact: true });
-    await expect(ask).toBeVisible();
-    const askBox = await ask.boundingBox();
-    expect(askBox!.width).toBeGreaterThanOrEqual(44);
-    expect(askBox!.height).toBeGreaterThanOrEqual(44);
+    await expect(page.getByRole('link', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Ask Stylist', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
 
     // No page-level horizontal scroll across protected routes.
     for (const path of ['/dashboard', '/wardrobe', '/fitting-room', '/settings', '/settings/account', '/stylist']) {

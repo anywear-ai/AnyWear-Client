@@ -218,6 +218,13 @@ async function startFixtureServer() {
       '/wardrobe/categories': { categories: [] },
       '/outfits': { outfits: [] },
       '/weather/current': fixtureWeather(),
+      '/chat/capabilities': {
+        image_input: { available: false, types: [], max_bytes: 10485760, min_side_px: 64, max_side_px: 8192, max_pixels: 50000000, max_images_per_message: 4, vision_model_configured: false },
+        image_output: { max_images_per_message: 4 },
+        conversations: { version: 1, enabled: true },
+      },
+      '/chat/threads': { threads: [], next_cursor: null },
+      '/chat/approvals': { approvals: [] },
     };
     if (pathname in jsonResponses) {
       response.writeHead(200, { ...headers, 'content-type': 'application/json' });
@@ -583,17 +590,17 @@ function assertSmoke(result) {
   if (!Array.isArray(result.navigationViolations) || result.navigationViolations.length !== 0) {
     problems.push(`the page captured CSP violations during the navigation: ${JSON.stringify(result.navigationViolations)}`);
   }
-  if (result.stylistLinkVisibleBeforeClick !== true) {
-    problems.push('the visible Ask Stylist link was not present before the Stylist phase');
+  if (result.stylistLauncherVisibleBeforeOpen !== true) {
+    problems.push('the capability-gated app-shell Ask Stylist launcher was not visible before the Stylist phase');
   }
-  if (result.stylistLocationAfterClick !== '/stylist') {
-    problems.push(`the location after clicking Ask Stylist was not /stylist: ${String(result.stylistLocationAfterClick)}`);
+  if (result.stylistLocationAfterOpen !== '/dashboard') {
+    problems.push(`the location after opening the Stylist layer was not /dashboard: ${String(result.stylistLocationAfterOpen)}`);
   }
   if (result.chatMessageVisible !== true) {
-    problems.push('the official Stylist Message input was not visible after clicking Ask Stylist');
+    problems.push('the official Stylist Message input was not visible in the summoned layer');
   }
   if (result.sendButtonVisible !== true) {
-    problems.push('the official Stylist Send message button was not visible after clicking Ask Stylist');
+    problems.push('the official Stylist Send message button was not visible in the summoned layer');
   }
   if (!Array.isArray(result.stylistViolations) || result.stylistViolations.length !== 0) {
     problems.push(`the page captured CSP violations during the Stylist phase: ${JSON.stringify(result.stylistViolations)}`);
@@ -722,8 +729,8 @@ try {
     dashboardLinkDisplay: smoke.dashboardLinkDisplay,
     settingUpWardrobeAfterClick: smoke.settingUpWardrobeAfterClick,
     navigationViolations: smoke.navigationViolations,
-    stylistLinkVisibleBeforeClick: smoke.stylistLinkVisibleBeforeClick,
-    stylistLocationAfterClick: smoke.stylistLocationAfterClick,
+    stylistLauncherVisibleBeforeOpen: smoke.stylistLauncherVisibleBeforeOpen,
+    stylistLocationAfterOpen: smoke.stylistLocationAfterOpen,
     chatMessageVisible: smoke.chatMessageVisible,
     sendButtonVisible: smoke.sendButtonVisible,
     stylistViolations: smoke.stylistViolations,

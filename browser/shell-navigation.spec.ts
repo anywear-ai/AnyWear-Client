@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { mockClientBoundaries, expectOnlyMockedCalls, CHAT_CAPABILITIES } from './mock-boundaries';
 import { mockAmplifySession } from './auth-session';
 import { WEATHER_CURRENT_FIXTURE } from './fixtures';
+import { installLayerRoutes } from './stylist-layer-harness';
 
 /**
  * The signed-in shell in a real browser: the official shadcn `Sidebar`, its own
@@ -49,11 +50,6 @@ function chatEntry(page: Page) {
   return page.getByRole('link', { name: 'Ask Stylist', exact: true });
 }
 
-async function waitForStylist(page: Page) {
-  await expect(page.getByRole('heading', { level: 1, name: 'Stylist' })).toBeAttached();
-  await expect(page.getByText('Checking your profile...', { exact: true })).toHaveCount(0);
-}
-
 test.afterEach(({ page }) => expectOnlyMockedCalls(page));
 
 test.describe('phone five-slot navigation', () => {
@@ -89,13 +85,20 @@ test.describe('phone five-slot navigation', () => {
 });
 
 test.describe('the Ctrl+/ accelerator', () => {
-  test('opens /stylist and yields to an editable field or an open dialog', async ({ page }) => {
+  test('Ctrl+/ summons the layer without navigation and yields to an editable field or an open dialog', async ({ page }) => {
     await mockService(page);
+    await installLayerRoutes(page, { threadId: '11111111-1111-4111-8111-111111111111' });
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto('/dashboard');
     await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
 
-    // Records whether the event arrived already cancelled by the shell's handler.
+    // The retired top-row chat entry does not exist in any state; the app-shell
+    // launcher is the only entry and owns the inherited Ctrl+/ hint.
+    await expect(chatEntry(page)).toHaveCount(0);
+    const launcher = page.getByRole('button', { name: 'Ask Stylist', exact: true });
+    await expect(launcher).toHaveAttribute('aria-keyshortcuts', 'Control+/');
+
+    // Records whether the event arrived already cancelled by the layer's handler.
     await page.evaluate(() => {
       Reflect.set(window, '__shortcutPrevented', [] as boolean[]);
       window.addEventListener('keydown', (event) => {
@@ -105,23 +108,21 @@ test.describe('the Ctrl+/ accelerator', () => {
       });
     });
 
-    await expect(chatEntry(page)).toHaveAttribute('aria-keyshortcuts', 'Control+/');
-
     await page.keyboard.press('Control+/');
-    await expect(page).toHaveURL(/\/stylist$/);
-    await waitForStylist(page);
+    await expect(page.getByRole('region', { name: 'Stylist' })).toBeVisible();
+    await expect(page).toHaveURL(/\/dashboard$/);
     expect(await page.evaluate(() => Reflect.get(window, '__shortcutPrevented'))).toEqual([true]);
 
     // The official composer textarea owns the chord: the handler returns before
-    // it cancels, so no navigation and no swallowed keystroke.
+    // it cancels, so the layer stays open and the keystroke is not swallowed.
     const composer = page.getByRole('textbox', { name: 'Message input', exact: true });
     await composer.focus();
     await page.keyboard.press('Control+/');
-    await expect(page).toHaveURL(/\/stylist$/);
+    await expect(page).toHaveURL(/\/dashboard$/);
     await expect(composer).toBeFocused();
     expect(await page.evaluate(() => Reflect.get(window, '__shortcutPrevented'))).toEqual([true, false]);
 
-    // An open official Dialog takes the chord too.
+    // An open official Dialog takes the chord too: no summon and no swallowed keystroke.
     await page.goto('/wardrobe');
     await expect(page.getByRole('heading', { name: 'Wardrobe', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Add Item' }).click();
@@ -138,27 +139,26 @@ test.describe('the Ctrl+/ accelerator', () => {
     await page.keyboard.press('Control+/');
     await expect(page).toHaveURL(/\/wardrobe$/);
     await expect(dialog).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Stylist' })).toHaveCount(0);
     expect(await page.evaluate(() => Reflect.get(window, '__shortcutPrevented'))).toEqual([false]);
   });
 });
 
 test.describe('aria-current names one level at a time', () => {
-  test('/stylist marks the entry only; /settings/account marks the root and its tab', async ({ page }) => {
+  test('there is no chat entry and /settings/account marks the root and its tab', async ({ page }) => {
     await mockService(page);
     await page.setViewportSize({ width: 1280, height: 720 });
 
     await page.goto('/stylist');
-    await waitForStylist(page);
-
-    await expect(chatEntry(page)).toHaveAttribute('aria-current', 'page');
-    await expect(page.locator('span:text-is("Stylist")')).toBeVisible();
+    await expect(page.getByText('Stylist is unavailable')).toBeVisible();
+    await expect(chatEntry(page)).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
     await expect(page.getByRole('navigation', { name: 'Section navigation' })).toHaveCount(0);
     await expect(primaryNav(page).locator('a[aria-current]')).toHaveCount(0);
 
     await page.goto('/settings/account');
     await expect(page.getByRole('heading', { level: 1, name: 'Account information' })).toBeVisible();
-    await expect(chatEntry(page)).toBeVisible();
-    await expect(chatEntry(page)).not.toHaveAttribute('aria-current');
+    await expect(chatEntry(page)).toHaveCount(0);
 
     const strip = page.getByRole('navigation', { name: 'Section navigation' });
     await expect(strip.getByRole('link', { name: 'Account', exact: true }))
@@ -196,44 +196,22 @@ test.describe('the account names the cross-repository scenarios keep', () => {
   });
 });
 
-test.describe('the stylist thread fits the viewport inside the shell', () => {
+test.describe('the retired /stylist guard fits the viewport inside the shell', () => {
   for (const viewport of [
     { width: 1280, height: 720 },
     { width: 640, height: 720 },
     { width: 390, height: 844 },
     { width: 320, height: 568 },
   ]) {
-    test(`the stylist card fits ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    test(`the capability guard fits ${viewport.width}x${viewport.height}`, async ({ page }) => {
       await mockService(page);
       await page.setViewportSize(viewport);
       await page.goto('/stylist');
-      await waitForStylist(page);
-
-      const observed = await page.evaluate(() => {
-        const main = document.querySelector('main');
-        const card = main?.querySelector('h1')?.parentElement;
-        if (!(main instanceof HTMLElement) || !(card instanceof HTMLElement)) {
-          throw new Error('the stylist card did not render inside main');
-        }
-        const cardBox = card.getBoundingClientRect();
-        const mainBox = main.getBoundingClientRect();
-        return {
-          cardHeight: cardBox.height,
-          cardBottom: cardBox.bottom,
-          mainWidth: mainBox.width,
-          viewportHeight: window.innerHeight,
-          viewportWidth: window.innerWidth,
-          scrollWidth: document.documentElement.scrollWidth,
-          clientWidth: document.documentElement.clientWidth,
-        };
-      });
-
-      expect(observed.cardHeight).toBeGreaterThan(200);
-      expect(observed.cardBottom).toBeLessThanOrEqual(observed.viewportHeight + 1);
-      expect(observed.mainWidth).toBeGreaterThan(0);
-      expect(observed.scrollWidth).toBe(observed.clientWidth);
-      await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible();
+      await expect(page.getByText('Stylist is unavailable')).toBeVisible();
+      await expect(page.getByRole('textbox', { name: 'Message input', exact: true })).toHaveCount(0);
+      await expect(page.locator('[data-slot="stylist-layer"]')).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     });
   }
 });

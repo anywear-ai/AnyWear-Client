@@ -1,11 +1,9 @@
 import { useChatSessionStore } from '../../store/chatSessionStore';
-import { useChatStore } from '../../store/chatStore';
 
 // The app-owned conversation runtime reads and writes its recovery pointers
-// through this narrow seam. The delivered single-thread `/stylist` page binds it
-// to the legacy `anywear-chat` store; the #517 summoned layer binds it to one
-// thread's entry of the per-subject v4 record, so selecting another thread can
-// never read or write this thread's pointer.
+// through this narrow seam. The #517 summoned layer binds it to one thread's
+// entry of the per-subject v4 record, so selecting another thread can never
+// read or write this thread's pointer. There is no legacy production page.
 
 export interface ChatPointerSnapshot {
   readonly thinkingVisible: boolean;
@@ -31,42 +29,6 @@ export interface ChatPointerHost {
   subscribeTransition(
     listener: (next: ChatPointerSnapshot, previous: ChatPointerSnapshot) => void,
   ): () => void;
-}
-
-function snapshotOf(state: {
-  thinkingVisible: boolean;
-  threadId: string | null;
-  durableRunId: string | null;
-  turnId: string | null;
-}): ChatPointerSnapshot {
-  return {
-    thinkingVisible: state.thinkingVisible,
-    threadId: state.threadId,
-    durableRunId: state.durableRunId,
-    turnId: state.turnId,
-  };
-}
-
-/** The delivered `/stylist` page's pointer seam over the legacy store. */
-export function createLegacyChatPointerHost(): ChatPointerHost {
-  return {
-    ensureThreadId: () => useChatStore.getState().ensureThreadId(),
-    getThreadId: () => useChatStore.getState().threadId,
-    getDurableRunId: () => useChatStore.getState().durableRunId,
-    getTurnId: () => useChatStore.getState().turnId,
-    setDurableRunId: (id) => useChatStore.getState().setDurableRunId(id),
-    setTurnId: (id) => useChatStore.getState().setTurnId(id),
-    resetConversation: () => useChatStore.getState().resetConversation(),
-    getThinkingVisible: () => useChatStore.getState().thinkingVisible,
-    hasConversation: () => {
-      const state = useChatStore.getState();
-      return state.threadId !== null || state.durableRunId !== null;
-    },
-    subscribe: (listener) => useChatStore.subscribe(listener),
-    subscribeTransition: (listener) => useChatStore.subscribe((state, previous) => {
-      listener(snapshotOf(state), snapshotOf(previous));
-    }),
-  };
 }
 
 /**

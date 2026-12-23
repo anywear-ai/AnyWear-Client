@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures';
+import { installLayerRoutes, openStylistLayer } from './stylist-layer-harness';
 
 // Client-owned browser coverage for #500: real Chromium decode/dimension checks,
 // the official composer attachment flow, the official ToolFallback approval gate
@@ -76,6 +77,7 @@ async function expectImageLoaded(locator: import('@playwright/test').Locator, sr
 test('attaches and sends a real PNG, loads the user bubble and Agent image, then reloads both runs with signed URLs', async ({
   authenticatedPage: page,
 }) => {
+  await installLayerRoutes(page, { threadId: '11111111-1111-4111-8111-111111111111' });
   const { urlRequests } = await mockImages(page);
   const chatBodies: Array<Record<string, unknown>> = [];
   let liveUserMessage: Record<string, unknown> | undefined;
@@ -123,7 +125,7 @@ test('attaches and sends a real PNG, loads the user bubble and Agent image, then
     return route.fulfill({ contentType: 'text/event-stream', body: sse(events) });
   });
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   const addAttachment = page.getByRole('button', { name: 'Add Attachment', exact: true });
   await expect(addAttachment).toBeEnabled();
   const chooserPromise = page.waitForEvent('filechooser');
@@ -184,8 +186,26 @@ test('attaches and sends a real PNG, loads the user bubble and Agent image, then
     contentType: 'application/json',
     body: JSON.stringify({ approvals: [] }),
   }));
+  // The layer reads the server latest_run before mounting the restored runtime.
+  await page.route(/\/chat\/threads\/11111111-1111-4111-8111-111111111111$/, (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      thread: {
+        thread_id: '11111111-1111-4111-8111-111111111111',
+        title: 'Layer conversation',
+        title_source: 'auto',
+        title_version: 1,
+        created_at: new Date().toISOString(),
+        last_activity_at: new Date().toISOString(),
+        latest_run: { run_id: RUN_BASE, status: 'succeeded', terminal: true },
+      },
+    }),
+  }));
 
   await page.reload();
+  await page.getByRole('button', { name: 'Ask Stylist', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Stylist' })).toBeVisible();
 
   await expect(page.getByText('Earlier reply.', { exact: true })).toBeVisible();
   await expect(page.getByText('Silk Scarf', { exact: true })).toBeVisible();
@@ -199,6 +219,7 @@ test('attaches and sends a real PNG, loads the user bubble and Agent image, then
 test('renders the official ToolFallback Allow gate for add_wardrobe_item and loads the new wardrobe image after Allow', async ({
   authenticatedPage: page,
 }) => {
+  await installLayerRoutes(page, { threadId: '11111111-1111-4111-8111-111111111111' });
   await mockImages(page);
   const chatBodies: Array<Record<string, unknown>> = [];
   let posts = 0;
@@ -263,7 +284,7 @@ test('renders the official ToolFallback Allow gate for add_wardrobe_item and loa
     }),
   }));
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   const input = page.getByRole('textbox', { name: 'Message input', exact: true });
   await input.fill('Add the coat from the picture to my wardrobe.');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
@@ -289,6 +310,7 @@ test('shows the explicit Image unavailable placeholder with Retry when signing f
   authenticatedPage: page,
 }) => {
   const state = { unavailable: true };
+  await installLayerRoutes(page, { threadId: '11111111-1111-4111-8111-111111111111' });
   const { urlRequests } = await mockImages(page, state);
   await page.route('http://localhost:3000/chat', (route) => {
     if (route.request().method() !== 'POST') return route.fallback();
@@ -309,7 +331,7 @@ test('shows the explicit Image unavailable placeholder with Retry when signing f
     });
   });
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   const input = page.getByRole('textbox', { name: 'Message input', exact: true });
   await input.fill('Show me my coat.');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
@@ -335,6 +357,7 @@ test.describe('phone coarse-pointer official ImageZoom', () => {
   test('sizes the official trigger and Close zoomed image at 44 px and restores focus', async ({
     authenticatedPage: page,
   }) => {
+    await installLayerRoutes(page, { threadId: '11111111-1111-4111-8111-111111111111' });
     await mockImages(page);
     await page.route('http://localhost:3000/chat', (route) => {
       if (route.request().method() !== 'POST') return route.fallback();
@@ -354,7 +377,7 @@ test.describe('phone coarse-pointer official ImageZoom', () => {
         ]),
       });
     });
-    await page.goto('/stylist');
+    await openStylistLayer(page);
     const input = page.getByRole('textbox', { name: 'Message input', exact: true });
     await input.fill('Show my coat.');
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
@@ -381,6 +404,7 @@ test.describe('phone coarse-pointer official ImageZoom', () => {
   test('sizes the official Path A Allow and Deny controls at 44 px', async ({
     authenticatedPage: page,
   }) => {
+    await installLayerRoutes(page, { threadId: '11111111-1111-4111-8111-111111111111' });
     await mockImages(page);
     const chatBodies: Array<Record<string, unknown>> = [];
     await page.route('http://localhost:3000/chat', (route) => {
@@ -439,7 +463,7 @@ test.describe('phone coarse-pointer official ImageZoom', () => {
       }),
     }));
 
-    await page.goto('/stylist');
+    await openStylistLayer(page);
     const input = page.getByRole('textbox', { name: 'Message input', exact: true });
     await input.fill('Add the coat.');
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
@@ -466,6 +490,7 @@ test.describe('phone coarse-pointer official ImageZoom', () => {
 test('keeps the text and uploaded attachment after a 422 image_unavailable admission refusal and sends the restored draft on retry', async ({
   authenticatedPage: page,
 }) => {
+  await installLayerRoutes(page, { threadId: '11111111-1111-4111-8111-111111111111' });
   await mockImages(page);
   const chatBodies: Array<Record<string, unknown>> = [];
   let posts = 0;
@@ -493,7 +518,7 @@ test('keeps the text and uploaded attachment after a 422 image_unavailable admis
     });
   });
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   const addAttachment = page.getByRole('button', { name: 'Add Attachment', exact: true });
   await expect(addAttachment).toBeEnabled();
   const chooserPromise = page.waitForEvent('filechooser');

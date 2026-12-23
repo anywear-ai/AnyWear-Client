@@ -5,6 +5,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
@@ -13,6 +14,8 @@ import {
   HistoryIcon,
   Loader2Icon,
   MessageSquarePlusIcon,
+  Maximize2Icon,
+  Minimize2Icon,
   MinusIcon,
   SparklesIcon,
   SquarePenIcon,
@@ -28,7 +31,13 @@ import {
   type ChatThreadListPage,
 } from '../../lib/chat/chat-session-api';
 import { createSessionChatPointerHost } from '../../lib/chat/chat-pointer-host';
-import { useChatLayerStore, type ChatLayerSelection } from '../../store/chatLayerStore';
+import {
+  CHAT_LAYER_MIN_WIDTH,
+  chatLayerMaxWidth,
+  clampChatLayerWidth,
+  useChatLayerStore,
+  type ChatLayerSelection,
+} from '../../store/chatLayerStore';
 import {
   readLegacyChatPointer,
   removeLegacyChatPointer,
@@ -141,6 +150,15 @@ function PaneMessage({ title, children }: { readonly title: string; readonly chi
   );
 }
 
+function subscribeViewportWidth(listener: () => void): () => void {
+  window.addEventListener('resize', listener);
+  return () => window.removeEventListener('resize', listener);
+}
+
+function readViewportWidth(): number {
+  return window.innerWidth;
+}
+
 /**
  * One conversation identity's mounted runtime. It is keyed by the thread id by
  * the caller so a selection change tears the old runtime down and starts a
@@ -181,7 +199,6 @@ function SessionConversation({
   return (
     <StylistConversation
       pointers={pointers}
-      variant="session"
       initialComposerText={initialComposerText}
       onComposerTextChange={onComposerTextChange}
       onRunningChange={(next) => {
@@ -213,6 +230,9 @@ export default function StylistLayerHost() {
   const legacyAdoption = useChatLayerStore((state) => state.legacyAdoption);
   const notice = useChatLayerStore((state) => state.notice);
   const renamingThreadId = useChatLayerStore((state) => state.renamingThreadId);
+  const desktopWidth = useChatLayerStore((state) => state.desktopWidth);
+  const desktopMaximized = useChatLayerStore((state) => state.desktopMaximized);
+  const viewportWidth = useSyncExternalStore(subscribeViewportWidth, readViewportWidth, readViewportWidth);
   const adoptionRunRef = useRef(0);
   useEffect(() => () => { adoptionRunRef.current += 1; }, []);
   const subjectKey = useChatSessionStore((state) => state.subjectKey);
@@ -237,6 +257,8 @@ export default function StylistLayerHost() {
   const pillRef = useRef<HTMLButtonElement | null>(null);
   const conversationHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const lastConversationFocusRef = useRef<string | null>(null);
+  const dragRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
+  const suppressPillFocusRef = useRef(false);
 
   const listQuery = useChatThreadList(subjectKey, everOpened);
   const threads = useMemo(() => flattenThreadPages(listQuery.data), [listQuery.data]);
@@ -474,6 +496,12 @@ export default function StylistLayerHost() {
         requestAnimationFrame(() => headingRef.current?.focus());
       }
     } else if (phase === 'minimized') {
+      if (suppressPillFocusRef.current) {
+        // A primary pointerdown on the Workbench outside the normal desktop
+        // window minimizes without taking focus from that target (AC66).
+        suppressPillFocusRef.current = false;
+        return;
+      }
       requestAnimationFrame(() => pillRef.current?.focus());
     } else if (everOpened) {
       requestAnimationFrame(() => launcherRef.current?.focus());
@@ -541,6 +569,31 @@ export default function StylistLayerHost() {
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [phase]);
+
+  // ── Desktop outside pointerdown: minimize to the pill, not dismiss ──
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.button !== 0 || event.isPrimary === false) return;
+      const layer = useChatLayerStore.getState();
+      if (layer.phase !== 'summoned' || layer.desktopMaximized) return;
+      if (isPhoneRef.current) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const root = layerRef.current;
+      if (root === null || root.contains(target)) return;
+      if (target.closest('[data-slot="workbench-shell"]') === null) return;
+      // Stylist menus/dialogs/popovers are portalled outside the section; they
+      // keep their own pointer precedence and never trigger this minimize.
+      if (target.closest(
+        '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="dialog-overlay"]',
+      ) !== null) return;
+      suppressPillFocusRef.current = true;
+      layer.minimize();
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  }, []);
 
   // ── Android Back entry, after Dialogs/official overlays, before route pop ──
   useEffect(() => {
@@ -690,6 +743,14 @@ export default function StylistLayerHost() {
   }
 
   const layerSummoned = phase === 'summoned';
+  const maxWidth = chatLayerMaxWidth(viewportWidth);
+  const appliedWidth = desktopMaximized ? maxWidth : clampChatLayerWidth(desktopWidth, viewportWidth);
+  const updateDesktopWidth = (nextWidth: number) => {
+    useChatLayerStore.getState().setDesktopWidth(clampChatLayerWidth(Math.round(nextWidth), viewportWidth));
+  };
+  const layerStyle = !layerSummoned
+    ? { display: 'none' as const }
+    : isPhone ? undefined : { width: `${appliedWidth}px` };
   const className = cn(
     'bg-background ring-foreground/10 fixed inset-x-0 top-[4dvh] bottom-0 z-40 flex min-h-0 flex-col overflow-hidden rounded-t-xl pb-[env(safe-area-inset-bottom)] shadow-lg ring-1',
     'md:inset-x-auto md:top-4 md:right-4 md:bottom-4 md:left-auto md:w-[min(800px,calc(100vw-32px))] md:rounded-xl',
@@ -717,9 +778,71 @@ export default function StylistLayerHost() {
           data-state={phase}
           aria-label="Stylist"
           hidden={!layerSummoned}
-          style={layerSummoned ? undefined : { display: 'none' }}
+          style={layerStyle}
           className={className}
         >
+          {!isPhone && !desktopMaximized ? (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize Stylist window"
+              aria-valuemin={CHAT_LAYER_MIN_WIDTH}
+              aria-valuemax={maxWidth}
+              aria-valuenow={appliedWidth}
+              aria-valuetext={`${appliedWidth} pixels`}
+              tabIndex={0}
+              data-slot="stylist-resize-grip"
+              className="focus-visible:ring-ring absolute inset-y-0 left-0 z-20 flex w-3 cursor-col-resize touch-none items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-inset"
+              onPointerDown={(event) => {
+                if (event.button !== 0 || event.isPrimary === false) return;
+                event.preventDefault();
+                dragRef.current = {
+                  pointerId: event.pointerId,
+                  startX: event.clientX,
+                  startWidth: appliedWidth,
+                };
+                try {
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                } catch {
+                  // Pointer capture is unavailable in jsdom; the handler still works on the grip.
+                }
+              }}
+              onPointerMove={(event) => {
+                const drag = dragRef.current;
+                if (drag === null || drag.pointerId !== event.pointerId) return;
+                const next = clampChatLayerWidth(
+                  drag.startWidth + (drag.startX - event.clientX),
+                  viewportWidth,
+                );
+                if (next !== appliedWidth) updateDesktopWidth(next);
+              }}
+              onPointerUp={(event) => {
+                if (dragRef.current?.pointerId !== event.pointerId) return;
+                dragRef.current = null;
+                try {
+                  event.currentTarget.releasePointerCapture(event.pointerId);
+                } catch {
+                  // Already released or unsupported (jsdom).
+                }
+              }}
+              onPointerCancel={(event) => {
+                if (dragRef.current?.pointerId !== event.pointerId) return;
+                dragRef.current = null;
+              }}
+              onKeyDown={(event) => {
+                let next: number | null = null;
+                if (event.key === 'ArrowLeft') next = appliedWidth + 16;
+                else if (event.key === 'ArrowRight') next = appliedWidth - 16;
+                else if (event.key === 'Home') next = CHAT_LAYER_MIN_WIDTH;
+                else if (event.key === 'End') next = maxWidth;
+                if (next === null) return;
+                event.preventDefault();
+                updateDesktopWidth(next);
+              }}
+            >
+              <span aria-hidden="true" className="bg-muted-foreground/40 h-16 w-1.5 rounded-full transition-colors" />
+            </div>
+          ) : null}
           <header data-slot="stylist-layer-header" className="flex shrink-0 flex-col gap-1 border-b px-3 py-2">
             <div className="flex min-w-0 items-center gap-1">
               <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -763,6 +886,17 @@ export default function StylistLayerHost() {
                 </>
               ) : (
                 <>
+                  <LayerIconButton
+                    label={desktopMaximized ? 'Restore Stylist window' : 'Maximize Stylist window'}
+                    pressed={desktopMaximized}
+                    onClick={() => {
+                      useChatLayerStore.getState().setDesktopMaximized(!useChatLayerStore.getState().desktopMaximized);
+                    }}
+                  >
+                    {desktopMaximized
+                      ? <Minimize2Icon aria-hidden="true" />
+                      : <Maximize2Icon aria-hidden="true" />}
+                  </LayerIconButton>
                   <LayerIconButton
                     label="Minimize"
                     onClick={() => useChatLayerStore.getState().minimize()}

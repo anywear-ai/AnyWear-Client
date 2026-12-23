@@ -323,96 +323,27 @@ test('[c2] the transcript is the official vendored Thread, not an app-drawn fold
     'the page mounts the AG-UI runtime from @assistant-ui/react-ag-ui',
   );
   assert.match(page, /AssistantRuntimeProvider/, 'the page supplies the runtime to the primitives');
+  assert.match(page, /from '\.\.\/\.\.\/components\/stylist\/SessionThread'/, 'the shared conversation mounts the session Thread composition');
+  assert.match(page, /<SessionThread autoFocus=\{false\} components=\{sessionThreadComponents\} \/>/);
   assert.match(
     page,
-    /from '\.\.\/\.\.\/components\/stylist\/StylistThread'/,
-    'the page mounts the app-owned official-primitive Thread composition (#521)',
+    /const sessionThreadComponents = useMemo\(\(\) => \(\{\s*ComposerExtra: StylistComposerStatus,\s*AssistantMessage: SessionAssistantMessage,\s*TaskGroup: StylistTaskGroup,\s*\}\), \[\]\);/,
+    'only the ComposerExtra and approved SessionAssistantMessage composition slots are supplied',
   );
-  // #521: the phone ActionBars come from the official documented `autohide`
-  // prop on an app-owned composition of the same official primitives, never a
-  // CSS-unhidden bar or a vendor edit. Desktop keeps `not-last`; phone `never`.
-  const appThread = read(join(sourceRoot, 'components', 'stylist', 'StylistThread.tsx'));
-  assert.match(appThread, /ThreadPrimitive\.Root/, 'the app-owned Thread uses the official root');
-  assert.match(appThread, /ThreadPrimitive\.Messages/, 'the app-owned Thread uses official Messages');
-  assert.match(appThread, /ActionBarPrimitive\.Edit asChild/, 'earlier-user Edit is the official action');
-  assert.match(appThread, /autohide=\{isPhone \|\| focusWithin \? "never" : "not-last"\}/, 'ActionBars use the official autohide prop');
-  // Parity guard: apart from the phone `never` prop and the desktop focus-within
-  // override of that same documented prop, the app-owned composition is
-  // byte-for-byte the official Thread.
-  const officialThread = read(join(sourceRoot, 'components', 'assistant-ui', 'elements', 'thread.aui.tsx'));
-  const focusBlock = [
-    '      tabIndex={isPhone ? undefined : 0}',
-    '      onFocusCapture={() => setActionBarFocusWithin(true)}',
-    '      onBlurCapture={(event) => {',
-    '        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {',
-    '          setActionBarFocusWithin(false);',
-    '        }',
-    '      }}',
-    '',
-  ].join('\n');
-  const normalizedAppThread = appThread
-    .replace('import { DESKTOP_MEDIA_QUERY, useAppMode } from "@/mobile/widthPolicy";\n', '')
-    .replaceAll(/^[ \t]*\/\/ #521:.*\n/gm, '')
-    .replaceAll(/^[ \t]*\/\/ Desktop keeps the official hover\/focus reveal.*\n/gm, '')
-    .replaceAll(/^[ \t]*\/\/ Earlier-user Edit is reached.*\n/gm, '')
-    .replaceAll(/^[ \t]*\/\/ with phone `autohide="never"`; desktop keeps.*\n/gm, '')
-    .replaceAll(/^[ \t]*const isPhone = useAppMode\(\) === "phone";\n/gm, '')
-    .split('  const [actionBarFocusWithin, setActionBarFocusWithin] = useState(false);\n').join('')
-    .split('  const messageRootRef = useRef<HTMLDivElement | null>(null);\n').join('')
-    .split('      ref={messageRootRef}\n').join('')
-    .split([
-      '  useLayoutEffect(() => {',
-      '    if (!actionBarFocusWithin) return undefined;',
-      '    const desktop = window.matchMedia(DESKTOP_MEDIA_QUERY);',
-      '    const clearIfFocusLeft = () => {',
-      '      const root = messageRootRef.current;',
-      '      if (root && !root.contains(document.activeElement)) setActionBarFocusWithin(false);',
-      '    };',
-      '    let timer: number | undefined;',
-      '    const clearOnPhone = () => {',
-      '      if (desktop.matches) return;',
-      '      clearIfFocusLeft();',
-      '      if (timer !== undefined) window.clearTimeout(timer);',
-      '      timer = window.setTimeout(clearIfFocusLeft, 0);',
-      '    };',
-      '    desktop.addEventListener("change", clearOnPhone);',
-      '    return () => {',
-      '      desktop.removeEventListener("change", clearOnPhone);',
-      '      if (timer !== undefined) window.clearTimeout(timer);',
-      '    };',
-      '  }, [actionBarFocusWithin]);',
-      '',
-    ].join('\n')).join('')
-    .split(focusBlock).join('')
-    .split(' focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background').join('')
-    .split('<AssistantActionBar focusWithin={actionBarFocusWithin} />').join('<AssistantActionBar />')
-    .split('<UserActionBar focusWithin={actionBarFocusWithin} />').join('<UserActionBar />')
-    .split('const AssistantActionBar: FC<{ focusWithin: boolean }> = ({ focusWithin }) => {').join('const AssistantActionBar: FC = () => {')
-    .split('const UserActionBar: FC<{ focusWithin: boolean }> = ({ focusWithin }) => {').join('const UserActionBar: FC = () => {')
-    .split('autohide={isPhone || focusWithin ? "never" : "not-last"}').join('autohide="not-last"');
-  assert.equal(
-    normalizedAppThread,
-    officialThread,
-    'the app-owned Thread differs from the official composition only in the phone autohide and desktop focus-within seams',
-  );
-  // #500 registers the attachment adapter and the app-owned data renderer.
-  // #508 uses the documented `AssistantMessage` composition prop so the
-  // Refresh action can carry the validated whole-reply reloadTarget through
-  // the public `message.reload({ runConfig })` seam and the I+B pending
-  // selector can use the one pending-root slot; its app-owned component
-  // composes the same official primitives and vendored elements. Every other
-  // transcript, message, tool and approval slot stays the official default,
-  // and no vendored official file is edited.
-  assert.match(
-    page,
-    /<Thread autoFocus=\{false\} components=\{threadComponents\} \/>/,
-    'the official Thread renders the whole conversation with the official defaults',
-  );
-  assert.match(
-    page,
-    /const threadComponents = useMemo\(\(\) => \(\{\s*ComposerExtra: StylistComposerStatus,\s*AssistantMessage: StylistAssistantMessage,\s*TaskGroup: StylistTaskGroup,\s*\}\), \[\]\);/,
-    'only the ComposerExtra and approved AssistantMessage composition slots are supplied',
-  );
+  assert.doesNotMatch(page, /export default function StylistPage/, 'no legacy StylistPage default export exists');
+  assert.doesNotMatch(page, /variant === 'delivered'|variant="delivered"|variant = 'delivered'/, 'no delivered variant remains in the shared conversation');
+  assert.equal(existsSync(join(sourceRoot, 'components', 'stylist', 'StylistThread.tsx')), false, 'the delivered StylistThread route composition is removed');
+  assert.equal(existsSync(join(sourceRoot, 'layouts', 'shell', 'ChatEntry.tsx')), false, 'the retired top-row Ask Stylist entry is removed');
+  // #521/#528: the session Thread is the app-owned official-primitive composition;
+  // phone Actions use the documented `autohide` prop and the #528-excluded
+  // edit/refresh/branch controls are not rendered at all.
+  const sessionThread = read(join(sourceRoot, 'components', 'stylist', 'SessionThread.tsx'));
+  assert.match(sessionThread, /ThreadPrimitive\.Root/, 'the session Thread uses the official root');
+  assert.match(sessionThread, /ThreadPrimitive\.Messages/, 'the session Thread uses official Messages');
+  assert.match(sessionThread, /autohide=\{isPhone \|\| focusWithin \? "never" : "not-last"\}/, 'session ActionBars use the official autohide prop');
+  assert.doesNotMatch(sessionThread, /ActionBarPrimitive\.Edit|ActionBarPrimitive\.RefreshRun|BranchPickerPrimitive/, 'the #528-excluded controls are not part of the session Thread');
+  assert.match(page, /const replyRefreshControls = useMemo<ReplyRefreshControls>\(\(\) => \(\{[\s\S]*?\}\), \[refreshOrchestrator\]\);/);
+  assert.match(page, /<SessionThread autoFocus=\{false\} components=\{sessionThreadComponents\} \/>/);
   assert.doesNotMatch(
     page,
     /(?:Welcome|Indicator|ToolFallback|ToolGroup|ReasoningGroup)\s*:/,
@@ -467,10 +398,7 @@ test('[c3] the framework-free core seam is agent-adapter.ts, and React lives onl
     .filter((file) => /chat|stylist/i.test(relative(root, file)))
     .filter((file) => !relative(root, file).includes(join('components', 'stylist')))
     .filter((file) => !relative(root, file).includes(join('pages', 'stylist')))
-    // The shell's `Ask Stylist` entry is UI chrome, not chat plumbing: it renders
-    // a `NavLink` and owns the `Ctrl+/` listener, so it is a React module by
-    // construction, like the two chat surfaces excluded above.
-    .filter((file) => !relative(root, file).includes(join('layouts', 'shell', 'ChatEntry.tsx')));
+    ;
   assert.deepEqual(
     chatNamedProductionFiles
       .filter((file) => findReactImports(read(file), file).length > 0)

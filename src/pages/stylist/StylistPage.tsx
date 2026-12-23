@@ -24,14 +24,12 @@ import {
 } from '@assistant-ui/react-ag-ui';
 import { EventType, type AssistantMessage, type Interrupt, type Message } from '@ag-ui/client';
 
-import { Thread } from '../../components/stylist/StylistThread';
 import { SessionThread } from '../../components/stylist/SessionThread';
 import { SessionAssistantMessage } from '../../components/stylist/SessionThread';
 import ChatErrorBanner from '../../components/stylist/ChatErrorBanner';
 import StopRequestNotice from '../../components/stylist/StopRequestNotice';
 import StylistComposerStatus from '../../components/stylist/StylistComposerStatus';
 import StylistImageDataRenderer from '../../components/stylist/StylistImageDataRenderer';
-import { StylistAssistantMessage } from '../../components/stylist/VerifiedAssistantMessage';
 import StylistTaskGroup from '../../components/stylist/StylistTaskCard';
 import {
   PendingReplacementDenyContext,
@@ -77,7 +75,6 @@ import {
 } from '../../lib/chat/durable-stop';
 import type { ReplacementDescriptor } from '../../lib/chat/replacement-identity';
 import type { ChatPointerHost } from '../../lib/chat/chat-pointer-host';
-import { createLegacyChatPointerHost } from '../../lib/chat/chat-pointer-host';
 import {
   ReplyRefreshOrchestrator,
   failureFromRunErrorEvent,
@@ -539,12 +536,6 @@ function useRuntimePendingInterrupts(runtime: AgUiAssistantRuntime, epoch: numbe
 export interface StylistConversationProps {
   /** Where this runtime reads/writes its per-conversation recovery pointers. */
   readonly pointers: ChatPointerHost;
-  /**
-   * `delivered` keeps the delivered `/stylist` Thread composition (its controls
-   * included); `session` is the #517 summoned layer, where the #528-excluded
-   * controls are not rendered at all.
-   */
-  readonly variant?: 'delivered' | 'session';
   /** Session only: the in-memory composer draft restored on remount. */
   readonly initialComposerText?: string;
   /** Session only: remembers the unsent text per conversation (memory-only). */
@@ -558,13 +549,12 @@ export interface StylistConversationProps {
 /**
  * The conversation runtime.
  *
- * One full-height column: the app error banner above the official `Thread`.
- * The delivered `/stylist` page passes the legacy single-thread pointer store;
- * the #517 summoned layer passes one thread's per-subject pointer entry.
+ * One full-height column: the app error banner above the official summoned
+ * layer's session `Thread` composition. There is no legacy route page; the
+ * #517 summoned layer passes one thread's per-subject pointer entry.
  */
 export function StylistConversation({
   pointers,
-  variant = 'delivered',
   initialComposerText,
   onComposerTextChange,
   onRunningChange,
@@ -719,12 +709,12 @@ export function StylistConversation({
     try {
       return await agent.readThreadHistory(threadId);
     } catch (error) {
-      if (variant === 'session' && error instanceof HistoryReadError && error.status === 404) {
+      if (error instanceof HistoryReadError && error.status === 404) {
         onMissingThreadRef.current?.();
       }
       throw error;
     }
-  }, [agent, variant]);
+  }, [agent]);
 
   /**
    * The history adapter the official runtime loads once on mount. It reads the
@@ -745,14 +735,8 @@ export function StylistConversation({
       if (threadId !== null) {
         try {
           historyEntries = await readThreadHistory(threadId);
-        } catch (error) {
-          // A brand-new conversation's persisted thread has no run yet; its 404
-          // means "no history". Every other failure is the retryable banner.
-          if (variant === 'delivered' && error instanceof HistoryReadError && error.status === 404 && durableRunId === null) {
-            historyEntries = [];
-          } else {
-            failed = true;
-          }
+        } catch {
+          failed = true;
         }
       }
       if (!failed) canonicalHistoryRef.current = historyEntries;
@@ -870,7 +854,7 @@ export function StylistConversation({
         return { messages: [] };
       }
     },
-  }), [agent, resolveImages, thinkingVisible, setRecoveryRunId, applyPendingReplyDisplay, readThreadHistory, variant, pointers]);
+  }), [agent, resolveImages, thinkingVisible, setRecoveryRunId, applyPendingReplyDisplay, readThreadHistory, pointers]);
 
   const imageInputAvailable = capabilities?.imageInput.available === true;
   const adapters = useMemo(() => ({
@@ -1758,27 +1742,26 @@ export function StylistConversation({
     onRunningChangeRef.current = onRunningChange;
   }, [onRunningChange]);
   useEffect(() => {
-    if (variant !== 'session') return;
     onRunningChangeRef.current?.(running);
-  }, [variant, running]);
+  }, [running]);
 
   // Session layer only: restore this conversation's in-memory composer draft
   // after a selection switch, and remember every text change for the next
   // remount. Attachments stay with the mounted runtime; the text is the draft.
   const composerDraftApplied = useRef(false);
   useEffect(() => {
-    if (variant !== 'session' || composerDraftApplied.current) return;
+    if (composerDraftApplied.current) return;
     composerDraftApplied.current = true;
     if (initialComposerText !== undefined && initialComposerText !== '') {
       runtime.thread.composer.setText(initialComposerText);
     }
-  }, [variant, runtime, initialComposerText]);
+  }, [runtime, initialComposerText]);
   useEffect(() => {
-    if (variant !== 'session' || onComposerTextChange === undefined) return undefined;
+    if (onComposerTextChange === undefined) return undefined;
     return runtime.thread.composer.subscribe(() => {
       onComposerTextChange(runtime.thread.composer.getState().text);
     });
-  }, [variant, runtime, onComposerTextChange]);
+  }, [runtime, onComposerTextChange]);
 
   const pending = useRuntimePendingInterrupts(runtime, epoch);
   const parked = pending.length > 0;
@@ -2602,11 +2585,6 @@ export function StylistConversation({
     onBlockingChange: setAttachmentBlocked,
   }), [capabilitiesLoaded, capabilities, issue]);
 
-  const threadComponents = useMemo(() => ({
-    ComposerExtra: StylistComposerStatus,
-    AssistantMessage: StylistAssistantMessage,
-    TaskGroup: StylistTaskGroup,
-  }), []);
   // The #517 summoned layer renders the same official assistant-ui primitives
   // without the #528-excluded earlier-user Edit, arbitrary-reply Refresh/Reload,
   // view-original/rollback reveal and BranchPicker controls.
@@ -2645,10 +2623,8 @@ export function StylistConversation({
           <StylistComposerStatusContext.Provider value={composerStatus}>
             <div
               data-slot="stylist-conversation"
-              data-variant={variant}
               className="flex min-h-0 flex-1 flex-col gap-4"
             >
-              {variant === 'delivered' ? <h1 className="sr-only">Stylist</h1> : null}
               <ChatErrorBanner
                 failure={shown}
                 onReattach={reattach}
@@ -2680,9 +2656,7 @@ export function StylistConversation({
                     <ChildGateApprovalContext.Provider value={respondToChildGate}>
                       <PendingReplacementDenyContext.Provider value={denyReplacement}>
                         <PendingReplyContext.Provider value={pendingReplyDisplay}>
-                          {variant === 'session'
-                            ? <SessionThread autoFocus={false} components={sessionThreadComponents} />
-                            : <Thread autoFocus={false} components={threadComponents} />}
+                          <SessionThread autoFocus={false} components={sessionThreadComponents} />
                         </PendingReplyContext.Provider>
                       </PendingReplacementDenyContext.Provider>
                     </ChildGateApprovalContext.Provider>
@@ -2695,14 +2669,4 @@ export function StylistConversation({
       </ReplyRefreshContext.Provider>
     </AssistantRuntimeProvider>
   );
-}
-
-/**
- * The delivered `/stylist` route entry. The #517 summoned layer mounts the same
- * conversation runtime from the app shell (`StylistLayer`) against the
- * per-subject v4 store instead.
- */
-export default function StylistPage() {
-  const pointers = useMemo(() => createLegacyChatPointerHost(), []);
-  return <StylistConversation pointers={pointers} variant="delivered" />;
 }

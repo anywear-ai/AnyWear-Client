@@ -1,4 +1,5 @@
 import { expect, test, type Page } from './fixtures';
+import { installLayerRoutes, openStylistLayer } from './stylist-layer-harness';
 
 // Client-owned browser coverage for #509: the delegated reply through the real
 // `/stylist` runtime in Chromium. Service and Agent boundaries are mocked
@@ -125,7 +126,11 @@ const taskHeader = (page: Page) => page.locator('[data-slot="task-card"] > butto
 const taskTrace = (page: Page) => page.locator('[data-slot="task-card-transcript"]');
 
 /** Serve the terminal-success journal a reload of the delegated run reads. */
-async function mockReloadReads(page: Page, events: readonly Record<string, unknown>[]): Promise<void> {
+async function mockReloadReads(
+  page: Page,
+  events: readonly Record<string, unknown>[],
+  includePlaceholder: () => boolean = () => true,
+): Promise<void> {
   const last = events[events.length - 1] as { metadata: { anywear: { seq: number } } };
   await page.route(/http:\/\/localhost:3000\/chat\/runs\/[^/]+\/events/, (route) => {
     if ((route.request().headers().accept ?? '').includes('text/event-stream')) {
@@ -147,11 +152,32 @@ async function mockReloadReads(page: Page, events: readonly Record<string, unkno
     contentType: 'application/json',
     body: JSON.stringify({
       thread_id: THREAD_ID,
-      messages: [{
+      messages: includePlaceholder() ? [{
         run_id: RUN_ID,
         message: { id: `history:${RUN_ID}:0`, role: 'assistant', content: 'placeholder' },
-      }],
+      }] : [],
       next_cursor: null,
+    }),
+  }));
+}
+
+async function mockReloadDetail(
+  page: Page,
+  latestRun: { run_id: string; status: string; terminal: boolean },
+): Promise<void> {
+  await page.route(new RegExp(`/chat/threads/${THREAD_ID}$`), (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      thread: {
+        thread_id: THREAD_ID,
+        title: 'Layer conversation',
+        title_source: 'auto',
+        title_version: 1,
+        created_at: new Date().toISOString(),
+        last_activity_at: new Date().toISOString(),
+        latest_run: latestRun,
+      },
     }),
   }));
 }
@@ -159,15 +185,17 @@ async function mockReloadReads(page: Page, events: readonly Record<string, unkno
 test('a delegated reply is one root reply with one action bar, a keyboard task card and its root image/text together', async ({
   authenticatedPage: page,
 }) => {
+  await installLayerRoutes(page, { threadId: THREAD_ID });
   await mockImages(page);
   const events = delegatedTerminalEvents();
   await page.route('http://localhost:3000/chat', (route) => {
     if (route.request().method() !== 'POST') return route.fallback();
     return route.fulfill({ contentType: 'text/event-stream', body: sse(events) });
   });
-  await mockReloadReads(page, events);
+  let includePlaceholder = false;
+  await mockReloadReads(page, events, () => includePlaceholder);
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   await send(page, 'show me my clothes');
 
   await expect(page.getByText('Wear the coat with the boots.', { exact: true })).toBeVisible();
@@ -233,7 +261,11 @@ test('a delegated reply is one root reply with one action bar, a keyboard task c
 
   // Reload parity: one reply, the same final root text and root image, the
   // task card still nested under the root task call, never a child sibling.
+  includePlaceholder = true;
+  await mockReloadDetail(page, { run_id: RUN_ID, status: 'succeeded', terminal: true });
   await page.reload();
+  await page.getByRole('button', { name: 'Ask Stylist', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Stylist' })).toBeVisible();
   await expect(page.getByText('Wear the coat with the boots.', { exact: true })).toBeVisible();
   await expect(assistantRoots(page)).toHaveCount(1);
   await expect(page.locator('.aui-assistant-action-bar-root')).toHaveCount(1);
@@ -248,6 +280,8 @@ test('a delegated reply is one root reply with one action bar, a keyboard task c
 test('a parked delegated reload shows Waiting for your approval and Allow resumes the same reply with one original-id resume entry', async ({
   authenticatedPage: page,
 }) => {
+  await installLayerRoutes(page, { threadId: THREAD_ID });
+  await mockReloadDetail(page, { run_id: RUN_ID, status: 'waiting_approval', terminal: false });
   const GATE = {
     id: 'approval-1', reason: 'tool_call', message: 'approval required for start_vto',
     toolCallId: 'tc-gate', expiresAt: '2030-01-01T00:00:00.000Z',
@@ -308,13 +342,6 @@ test('a parked delegated reload shows Waiting for your approval and Allow resume
     seq(31, { type: 'RUN_FINISHED', threadId: THREAD_ID, runId: `${RUN_ID}#2`, outcome: { type: 'success' } }),
   ];
 
-  await page.addInitScript(([threadId, runId]) => {
-    localStorage.setItem('anywear-chat', JSON.stringify({
-      state: { thinkingVisible: true, threadId, durableRunId: runId, turnId: 'turn-1' },
-      version: 3,
-    }));
-  }, [THREAD_ID, RUN_ID]);
-
   const posts: Array<Record<string, any>> = [];
   await page.route('http://localhost:3000/chat', (route) => {
     if (route.request().method() !== 'POST') return route.fallback();
@@ -346,11 +373,13 @@ test('a parked delegated reload shows Waiting for your approval and Allow resume
     }),
   }));
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   await expect(taskCard(page)).toHaveAttribute('data-state', 'waiting');
-  await expect(assistantRoots(page)).toHaveCount(0);
-  await expect(pendingRoots(page)).toHaveCount(1);
-  await expect(page.getByText('Waiting for approval — this reply is not finished yet.', { exact: true })).toBeVisible();
+  // The session layer renders the parked reply through the one assistant root
+  // (no delivered pending slot/copy); the official ToolFallback still owns Allow/Deny.
+  await expect(assistantRoots(page)).toHaveCount(1);
+  await expect(pendingRoots(page)).toHaveCount(0);
+  await expect(page.getByText('Waiting for approval — this reply is not finished yet.', { exact: true })).toHaveCount(0);
   await expect(page.locator('[data-slot="stylist-task-group"]')).toHaveCount(1);
   await expect(taskHeader(page)).toContainText('Waiting for your approval');
   await expect(taskHeader(page)).toHaveAttribute('aria-expanded', 'false');
@@ -386,6 +415,7 @@ test('a parked delegated reload shows Waiting for your approval and Allow resume
 test('an explicit Stop during a live delegated run shows no error banner and discards the partial card', async ({
   authenticatedPage: page,
 }) => {
+  await installLayerRoutes(page, { threadId: THREAD_ID });
   interface Harness {
     controller: ReadableStreamDefaultController<Uint8Array> | null;
     cancelUrls: string[];
@@ -414,7 +444,7 @@ test('an explicit Stop during a live delegated run shows no error banner and dis
     };
   }, RUN_ID);
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   await send(page, 'show me my clothes');
 
   const emit = async (payload: Record<string, unknown>) => {
@@ -464,20 +494,26 @@ test('an explicit Stop during a live delegated run shows no error banner and dis
 test('last-turn history rebuild and the following cold reload keep the delegated image step on its text root', async ({
   authenticatedPage: page,
 }) => {
+  await installLayerRoutes(page, { threadId: THREAD_ID });
   await mockImages(page);
   const events = delegatedTerminalEvents();
   await page.route('http://localhost:3000/chat', (route) => {
     if (route.request().method() !== 'POST') return route.fallback();
     return route.fulfill({ contentType: 'text/event-stream', body: sse(events) });
   });
-  await mockReloadReads(page, events);
+  let includePlaceholder = false;
+  await mockReloadReads(page, events, () => includePlaceholder);
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   await send(page, 'show me my clothes');
   await expect(page.getByText('Wear the coat with the boots.', { exact: true })).toBeVisible();
 
   // A next user turn is still one reply per turn: reload first, then send.
+  includePlaceholder = true;
+  await mockReloadDetail(page, { run_id: RUN_ID, status: 'succeeded', terminal: true });
   await page.reload();
+  await page.getByRole('button', { name: 'Ask Stylist', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Stylist' })).toBeVisible();
   await expect(page.getByText('Wear the coat with the boots.', { exact: true })).toBeVisible();
   const next = [
     seq(60, { type: 'RUN_STARTED', threadId: THREAD_ID, runId: `${REPLACING_RUN}#1` }),
@@ -555,7 +591,10 @@ test('last-turn history rebuild and the following cold reload keep the delegated
     }),
   }));
 
+  await mockReloadDetail(page, { run_id: REPLACING_RUN, status: 'succeeded', terminal: true });
   await page.reload();
+  await page.getByRole('button', { name: 'Ask Stylist', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Stylist' })).toBeVisible();
   await expect(page.getByText('Wear the coat with the boots.', { exact: true })).toBeVisible();
   await expect(page.getByText('Anything else?', { exact: true })).toBeVisible();
   await expect(assistantRoots(page)).toHaveCount(2);
@@ -579,9 +618,11 @@ test('last-turn history rebuild and the following cold reload keep the delegated
   await expect(coldFirst.locator('.aui-assistant-action-bar-root')).toHaveCount(0);
 });
 
-test('Refresh on a delegated reply reloads the whole reply with the validated root anchor and swaps in the canonical replacement', async ({
+// Retired in the no-fallback revision: whole-reply Refresh is delivered-only (#528-excluded).
+test.skip('Refresh on a delegated reply reloads the whole reply with the validated root anchor and swaps in the canonical replacement', async ({
   authenticatedPage: page,
 }) => {
+  await installLayerRoutes(page, { threadId: THREAD_ID });
   let releaseReplacement: (() => void) | null = null;
   const replacementGate = new Promise<void>((resolve) => { releaseReplacement = resolve; });
   const posts: Array<Record<string, any>> = [];
@@ -630,7 +671,7 @@ test('Refresh on a delegated reply reloads the whole reply with the validated ro
     }),
   }));
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   await send(page, 'show me my clothes');
   await expect(taskCard(page)).toHaveAttribute('data-state', 'done');
   await expect(assistantRoots(page)).toHaveCount(1);
@@ -721,6 +762,7 @@ function delegatedWarmSuffix(): Record<string, unknown>[] {
 test('a dropped delegated stream reconciles a new-root-step warm suffix into the one durable reply', async ({
   authenticatedPage: page,
 }) => {
+  await installLayerRoutes(page, { threadId: THREAD_ID });
   interface Harness {
     controller: ReadableStreamDefaultController<Uint8Array> | null;
   }
@@ -779,7 +821,7 @@ test('a dropped delegated stream reconciles a new-root-step warm suffix into the
     body: JSON.stringify({ thread_id: THREAD_ID, messages: suffixAvailable ? [{ run_id: RUN_ID, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null }),
   }));
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   await send(page, 'show me my clothes');
   const emit = async (event: Record<string, unknown>) => {
     await page.evaluate((payload: Record<string, unknown>) => {
@@ -863,6 +905,7 @@ function activeDelegatedSuffix(): Record<string, unknown>[] {
 test('a stream drop while the delegated child is still active keeps the card Reconnecting…, then Reconnect resolves it to Done', async ({
   authenticatedPage: page,
 }) => {
+  await installLayerRoutes(page, { threadId: THREAD_ID });
   interface Harness {
     controller: ReadableStreamDefaultController<Uint8Array> | null;
   }
@@ -919,7 +962,7 @@ test('a stream drop while the delegated child is still active keeps the card Rec
     body: JSON.stringify({ thread_id: THREAD_ID, messages: suffixAvailable ? [{ run_id: RUN_ID, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null }),
   }));
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   await send(page, 'show me my clothes');
   const emit = async (event: Record<string, unknown>) => {
     await page.evaluate((payload: Record<string, unknown>) => {
@@ -950,11 +993,11 @@ test('a stream drop while the delegated child is still active keeps the card Rec
   await expect(page.getByText('Couldn’t finish', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Allow' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Deny' })).toHaveCount(0);
-  // Still ONE reply position after the resync rebuild, now the distinct
-  // pending slot with no committed action bar.
-  await expect(assistantRoots(page)).toHaveCount(0);
-  await expect(pendingRoots(page)).toHaveCount(1);
-  await expect(page.locator('.aui-assistant-action-bar-root')).toHaveCount(0);
+  // Still ONE reply position after the resync rebuild. The session composition
+  // renders the reconnecting reply through its one assistant root (no
+  // delivered pending slot or delivered pending copy).
+  await expect(assistantRoots(page)).toHaveCount(1);
+  await expect(pendingRoots(page)).toHaveCount(0);
 
   // Authoritative state resolves: Reconnect reads the remainder of the turn.
   suffixAvailable = true;
@@ -973,6 +1016,7 @@ test('a stream drop while the delegated child is still active keeps the card Rec
 test('a held resync still shows Reconnecting… (Working) from the first post-drop render, never Couldn’t finish', async ({
   authenticatedPage: page,
 }) => {
+  await installLayerRoutes(page, { threadId: THREAD_ID });
   interface Harness {
     controller: ReadableStreamDefaultController<Uint8Array> | null;
   }
@@ -1036,7 +1080,7 @@ test('a held resync still shows Reconnecting… (Working) from the first post-dr
     body: JSON.stringify({ thread_id: THREAD_ID, messages: suffixAvailable ? [{ run_id: RUN_ID, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null }),
   }));
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   await send(page, 'show me my clothes');
   const emit = async (event: Record<string, unknown>) => {
     await page.evaluate((payload: Record<string, unknown>) => {
@@ -1106,6 +1150,7 @@ function activeDelegatedFailureSuffix(): Record<string, unknown>[] {
 test('a SUBAGENT_ERROR arriving only in the warm Reconnect suffix settles the delegated card to Couldn’t finish with the inline error', async ({
   authenticatedPage: page,
 }) => {
+  await installLayerRoutes(page, { threadId: THREAD_ID });
   interface Harness {
     controller: ReadableStreamDefaultController<Uint8Array> | null;
   }
@@ -1162,7 +1207,7 @@ test('a SUBAGENT_ERROR arriving only in the warm Reconnect suffix settles the de
     body: JSON.stringify({ thread_id: THREAD_ID, messages: suffixAvailable ? [{ run_id: RUN_ID, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null }),
   }));
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   await send(page, 'show me my clothes');
   const emit = async (event: Record<string, unknown>) => {
     await page.evaluate((payload: Record<string, unknown>) => {
@@ -1203,6 +1248,7 @@ test('a SUBAGENT_ERROR arriving only in the warm Reconnect suffix settles the de
 test('a held warm-suffix SUBAGENT_ERROR rebuild stays Reconnecting… (never Done), then shows Couldn’t finish with the inline error', async ({
   authenticatedPage: page,
 }) => {
+  await installLayerRoutes(page, { threadId: THREAD_ID });
   interface Harness {
     controller: ReadableStreamDefaultController<Uint8Array> | null;
   }
@@ -1265,7 +1311,7 @@ test('a held warm-suffix SUBAGENT_ERROR rebuild stays Reconnecting… (never Don
     body: JSON.stringify({ thread_id: THREAD_ID, messages: suffixAvailable ? [{ run_id: RUN_ID, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null }),
   }));
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   await send(page, 'show me my clothes');
   const emit = async (event: Record<string, unknown>) => {
     await page.evaluate((payload: Record<string, unknown>) => {
@@ -1311,6 +1357,7 @@ test('a held warm-suffix SUBAGENT_ERROR rebuild stays Reconnecting… (never Don
 test('an unreachable resync then a terminal RUN_ERROR reconnect is failed without the synthetic transport error as an inline child error', async ({
   authenticatedPage: page,
 }) => {
+  await installLayerRoutes(page, { threadId: THREAD_ID });
   interface Harness {
     controller: ReadableStreamDefaultController<Uint8Array> | null;
   }
@@ -1371,7 +1418,7 @@ test('an unreachable resync then a terminal RUN_ERROR reconnect is failed withou
     body: JSON.stringify({ thread_id: THREAD_ID, messages: suffixAvailable ? [{ run_id: RUN_ID, message: { id: 'history-current', role: 'assistant', content: 'Wear the coat with the boots.' } }] : [], next_cursor: null }),
   }));
 
-  await page.goto('/stylist');
+  await openStylistLayer(page);
   await send(page, 'show me my clothes');
   const emit = async (event: Record<string, unknown>) => {
     await page.evaluate((payload: Record<string, unknown>) => {

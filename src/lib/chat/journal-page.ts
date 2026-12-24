@@ -197,17 +197,20 @@ export function applyJournalEvent(state: JournalMessageState, row: JournalEventL
   }
 
   if (!hasText(toolCallId)) return state;
-  const owner = assistants.find((message) => message.toolCalls?.some((call) => call.id === toolCallId));
   if (type === EventType.TOOL_CALL_START) {
     const { parentMessageId, toolCallName } = event;
     if (!hasText(toolCallName)) return state;
     const scope = subagentRunIdOf(event);
-    // A child-scoped call belongs to a message of its own run. A root record
-    // with the same id is never its owner, and a root call keeps the old
-    // trailing-assistant fallback when the wire names no parent.
+    // A call belongs only to a message of its own scope. The owner, the named
+    // parent and the trailing-assistant fallback all use that scope; a child
+    // call never reaches a root message, and a root call never reaches a
+    // trailing child. With no same-scope assistant the call opens a message of
+    // its own, scoped to this event.
+    const sameScope = assistants.filter((message) => scopeOf(message) === scope);
+    const owner = sameScope.find((message) => message.toolCalls?.some((call) => call.id === toolCallId));
     const parent = owner ?? (hasText(parentMessageId)
-      ? assistants.find((message) => message.id === parentMessageId && scopeOf(message) === scope)
-      : scope === undefined ? assistants[assistants.length - 1] : undefined);
+      ? sameScope.find((message) => message.id === parentMessageId)
+      : sameScope[sameScope.length - 1]);
     const parentIdTaken = hasText(parentMessageId)
       && assistants.some((message) => message.id === parentMessageId && scopeOf(message) !== scope);
     const id = parent?.id ?? (hasText(parentMessageId) && !parentIdTaken ? parentMessageId : `call:${toolCallId}`);
@@ -220,15 +223,20 @@ export function applyJournalEvent(state: JournalMessageState, row: JournalEventL
       if (call.function.name === toolCallName) return state;
       calls[index] = { ...call, function: { ...call.function, name: toolCallName } };
     }
-    return putAssistant(state, {
+    const next: AssistantMessage = {
       ...parent,
       id,
       role: 'assistant',
-      ...(scope === undefined ? {} : { subagentRunId: scope }),
       toolCalls: calls,
-    });
+    };
+    // The written message carries the event's scope, never a parent's spread
+    // attribution. Root events must leave the optional field absent.
+    if (scope === undefined) delete next.subagentRunId;
+    else next.subagentRunId = scope;
+    return putAssistant(state, next);
   }
 
+  const owner = assistants.find((message) => message.toolCalls?.some((call) => call.id === toolCallId));
   if (!owner) return state;
   if (type === EventType.TOOL_CALL_ARGS && hasText(delta)) {
     return putAssistant(state, {

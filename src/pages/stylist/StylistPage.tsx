@@ -377,8 +377,11 @@ export interface StylistConversationProps {
   readonly onRunningChange?: (running: boolean) => void;
   /** Session only: a conversation-scoped read returned 404 for the selected chat. */
   readonly onMissingThread?: () => void;
-  /** Test/session observer: the live official runtime (repository inspection). */
-  readonly onRuntime?: (runtime: AgUiAssistantRuntime) => void;
+  /**
+   * Test/session observer: the live official runtime (repository inspection)
+   * and a trigger for a real revision-gate transition (stale-reload fencing).
+   */
+  readonly onRuntime?: (runtime: AgUiAssistantRuntime, armRevisionGate?: () => number) => void;
 }
 
 /**
@@ -862,8 +865,8 @@ export function StylistConversation({
 
   // Test/session observer: expose the live official runtime once mounted.
   useEffect(() => {
-    onRuntime?.(runtime);
-  }, [runtime, onRuntime]);
+    onRuntime?.(runtime, armRevisionGate);
+  }, [runtime, onRuntime, armRevisionGate]);
 
   /**
    * The canonical success check for a pending newest-leaf Retry (#528).
@@ -1044,17 +1047,33 @@ export function StylistConversation({
    * Rebuilds the whole conversation from the current canonical history page.
    * Used after a confirmed cancellation/reservation loss: the server projection
    * is the only membership authority (#528), never a local trim.
+   *
+   * The reload owns `gateToken` through the whole rebuild: it stays armed while
+   * the history page is read, while images hydrate, and until the synchronous
+   * thread replacement has committed. A superseded token (a newer transition,
+   * or unmount clearing the ref to 0) aborts every post-await step without
+   * adopting the stale page; the gate is released only after that commit or on
+   * the error paths so a failure cannot wedge the composer.
    */
   const reloadCanonicalNow = useCallback(async (): Promise<void> => {
     const gateToken = revisionGateRef.current;
     const threadId = pointers.getThreadId();
-    if (threadId === null) {
-      releaseRevisionGate(gateToken);
-      replaceCanonicalThread(runtime, []);
-      return;
-    }
     try {
-      const page = await readThreadHistory(threadId);
+      if (threadId === null) {
+        replaceCanonicalThread(runtime, []);
+        return;
+      }
+      let page: ThreadHistoryPage;
+      try {
+        page = await agent.readThreadHistory(threadId);
+      } catch (error) {
+        if (revisionGateRef.current === gateToken
+          && error instanceof HistoryReadError && error.status === 404) {
+          onMissingThreadRef.current?.();
+        }
+        return;
+      }
+      if (revisionGateRef.current !== gateToken) return;
       const messages = await buildConversationHistory({
         historyEntries: page.entries,
         currentRunId: null,
@@ -1062,19 +1081,25 @@ export function StylistConversation({
         showThinking: thinkingVisible,
         resolveImages,
       });
+      if (revisionGateRef.current !== gateToken) return;
+      adoptHistoryPage(page);
       replaceCanonicalThread(runtime, messages);
       applyPendingReplyDisplay(null);
       setEpoch((value) => value + 1);
     } catch {
-      releaseRevisionGate(gateToken);
       // Keep the last canonical view; the disconnected banner owns recovery.
+    } finally {
+      // Only the gate this reload owns: a superseded or unmounted token belongs
+      // to someone else (or was cleared to 0), so this is then a no-op.
+      releaseRevisionGate(gateToken);
     }
   }, [
+    agent,
     pointers,
     runtime,
-    readThreadHistory,
     thinkingVisible,
     resolveImages,
+    adoptHistoryPage,
     applyPendingReplyDisplay,
     releaseRevisionGate,
   ]);

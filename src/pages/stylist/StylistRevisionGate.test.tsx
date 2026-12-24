@@ -343,7 +343,9 @@ describe('StylistPage — terminal revision-adoption gate (#528)', () => {
     await expectSendBlockedDuring({ posts }, 1);
 
     held.resolve(json(historyPage('1', canonical)));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    await waitFor(() => expect(
+      (screen.getByRole('textbox', { name: 'Message input' }) as HTMLTextAreaElement).value,
+    ).toBe(''));
     await sendTurn('Second question');
     await waitFor(() => expect(posts).toHaveLength(2));
     expect(posts[1]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('1');
@@ -430,7 +432,9 @@ describe('StylistPage — terminal revision-adoption gate (#528)', () => {
     await expectSendBlockedDuring({ posts }, 1);
 
     held.resolve(json(historyPage('1', canonical)));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    await waitFor(() => expect(
+      (screen.getByRole('textbox', { name: 'Message input' }) as HTMLTextAreaElement).value,
+    ).toBe(''));
     expect(screen.queryByText('The reply failed.')).toBeNull();
     // The follow-up draft the blocked attempt left in the composer can be sent.
     await sendTurn('Second question');

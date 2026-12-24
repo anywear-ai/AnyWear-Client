@@ -181,13 +181,13 @@ test('a parked Retry candidate keeps both old replies beside one gate; Deny resu
       outcome: { type: 'interrupt', interrupts: [gate] },
     }),
   ];
-  const deniedEvents = [
-    event(1, { type: 'RUN_STARTED', threadId: THREAD_ID, runId: `${RETRY_RUN}#1` }),
-    event(2, {
-      type: 'RUN_FINISHED', threadId: THREAD_ID, runId: `${RETRY_RUN}#1`,
-      outcome: { type: 'cancelled', stopReason: 'retry_denied' },
-    }),
-  ];
+  // The real Deny continuation replays the parked candidate stream and then
+  // ends in a SECOND RUN_FINISHED for the same run (cancelled / retry_denied).
+  const cancelledRetry = event(10, {
+    type: 'RUN_FINISHED', threadId: THREAD_ID, runId: `${RETRY_RUN}#1`,
+    outcome: { type: 'cancelled', stopReason: 'retry_denied' },
+  });
+  const deniedReplay = [...parkedEvents, cancelledRetry];
   // The real v2 Retry candidate descriptor: a `replacement` targeting the
   // newest old reply (anchor matches that canonical id, reply_run_id RUN2).
   const retryReplacement = {
@@ -214,7 +214,7 @@ test('a parked Retry candidate keeps both old replies beside one gate; Deny resu
     posts.push(body);
     const resuming = Array.isArray(body.resume) && body.resume.length > 0;
     parked = !resuming;
-    return route.fulfill({ contentType: 'text/event-stream', body: sse(resuming ? deniedEvents : parkedEvents) });
+    return route.fulfill({ contentType: 'text/event-stream', body: sse(resuming ? deniedReplay : parkedEvents) });
   });
   await page.route('http://localhost:3000/chat/approvals', (route) => route.fulfill({
     status: 200,
@@ -233,7 +233,7 @@ test('a parked Retry candidate keeps both old replies beside one gate; Deny resu
     if ((route.request().headers().accept ?? '').includes('text/event-stream')) {
       return route.fulfill({
         contentType: 'text/event-stream',
-        body: sse(parked ? parkedEvents : deniedEvents),
+        body: sse(parked ? parkedEvents : deniedReplay),
       });
     }
     return route.fulfill({
@@ -244,7 +244,7 @@ test('a parked Retry candidate keeps both old replies beside one gate; Deny resu
         run_id: RETRY_RUN,
         status: parked ? 'waiting_approval' : 'cancelled',
         terminal: !parked,
-        last_seq: 9,
+        last_seq: parked ? 9 : 10,
         events: [],
       }),
     });
@@ -255,7 +255,11 @@ test('a parked Retry candidate keeps both old replies beside one gate; Deny resu
     body: JSON.stringify({
       thread_id: THREAD_ID,
       transcript_revision: '5',
-      operations: { send: true, edit: true, retry: true },
+      // While the candidate waits on its gate the canonical page is blocked;
+      // the denial commits the cancellation and opens it again.
+      operations: parked
+        ? { send: false, edit: false, retry: false }
+        : { send: true, edit: true, retry: true },
       messages: PRIOR,
       next_cursor: null,
     }),
@@ -314,5 +318,18 @@ test('a parked Retry candidate keeps both old replies beside one gate; Deny resu
   await expect(page.locator('[data-message-id="retry-message"]')).toHaveCount(0);
   await expect(page.locator('.aui-branch-picker-root')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(1);
+  // The validator rejects the replayed duplicate terminator; the authoritative
+  // cancelled status must win over that synthetic failure and its blocked page
+  // operations must be replaced by the canonical post-denial ones.
+  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeEnabled();
+  await expect(page.getByText('The reply failed.', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Try again', exact: true })).toHaveCount(0);
+  const newestUser = page.locator('[data-slot="aui_user-message-root"]')
+    .filter({ hasText: 'Second question' });
+  await newestUser.hover();
+  await expect(newestUser.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled();
+  const composer = page.getByRole('textbox', { name: 'Message input', exact: true });
+  await composer.fill('A follow-up after the denied Retry');
+  await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeEnabled();
   expect(posts).toHaveLength(2);
 });

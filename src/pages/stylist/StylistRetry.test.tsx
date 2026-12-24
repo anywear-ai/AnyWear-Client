@@ -7,7 +7,7 @@ import { fetchAuthSession, signOut } from 'aws-amplify/auth';
 vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn(), signOut: vi.fn() }));
 
 import StylistConversationHarness from './stylistConversationTestHarness';
-import { lastStylistRuntime } from './stylistRuntimeTestHook';
+import { armStylistRevisionGate, lastStylistRuntime } from './stylistRuntimeTestHook';
 import { useChatStore } from '../../store/chatStore';
 import { useAuthStore } from '../../store/authStore';
 
@@ -29,6 +29,29 @@ function sse(events: readonly Record<string, unknown>[]): Response {
       controller.close();
     },
   }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+/**
+ * One macrotask between frames, as a continuation replay arrives on the wire:
+ * the interrupt's canonical settle can interleave with the next event.
+ */
+function chunkedSse(events: readonly Record<string, unknown>[]): Response {
+  return new Response(new ReadableStream({
+    async start(controller) {
+      for (const payload of events) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      controller.close();
+    },
+  }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+/** A promise the test releases explicitly to hold one server read in flight. */
+function deferred(): { readonly promise: Promise<void>; readonly resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((settle) => { resolve = settle; });
+  return { promise, resolve };
 }
 
 function json(body: unknown, status = 200): Response {
@@ -150,6 +173,8 @@ interface RetryCtx {
 
 function installRetryFetch(options: {
   readonly chatReply?: (body: Record<string, any>) => Response | Promise<Response>;
+  /** The canonical history rows the threads read returns (default PRIOR / canonicalAfter). */
+  readonly history?: () => readonly unknown[];
   readonly canonicalAfter?: () => readonly unknown[];
   readonly runStatus?: string;
   readonly terminal?: boolean;
@@ -161,6 +186,8 @@ function installRetryFetch(options: {
   readonly journalEvents?: readonly Record<string, unknown>[];
   /** The pending rows the approvals read returns (default none). */
   readonly approvals?: readonly Record<string, unknown>[];
+  /** The canonical transcript operations (blocked while a candidate is parked). */
+  readonly operations?: { readonly send: boolean; readonly edit: boolean; readonly retry: boolean };
   /** The `replacement` descriptor the candidate run JSON reports (default the real Retry replacement). */
   readonly replacement?: Record<string, unknown>;
 } = {}): RetryCtx {
@@ -206,8 +233,9 @@ function installRetryFetch(options: {
       return json({
         thread_id: THREAD,
         transcript_revision: revision,
-        operations: { send: true, edit: true, retry: true },
-        messages: canonicalAccepted ? (options.canonicalAfter?.() ?? AFTER) : PRIOR,
+        operations: options.operations ?? { send: true, edit: true, retry: true },
+        messages: options.history?.()
+          ?? (canonicalAccepted ? (options.canonicalAfter?.() ?? AFTER) : PRIOR),
         next_cursor: null,
       });
     }
@@ -295,6 +323,17 @@ async function expectOldChainRestoredAndUnlocked(context: RetryCtx): Promise<voi
   expect(document.querySelectorAll('.aui-branch-picker-root')).toHaveLength(0);
   expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
   expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+  // The rollback also adopts the server's current `operations`: the canonical
+  // user occurrence offers its Edit action again (hover reveals the autohidden
+  // bar).
+  const newestUser = screen.getByText('Second question').closest<HTMLElement>(
+    '[data-slot="aui_user-message-root"]',
+  );
+  expect(newestUser).not.toBeNull();
+  fireEvent.mouseEnter(newestUser!);
+  expect(await within(newestUser!).findByRole('button', { name: 'Edit' })).toBeEnabled();
+  expect(document.querySelectorAll('.aui-user-action-edit').length).toBeGreaterThan(0);
   expectSingleChain([`user:${RUN1}:0`, `history:${RUN1}:1`, `user:${RUN2}:0`, `history:${RUN2}:1`]);
   expect(new Set(context.getHistoryRevisions())).toEqual(new Set(['5']));
   expect(context.getCancelUrls()).toHaveLength(0);
@@ -510,27 +549,49 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
   it('Deny on a parked Retry candidate sends resume[] approved:false and the retry_denied cancellation restores the old canonical reply', async () => {
     seed();
     const parkedEvents = parkedRetryEvents();
-    // The Agent's answer to approved:false on a Retry candidate: an atomic
-    // server-side cancellation (cancelled / retry_denied), never a reply.
-    const deniedRetry = (): Response => sse([
-      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#1` }),
-      event(2, {
-        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`,
-        outcome: { type: 'cancelled', stopReason: 'retry_denied' },
-      }),
-    ]);
-    const context = installRetryFetch({
-      chatReply: (body) => (
-        Array.isArray(body.resume) && body.resume.length > 0 ? deniedRetry() : sse(parkedEvents)
-      ),
+    const operations = { send: true, edit: true, retry: true };
+    const journal = [...parkedEvents];
+    const approvals: Record<string, unknown>[] = [RETRY_APPROVAL];
+    // The Agent's answer to approved:false on a Retry candidate: the
+    // continuation SSE replays the parked candidate stream and ends in a
+    // SECOND RUN_FINISHED for the same run (cancelled / retry_denied). The
+    // pinned AG-UI validator rejects that terminator before event delivery, so
+    // the cancellation is observable only through the candidate's status.
+    const cancelledRetry = event(10, {
+      type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`,
+      outcome: { type: 'cancelled', stopReason: 'retry_denied' },
+    });
+    const options = {
+      chatReply: (body: Record<string, any>): Response | Promise<Response> => {
+        if (Array.isArray(body.resume) && body.resume.length > 0) {
+          // The denial committed the cancellation: canonical reads now report
+          // the terminal cancelled run (operations open) and no pending gate.
+          operations.send = true;
+          operations.edit = true;
+          operations.retry = true;
+          options.runStatus = 'cancelled';
+          options.terminal = true;
+          approvals.length = 0;
+          journal.push(cancelledRetry);
+          return chunkedSse([...parkedEvents, cancelledRetry]);
+        }
+        // The admitted candidate is waiting on its gate: while parked the
+        // authoritative canonical history page advertises blocked operations.
+        operations.send = false;
+        operations.edit = false;
+        operations.retry = false;
+        return sse(parkedEvents);
+      },
       // The canonical rebuild after the park reads the same candidate journal
       // the live SSE delivered, plus the authoritative pending approval row.
-      journalEvents: parkedEvents,
-      approvals: [RETRY_APPROVAL],
+      journalEvents: journal,
+      approvals,
       runStatus: 'waiting_approval',
       terminal: false,
       canonicalAccepted: () => false,
-    });
+      operations,
+    };
+    const context = installRetryFetch(options);
     render(<StylistConversationHarness />);
     await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
     expect(context.getHistoryRevisions().at(-1)).toBe('5');
@@ -589,9 +650,18 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
 
     // The server's terminal cancelled/retry_denied outcome is not success: the
     // old canonical reply returns once, the overlay and gate are gone, and the
-    // transcript revision is unchanged.
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull());
-    await waitFor(() => expect(screen.queryByText('Retry candidate draft.')).toBeNull());
+    // transcript revision is unchanged. The parked page's blocked `operations`
+    // and the validator's synthetic failure are reconciled from that
+    // authoritative cancelled state, not shown as an error.
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+      expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+      expect(screen.getAllByText('First reply.')).toHaveLength(1);
+      expect(screen.getAllByText('Second reply.')).toHaveLength(1);
+    });
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
     expect(screen.getAllByText('Second reply.')).toHaveLength(1);
     expect(screen.queryByText('Retried reply.')).toBeNull();
     expect(document.querySelectorAll('[data-slot="aui_assistant-message-pending"]')).toHaveLength(0);
@@ -599,6 +669,20 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     expect(screen.getByText('First reply.')).toBeInTheDocument();
     expect(screen.getAllByText('Second question')).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+    // The rollback adopted the fresh canonical operations: Edit is offered on
+    // the canonical user occurrences again (hover reveals the autohidden bar),
+    // and Send is back after typing.
+    const newestUser = screen.getByText('Second question').closest<HTMLElement>(
+      '[data-slot="aui_user-message-root"]',
+    );
+    expect(newestUser).not.toBeNull();
+    fireEvent.mouseEnter(newestUser!);
+    expect(await within(newestUser!).findByRole('button', { name: 'Edit' })).toBeEnabled();
+    expect(document.querySelectorAll('.aui-user-action-edit').length).toBeGreaterThan(0);
+    const composer = screen.getByRole('textbox', { name: 'Message input' });
+    fireEvent.change(composer, { target: { value: 'A follow-up after the denied Retry' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
     expectSingleChain([`user:${RUN1}:0`, `history:${RUN1}:1`, `user:${RUN2}:0`, `history:${RUN2}:1`]);
     expect(new Set(context.getHistoryRevisions())).toEqual(new Set(['5']));
     expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
@@ -608,22 +692,42 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
   it('Allow on a parked Retry candidate that fails restores the old replies and unlocks the composer', async () => {
     seed();
     const parkedEvents = parkedRetryEvents();
-    const failedRetry = (): Response => sse([
+    const operations = { send: true, edit: true, retry: true };
+    const journal = [...parkedEvents];
+    const resumeEvents = [
       event(10, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#2` }),
       event(11, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
       event(12, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Retry candidate partial.' }),
       event(13, { type: 'RUN_ERROR', message: 'The stylist failed.', code: 'model_error' }),
-    ]);
-    const context = installRetryFetch({
-      chatReply: (body) => (
-        Array.isArray(body.resume) && body.resume.length > 0 ? failedRetry() : sse(parkedEvents)
-      ),
-      journalEvents: parkedEvents,
+    ];
+    const options = {
+      chatReply: (body: Record<string, any>): Response | Promise<Response> => {
+        if (Array.isArray(body.resume) && body.resume.length > 0) {
+          // The resumed candidate failed terminally: the canonical page reports
+          // the failed run and is no longer blocked.
+          operations.send = true;
+          operations.edit = true;
+          operations.retry = true;
+          options.runStatus = 'failed';
+          options.terminal = true;
+          journal.push(...resumeEvents);
+          return sse(resumeEvents);
+        }
+        // The admitted candidate is waiting on its gate: while parked the
+        // authoritative canonical history page advertises blocked operations.
+        operations.send = false;
+        operations.edit = false;
+        operations.retry = false;
+        return sse(parkedEvents);
+      },
+      journalEvents: journal,
       approvals: [RETRY_APPROVAL],
       runStatus: 'waiting_approval',
       terminal: false,
       canonicalAccepted: () => false,
-    });
+      operations,
+    };
+    const context = installRetryFetch(options);
     render(<StylistConversationHarness />);
     await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
 
@@ -661,6 +765,7 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     ];
     const journal = [...parkedEvents];
     const approvals: Record<string, unknown>[] = [RETRY_APPROVAL];
+    const operations = { send: true, edit: true, retry: true };
     const droppedResume = (): Response => {
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -675,6 +780,7 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     const fetchOptions: {
       journalEvents: Record<string, unknown>[];
       approvals: Record<string, unknown>[];
+      operations: { send: boolean; edit: boolean; retry: boolean };
       runStatus: string;
       terminal: boolean;
       chatReply: (body: Record<string, any>) => Response | Promise<Response>;
@@ -682,11 +788,18 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     } = {
       journalEvents: journal,
       approvals,
+      operations,
       runStatus: 'waiting_approval',
       terminal: false,
-      chatReply: (body) => (
-        Array.isArray(body.resume) && body.resume.length > 0 ? droppedResume() : sse(parkedEvents)
-      ),
+      chatReply: (body) => {
+        if (Array.isArray(body.resume) && body.resume.length > 0) return droppedResume();
+        // The admitted candidate is waiting on its gate: while parked the
+        // authoritative canonical history page advertises blocked operations.
+        operations.send = false;
+        operations.edit = false;
+        operations.retry = false;
+        return sse(parkedEvents);
+      },
       canonicalAccepted: () => false,
     };
     const context = installRetryFetch(fetchOptions);
@@ -718,6 +831,9 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     );
     fetchOptions.runStatus = 'failed';
     fetchOptions.terminal = true;
+    operations.send = true;
+    operations.edit = true;
+    operations.retry = true;
     approvals.length = 0;
     const readsBeforeReconnect = context.getRunReads().length;
 
@@ -727,6 +843,775 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     // terminal RUN_ERROR, which is what rolled the pending Retry back.
     expect(context.getRunReads().slice(readsBeforeReconnect)
       .some((read) => read.accept.includes('text/event-stream'))).toBe(true);
+  });
+
+
+  it('keeps the rollback reconciliation gate when a pending-Retry reconnect failure returns', async () => {
+    seed();
+    const parkedEvents = parkedRetryEvents();
+    const resumeEvents = [
+      event(10, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#2` }),
+      event(11, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
+      event(12, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Retry candidate partial.' }),
+    ];
+    const journal = [...parkedEvents];
+    const approvals: Record<string, unknown>[] = [RETRY_APPROVAL];
+    const operations = { send: true, edit: true, retry: true };
+    const droppedResume = (): Response => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const payload of resumeEvents) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          }
+          setTimeout(() => controller.error(new TypeError('network connection dropped')), 20);
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+    let rollbackPage: readonly unknown[] = PRIOR;
+    const fetchOptions: {
+      journalEvents: Record<string, unknown>[];
+      approvals: Record<string, unknown>[];
+      operations: { send: boolean; edit: boolean; retry: boolean };
+      runStatus: string;
+      terminal: boolean;
+      chatReply: (body: Record<string, any>) => Response | Promise<Response>;
+      canonicalAccepted: () => boolean;
+      history: () => readonly unknown[];
+    } = {
+      journalEvents: journal,
+      approvals,
+      operations,
+      runStatus: 'waiting_approval',
+      terminal: false,
+      history: () => rollbackPage,
+      chatReply: (body) => {
+        if (Array.isArray(body.resume) && body.resume.length > 0) return droppedResume();
+        operations.send = false;
+        operations.edit = false;
+        operations.retry = false;
+        return sse(parkedEvents);
+      },
+      canonicalAccepted: () => false,
+    };
+    const context = installRetryFetch(fetchOptions);
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Allow' })).toHaveLength(1);
+      expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+        .toHaveLength(3);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(2));
+    await waitFor(() => expect(screen.getByText('Connection lost.')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+
+    journal.push(
+      ...resumeEvents,
+      event(13, { type: 'RUN_ERROR', message: 'The stylist failed.', code: 'model_error' }),
+    );
+    fetchOptions.runStatus = 'failed';
+    fetchOptions.terminal = true;
+    operations.send = true;
+    operations.edit = true;
+    operations.retry = true;
+    approvals.length = 0;
+
+    // Hold the rollback reconciliation's authoritative status read and the
+    // canonical history read its reload starts.
+    let statusStarted = 0;
+    let historyStarted = 0;
+    const statusHold = deferred();
+    const historyHold = deferred();
+    const baseFetch = globalThis.fetch.bind(globalThis);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const accept = new Headers(init?.headers).get('accept') ?? '';
+      if (!accept.includes('text/event-stream')
+        && url.includes(`/chat/runs/${RETRY_RUN}/events`)
+        && new URL(url).searchParams.get('after_seq') === '0') {
+        statusStarted += 1;
+        await statusHold.promise;
+      }
+      if (url.includes(`/chat/threads/${THREAD}/messages`)) {
+        historyStarted += 1;
+        await historyHold.promise;
+      }
+      return baseFetch(input, init);
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(statusStarted).toBeGreaterThan(0));
+
+    // The reconnect returned through the pending rollback: the reconciliation
+    // owns the gate while its status read is held. No admission may slip in.
+    const composer = screen.getByRole('textbox', { name: 'Message input' });
+    fireEvent.change(composer, { target: { value: 'Blocked while reconnect rollback reconciliation is held' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled());
+    fireEvent.keyDown(composer, { key: 'Enter' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(context.getChatPosts()).toHaveLength(2);
+
+    statusHold.resolve();
+    await waitFor(() => expect(historyStarted).toBeGreaterThan(0));
+    // Still the rollback reconciliation's gate through its canonical reload.
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+
+    // The canonical page now carries the reply the reload would install. Only
+    // the owning reload may commit and release; the finally fallback must not
+    // run a second generic reader against the same gate.
+    rollbackPage = [
+      ...PRIOR,
+      {
+        run_id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        message: { id: 'history:recovered:1', role: 'assistant', content: 'Recovered canonical reply.' },
+      },
+    ];
+    historyHold.resolve();
+    await waitFor(() => expect(screen.getByText('Recovered canonical reply.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    expect(context.getChatPosts()).toHaveLength(2);
+  });
+  it('fences new admissions while the cancelled-status rollback reconciliation holds its reads', async () => {
+    seed();
+    const parkedEvents = parkedRetryEvents();
+    const operations = { send: true, edit: true, retry: true };
+    const journal = [...parkedEvents];
+    const approvals: Record<string, unknown>[] = [RETRY_APPROVAL];
+    const cancelledRetry = event(10, {
+      type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`,
+      outcome: { type: 'cancelled', stopReason: 'retry_denied' },
+    });
+    const options = {
+      chatReply: (body: Record<string, any>): Response | Promise<Response> => {
+        if (Array.isArray(body.resume) && body.resume.length > 0) {
+          operations.send = true;
+          operations.edit = true;
+          operations.retry = true;
+          options.runStatus = 'cancelled';
+          options.terminal = true;
+          approvals.length = 0;
+          journal.push(cancelledRetry);
+          return chunkedSse([...parkedEvents, cancelledRetry]);
+        }
+        operations.send = false;
+        operations.edit = false;
+        operations.retry = false;
+        return sse(parkedEvents);
+      },
+      journalEvents: journal,
+      approvals,
+      runStatus: 'waiting_approval',
+      terminal: false,
+      canonicalAccepted: () => false,
+      operations,
+    };
+    const context = installRetryFetch(options);
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Allow' })).toHaveLength(1);
+      expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+        .toHaveLength(3);
+    });
+
+    // Hold the reconciliation's own terminal-status read (the JSON read from
+    // after_seq=0), then the canonical history read the cancelled branch starts.
+    let statusStarted = 0;
+    let historyStarted = 0;
+    const statusHold = deferred();
+    const historyHold = deferred();
+    const baseFetch = globalThis.fetch.bind(globalThis);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const accept = new Headers(init?.headers).get('accept') ?? '';
+      if (!accept.includes('text/event-stream')
+        && url.includes(`/chat/runs/${RETRY_RUN}/events`)
+        && new URL(url).searchParams.get('after_seq') === '0') {
+        statusStarted += 1;
+        await statusHold.promise;
+      }
+      if (url.includes(`/chat/threads/${THREAD}/messages`)) {
+        historyStarted += 1;
+        await historyHold.promise;
+      }
+      return baseFetch(input, init);
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(2));
+    // The rollback snapshot render restores the two old roots; the held status
+    // read belongs to the rollback owner's reconciliation.
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+        .toHaveLength(2);
+      expect(statusStarted).toBeGreaterThan(0);
+    });
+
+    // The rollback render is behind a revision gate owned by the reconciliation:
+    // Send is blocked even with text, no admission is dispatched, and the
+    // message actions stay hidden until the read that adopts operations lands.
+    const composer = screen.getByRole('textbox', { name: 'Message input' });
+    fireEvent.change(composer, { target: { value: 'Blocked while the rollback reconciliation is held' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled());
+    fireEvent.keyDown(composer, { key: 'Enter' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(context.getChatPosts()).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(document.querySelectorAll('.aui-user-action-edit')).toHaveLength(0);
+
+    statusHold.resolve();
+    await waitFor(() => expect(historyStarted).toBeGreaterThan(0));
+    // Still behind the confirmed-cancellation owner's newer revision gate.
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+    fireEvent.keyDown(composer, { key: 'Enter' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(context.getChatPosts()).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+
+    historyHold.resolve();
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1));
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+    expect(screen.getAllByText('First reply.')).toHaveLength(1);
+    expect(screen.getAllByText('Second reply.')).toHaveLength(1);
+    fireEvent.change(composer, { target: { value: 'A follow-up after reconciliation settles' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    expect(context.getChatPosts()).toHaveLength(2);
+  });
+
+  it('fences new admissions while the failed-status rollback reconciliation holds its reads', async () => {
+    seed();
+    const parkedEvents = parkedRetryEvents();
+    const operations = { send: true, edit: true, retry: true };
+    const journal = [...parkedEvents];
+    const resumeEvents = [
+      event(10, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#2` }),
+      event(11, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
+      event(12, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Retry candidate partial.' }),
+      event(13, { type: 'RUN_ERROR', message: 'The stylist failed.', code: 'model_error' }),
+    ];
+    const options = {
+      chatReply: (body: Record<string, any>): Response | Promise<Response> => {
+        if (Array.isArray(body.resume) && body.resume.length > 0) {
+          operations.send = true;
+          operations.edit = true;
+          operations.retry = true;
+          options.runStatus = 'failed';
+          options.terminal = true;
+          journal.push(...resumeEvents);
+          return sse(resumeEvents);
+        }
+        operations.send = false;
+        operations.edit = false;
+        operations.retry = false;
+        return sse(parkedEvents);
+      },
+      journalEvents: journal,
+      approvals: [RETRY_APPROVAL],
+      runStatus: 'waiting_approval',
+      terminal: false,
+      canonicalAccepted: () => false,
+      operations,
+    };
+    const context = installRetryFetch(options);
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Allow' })).toHaveLength(1);
+      expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+        .toHaveLength(3);
+    });
+
+    let statusStarted = 0;
+    let historyStarted = 0;
+    const statusHold = deferred();
+    const historyHold = deferred();
+    const baseFetch = globalThis.fetch.bind(globalThis);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const accept = new Headers(init?.headers).get('accept') ?? '';
+      if (!accept.includes('text/event-stream')
+        && url.includes(`/chat/runs/${RETRY_RUN}/events`)
+        && new URL(url).searchParams.get('after_seq') === '0') {
+        statusStarted += 1;
+        await statusHold.promise;
+      }
+      if (url.includes(`/chat/threads/${THREAD}/messages`)) {
+        historyStarted += 1;
+        await historyHold.promise;
+      }
+      return baseFetch(input, init);
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(2));
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+        .toHaveLength(2);
+      expect(statusStarted).toBeGreaterThan(0);
+    });
+
+    // A genuine failure still owns the admission fence until its reconciliation
+    // adopts the reopened canonical operations.
+    const composer = screen.getByRole('textbox', { name: 'Message input' });
+    fireEvent.change(composer, { target: { value: 'Blocked while the failed-status reconciliation is held' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled());
+    fireEvent.keyDown(composer, { key: 'Enter' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(context.getChatPosts()).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(document.querySelectorAll('.aui-user-action-edit')).toHaveLength(0);
+
+    statusHold.resolve();
+    await waitFor(() => expect(historyStarted).toBeGreaterThan(0));
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+    fireEvent.keyDown(composer, { key: 'Enter' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(context.getChatPosts()).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+
+    historyHold.resolve();
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1));
+    expect(screen.getByText('The reply failed.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+    expect(screen.getAllByText('First reply.')).toHaveLength(1);
+    expect(screen.getAllByText('Second reply.')).toHaveLength(1);
+    const newestUser = screen.getByText('Second question').closest<HTMLElement>(
+      '[data-slot="aui_user-message-root"]',
+    );
+    expect(newestUser).not.toBeNull();
+    fireEvent.mouseEnter(newestUser!);
+    expect(await within(newestUser!).findByRole('button', { name: 'Edit' })).toBeEnabled();
+    fireEvent.change(composer, { target: { value: 'A follow-up after the failure reconciliation settles' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    expectSingleChain([`user:${RUN1}:0`, `history:${RUN1}:1`, `user:${RUN2}:0`, `history:${RUN2}:1`]);
+    expect(new Set(context.getHistoryRevisions())).toEqual(new Set(['5']));
+    expect(context.getCancelUrls()).toHaveLength(0);
+    expect(context.getChatPosts()).toHaveLength(2);
+  });
+
+  it('drops a superseded rollback reconciliation after unmount without reloading canonical history', async () => {
+    seed();
+    const parkedEvents = parkedRetryEvents();
+    const operations = { send: true, edit: true, retry: true };
+    const journal = [...parkedEvents];
+    const approvals: Record<string, unknown>[] = [RETRY_APPROVAL];
+    const cancelledRetry = event(10, {
+      type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`,
+      outcome: { type: 'cancelled', stopReason: 'retry_denied' },
+    });
+    const options = {
+      chatReply: (body: Record<string, any>): Response | Promise<Response> => {
+        if (Array.isArray(body.resume) && body.resume.length > 0) {
+          operations.send = true;
+          operations.edit = true;
+          operations.retry = true;
+          options.runStatus = 'cancelled';
+          options.terminal = true;
+          approvals.length = 0;
+          journal.push(cancelledRetry);
+          return chunkedSse([...parkedEvents, cancelledRetry]);
+        }
+        operations.send = false;
+        operations.edit = false;
+        operations.retry = false;
+        return sse(parkedEvents);
+      },
+      journalEvents: journal,
+      approvals,
+      runStatus: 'waiting_approval',
+      terminal: false,
+      canonicalAccepted: () => false,
+      operations,
+    };
+    const context = installRetryFetch(options);
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Allow' })).toHaveLength(1);
+      expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+        .toHaveLength(3);
+    });
+
+    let statusStarted = 0;
+    let historyStarted = 0;
+    const statusHold = deferred();
+    const baseFetch = globalThis.fetch.bind(globalThis);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const accept = new Headers(init?.headers).get('accept') ?? '';
+      if (!accept.includes('text/event-stream')
+        && url.includes(`/chat/runs/${RETRY_RUN}/events`)
+        && new URL(url).searchParams.get('after_seq') === '0') {
+        statusStarted += 1;
+        await statusHold.promise;
+      }
+      if (url.includes(`/chat/threads/${THREAD}/messages`)) historyStarted += 1;
+      return baseFetch(input, init);
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(2));
+    await waitFor(() => expect(statusStarted).toBeGreaterThan(0));
+
+    cleanup();
+    statusHold.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    // Unmount set the revision-gate ref to 0: the stale read must not call the
+    // confirmed-cancellation reload or adopt anything over a newer state.
+    expect(historyStarted).toBe(0);
+    expect(context.getChatPosts()).toHaveLength(2);
+  });
+
+  it('keeps the gate through image hydration of the rollback reload and commits the restored media only after it', async () => {
+    seed();
+    const parkedEvents = parkedRetryEvents();
+    const operations = { send: true, edit: true, retry: true };
+    const journal = [...parkedEvents];
+    const approvals: Record<string, unknown>[] = [RETRY_APPROVAL];
+    const cancelledRetry = event(10, {
+      type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`,
+      outcome: { type: 'cancelled', stopReason: 'retry_denied' },
+    });
+    const IMAGE_ID = 'retry-history-image';
+    const IMAGE_URL = 'https://cdn.example.test/retry-history-image.jpg';
+    const imagePage = [
+      {
+        run_id: RUN1,
+        message: {
+          id: `user:${RUN1}:0`,
+          role: 'user',
+          content: [
+            { type: 'text', text: 'First question' },
+            {
+              type: 'image',
+              source: { type: 'url', value: `anywear-image:${IMAGE_ID}`, mimeType: 'image/jpeg' },
+              metadata: { anywear: { imageId: IMAGE_ID } },
+            },
+          ],
+        },
+        occurrence_id: `user:${RUN1}:0`,
+      },
+      PRIOR[1],
+      PRIOR[2],
+      PRIOR[3],
+    ];
+    let historyPage: readonly unknown[] = PRIOR;
+    const options = {
+      chatReply: (body: Record<string, any>): Response | Promise<Response> => {
+        if (Array.isArray(body.resume) && body.resume.length > 0) {
+          operations.send = true;
+          operations.edit = true;
+          operations.retry = true;
+          options.runStatus = 'cancelled';
+          options.terminal = true;
+          approvals.length = 0;
+          journal.push(cancelledRetry);
+          historyPage = imagePage;
+          return chunkedSse([...parkedEvents, cancelledRetry]);
+        }
+        operations.send = false;
+        operations.edit = false;
+        operations.retry = false;
+        return sse(parkedEvents);
+      },
+      journalEvents: journal,
+      approvals,
+      runStatus: 'waiting_approval',
+      terminal: false,
+      canonicalAccepted: () => false,
+      operations,
+      history: () => historyPage,
+    };
+    const context = installRetryFetch(options);
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Allow' })).toHaveLength(1);
+      expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+        .toHaveLength(3);
+    });
+
+    // Hold the /images/urls call the canonical reload's image hydration makes.
+    let imagesStarted = 0;
+    const imagesHold = deferred();
+    const baseFetch = globalThis.fetch.bind(globalThis);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST' && String(input).endsWith('/images/urls')) {
+        imagesStarted += 1;
+        await imagesHold.promise;
+        return json({
+          items: [{
+            imageId: IMAGE_ID,
+            status: 'ok',
+            urls: { original: IMAGE_URL, display: IMAGE_URL },
+          }],
+        });
+      }
+      return baseFetch(input, init);
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(2));
+    await waitFor(() => expect(imagesStarted).toBeGreaterThan(0));
+
+    // The authoritative cancelled status was read and the rebuild is now
+    // awaiting the image lookup: the reload still owns its revision gate.
+    const composer = screen.getByRole('textbox', { name: 'Message input' });
+    fireEvent.change(composer, { target: { value: 'Blocked while the restored media hydrates' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled());
+    fireEvent.keyDown(composer, { key: 'Enter' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(context.getChatPosts()).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(document.querySelectorAll('.aui-user-action-edit')).toHaveLength(0);
+    expect(document.querySelector(
+      '[data-slot="aui_user-message-root"] img',
+    )).toBeNull();
+
+    imagesHold.resolve();
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1));
+    // The replacement committed after hydration resolved: the old image is
+    // restored and only now are Send/Edit/Retry available again.
+    expect(await screen.findByRole('button', { name: 'Preview image' })).toBeInTheDocument();
+    const firstRuntimeMessage = lastStylistRuntime()!.thread.getState().messages[0] as unknown as {
+      readonly attachments?: ReadonlyArray<{
+        readonly content?: ReadonlyArray<{ readonly image?: string }>;
+      }>;
+    };
+    expect(firstRuntimeMessage.attachments?.[0]?.content?.[0]?.image).toBe(IMAGE_URL);
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    expect(screen.getAllByText('First reply.')).toHaveLength(1);
+    expect(screen.getAllByText('Second reply.')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+    const newestUser = screen.getByText('Second question').closest<HTMLElement>(
+      '[data-slot="aui_user-message-root"]',
+    );
+    expect(newestUser).not.toBeNull();
+    fireEvent.mouseEnter(newestUser!);
+    expect(await within(newestUser!).findByRole('button', { name: 'Edit' })).toBeEnabled();
+    fireEvent.change(composer, { target: { value: 'A follow-up after media hydration' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    expect(context.getChatPosts()).toHaveLength(2);
+    expect(context.getCancelUrls()).toHaveLength(0);
+  });
+
+  it('does not commit the rollback reload after unmount while its image build is outstanding', async () => {
+    seed();
+    const parkedEvents = parkedRetryEvents();
+    const operations = { send: true, edit: true, retry: true };
+    const journal = [...parkedEvents];
+    const approvals: Record<string, unknown>[] = [RETRY_APPROVAL];
+    const cancelledRetry = event(10, {
+      type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`,
+      outcome: { type: 'cancelled', stopReason: 'retry_denied' },
+    });
+    const IMAGE_ID = 'retry-history-image-unmount';
+    const IMAGE_URL = 'https://cdn.example.test/retry-history-image-unmount.jpg';
+    const imagePage = [
+      {
+        run_id: RUN1,
+        message: {
+          id: `user:${RUN1}:0`,
+          role: 'user',
+          content: [
+            { type: 'text', text: 'First question' },
+            {
+              type: 'image',
+              source: { type: 'url', value: `anywear-image:${IMAGE_ID}`, mimeType: 'image/jpeg' },
+              metadata: { anywear: { imageId: IMAGE_ID } },
+            },
+          ],
+        },
+        occurrence_id: `user:${RUN1}:0`,
+      },
+      PRIOR[1],
+      PRIOR[2],
+      PRIOR[3],
+    ];
+    let historyPage: readonly unknown[] = PRIOR;
+    const options = {
+      chatReply: (body: Record<string, any>): Response | Promise<Response> => {
+        if (Array.isArray(body.resume) && body.resume.length > 0) {
+          operations.send = true;
+          operations.edit = true;
+          operations.retry = true;
+          options.runStatus = 'cancelled';
+          options.terminal = true;
+          approvals.length = 0;
+          journal.push(cancelledRetry);
+          historyPage = imagePage;
+          return chunkedSse([...parkedEvents, cancelledRetry]);
+        }
+        operations.send = false;
+        operations.edit = false;
+        operations.retry = false;
+        return sse(parkedEvents);
+      },
+      journalEvents: journal,
+      approvals,
+      runStatus: 'waiting_approval',
+      terminal: false,
+      canonicalAccepted: () => false,
+      operations,
+      history: () => historyPage,
+    };
+    const context = installRetryFetch(options);
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Allow' })).toHaveLength(1);
+      expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+        .toHaveLength(3);
+    });
+
+    let imagesStarted = 0;
+    const imagesHold = deferred();
+    const baseFetch = globalThis.fetch.bind(globalThis);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST' && String(input).endsWith('/images/urls')) {
+        imagesStarted += 1;
+        await imagesHold.promise;
+        return json({
+          items: [{
+            imageId: IMAGE_ID,
+            status: 'ok',
+            urls: { original: IMAGE_URL, display: IMAGE_URL },
+          }],
+        });
+      }
+      return baseFetch(input, init);
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(2));
+    await waitFor(() => expect(imagesStarted).toBeGreaterThan(0));
+
+    cleanup();
+    imagesHold.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    // Unmount zeroed the owning token: the image build completion must not
+    // adopt or replace the old runtime's chain.
+    const firstMessage = lastStylistRuntime()!.thread.getState().messages[0] as unknown as {
+      readonly attachments?: ReadonlyArray<unknown>;
+    };
+    expect(firstMessage.attachments).toHaveLength(0);
+    expect(context.getChatPosts()).toHaveLength(2);
+  });
+
+  it('abandons a superseded rollback reload when a newer gate transition arms during its history read', async () => {
+    seed();
+    const parkedEvents = parkedRetryEvents();
+    const operations = { send: true, edit: true, retry: true };
+    const journal = [...parkedEvents];
+    const approvals: Record<string, unknown>[] = [RETRY_APPROVAL];
+    const cancelledRetry = event(10, {
+      type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`,
+      outcome: { type: 'cancelled', stopReason: 'retry_denied' },
+    });
+    const stalePage = [
+      PRIOR[0],
+      PRIOR[1],
+      PRIOR[2],
+      { run_id: RUN2, message: assistant(`history:${RUN2}:1`, 'Stale reply.') },
+    ];
+    let historyPage: readonly unknown[] = PRIOR;
+    const options = {
+      chatReply: (body: Record<string, any>): Response | Promise<Response> => {
+        if (Array.isArray(body.resume) && body.resume.length > 0) {
+          operations.send = true;
+          operations.edit = true;
+          operations.retry = true;
+          options.runStatus = 'cancelled';
+          options.terminal = true;
+          approvals.length = 0;
+          journal.push(cancelledRetry);
+          historyPage = stalePage;
+          return chunkedSse([...parkedEvents, cancelledRetry]);
+        }
+        operations.send = false;
+        operations.edit = false;
+        operations.retry = false;
+        return sse(parkedEvents);
+      },
+      journalEvents: journal,
+      approvals,
+      runStatus: 'waiting_approval',
+      terminal: false,
+      canonicalAccepted: () => false,
+      operations,
+      history: () => historyPage,
+    };
+    const context = installRetryFetch(options);
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Allow' })).toHaveLength(1);
+      expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+        .toHaveLength(3);
+    });
+
+    // Hold the canonical history read the rollback's confirmed-cancellation
+    // reload starts.
+    let historyStarted = 0;
+    const historyHold = deferred();
+    const baseFetch = globalThis.fetch.bind(globalThis);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes(`/chat/threads/${THREAD}/messages`)) {
+        historyStarted += 1;
+        await historyHold.promise;
+      }
+      return baseFetch(input, init);
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(2));
+    await waitFor(() => expect(historyStarted).toBeGreaterThan(0));
+
+    // A newer real gate transition (the page's armRevisionGate through the
+    // harness observer) supersedes the held reload's token.
+    expect(armStylistRevisionGate()).toBeGreaterThan(0);
+
+    historyHold.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    // The stale reload could not adopt the marked page or clear the newer gate.
+    expect(screen.queryByText('Stale reply.')).toBeNull();
+    expect(screen.getByText('Second reply.')).toBeInTheDocument();
+    const composer = screen.getByRole('textbox', { name: 'Message input' });
+    fireEvent.change(composer, { target: { value: 'Blocked by the newer owner gate' } });
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(document.querySelectorAll('.aui-user-action-edit')).toHaveLength(0);
+    expect(context.getChatPosts()).toHaveLength(2);
   });
 
   it('successful Retry keeps the delegated task attribution and the authoritative child error on the in-place swap', async () => {

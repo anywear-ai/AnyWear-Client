@@ -117,6 +117,13 @@ export interface ReplyRefreshHost {
   reconcileActivated(pending: PendingReplacement): Promise<ReplacementReconciliation>;
   /** Notified whenever a replacement starts, finishes or rolls back. */
   onPendingChange?(pending: PendingReplacement | null): void;
+  /**
+   * Notified after a rollback put the snapshot and its failure back. The
+   * application reconciles what the restored transcript shows with the
+   * authoritative candidate run (for example its terminal cancelled state and
+   * the canonical `operations` the parked read had blocked).
+   */
+  onRolledBack?(pending: PendingReplacement, failure: ChatFailure): void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -504,6 +511,7 @@ export class ReplyRefreshOrchestrator {
     this.#sawRunning = false;
     this.#transportDropped = false;
     this.#host.setFailure(failure);
+    this.#host.onRolledBack?.(pending, failure);
   }
 }
 

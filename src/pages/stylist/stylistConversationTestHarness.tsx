@@ -3,7 +3,7 @@ import { useMemo } from 'react';
 import type { ChatPointerHost, ChatPointerSnapshot } from '../../lib/chat/chat-pointer-host';
 import { useChatStore } from '../../store/chatStore';
 import { StylistConversation } from './StylistPage';
-import { recordStylistRuntime } from './stylistRuntimeTestHook';
+import { recordStylistRevisionGate, recordStylistRuntime } from './stylistRuntimeTestHook';
 
 /**
  * Test-only harness for the retired single-thread conversation coverage. It
@@ -48,7 +48,10 @@ export default function StylistConversationHarness() {
   return (
     <StylistConversation
       pointers={pointers}
-      onRuntime={recordStylistRuntime}
+      onRuntime={(runtime, armRevisionGate) => {
+        recordStylistRuntime(runtime);
+        recordStylistRevisionGate(armRevisionGate);
+      }}
     />
   );
 }

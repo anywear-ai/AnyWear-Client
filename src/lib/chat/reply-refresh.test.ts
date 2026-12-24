@@ -75,6 +75,7 @@ function fakeHost(initial: {
     initial.reconcile ?? (async () => ({ kind: 'activated' as const })),
   );
   const onPendingChange = vi.fn();
+  const onRolledBack = vi.fn();
   const host: ReplyRefreshHost = {
     getMessages: () => state.messages,
     isRunning: () => state.running,
@@ -99,8 +100,9 @@ function fakeHost(initial: {
     },
     reconcileActivated,
     onPendingChange,
+    onRolledBack,
   };
-  return { host, state, reconcileActivated, onPendingChange };
+  return { host, state, reconcileActivated, onPendingChange, onRolledBack };
 }
 
 describe('newest-leaf Retry wire contract (#528)', () => {
@@ -287,7 +289,7 @@ describe('newest-leaf Retry wire contract (#528)', () => {
 describe('ReplyRefreshOrchestrator', () => {
   it('snapshots the rollback branch, leaves the pending run visible, and reconciles only through the host canonical check', async () => {
     const old = message('a1');
-    const { host, state, reconcileActivated, onPendingChange } = fakeHost({
+    const { host, state, reconcileActivated, onPendingChange, onRolledBack } = fakeHost({
       messages: [old],
       cursor: 4,
       durableRunId: 'old-run',
@@ -323,12 +325,13 @@ describe('ReplyRefreshOrchestrator', () => {
       replacingRunId: 'new-run',
     }));
     expect(state.failure).toEqual({ kind: 'none' });
+    expect(onRolledBack).not.toHaveBeenCalled();
     disconnect();
   });
 
   it('rolls back branch, cursor and pending output when the canonical check does not find activation', async () => {
     const old = message('a1');
-    const { host, state, reconcileActivated } = fakeHost({
+    const { host, state, reconcileActivated, onRolledBack } = fakeHost({
       messages: [old],
       cursor: 4,
       durableRunId: 'old-run',
@@ -350,6 +353,12 @@ describe('ReplyRefreshOrchestrator', () => {
     expect(state.cursor).toBe(4);
     expect(state.messages.map((item) => item.id)).toEqual(['a1']);
     expect(state.failure).toEqual({ kind: 'failed' });
+    expect(onRolledBack).toHaveBeenCalledTimes(1);
+    expect(onRolledBack.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+      targetAssistantId: 'a1',
+      replacingRunId: 'new-run',
+    }));
+    expect(onRolledBack.mock.calls[0]?.[1]).toEqual({ kind: 'failed' });
     // The snapshot's persisted run pointer is put back too, so a reload never
     // rebuilds with the unactivated replacing run as its current run.
     expect(state.durableRunId).toBe('old-run');
@@ -472,6 +481,43 @@ describe('ReplyRefreshOrchestrator', () => {
     orchestrator.dispose();
   });
 
+  it('rolls a non-committed replacement back as disconnected when its canonical read throws and notifies the rollback owner', async () => {
+    const old = message('a1');
+    const { host, state, reconcileActivated, onRolledBack } = fakeHost({
+      messages: [old],
+      cursor: 4,
+      durableRunId: 'old-run',
+      reconcile: async () => { throw new Error('canonical read failed'); },
+    });
+    const orchestrator = new ReplyRefreshOrchestrator(host);
+    orchestrator.connect();
+    orchestrator.beginVerifiedRetry('a1', vi.fn());
+    state.running = true;
+    state.listener?.();
+    state.cursor = 22;
+    state.durableRunId = 'new-run';
+    state.running = false;
+    state.listener?.();
+
+    await vi.waitFor(() => expect(orchestrator.pendingReplacement).toBeNull());
+
+    expect(reconcileActivated).toHaveBeenCalledTimes(1);
+    expect(state.messages.map((item) => item.id)).toEqual(['a1']);
+    expect(state.cursor).toBe(4);
+    expect(state.durableRunId).toBe('old-run');
+    // The settle-catch rollback carries a disconnected failure: the page still
+    // owns it through onRolledBack so it can adopt the canonical operations
+    // while keeping the disconnected banner/Reconnect.
+    expect(state.failure).toEqual({ kind: 'disconnected' });
+    expect(onRolledBack).toHaveBeenCalledTimes(1);
+    expect(onRolledBack.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+      targetAssistantId: 'a1',
+      replacingRunId: 'new-run',
+    }));
+    expect(onRolledBack.mock.calls[0]?.[1]).toEqual({ kind: 'disconnected' });
+    orchestrator.dispose();
+  });
+
   it('rolls a committed terminal success back on a successful negative canonical result', async () => {
     const old = message('a1');
     const { host, state, reconcileActivated } = fakeHost({
@@ -516,6 +562,8 @@ describe('ReplyRefreshOrchestrator', () => {
     expect(first.state.cursor).toBe(4);
     expect(first.state.durableRunId).toBe('old-run');
     expect(first.state.failure).toEqual({ kind: 'failed' });
+    expect(first.onRolledBack).toHaveBeenCalledTimes(1);
+    expect(first.onRolledBack.mock.calls[0]?.[1]).toEqual({ kind: 'failed' });
 
     const second = fakeHost({ messages: [old], cursor: 4, durableRunId: 'old-run' });
     const cancelled = new ReplyRefreshOrchestrator(second.host);
@@ -527,6 +575,8 @@ describe('ReplyRefreshOrchestrator', () => {
     expect(second.state.cursor).toBe(4);
     expect(second.state.durableRunId).toBe('old-run');
     expect(second.state.failure).toEqual({ kind: 'none' });
+    expect(second.onRolledBack).toHaveBeenCalledTimes(1);
+    expect(second.onRolledBack.mock.calls[0]?.[1]).toEqual({ kind: 'none' });
   });
 
   it('refuses a non-assistant target, a missing target and a second refresh while pending', () => {

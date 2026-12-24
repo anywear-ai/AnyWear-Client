@@ -658,6 +658,15 @@ export class AnyWearChatAgent extends HttpAgent {
     this.#transcriptRevision = revision;
   }
 
+  /**
+   * Adopts the revision and operations of a page read with `adopt: false` at
+   * the owner's final synchronous commit (after its token checks).
+   */
+  adoptHistoryState(page: Pick<ThreadHistoryPage, 'transcriptRevision' | 'operations'>): void {
+    this.#transcriptRevision = page.transcriptRevision;
+    this.#operations = page.operations;
+  }
+
   /** Stages the one command that rides the next new root admission. */
   setRunCommand(command: RunCommand | null): void {
     this.#runCommand = command;
@@ -967,7 +976,7 @@ export class AnyWearChatAgent extends HttpAgent {
    */
   async readThreadHistory(
     threadId: string,
-    options: { readonly signal?: AbortSignal } = {},
+    options: { readonly signal?: AbortSignal; readonly adopt?: boolean } = {},
   ): Promise<ThreadHistoryPage> {
     // #528: a page cursor is bound to the transcript revision. A stale cursor
     // is `409 revision_conflict` carrying the current revision; the read
@@ -1014,8 +1023,13 @@ export class AnyWearChatAgent extends HttpAgent {
       }
       if (restart) continue;
       const entries = dedupeThreadHistoryEntries(all);
-      this.#transcriptRevision = transcriptRevision;
-      this.#operations = operations;
+      // A gate-owning rebuild passes `adopt: false`: it commits the page's
+      // revision and operations only at its own token-checked commit point
+      // (`adoptHistoryState`), so a superseded read cannot overwrite newer state.
+      if (options.adopt !== false) {
+        this.#transcriptRevision = transcriptRevision;
+        this.#operations = operations;
+      }
       return {
         threadId,
         entries,

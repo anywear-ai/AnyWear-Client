@@ -1518,4 +1518,103 @@ describe('StylistPage — terminal revision-adoption gate (#528)', () => {
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(historyReads).toBe(3);
   });
+
+  it('does not commit a pre-terminal resync cold rebuild after a Reconnect gate cycle returned the gate to inactive (ABA)', async () => {
+    seed();
+    let completed = false;
+    let forcedRunning = false;
+    const posts: Array<Record<string, any>> = [];
+    let historyReads = 0;
+    const prefix = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN1}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm-warm', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-warm', delta: 'Reply ' }),
+    ];
+    const full = [
+      ...prefix,
+      event(20, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-warm', delta: '1.' }),
+      event(21, { type: 'TEXT_MESSAGE_END', messageId: 'm-warm' }),
+      event(22, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN1}#1`, outcome: { type: 'success' } }),
+    ];
+    const userOccurrence = userEntry(RUN1, 'Warm prompt');
+    const canonical = [userEntry(RUN1, 'Warm prompt'), assistantEntry(RUN1, 'Reply 1.')];
+    const stream = openSse(prefix);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) return json({ items: [] });
+        if (!url.endsWith('/chat')) throw new Error(`unexpected POST ${url}`);
+        posts.push(JSON.parse(String(init.body)) as Record<string, any>);
+        if (posts.length === 1) return stream.response;
+        return json({ error: 'revision_conflict', transcript_revision: completed ? '2' : '1' }, 409);
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        historyReads += 1;
+        if (historyReads === 1) return json(historyPage('0', []));
+        return json(historyPage(completed ? '2' : '1', completed ? canonical : [userOccurrence]));
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          return sse(completed ? full : prefix);
+        }
+        const running = forcedRunning || !completed;
+        return runStatus(RUN1, running ? 'running' : 'succeeded', !running, running ? 3 : 22);
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected GET ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+    await screen.findByRole('textbox', { name: 'Message input' });
+
+    await sendTurn('Warm prompt');
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(await screen.findByText('Reply')).toBeInTheDocument();
+
+    // The dropped stream starts a resync cold rebuild while the server is
+    // still pre-terminal. Hold its journal read so it resolves only later.
+    let staleRebuildStarted = 0;
+    const staleRebuildHold = deferredResponse();
+    const baseFetch = globalThis.fetch.bind(globalThis);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const accept = new Headers(init?.headers).get('accept') ?? '';
+      if (accept.includes('text/event-stream')
+        && url.includes(`/chat/runs/${RUN1}/events`)
+        && new URL(url).searchParams.get('after_seq') === '0') {
+        staleRebuildStarted += 1;
+        return staleRebuildHold.promise;
+      }
+      return baseFetch(input, init);
+    }));
+    stream.fail(new TypeError('network connection dropped'));
+    const reconnect = await screen.findByRole('button', { name: 'Reconnect' });
+    await waitFor(() => expect(staleRebuildStarted).toBeGreaterThan(0));
+
+    // The server commits the terminal success; Reconnect replays the success
+    // suffix, arms its own gate, adopts canonical revision 2 and releases the
+    // gate back to inactive (token 0, a new generation).
+    completed = true;
+    fireEvent.click(reconnect);
+    await waitFor(() => expect(screen.getByText('Reply 1.')).toBeInTheDocument());
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message input' }), {
+      target: { value: 'After the reconnect commit' },
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
+
+    // The old resync's held cold read finally resolves with the pre-terminal
+    // snapshot. Its claim was (token 0, generation before the gate cycle); the
+    // gate is inactive again, but the generation has moved on.
+    forcedRunning = true;
+    staleRebuildHold.resolve(sse(prefix));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(screen.getByText('Reply 1.')).toBeInTheDocument();
+    expect(screen.queryByText('Reply')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
 });

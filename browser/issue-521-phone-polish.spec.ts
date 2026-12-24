@@ -53,6 +53,12 @@ interface MockState {
   generations: any[];
   basePhotos: unknown[];
   mutations: { method: string; path: string; body: unknown }[];
+  /** Every GET path in order, for zero-success-fetch assertions. */
+  gets: string[];
+  /** Optional explicit returned room item ids for the next/current stage responses. */
+  stageResponseIds?: string[];
+  /** Optional returned itemCount that must never contribute to the notice. */
+  stageResponseItemCount?: number;
   deleteRefusalsRemaining?: number;
   roomCreateGate?: Promise<void>;
   roomsGate?: Promise<void>;
@@ -95,13 +101,14 @@ function makeState(overrides: Partial<MockState> = {}): MockState {
       createdAt: '2026-06-01T00:00:00.000Z',
     }],
     mutations: [],
+    gets: [],
     ...overrides,
   };
 }
 
-function roomDetail(state: MockState, roomId = 'room-1') {
+function roomDetail(state: MockState, roomId = 'room-1', itemIdsOverride?: string[]) {
   const room = state.rooms.find((candidate) => candidate.id === roomId) ?? state.rooms[0];
-  const ids = state.roomItemsById?.[roomId] ?? (roomId === 'room-1' ? state.roomItems : []);
+  const ids = itemIdsOverride ?? state.roomItemsById?.[roomId] ?? (roomId === 'room-1' ? state.roomItems : []);
   return {
     id: room?.id ?? roomId,
     userId: 'test-user-id',
@@ -128,6 +135,7 @@ async function installService(page: Page, state: MockState) {
     });
     if (method !== 'GET') state.mutations.push({ method, path, body });
     if (method === 'GET') {
+      state.gets.push(path);
       if (path === '/users/me') {
         return json({
           id: 'test-user-id',
@@ -208,7 +216,9 @@ async function installService(page: Page, state: MockState) {
       if (failure === 'unknown') return route.abort('failed');
       const ids = Array.isArray(body?.wearable_item_ids) ? body.wearable_item_ids : [];
       for (const id of ids) if (!state.roomItems.includes(id)) state.roomItems.push(id);
-      return json(roomDetail(state, stageMatch[1]));
+      const returned = roomDetail(state, stageMatch[1], state.stageResponseIds);
+      if (state.stageResponseItemCount !== undefined) returned.itemCount = state.stageResponseItemCount;
+      return json(returned);
     }
     const deleteMatch = path.match(/^\/vto\/generations\/([^/]+)$/);
     if (method === 'DELETE' && deleteMatch) {
@@ -427,15 +437,15 @@ test.describe('phone Fitting Rooms landing and Fitting Room detail', () => {
 });
 test.describe('phone Step-1 Add from Outfit', () => {
   test.use({ hasTouch: true, isMobile: true });
-  test('sits once on Step 1 above the wardrobe pieces and stages the whole outfit atomically before replacing ticks', async ({ page }) => {
+  test('sits once on Step 1 above the wardrobe pieces and stages the chosen outfit without changing ticks', async ({ page }) => {
     const state = makeState({
       outfits: [
         eligibleOutfit('outfit-eligible', [ITEM_B, ITEM_C]),
-        { ...eligibleOutfit('outfit-archived', [ITEM_A]), wearableItems: [member(ITEM_A, 'T-Shirt', { archivedAt: '2026-01-01T00:00:00.000Z' })] },
-        { ...eligibleOutfit('outfit-zero', []), wearableItems: [] },
-        { ...eligibleOutfit('outfit-six', [ITEM_A, ITEM_B, ITEM_C, ITEM_A + '4', ITEM_A + '5', ITEM_A + '6']), wearableItems: Array.from({ length: 6 }, (_, index) => member(`m-${index}`, `Piece ${index + 1}`)) },
-        { ...eligibleOutfit('outfit-imageless', [ITEM_A]), wearableItems: [member(ITEM_A, 'T-Shirt', { images: [] })] },
-        { ...eligibleOutfit('outfit-duplicate', [ITEM_A]), wearableItems: [member(ITEM_A, 'T-Shirt'), member(ITEM_A, 'T-Shirt')] },
+        { ...eligibleOutfit('outfit-archived', [ITEM_A]), name: 'Archived', wearableItems: [member(ITEM_A, 'T-Shirt', { archivedAt: '2026-01-01T00:00:00.000Z' })] },
+        { ...eligibleOutfit('outfit-zero', []), name: 'Zero', wearableItems: [] },
+        { ...eligibleOutfit('outfit-six', [ITEM_A, ITEM_B, ITEM_C, ITEM_A + '4', ITEM_A + '5', ITEM_A + '6']), name: 'Six', wearableItems: Array.from({ length: 6 }, (_, index) => member(`m-${index}`, `Piece ${index + 1}`)) },
+        { ...eligibleOutfit('outfit-imageless', [ITEM_A]), name: 'No image', wearableItems: [member(ITEM_A, 'T-Shirt', { images: [] })] },
+        { ...eligibleOutfit('outfit-duplicate', [ITEM_A]), name: 'Duplicate', wearableItems: [member(ITEM_A, 'T-Shirt'), member(ITEM_A, 'T-Shirt')] },
       ],
     });
     await setupPhone(page, state);
@@ -484,19 +494,26 @@ test.describe('phone Step-1 Add from Outfit', () => {
     await expect(page.getByTestId('top-row-back')).toHaveAccessibleName('Back');
     await expect(page.getByTestId('top-row-back')).toHaveText('');
     await expect(page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('link', { name: 'Fitting Room', exact: true })).toHaveAttribute('aria-current', 'location');
-    await expect(page.getByText('Keeps staged pieces and replaces your current selection.', { exact: true })).toBeVisible();
+    await expect(page.getByText(
+      'Adds the selected pieces to this room. Your current try-on choices stay unchanged and added pieces remain unticked.',
+      { exact: true },
+    )).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
 
     // Read-only chooser: loading settled, every row stays visible with its reason.
-    const group = page.getByRole('radiogroup');
+    const group = page.getByRole('group', { name: 'Saved outfits', exact: true });
     await expect(group).toBeVisible();
-    await expect(group.getByRole('radio').first()).toHaveAttribute('aria-checked', 'false');
+    await expect(group.getByRole('checkbox').first()).toHaveAttribute('aria-checked', 'false');
+    await expect(group.getByRole('checkbox')).toHaveCount(6);
+    await expect(page.getByRole('radiogroup')).toHaveCount(0);
+    await expect(page.getByText(/Select all/i)).toHaveCount(0);
     await expect(page.getByTestId('add-from-outfit-option-outfit-archived')).toContainText('archived');
     await expect(page.getByTestId('add-from-outfit-option-outfit-zero')).toContainText('no pieces');
     await expect(page.getByTestId('add-from-outfit-option-outfit-six')).toContainText('more than 5');
     await expect(page.getByTestId('add-from-outfit-option-outfit-imageless')).toContainText('no image');
     await expect(page.getByTestId('add-from-outfit-option-outfit-duplicate')).toContainText('more than once');
     for (const id of ['outfit-archived', 'outfit-zero', 'outfit-six', 'outfit-imageless', 'outfit-duplicate']) {
-      await expect(page.getByTestId(`add-from-outfit-option-${id}`).getByRole('radio')).toBeDisabled();
+      await expect(page.getByTestId(`add-from-outfit-option-${id}`).getByRole('checkbox')).toHaveAttribute('aria-disabled', 'true');
     }
     const add = page.getByRole('button', { name: 'Add', exact: true });
     await expect(add).toBeDisabled();
@@ -508,15 +525,24 @@ test.describe('phone Step-1 Add from Outfit', () => {
     expect(state.mutations).toEqual([]);
     await expect(page.getByRole('button', { name: 'Next: To try on', exact: true })).toBeEnabled();
 
-    // Choose the eligible outfit and Add: one whole-batch POST, additive staging, exact tick replacement.
+    // Choose the eligible outfit and Add: one whole-batch POST, additive staging, no tick change.
     await page.getByRole('button', { name: 'Add from Outfit', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1\/add-from-outfit$/);
-    await page.getByTestId('add-from-outfit-option-outfit-eligible').getByRole('radio').click();
+    const eligible = page.getByTestId('add-from-outfit-option-outfit-eligible').getByRole('checkbox');
+    await expect(eligible).toHaveAccessibleName('Weekend Casual, 2 items, available, not selected');
+    await eligible.click();
     await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
-    const optionBox = await page.getByTestId('add-from-outfit-option-outfit-eligible').getByRole('radio').boundingBox();
+    const optionBox = await eligible.boundingBox();
     expect(optionBox!.width).toBeGreaterThanOrEqual(44);
     expect(optionBox!.height).toBeGreaterThanOrEqual(44);
+    const wholeRow = await page.getByTestId('add-from-outfit-option-outfit-eligible').locator('label').boundingBox();
+    expect(wholeRow!.width).toBeGreaterThanOrEqual(44);
+    expect(wholeRow!.height).toBeGreaterThanOrEqual(44);
+    await expect(page.getByTestId('add-from-outfit-option-outfit-eligible')).toContainText('Selected');
+    await expect(page.getByTestId('add-from-outfit-option-outfit-eligible').locator('svg.lucide-check')).not.toHaveCount(0);
+    await expect(page.getByTestId('add-from-outfit-summary')).toContainText('1 outfit checked · 2 unique pieces');
     expect(state.mutations).toEqual([]);
+    const getsBeforeAdd = state.gets.length;
     await page.getByRole('button', { name: 'Add', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
     expect(state.mutations).toHaveLength(1);
@@ -527,7 +553,14 @@ test.describe('phone Step-1 Add from Outfit', () => {
     });
     expect(state.roomItems).toEqual([ITEM_B, ITEM_C]);
     await expect(page.getByTestId('add-from-outfit')).toBeFocused();
-    await expect(page.getByText(/Added 2 items from/)).toBeVisible();
+    await expect(page.getByText(
+      'The room now shows 2 of 2 selected pieces from “Weekend Casual”. Your current try-on choices are unchanged.',
+      { exact: true },
+    )).toBeVisible();
+    await page.waitForTimeout(100);
+    expect(state.gets.slice(getsBeforeAdd).filter((path) => (
+      path === '/fitting-rooms' || path === '/fitting-rooms/room-1' || path === '/outfits'
+    ))).toEqual([]);
     expect(await page.evaluate(async () => {
       const session = await import('/src/mobile/fittingRoomSession.ts');
       const draft = session.getFittingRoomSession().draft;
@@ -539,19 +572,23 @@ test.describe('phone Step-1 Add from Outfit', () => {
         step: draft?.step,
       };
     })).toEqual({
-      tickedIds: [ITEM_B, ITEM_C],
+      tickedIds: [],
       chosenBasePhotoId: null,
       prompt: '',
       tryItOn: true,
       step: 1,
     });
 
-    // The replaced tick set is visible on Step 2 and its gate now enables.
+    // New pieces stay unticked on Step 2; manual ticks and the 1–5 gate still work.
     await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/2$/);
+    await expect(page.getByRole('button', { name: 'Select Jeans', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Select Coat', exact: true })).toBeVisible();
+    await expect(page.getByTestId('to-try-on-counter')).toHaveText('0 / 5');
+    await expect(page.getByRole('button', { name: 'Next: Choose base photo', exact: true })).toBeDisabled();
+    await page.getByRole('button', { name: 'Select Jeans', exact: true }).click();
+    await expect(page.getByTestId('to-try-on-counter')).toHaveText('1 / 5');
     await expect(page.getByRole('button', { name: 'Selected Jeans', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Selected Coat', exact: true })).toBeVisible();
-    await expect(page.getByTestId('to-try-on-counter')).toHaveText('2 / 5');
     await expect(page.getByRole('button', { name: 'Next: Choose base photo', exact: true })).toBeEnabled();
     expect(state.mutations.filter((entry) => entry.method === 'POST' && entry.path === '/vto/generations')).toHaveLength(0);
   });
@@ -571,7 +608,7 @@ test.describe('phone Step-1 Add from Outfit — commit guards and failure reconc
     await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
     await page.getByRole('button', { name: 'Add from Outfit', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1\/add-from-outfit$/);
-    await page.getByTestId('add-from-outfit-option-outfit-eligible').getByRole('radio').click();
+    await page.getByRole('checkbox', { name: 'Weekend Casual, 2 items, available, not selected', exact: true }).click();
   }
 
   test('holds Adding… and blocks duplicate Add, Cancel and route leaving until the captured commit settles', async ({ page }) => {
@@ -585,7 +622,7 @@ test.describe('phone Step-1 Add from Outfit — commit guards and failure reconc
     await expect(adding).toBeVisible();
     await expect(adding).toBeDisabled();
     await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled();
-    await expect(page.getByRole('radio', { name: /^Weekend Casual/ })).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.getByRole('checkbox', { name: /^Weekend Casual/ })).toHaveAttribute('aria-disabled', 'true');
     await adding.dispatchEvent('click');
     await page.getByTestId('top-row-back').click();
     await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('link', { name: 'Wardrobe', exact: true }).click();
@@ -600,9 +637,10 @@ test.describe('phone Step-1 Add from Outfit — commit guards and failure reconc
     await expect(page.getByTestId('add-from-outfit')).toBeFocused();
     await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/2$/);
-    await expect(page.getByRole('button', { name: 'Selected Jeans', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Select Jeans', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Select T-Shirt', exact: true })).toBeVisible();
-    await expect(page.getByTestId('to-try-on-counter')).toHaveText('2 / 5');
+    await expect(page.getByRole('button', { name: 'Select Coat', exact: true })).toBeVisible();
+    await expect(page.getByTestId('to-try-on-counter')).toHaveText('0 / 5');
     expect(state.roomItems).toEqual([ITEM_A, ITEM_B, ITEM_C]);
   });
 
@@ -616,14 +654,14 @@ test.describe('phone Step-1 Add from Outfit — commit guards and failure reconc
     await page.getByRole('button', { name: 'Add', exact: true }).click();
     const adding = page.getByRole('button', { name: 'Adding…', exact: true });
     await expect(adding).toBeVisible();
-    await expect(page.getByRole('alert').filter({ hasText: 'We could not confirm whether this outfit was added.' })).toBeVisible();
+    await expect(page.getByRole('alert').filter({ hasText: 'We could not confirm whether your selection was added.' })).toBeVisible();
     await page.waitForTimeout(250);
     // The authoritative captured-room/outfits reconciliation has not settled:
     // the attempted commit still owns the claim, so the UI stays Adding…/disabled.
     await expect(adding).toBeVisible();
     await expect(adding).toBeDisabled();
     await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled();
-    await expect(page.getByRole('radio', { name: /^Weekend Casual/ })).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.getByRole('checkbox', { name: /^Weekend Casual/ })).toHaveAttribute('aria-disabled', 'true');
     await adding.dispatchEvent('click');
     expect(state.mutations.filter((entry) => entry.method === 'POST' && entry.path === '/fitting-rooms/room-1/items')).toHaveLength(1);
     expect(state.roomItems).toEqual([]);
@@ -632,7 +670,7 @@ test.describe('phone Step-1 Add from Outfit — commit guards and failure reconc
     reconcileGate.resolve();
     await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled();
-    await expect(page.getByRole('radio', { name: /^Weekend Casual/ })).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(page.getByRole('checkbox', { name: /^Weekend Casual/ })).not.toHaveAttribute('aria-disabled', 'true');
     expect(state.roomItems).toEqual([]);
     await page.getByRole('button', { name: 'Add', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
@@ -640,11 +678,12 @@ test.describe('phone Step-1 Add from Outfit — commit guards and failure reconc
     expect(state.mutations.filter((entry) => entry.method === 'POST' && entry.path === '/fitting-rooms/room-1/items')).toHaveLength(2);
     await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/2$/);
-    await expect(page.getByRole('button', { name: 'Selected Jeans', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Selected Coat', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Select Jeans', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Select Coat', exact: true })).toBeVisible();
+    await expect(page.getByTestId('to-try-on-counter')).toHaveText('0 / 5');
   });
 
-  test('a definitive refusal keeps ticked T-Shirt, chooser selection and staged pieces; a later eligible Add replaces ticks exactly and stays additive', async ({ page }) => {
+  test('a definitive refusal keeps ticked T-Shirt, chooser selection and staged pieces; a later eligible Add stays additive without changing ticks', async ({ page }) => {
     const state = makeState({ roomItems: [ITEM_A], outfits: [eligibleOutfit('outfit-eligible', [ITEM_B, ITEM_C])] });
     await setupPhone(page, state);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -657,13 +696,13 @@ test.describe('phone Step-1 Add from Outfit — commit guards and failure reconc
     await page.getByTestId('top-row-back').click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
     await page.getByRole('button', { name: 'Add from Outfit', exact: true }).click();
-    await page.getByTestId('add-from-outfit-option-outfit-eligible').getByRole('radio').click();
+    await page.getByRole('checkbox', { name: 'Weekend Casual, 2 items, available, not selected', exact: true }).click();
     state.stageFailures = ['refusal'];
     await page.getByRole('button', { name: 'Add', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1\/add-from-outfit$/);
     await expect(page.getByRole('alert').filter({ hasText: 'Nothing was added' })).toContainText('1 piece has no image yet');
     await expect(page.getByRole('alert').filter({ hasText: 'Nothing was added' })).toContainText('Your staged pieces and current selection are unchanged.');
-    await expect(page.getByRole('radio', { name: /^Weekend Casual/ })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByRole('checkbox', { name: /^Weekend Casual/ })).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
     expect(state.roomItems).toEqual([ITEM_A]);
     await page.getByRole('button', { name: 'Add', exact: true }).click();
@@ -677,10 +716,10 @@ test.describe('phone Step-1 Add from Outfit — commit guards and failure reconc
     ]);
     await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/2$/);
-    await expect(page.getByTestId('to-try-on-counter')).toHaveText('2 / 5');
-    await expect(page.getByRole('button', { name: 'Selected Jeans', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Selected Coat', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Select T-Shirt', exact: true })).toBeVisible();
+    await expect(page.getByTestId('to-try-on-counter')).toHaveText('1 / 5');
+    await expect(page.getByRole('button', { name: 'Selected T-Shirt', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Select Jeans', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Select Coat', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Remove T-Shirt from try on', exact: true })).toBeVisible();
   });
 
@@ -696,6 +735,7 @@ test.describe('phone Step-1 Add from Outfit — commit guards and failure reconc
       const session = await import('/src/mobile/fittingRoomSession.ts');
       session.setWizardTicks(['item-a']);
     });
+    const getsBeforeResolve = state.gets.length;
     stageGate.resolve();
     await page.waitForTimeout(300);
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1\/add-from-outfit$/);
@@ -706,13 +746,16 @@ test.describe('phone Step-1 Add from Outfit — commit guards and failure reconc
     });
     expect(draft).toEqual({ tickedIds: ['item-a'], notice: null, step: 1 });
     expect(state.roomItems).toEqual([ITEM_B, ITEM_C]);
+    expect(state.gets.slice(getsBeforeResolve).filter((path) => (
+      path === '/fitting-rooms' || path === '/fitting-rooms/room-1' || path === '/outfits'
+    ))).toEqual([]);
     await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
   });
 });
 
 test.describe('desktop Step-1 Add from Outfit AppDialog', () => {
   async function openDesktopDetail(page: Page) {
-    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/fitting-room');
     await expect(page.getByRole('heading', { level: 1, name: 'Fitting Rooms', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
@@ -758,39 +801,58 @@ test.describe('desktop Step-1 Add from Outfit AppDialog', () => {
     const dialog = page.getByRole('dialog', { name: 'Add from Outfit', exact: true });
     await expect(dialog).toBeVisible();
     await expect(dialog).toHaveAttribute('data-slot', 'dialog-content');
-    await expect(dialog).toContainText('Keeps staged pieces and replaces your current selection.');
+    await expect(dialog).toContainText(
+      'Adds the selected pieces to this room. Your current try-on choices stay unchanged and added pieces remain unticked.',
+    );
     await expect(dialog.getByText('Loading outfits…')).toBeVisible();
     await expect(dialog.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
     loadingGate.resolve();
-    await expect(dialog.getByRole('radio', { name: 'Weekend Casual, 2 items' })).toBeVisible();
-    await expect(dialog.getByRole('radio', { name: 'Untitled Outfit, 1 item' })).toBeVisible();
+    await expect(dialog.getByRole('checkbox', { name: 'Weekend Casual, 2 items, available, not selected' })).toBeVisible();
+    await expect(dialog.getByRole('checkbox', {
+      name: 'Outfit 1 of 1, Untitled Outfit, 1 item, available, not selected',
+    })).toBeVisible();
     await expect(dialog.getByTestId('add-from-outfit-option-outfit-zero')).toContainText('no pieces');
-    await expect(dialog.getByTestId('add-from-outfit-option-outfit-zero').getByRole('radio')).toHaveAttribute('aria-disabled', 'true');
+    await expect(dialog.getByTestId('add-from-outfit-option-outfit-zero').getByRole('checkbox')).toHaveAttribute('aria-disabled', 'true');
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
 
-    // A failed read explains itself and Try again reads the list again.
+    // A warm failed read keeps the last successfully rendered rows and allows a retry.
     state.outfitsFailuresRemaining = 1;
     await opener.focus();
     await page.keyboard.press('Space');
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByRole('alert')).toContainText('We could not load your outfits.');
+    await expect(dialog.getByRole('alert')).toContainText('We could not refresh your outfits. Showing the last loaded list.');
     await expect(dialog.getByText('No outfits yet.')).toHaveCount(0);
+    await expect(dialog.getByRole('checkbox', { name: 'Weekend Casual, 2 items, available, not selected' })).toBeVisible();
+    await expect(dialog.getByRole('checkbox', {
+      name: 'Outfit 1 of 1, Untitled Outfit, 1 item, available, not selected',
+    })).toBeVisible();
     await dialog.getByRole('button', { name: 'Try again', exact: true }).click();
-    await expect(dialog.getByRole('radio', { name: 'Weekend Casual, 2 items' })).toBeVisible();
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
+    await expect(dialog.getByRole('checkbox', { name: 'Weekend Casual, 2 items, available, not selected' })).toBeVisible();
 
-    const weekend = dialog.getByRole('radio', { name: 'Weekend Casual, 2 items' });
+    const weekend = dialog.getByTestId('add-from-outfit-option-outfit-eligible').getByRole('checkbox');
     await weekend.focus();
     await page.keyboard.press('Space');
     await expect(weekend).toHaveAttribute('aria-checked', 'true');
+    const getsBeforeAdd = state.gets.length;
     await dialog.getByRole('button', { name: 'Add', exact: true }).focus();
     await page.keyboard.press('Enter');
     await expect(dialog).toHaveCount(0);
     expect(state.roomItems).toEqual([ITEM_B, ITEM_C]);
     expect(state.mutations.filter((entry) => entry.method === 'POST' && entry.path === '/fitting-rooms/room-1/items')).toHaveLength(1);
-    await expect(page.getByRole('button', { name: 'Selected Jeans', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Select Jeans', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Select Coat', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Selected Jeans', exact: true })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Add from Outfit', exact: true })).toBeFocused();
-    await expect(page.getByText(/Added 2 items from/)).toBeVisible();
+    await expect(page.getByText(
+      'The room now shows 2 of 2 selected pieces from “Weekend Casual”. Your current try-on choices are unchanged.',
+      { exact: true },
+    )).toBeVisible();
+    await page.waitForTimeout(100);
+    expect(state.gets.slice(getsBeforeAdd).filter((path) => (
+      path === '/fitting-rooms' || path === '/fitting-rooms/room-1' || path === '/outfits'
+    ))).toEqual([]);
   });
 
   test('shows the empty explanation and keeps add disabled', async ({ page }) => {
@@ -813,7 +875,7 @@ test.describe('desktop Step-1 Add from Outfit AppDialog', () => {
     await openDesktopDetail(page);
     await page.getByRole('button', { name: 'Add from Outfit', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Add from Outfit', exact: true });
-    await dialog.getByRole('radio', { name: 'Weekend Casual, 2 items' }).click();
+    await dialog.getByRole('checkbox', { name: 'Weekend Casual, 2 items, available, not selected' }).click();
     const reconcileGate = deferred();
     state.roomDetailGate = reconcileGate.promise;
     state.stageFailures = ['unknown'];
@@ -822,8 +884,8 @@ test.describe('desktop Step-1 Add from Outfit AppDialog', () => {
     await expect(adding).toBeVisible();
     await expect(adding).toBeDisabled();
     await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled();
-    await expect(dialog.getByRole('radio', { name: 'Weekend Casual, 2 items' })).toHaveAttribute('aria-disabled', 'true');
-    await expect(dialog.getByRole('alert')).toContainText('We could not confirm whether this outfit was added.');
+    await expect(dialog.getByRole('checkbox', { name: /^Weekend Casual/ })).toHaveAttribute('aria-disabled', 'true');
+    await expect(dialog.getByRole('alert')).toContainText('We could not confirm whether your selection was added.');
     await page.keyboard.press('Escape');
     await page.mouse.click(4, 4);
     await adding.dispatchEvent('click');
@@ -835,12 +897,17 @@ test.describe('desktop Step-1 Add from Outfit AppDialog', () => {
     reconcileGate.resolve();
     await expect(dialog.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
     await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled();
-    await expect(dialog.getByRole('radio', { name: 'Weekend Casual, 2 items' })).toHaveAttribute('aria-checked', 'true');
+    await expect(dialog.getByRole('checkbox', { name: 'Weekend Casual, 2 items, available, selected' })).toHaveAttribute('aria-checked', 'true');
     await dialog.getByRole('button', { name: 'Add', exact: true }).click();
     await expect(dialog).toHaveCount(0);
     expect(state.roomItems).toEqual([ITEM_B, ITEM_C]);
     expect(state.mutations.filter((entry) => entry.method === 'POST' && entry.path === '/fitting-rooms/room-1/items')).toHaveLength(2);
-    await expect(page.getByText(/Added 2 items from/)).toBeVisible();
+    await expect(page.getByText(
+      'The room now shows 2 of 2 selected pieces from “Weekend Casual”. Your current try-on choices are unchanged.',
+      { exact: true },
+    )).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Select Jeans', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Selected Jeans', exact: true })).toHaveCount(0);
   });
 });
 
@@ -1054,14 +1121,15 @@ test.describe('phone Step-1 Add from Outfit with accepted polling', () => {
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
     await page.getByRole('button', { name: 'Add from Outfit', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1\/add-from-outfit$/);
-    await page.getByTestId('add-from-outfit-option-outfit-eligible').getByRole('radio').click();
+    await page.getByRole('checkbox', { name: 'Weekend Casual, 2 items, available, not selected', exact: true }).click();
     await page.getByRole('button', { name: 'Add', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
     expect(state.roomItems).toEqual([ITEM_A, ITEM_B, ITEM_C]);
     await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
     await expect(page).toHaveURL(/\/fitting-room\/wizard\/2$/);
-    await expect(page.getByRole('button', { name: 'Selected Jeans', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Selected Coat', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Select Jeans', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Select Coat', exact: true })).toBeVisible();
+    await expect(page.getByTestId('to-try-on-counter')).toHaveText('0 / 5');
     const accepted = await page.evaluate(async () => {
       const session = await import('/src/mobile/fittingRoomSession.ts');
       return session.getFittingRoomSession().accepted;
@@ -1074,3 +1142,368 @@ test.describe('phone Step-1 Add from Outfit with accepted polling', () => {
     await expect(page.getByRole('button', { name: 'Start try-on', exact: true })).toBeEnabled();
   });
 });
+
+const ITEM_D = 'item-d';
+const ITEM_E = 'item-e';
+const ITEM_F = 'item-f';
+const ITEM_G = 'item-g';
+const EXTRA_ITEM = 'extra-item';
+
+function richWardrobeState(overrides: Partial<MockState> = {}) {
+  return makeState({
+    items: [
+      wardrobeItem(ITEM_A, 'T-Shirt'),
+      wardrobeItem(ITEM_B, 'Jeans'),
+      wardrobeItem(ITEM_C, 'Coat'),
+      wardrobeItem(ITEM_D, 'Dress'),
+      wardrobeItem(ITEM_E, 'Boots'),
+      wardrobeItem(ITEM_F, 'Scarf'),
+      wardrobeItem(ITEM_G, 'Hat'),
+    ],
+    ...overrides,
+  });
+}
+
+function multiOutfitList() {
+  return [
+    { ...eligibleOutfit('outfit-weekend', [ITEM_A, ITEM_B, ITEM_C]), name: 'Weekend' },
+    { ...eligibleOutfit('outfit-travel', [ITEM_C, ITEM_E, ITEM_F, ITEM_G]), name: 'Travel' },
+  ];
+}
+
+function relevantSuccessGets(gets: string[]) {
+  return gets.filter((path) => (
+    path === '/fitting-rooms' || path === '/fitting-rooms/room-1' || path === '/outfits'
+  ));
+}
+
+test.describe('issue 523 phone multi-outfit staging-only Add', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test('390×844: one union >5 with shared dedupe and latest outfit order leaves all five ordered ticks untouched with zero success GETs', async ({ page }) => {
+    const state = richWardrobeState({
+      roomItems: [ITEM_A, ITEM_B, ITEM_C, ITEM_D, ITEM_E],
+      outfits: multiOutfitList(),
+    });
+    await setupPhone(page, state);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/fitting-room');
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
+    await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
+    for (const name of ['T-Shirt', 'Jeans', 'Coat', 'Dress', 'Boots']) {
+      await page.getByRole('button', { name: `Select ${name}`, exact: true }).click();
+    }
+    await expect(page.getByTestId('to-try-on-counter')).toHaveText('5 / 5');
+    const before = await page.evaluate(async () => {
+      const session = await import('/src/mobile/fittingRoomSession.ts');
+      return {
+        ticks: session.getFittingRoomSession().draft?.tickedIds,
+        tickRevision: session.getFittingRoomTickRevision(),
+      };
+    });
+    expect(before.ticks).toEqual([ITEM_A, ITEM_B, ITEM_C, ITEM_D, ITEM_E]);
+    await page.getByTestId('top-row-back').click();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
+    await page.getByRole('button', { name: 'Add from Outfit', exact: true }).click();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/1\/add-from-outfit$/);
+
+    const group = page.getByRole('group', { name: 'Saved outfits', exact: true });
+    await expect(group).toBeVisible();
+    const travel = group.getByRole('checkbox', { name: /^Travel, 4 items, available/ });
+    const weekend = group.getByRole('checkbox', { name: /^Weekend, 3 items, available/ });
+    await expect(group.getByRole('checkbox')).toHaveCount(2);
+    await expect(group.getByRole('checkbox').first()).toHaveAttribute('aria-checked', 'false');
+    // The whole labelled row is the hit target, not only the 44px checkbox glyph.
+    await page.getByTestId('add-from-outfit-option-outfit-travel').locator('label').click();
+    await weekend.click();
+    await expect(travel).toHaveAttribute('aria-checked', 'true');
+    await expect(weekend).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('add-from-outfit-summary')).toHaveText('2 outfits checked · 6 unique pieces');
+    await expect(page.getByText('Selected', { exact: true })).toHaveCount(2);
+    await expect(page.getByTestId('add-from-outfit-option-outfit-travel').locator('svg.lucide-check')).not.toHaveCount(0);
+    const rowBoxes = await group.locator('label').evaluateAll((labels) => labels.map((label) => {
+      const rect = label.getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    }));
+    for (const box of rowBoxes) {
+      expect(box.width).toBeGreaterThanOrEqual(44);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+
+    const getsBeforeAdd = state.gets.length;
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
+    await expect(page.getByTestId('add-from-outfit')).toBeFocused();
+    await expect(page.getByText(
+      'The room now shows 6 of 6 selected pieces from 2 outfits. Your current try-on choices are unchanged.',
+      { exact: true },
+    )).toBeVisible();
+    expect(state.mutations).toHaveLength(1);
+    expect(state.mutations[0]).toEqual({
+      method: 'POST',
+      path: '/fitting-rooms/room-1/items',
+      body: { wearable_item_ids: [ITEM_A, ITEM_B, ITEM_C, ITEM_E, ITEM_F, ITEM_G] },
+    });
+    expect(Object.keys((state.mutations[0].body as { wearable_item_ids: string[] }))).toEqual(['wearable_item_ids']);
+    expect(state.roomItems).toEqual([ITEM_A, ITEM_B, ITEM_C, ITEM_D, ITEM_E, ITEM_F, ITEM_G]);
+    const after = await page.evaluate(async () => {
+      const session = await import('/src/mobile/fittingRoomSession.ts');
+      const draft = session.getFittingRoomSession().draft;
+      return {
+        ticks: draft?.tickedIds,
+        tickRevision: session.getFittingRoomTickRevision(),
+        step: draft?.step,
+        chosenBasePhotoId: draft?.chosenBasePhotoId,
+        prompt: draft?.prompt,
+        tryItOn: draft?.tryItOn,
+      };
+    });
+    expect(after).toEqual({ ...before, step: 1, chosenBasePhotoId: null, prompt: '', tryItOn: true });
+    await page.waitForTimeout(150);
+    expect(relevantSuccessGets(state.gets.slice(getsBeforeAdd))).toEqual([]);
+
+    await page.getByRole('button', { name: 'Next: To try on', exact: true }).click();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/2$/);
+    await expect(page.getByTestId('to-try-on-counter')).toHaveText('5 / 5');
+    for (const name of ['T-Shirt', 'Jeans', 'Coat', 'Dress', 'Boots']) {
+      await expect(page.getByRole('button', { name: `Selected ${name}`, exact: true })).toBeVisible();
+    }
+    await expect(page.getByRole('button', { name: 'Select Scarf', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Select Hat', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Select Scarf', exact: true }).click();
+    await expect(page.getByTestId('to-try-on-counter')).toHaveText('5 / 5');
+    await expect(page.getByRole('button', { name: 'Selected Scarf', exact: true })).toHaveCount(0);
+  });
+
+  test('320×568: long duplicate/fallback rows keep 44px targets, no overflow, and explicit removal unlocks a single outfit', async ({ page }) => {
+    const longName = 'Midnight Metropolis Museum Members Limited Edition Layering Ensemble With Extra Tailored Details For A Very Long Outfit Title';
+    const initialOutfits = [
+      { ...eligibleOutfit('outfit-long-1', [ITEM_A]), name: longName },
+      { ...eligibleOutfit('outfit-long-2', [ITEM_B]), name: longName },
+      { ...eligibleOutfit('outfit-fallback-1', [ITEM_C]), name: null },
+      { ...eligibleOutfit('outfit-fallback-2', [ITEM_A]), name: null },
+    ];
+    const state = makeState({
+      items: [wardrobeItem(ITEM_A, 'T-Shirt'), wardrobeItem(ITEM_B, 'Jeans'), wardrobeItem(ITEM_C, 'Coat')],
+      outfits: initialOutfits,
+    });
+    await setupPhone(page, state);
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.goto('/fitting-room');
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
+    await page.getByRole('button', { name: 'Add from Outfit', exact: true }).click();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/1\/add-from-outfit$/);
+
+    const longOne = page.getByRole('checkbox', {
+      name: `Outfit 1 of 2, ${longName}, 1 item, available, not selected`,
+      exact: true,
+    });
+    const longTwo = page.getByRole('checkbox', {
+      name: `Outfit 2 of 2, ${longName}, 1 item, available, not selected`,
+      exact: true,
+    });
+    const fallbackOne = page.getByRole('checkbox', {
+      name: 'Outfit 1 of 2, Untitled Outfit, 1 item, available, not selected',
+      exact: true,
+    });
+    const fallbackTwo = page.getByRole('checkbox', {
+      name: 'Outfit 2 of 2, Untitled Outfit, 1 item, available, not selected',
+      exact: true,
+    });
+    await expect(longOne).toBeVisible();
+    await expect(longTwo).toBeVisible();
+    await expect(fallbackOne).toBeVisible();
+    await expect(fallbackTwo).toBeVisible();
+    await expect(page.getByText('Outfit 1 of 2', { exact: true })).toHaveCount(2);
+    await expect(page.getByText('Outfit 2 of 2', { exact: true })).toHaveCount(2);
+    await expect(page.getByText(longName, { exact: true }).first()).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    for (const checkbox of await page.getByRole('checkbox').all()) {
+      const box = await checkbox.boundingBox();
+      expect(box!.width).toBeGreaterThanOrEqual(43.99);
+      expect(box!.height).toBeGreaterThanOrEqual(43.99);
+    }
+    for (const id of ['outfit-long-1', 'outfit-long-2', 'outfit-fallback-1', 'outfit-fallback-2']) {
+      const box = await page.getByTestId(`add-from-outfit-option-${id}`).locator('label').boundingBox();
+      expect(box!.width).toBeGreaterThanOrEqual(43.99);
+      expect(box!.height).toBeGreaterThanOrEqual(43.99);
+    }
+
+    await longOne.click();
+    await fallbackOne.click();
+    await longTwo.click();
+    await expect(page.getByTestId('add-from-outfit-summary')).toHaveText('3 outfits checked · 3 unique pieces');
+    await expect(page.getByText('Selected', { exact: true })).toHaveCount(3);
+    const removalTargets = await page.getByRole('button', { name: /^Remove / }).all();
+    expect(removalTargets).toHaveLength(3);
+    for (const target of removalTargets) {
+      const box = await target.boundingBox();
+      expect(box!.width).toBeGreaterThanOrEqual(43.99);
+      expect(box!.height).toBeGreaterThanOrEqual(43.99);
+    }
+
+    const outfitsGetsBefore = state.gets.filter((path) => path === '/outfits').length;
+    state.outfits = [
+      {
+        ...eligibleOutfit('outfit-long-1', [ITEM_A]),
+        name: longName,
+        wearableItems: [member(ITEM_A, 'T-Shirt', { archivedAt: '2026-01-01T00:00:00.000Z' })],
+      },
+      { ...eligibleOutfit('outfit-long-2', [ITEM_B]), name: longName },
+      { ...eligibleOutfit('outfit-fallback-2', [ITEM_A]), name: null },
+    ];
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+    await expect.poll(() => state.gets.filter((path) => path === '/outfits').length).toBeGreaterThan(outfitsGetsBefore);
+
+    await expect(page.getByRole('checkbox', {
+      name: `Outfit 1 of 2, ${longName}, 1 item, unavailable, selected`,
+      exact: true,
+    })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('add-from-outfit-option-outfit-long-1')).toContainText('archived piece');
+    await expect(page.getByTestId('add-from-outfit-option-outfit-long-1').getByRole('checkbox')).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.getByTestId('add-from-outfit-option-outfit-long-2').getByRole('checkbox')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('add-from-outfit-option-outfit-long-2').getByRole('checkbox')).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(page.getByTestId('add-from-outfit-removed-outfit-fallback-1')).toContainText('Untitled Outfit');
+    await expect(page.getByTestId('add-from-outfit-removed-outfit-fallback-1')).toContainText('Selected');
+    await expect(page.getByTestId('add-from-outfit-removed-outfit-fallback-1')).toContainText(/no longer in your saved outfits/i);
+    await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
+    for (const target of await page.getByRole('button', { name: /^Remove / }).all()) {
+      const box = await target.boundingBox();
+      expect(box!.width).toBeGreaterThanOrEqual(43.99);
+      expect(box!.height).toBeGreaterThanOrEqual(43.99);
+    }
+
+    await page.getByRole('button', { name: `Remove Outfit 1 of 2, ${longName} from selection`, exact: true }).click();
+    await page.getByRole('button', { name: 'Remove Outfit 1 of 2, Untitled Outfit from selection', exact: true }).click();
+    await expect(page.getByRole('checkbox', {
+      name: `Outfit 2 of 2, ${longName}, 1 item, available, selected`,
+      exact: true,
+    })).toBeEnabled();
+    await expect(page.getByTestId('add-from-outfit-summary')).toHaveText('1 outfit checked · 1 unique piece');
+    await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
+
+    const getsBeforeAdd = state.gets.length;
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard\/1$/);
+    await expect(page.getByTestId('add-from-outfit')).toBeFocused();
+    await expect(page.getByText(
+      `The room now shows 1 of 1 selected piece from “${longName}”. Your current try-on choices are unchanged.`,
+      { exact: true },
+    )).toBeVisible();
+    expect(state.mutations).toHaveLength(1);
+    expect(state.mutations[0]?.body).toEqual({ wearable_item_ids: [ITEM_B] });
+    expect(state.roomItems).toEqual([ITEM_B]);
+    await page.waitForTimeout(150);
+    expect(relevantSuccessGets(state.gets.slice(getsBeforeAdd))).toEqual([]);
+  });
+});
+
+test.describe('issue 523 desktop 1440×900 multi-outfit staging-only Add', () => {
+  test('one union >5 with full ordered ticks, focus return and zero success GETs', async ({ page }) => {
+    const state = richWardrobeState({
+      roomItems: [ITEM_A, ITEM_B, ITEM_C, ITEM_D, ITEM_E],
+      outfits: multiOutfitList(),
+    });
+    await setupPhone(page, state);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/fitting-room');
+    await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
+    await expect(page).toHaveURL(/\/fitting-room\/wizard$/);
+    const toTryOn = page.getByRole('region', { name: 'To try on' });
+    for (const name of ['T-Shirt', 'Jeans', 'Coat', 'Dress', 'Boots']) {
+      await toTryOn.getByRole('button', { name: `Select ${name}`, exact: true }).click();
+    }
+    await expect(page.getByTestId('to-try-on-counter')).toHaveText('5 / 5');
+    await expect(page.getByRole('button', { name: 'Add from Outfit', exact: true })).toHaveCount(1);
+    await page.getByRole('button', { name: 'Add from Outfit', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add from Outfit', exact: true });
+    await expect(dialog).toBeVisible();
+    const group = dialog.getByRole('group', { name: 'Saved outfits', exact: true });
+    await group.getByRole('checkbox', { name: 'Travel, 4 items, available, not selected', exact: true }).click();
+    await group.getByRole('checkbox', { name: 'Weekend, 3 items, available, not selected', exact: true }).click();
+    await expect(dialog.getByTestId('add-from-outfit-summary')).toHaveText('2 outfits checked · 6 unique pieces');
+    await expect(dialog.getByText('Selected', { exact: true })).toHaveCount(2);
+    const getsBeforeAdd = state.gets.length;
+    await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText(
+      'The room now shows 6 of 6 selected pieces from 2 outfits. Your current try-on choices are unchanged.',
+      { exact: true },
+    )).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Add from Outfit', exact: true })).toBeFocused();
+    expect(state.mutations).toHaveLength(1);
+    expect(state.mutations[0]).toEqual({
+      method: 'POST',
+      path: '/fitting-rooms/room-1/items',
+      body: { wearable_item_ids: [ITEM_A, ITEM_B, ITEM_C, ITEM_E, ITEM_F, ITEM_G] },
+    });
+    await expect(page.getByTestId('to-try-on-counter')).toHaveText('5 / 5');
+    for (const name of ['T-Shirt', 'Jeans', 'Coat', 'Dress', 'Boots']) {
+      await expect(page.getByRole('button', { name: `Selected ${name}`, exact: true })).toBeVisible();
+    }
+    await expect(page.getByRole('button', { name: 'Select Scarf', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Select Hat', exact: true })).toBeVisible();
+    await page.waitForTimeout(150);
+    expect(relevantSuccessGets(state.gets.slice(getsBeforeAdd))).toEqual([]);
+  });
+});
+
+const noticeScenarios = [
+  {
+    label: 'all',
+    returnedIds: [ITEM_A, ITEM_B, ITEM_C, EXTRA_ITEM],
+    notice: 'The room now shows 3 of 3 selected pieces from “Weekend”. Your current try-on choices are unchanged.',
+  },
+  {
+    label: 'some',
+    returnedIds: [ITEM_A, EXTRA_ITEM],
+    notice: 'The room now shows 1 of 3 selected pieces from “Weekend”. Your current try-on choices are unchanged.',
+  },
+  {
+    label: 'none',
+    returnedIds: [EXTRA_ITEM],
+    notice: 'The room now shows 0 of 3 selected pieces from “Weekend”. Your current try-on choices are unchanged.',
+  },
+] as const;
+
+for (const viewport of [
+  { label: 'phone 390×844', mobile: true, width: 390, height: 844, returnPattern: /\/fitting-room\/wizard\/1$/ },
+  { label: 'desktop 1440×900', mobile: false, width: 1440, height: 900, returnPattern: /\/fitting-room\/wizard$/ },
+] as const) {
+  test.describe(`issue 523 P-of-N notice — ${viewport.label}`, () => {
+    if (viewport.mobile) test.use({ hasTouch: true, isMobile: true });
+    for (const scenario of noticeScenarios) {
+      test(`${scenario.label}: ordinary 200 closes or returns once, updates from the snapshot, ignores itemCount and issues zero GETs`, async ({ page }) => {
+        const state = makeState({
+          outfits: [{ ...eligibleOutfit('outfit-weekend', [ITEM_A, ITEM_B, ITEM_C]), name: 'Weekend' }],
+          stageResponseIds: [...scenario.returnedIds],
+          stageResponseItemCount: 99,
+        });
+        await setupPhone(page, state);
+        await page.setViewportSize({ width: viewport.width, height: viewport.height });
+        await page.goto('/fitting-room');
+        await page.getByRole('button', { name: 'Start try-on', exact: true }).click();
+        await page.getByRole('button', { name: 'Add from Outfit', exact: true }).click();
+        await page.getByRole('checkbox', {
+          name: 'Weekend, 3 items, available, not selected',
+          exact: true,
+        }).click();
+        await expect(page.getByTestId('add-from-outfit-summary')).toHaveText('1 outfit checked · 3 unique pieces');
+        const getsBeforeAdd = state.gets.length;
+        await page.getByRole('button', { name: 'Add', exact: true }).click();
+        await expect(page).toHaveURL(viewport.returnPattern);
+        await expect(page.getByText(scenario.notice, { exact: true })).toBeVisible();
+        await expect(page.getByRole('alert')).toHaveCount(0);
+        expect(state.mutations).toHaveLength(1);
+        expect(state.mutations[0]).toEqual({
+          method: 'POST',
+          path: '/fitting-rooms/room-1/items',
+          body: { wearable_item_ids: [ITEM_A, ITEM_B, ITEM_C] },
+        });
+        await page.waitForTimeout(150);
+        expect(relevantSuccessGets(state.gets.slice(getsBeforeAdd))).toEqual([]);
+      });
+    }
+  });
+}

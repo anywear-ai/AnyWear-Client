@@ -28,14 +28,17 @@ import {
   getRouteTransition,
 } from './routeHistory';
 import {
+  clearAddFromOutfitReturnNoFetch,
   clearMyOutfitsArrivalIntent,
   coldReturnTarget,
   consumeLandingFocus,
   createMyOutfitsArrivalIntent,
   focusRouteLanding,
   MY_OUTFITS_ARRIVAL_STATE_KEY,
+  peekAddFromOutfitReturnNoFetch,
   readMyOutfitsArrivalIntent,
   requestLandingFocus,
+  requestAddFromOutfitReturnNoFetch,
   resetLandingFocusForTests,
 } from './screenReturn';
 import {
@@ -225,6 +228,24 @@ describe('cold hierarchy fallback', () => {
     expect(consumeLandingFocus()).toBe(true);
     expect(consumeLandingFocus()).toBe(false);
     region.remove();
+  });
+
+  it('peeks the Add return fetch suppression purely for the captured room and clears it only after commit', () => {
+    // Ordinary entry: nothing pending.
+    expect(peekAddFromOutfitReturnNoFetch('room-1')).toBe(false);
+    expect(peekAddFromOutfitReturnNoFetch(null)).toBe(false);
+    requestAddFromOutfitReturnNoFetch('room-1');
+    // Repeated reads, as in StrictMode/discarded renders, do not consume it.
+    expect(peekAddFromOutfitReturnNoFetch('room-1')).toBe(true);
+    expect(peekAddFromOutfitReturnNoFetch('room-1')).toBe(true);
+    // Another room and a cold/null draft never get the captured-room suppression.
+    expect(peekAddFromOutfitReturnNoFetch('room-2')).toBe(false);
+    expect(peekAddFromOutfitReturnNoFetch(null)).toBe(false);
+    clearAddFromOutfitReturnNoFetch();
+    expect(peekAddFromOutfitReturnNoFetch('room-1')).toBe(false);
+    // Only the successful handler calls request; ordinary entry/Cancel/error paths
+    // leave nothing pending for their next mount.
+    expect(peekAddFromOutfitReturnNoFetch('room-1')).toBe(false);
   });
 });
 

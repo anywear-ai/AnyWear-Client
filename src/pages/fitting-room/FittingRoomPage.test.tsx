@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+import { StrictMode } from 'react';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { checkDialogDismissal, checkPendingDialog } from '@/components/dialogTestSupport';
+import { setTestViewportWidth } from '@/test/viewport';
 
 vi.mock('../../api/endpoints/fitting-rooms/fitting-rooms', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/endpoints/fitting-rooms/fitting-rooms')>();
@@ -75,6 +77,7 @@ vi.mock('../../components/CachedImage', () => ({
 
 import FittingRoomPage from './FittingRoomPage';
 import {
+  getGetFittingRoomsFittingRoomIdQueryKey,
   useDeleteFittingRoomsFittingRoomId,
   useDeleteFittingRoomsFittingRoomIdItemsWearableItemId,
   useGetFittingRooms,
@@ -95,6 +98,18 @@ import {
   usePostVtoBasePhotosUploadUrl,
 } from '../../api/endpoints/vto/vto';
 import useVtoGeneration from '../../hooks/useVtoGeneration';
+import { resetWidthPolicyForTests } from '../../mobile/widthPolicy';
+import {
+  ensureWizardDraft,
+  getFittingRoomSession,
+  getFittingRoomTickRevision,
+  resetFittingRoomSessionForTests,
+  setWizardTicks,
+} from '../../mobile/fittingRoomSession';
+import {
+  peekAddFromOutfitReturnNoFetch,
+  resetLandingFocusForTests,
+} from '../../mobile/screenReturn';
 import type { GetFittingRoomsFittingRoomId200 } from '../../api/model/getFittingRoomsFittingRoomId200';
 import type { GetFittingRoomsFittingRoomId200ItemsItem } from '../../api/model/getFittingRoomsFittingRoomId200ItemsItem';
 
@@ -1089,5 +1104,500 @@ describe('Fitting Rooms landing (desktop)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New room' }));
     expect(screen.getByText(/Leave the name blank to store it as “Default Fitting Room”/)).toBeInTheDocument();
     expect(screen.getByLabelText('Room name')).toHaveAttribute('placeholder', 'Default Fitting Room');
+  });
+});
+
+function outfitForChooser(id: string, name: string, memberIds: string[]) {
+  return {
+    id,
+    userId: 'user-1',
+    name,
+    wearableItems: memberIds.map((memberId) => stagedItem({ id: memberId, name: memberId })),
+    createdAt: '2026-06-01T00:00:00.000Z',
+  };
+}
+
+function mockChooserOutfits(outfits: ReturnType<typeof outfitForChooser>[]) {
+  const payload = { outfits };
+  vi.mocked(useGetOutfits).mockReturnValue({
+    data: payload,
+    isLoading: false,
+    isFetching: false,
+    isError: false,
+    refetch: vi.fn(),
+  } as never);
+  return payload;
+}
+
+async function openDesktopAddDialog(names: string[]) {
+  fireEvent.click(screen.getByRole('button', { name: 'Add from Outfit' }));
+  await screen.findByRole('dialog', { name: 'Add from Outfit' });
+  for (const name of names) {
+    fireEvent.click(screen.getByRole('checkbox', { name }));
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+describe('Step-1 Add from Outfit desktop commit is staging-only', () => {
+  it('sends one outfit batch once, leaves ordered ticks and revision alone, and uses the returned cache without invalidation', async () => {
+    const items = [
+      stagedItem({ id: 'item-1', name: 'T-Shirt' }),
+      stagedItem({ id: 'item-2', name: 'Jeans' }),
+      stagedItem({ id: 'item-3', name: 'Coat' }),
+    ];
+    mockRoom(roomDetail(items));
+    const { queryClient } = renderPage();
+    tick('T-Shirt');
+    tick('Coat');
+    expect(screen.getByTestId('to-try-on-counter')).toHaveTextContent('2 / 5');
+
+    const outfitsPayload = mockChooserOutfits([
+      outfitForChooser('outfit-weekend', 'Weekend', ['item-2', 'item-1']),
+    ]);
+    const oldList = {
+      fittingRooms: [
+        roomSummary(currentRoom!),
+        { id: 'room-2', userId: 'user-1', name: 'Other', isDefault: false, itemCount: 2, createdAt: '2026-05-02T00:00:00.000Z' },
+      ],
+    };
+    queryClient.setQueryData(['/fitting-rooms'], oldList);
+    queryClient.setQueryData(['/outfits'], outfitsPayload);
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+    const updated = {
+      ...roomDetail([
+        ...items,
+        stagedItem({ id: 'item-4', name: 'Scarf' }),
+      ]),
+      itemCount: 42,
+    };
+    stageItems.mockResolvedValueOnce(updated);
+
+    await openDesktopAddDialog(['Weekend, 2 items, available, not selected']);
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(stageItems).toHaveBeenCalledTimes(1));
+    expect(stageItems).toHaveBeenCalledWith({
+      fittingRoomId: ROOM_ID,
+      data: { wearable_item_ids: ['item-2', 'item-1'] },
+    });
+    expect(Object.keys(stageItems.mock.calls[0][0].data)).toEqual(['wearable_item_ids']);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add from Outfit' })).toBeNull());
+    expect(screen.getByText(
+      'The room now shows 2 of 2 selected pieces from “Weekend”. Your current try-on choices are unchanged.',
+    )).toBeInTheDocument();
+
+    expect(toTryOn().getByRole('button', { name: 'Selected T-Shirt' })).toBeInTheDocument();
+    expect(toTryOn().getByRole('button', { name: 'Selected Coat' })).toBeInTheDocument();
+    expect(toTryOn().getByRole('button', { name: 'Select Jeans' })).toBeInTheDocument();
+    expect(screen.getByTestId('to-try-on-counter')).toHaveTextContent('2 / 5');
+
+    expect(queryClient.getQueryData(getGetFittingRoomsFittingRoomIdQueryKey(ROOM_ID))).toEqual(updated);
+    expect(queryClient.getQueryData(['/fitting-rooms'])).toEqual({
+      fittingRooms: [roomSummary(updated), oldList.fittingRooms[1]],
+    });
+    expect(queryClient.getQueryData(['/outfits'])).toBe(outfitsPayload);
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it('sends one deduplicated >5 union for multiple outfits with no selected-outfit cap and keeps all five ticks', async () => {
+    const items = ['item-1', 'item-2', 'item-3', 'item-4', 'item-5', 'item-6'].map((id, index) => (
+      stagedItem({ id, name: ['One', 'Two', 'Three', 'Four', 'Five', 'Six'][index] })
+    ));
+    mockRoom(roomDetail(items));
+    const { queryClient } = renderPage();
+    for (const name of ['One', 'Two', 'Three', 'Four', 'Five']) tick(name);
+    expect(screen.getByTestId('to-try-on-counter')).toHaveTextContent('5 / 5');
+
+    mockChooserOutfits([
+      outfitForChooser('outfit-one', 'Weekend', ['item-1', 'item-2', 'item-3']),
+      outfitForChooser('outfit-two', 'Travel', ['item-3', 'item-6', 'item-7', 'item-8']),
+    ]);
+    const updated = roomDetail([
+      ...items,
+      stagedItem({ id: 'item-7', name: 'Seven' }),
+      stagedItem({ id: 'item-8', name: 'Eight' }),
+    ]);
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+    stageItems.mockImplementationOnce(async () => {
+      currentRoom = updated;
+      return updated;
+    });
+
+    // Click order must not define the request: the list's outfit order does.
+    await openDesktopAddDialog([
+      'Travel, 4 items, available, not selected',
+      'Weekend, 3 items, available, not selected',
+    ]);
+    expect(screen.getByTestId('add-from-outfit-summary')).toHaveTextContent('2 outfits checked · 6 unique pieces');
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(stageItems).toHaveBeenCalledTimes(1));
+    expect(stageItems).toHaveBeenCalledWith({
+      fittingRoomId: ROOM_ID,
+      data: { wearable_item_ids: ['item-1', 'item-2', 'item-3', 'item-6', 'item-7', 'item-8'] },
+    });
+    const request = stageItems.mock.calls[0][0].data;
+    expect(Object.keys(request)).toEqual(['wearable_item_ids']);
+    expect(new Set(request.wearable_item_ids).size).toBe(6);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByText(
+      'The room now shows 6 of 6 selected pieces from 2 outfits. Your current try-on choices are unchanged.',
+    )).toBeInTheDocument();
+
+    expect(screen.getByTestId('to-try-on-counter')).toHaveTextContent('5 / 5');
+    for (const name of ['One', 'Two', 'Three', 'Four', 'Five']) {
+      expect(toTryOn().getByRole('button', { name: `Selected ${name}` })).toBeInTheDocument();
+    }
+    expect(toTryOn().getByRole('button', { name: 'Select Six' })).toBeInTheDocument();
+    expect(toTryOn().getByRole('button', { name: 'Select Seven' })).toBeInTheDocument();
+    expect(toTryOn().getByRole('button', { name: 'Select Eight' })).toBeInTheDocument();
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      label: 'all',
+      returnedIds: ['item-1', 'item-2', 'item-3', 'extra'],
+      notice: 'The room now shows 3 of 3 selected pieces from “Weekend”. Your current try-on choices are unchanged.',
+    },
+    {
+      label: 'some',
+      returnedIds: ['item-1', 'extra'],
+      notice: 'The room now shows 1 of 3 selected pieces from “Weekend”. Your current try-on choices are unchanged.',
+    },
+    {
+      label: 'none',
+      returnedIds: ['extra'],
+      notice: 'The room now shows 0 of 3 selected pieces from “Weekend”. Your current try-on choices are unchanged.',
+    },
+  ])('keeps the same ordinary-200 close/notice/cache path when $label requested IDs are shown', async ({ returnedIds, notice }) => {
+    mockRoom(roomDetail([
+      stagedItem({ id: 'item-1', name: 'One' }),
+      stagedItem({ id: 'item-2', name: 'Two' }),
+    ]));
+    mockChooserOutfits([
+      outfitForChooser('outfit-weekend', 'Weekend', ['item-1', 'item-2', 'item-3']),
+    ]);
+    const { queryClient } = renderPage();
+    const updated = {
+      ...roomDetail(returnedIds.map((id) => stagedItem({ id, name: id }))),
+      itemCount: 777,
+    };
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+    const existingList = {
+      fittingRooms: [roomSummary(currentRoom!)],
+    };
+    queryClient.setQueryData(['/fitting-rooms'], existingList);
+    stageItems.mockResolvedValueOnce(updated);
+    await openDesktopAddDialog(['Weekend, 3 items, available, not selected']);
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(stageItems).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(queryClient.getQueryData(getGetFittingRoomsFittingRoomIdQueryKey(ROOM_ID))).toEqual(updated);
+    expect(queryClient.getQueryData(['/fitting-rooms'])).toEqual({
+      fittingRooms: [roomSummary(updated)],
+    });
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it('treats an all-already-staged request as an ordinary no-op success without adding ticks or other writes', async () => {
+    const staged = [
+      stagedItem({ id: 'item-1', name: 'One' }),
+      stagedItem({ id: 'item-2', name: 'Two' }),
+    ];
+    mockRoom(roomDetail(staged));
+    mockChooserOutfits([
+      outfitForChooser('outfit-weekend', 'Weekend', ['item-1', 'item-2']),
+    ]);
+    const { queryClient } = renderPage();
+    tick('One');
+    const updated = roomDetail(staged);
+    stageItems.mockResolvedValueOnce(updated);
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+    await openDesktopAddDialog(['Weekend, 2 items, available, not selected']);
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(stageItems).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(stageItems).toHaveBeenCalledWith({
+      fittingRoomId: ROOM_ID,
+      data: { wearable_item_ids: ['item-1', 'item-2'] },
+    });
+    expect(screen.getByText(
+      'The room now shows 2 of 2 selected pieces from “Weekend”. Your current try-on choices are unchanged.',
+    )).toBeInTheDocument();
+    expect(screen.getByTestId('to-try-on-counter')).toHaveTextContent('1 / 5');
+    expect(toTryOn().getByRole('button', { name: 'Selected One' })).toBeInTheDocument();
+    expect(toTryOn().getByRole('button', { name: 'Select Two' })).toBeInTheDocument();
+    expect(queryClient.getQueryData(getGetFittingRoomsFittingRoomIdQueryKey(ROOM_ID))).toEqual(updated);
+    expect(queryClient.getQueryData(['/fitting-rooms'])).toBeUndefined();
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it('updates only the captured room cache on a stale success and issues no invalidation or success UI', async () => {
+    mockRoom(roomDetail([
+      stagedItem({ id: 'item-1', name: 'One' }),
+      stagedItem({ id: 'item-2', name: 'Two' }),
+    ]));
+    mockChooserOutfits([
+      outfitForChooser('outfit-weekend', 'Weekend', ['item-3']),
+    ]);
+    const { queryClient } = renderPage();
+    tick('One');
+    const gate = deferred<GetFittingRoomsFittingRoomId200>();
+    stageItems.mockReturnValueOnce(gate.promise);
+    const updated = {
+      ...roomDetail([
+        stagedItem({ id: 'item-1', name: 'One' }),
+        stagedItem({ id: 'item-2', name: 'Two' }),
+        stagedItem({ id: 'item-3', name: 'Three' }),
+      ]),
+      name: 'Returned stale room',
+      itemCount: 31,
+    };
+    const staleExistingList = {
+      fittingRooms: [roomSummary(currentRoom!)],
+    };
+    queryClient.setQueryData(['/fitting-rooms'], staleExistingList);
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+    await openDesktopAddDialog(['Weekend, 1 item, available, not selected']);
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(stageItems).toHaveBeenCalledTimes(1));
+
+    // A manual tick edit changes the captured tick revision while Add is pending.
+    fireEvent.click(screen.getByRole('button', { name: 'Select Two', hidden: true }));
+    gate.resolve(updated);
+    await waitFor(() => expect(
+      queryClient.getQueryData(getGetFittingRoomsFittingRoomIdQueryKey(ROOM_ID)),
+    ).toEqual(updated));
+    await waitFor(() => expect(
+      screen.getByRole('button', { name: 'Add' }),
+    ).toBeEnabled());
+    expect(screen.getByRole('dialog', { name: 'Add from Outfit' })).toBeInTheDocument();
+    expect(screen.queryByText(/The room now shows/)).toBeNull();
+    expect(screen.queryByText(/We could not/)).toBeNull();
+    expect(screen.getByTestId('to-try-on-counter')).toHaveTextContent('2 / 5');
+    expect(screen.getByRole('button', { name: 'Selected One', hidden: true })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Selected Two', hidden: true })).toBeInTheDocument();
+    // Stale success stores only the captured detail, never the list summary.
+    expect(queryClient.getQueryData(['/fitting-rooms'])).toBe(staleExistingList);
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+});
+
+describe('Step-1 Add from Outfit phone commit is staging-only', () => {
+  function renderPhoneChooser({ strict = false }: { strict?: boolean } = {}) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const body = (
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter
+          initialEntries={['/fitting-room/wizard/1', '/fitting-room/wizard/1/add-from-outfit']}
+          initialIndex={1}
+        >
+          <Routes>
+            <Route path="/fitting-room/wizard/1/add-from-outfit" element={<FittingRoomPage />} />
+            <Route path="/fitting-room/wizard/:step" element={<FittingRoomPage />} />
+            <Route path="/fitting-room" element={<FittingRoomPage />} />
+          </Routes>
+          <LocationProbe />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const rendered = render(strict ? <StrictMode>{body}</StrictMode> : body);
+    return { ...rendered, queryClient };
+  }
+
+  beforeEach(() => {
+    resetFittingRoomSessionForTests();
+    resetLandingFocusForTests();
+    resetWidthPolicyForTests();
+    setTestViewportWidth(390);
+    ensureWizardDraft(ROOM_ID);
+    setWizardTicks(['item-5', 'item-2', 'item-4', 'item-1', 'item-3']);
+  });
+
+  afterEach(() => {
+    resetFittingRoomSessionForTests();
+    resetLandingFocusForTests();
+    resetWidthPolicyForTests();
+    setTestViewportWidth(1024);
+  });
+
+  it('sends one union request, leaves raw ticks/order/revision exactly unchanged, returns once with notice and scoped suppression', async () => {
+    const items = ['item-1', 'item-2', 'item-3', 'item-4', 'item-5', 'item-6'].map((id, index) => (
+      stagedItem({ id, name: ['One', 'Two', 'Three', 'Four', 'Five', 'Six'][index] })
+    ));
+    mockRoom(roomDetail(items));
+    const outfitsPayload = mockChooserOutfits([
+      outfitForChooser('outfit-one', 'Weekend', ['item-1', 'item-2', 'item-3']),
+      outfitForChooser('outfit-two', 'Travel', ['item-3', 'item-6', 'item-7', 'item-8']),
+    ]);
+    const before = getFittingRoomSession();
+    expect(before.draft?.tickedIds).toEqual(['item-5', 'item-2', 'item-4', 'item-1', 'item-3']);
+    const tickRevisionBefore = getFittingRoomTickRevision();
+    const updated = roomDetail([
+      ...items,
+      stagedItem({ id: 'item-7', name: 'Seven' }),
+      stagedItem({ id: 'item-8', name: 'Eight' }),
+    ]);
+    stageItems.mockImplementationOnce(async () => {
+      currentRoom = updated;
+      return updated;
+    });
+    const { queryClient } = renderPhoneChooser();
+    const oldList = { fittingRooms: [roomSummary(currentRoom!)] };
+    queryClient.setQueryData(['/fitting-rooms'], oldList);
+    queryClient.setQueryData(['/outfits'], outfitsPayload);
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+    const roomsMock = vi.mocked(useGetFittingRooms);
+    expect(roomsMock.mock.calls.at(-1)?.[0]).toBeUndefined();
+
+    // Select in the opposite order to the displayed list; list order drives the union.
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Travel, 4 items, available, not selected' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Weekend, 3 items, available, not selected' }));
+    expect(screen.getByTestId('add-from-outfit-summary')).toHaveTextContent('2 outfits checked · 6 unique pieces');
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(stageItems).toHaveBeenCalledTimes(1));
+    expect(stageItems).toHaveBeenCalledWith({
+      fittingRoomId: ROOM_ID,
+      data: { wearable_item_ids: ['item-1', 'item-2', 'item-3', 'item-6', 'item-7', 'item-8'] },
+    });
+    expect(Object.keys(stageItems.mock.calls[0][0].data)).toEqual(['wearable_item_ids']);
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Wardrobe', level: 2 })).toBeInTheDocument());
+    expect(screen.getByTestId('location-probe')).toHaveAttribute('data-pathname', '/fitting-room/wizard/1');
+    await waitFor(() => expect(screen.getByTestId('add-from-outfit')).toHaveFocus());
+    expect(screen.getByText(
+      'The room now shows 6 of 6 selected pieces from 2 outfits. Your current try-on choices are unchanged.',
+    )).toBeInTheDocument();
+
+    const after = getFittingRoomSession();
+    expect(after.draft?.tickedIds).toEqual(['item-5', 'item-2', 'item-4', 'item-1', 'item-3']);
+    expect(getFittingRoomTickRevision()).toBe(tickRevisionBefore);
+    expect(after.draft?.step).toBe(1);
+    expect(after.draft?.chosenBasePhotoId).toBe(before.draft?.chosenBasePhotoId);
+    expect(after.draft?.prompt).toBe(before.draft?.prompt);
+    expect(after.draft?.tryItOn).toBe(before.draft?.tryItOn);
+
+    expect(queryClient.getQueryData(getGetFittingRoomsFittingRoomIdQueryKey(ROOM_ID))).toEqual(updated);
+    expect(queryClient.getQueryData(['/fitting-rooms'])).toEqual({
+      fittingRooms: [roomSummary(updated)],
+    });
+    expect(queryClient.getQueryData(['/outfits'])).toBe(outfitsPayload);
+    expect(invalidate).not.toHaveBeenCalled();
+
+    // The returned Step-1 mount alone suppresses the captured room/list mount fetch.
+    const lastRoomsCall = roomsMock.mock.calls.at(-1)?.[0];
+    expect(lastRoomsCall).toEqual({ query: { refetchOnMount: false } });
+    const roomCalls = vi.mocked(useGetFittingRoomsFittingRoomId).mock.calls;
+    expect(roomCalls.at(-1)?.[1]).toMatchObject({
+      query: { enabled: true, retry: false, refetchOnMount: false },
+    });
+  });
+
+  it('completes an all-already-staged phone Add once and leaves every prior tick and its revision untouched', async () => {
+    const items = ['item-1', 'item-2', 'item-3', 'item-4', 'item-5'].map((id, index) => (
+      stagedItem({ id, name: ['One', 'Two', 'Three', 'Four', 'Five'][index] })
+    ));
+    mockRoom(roomDetail(items));
+    mockChooserOutfits([outfitForChooser('outfit-one', 'Weekend', ['item-1', 'item-5'])]);
+    const tickRevisionBefore = getFittingRoomTickRevision();
+    const updated = roomDetail(items);
+    stageItems.mockResolvedValueOnce(updated);
+    renderPhoneChooser();
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Weekend, 2 items, available, not selected' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(stageItems).toHaveBeenCalledTimes(1));
+    expect(stageItems).toHaveBeenCalledWith({
+      fittingRoomId: ROOM_ID,
+      data: { wearable_item_ids: ['item-1', 'item-5'] },
+    });
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Wardrobe', level: 2 })).toBeInTheDocument());
+    expect(getFittingRoomSession().draft?.tickedIds)
+      .toEqual(['item-5', 'item-2', 'item-4', 'item-1', 'item-3']);
+    expect(getFittingRoomTickRevision()).toBe(tickRevisionBefore);
+    expect(screen.getByText(
+      'The room now shows 2 of 2 selected pieces from “Weekend”. Your current try-on choices are unchanged.',
+    )).toBeInTheDocument();
+  });
+
+  it('keeps the return mount fetch suppressed under StrictMode and clears the one-shot intent after commit', async () => {
+    const items = [stagedItem({ id: 'item-1', name: 'One' })];
+    mockRoom(roomDetail(items));
+    mockChooserOutfits([outfitForChooser('outfit-weekend', 'Weekend', ['item-2'])]);
+    const updated = roomDetail([
+      ...items,
+      stagedItem({ id: 'item-2', name: 'Two' }),
+    ]);
+    stageItems.mockImplementationOnce(async () => {
+      currentRoom = updated;
+      return updated;
+    });
+    renderPhoneChooser({ strict: true });
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Weekend, 1 item, available, not selected' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(stageItems).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Wardrobe', level: 2 })).toBeInTheDocument());
+    await waitFor(() => expect(peekAddFromOutfitReturnNoFetch(ROOM_ID)).toBe(false));
+    const roomsMock = vi.mocked(useGetFittingRooms);
+    expect(roomsMock.mock.calls.at(-1)?.[0]).toEqual({ query: { refetchOnMount: false } });
+    expect(vi.mocked(useGetFittingRoomsFittingRoomId).mock.calls.at(-1)?.[1]).toMatchObject({
+      query: { enabled: true, retry: false, refetchOnMount: false },
+    });
+    expect(screen.getByText(
+      'The room now shows 1 of 1 selected piece from “Weekend”. Your current try-on choices are unchanged.',
+    )).toBeInTheDocument();
+    expect(getFittingRoomSession().draft?.tickedIds)
+      .toEqual(['item-5', 'item-2', 'item-4', 'item-1', 'item-3']);
+  });
+
+  it('does not suppress ordinary entry or Cancel return; only a successful commit sets the return intent', async () => {
+    mockRoom(roomDetail([stagedItem({ id: 'item-1', name: 'One' })]));
+    mockChooserOutfits([outfitForChooser('outfit-weekend', 'Weekend', ['item-2'])]);
+    renderPhoneChooser();
+    await screen.findByRole('checkbox', { name: 'Weekend, 1 item, available, not selected' });
+    const roomsMock = vi.mocked(useGetFittingRooms);
+    expect(peekAddFromOutfitReturnNoFetch(ROOM_ID)).toBe(false);
+    expect(roomsMock.mock.calls.at(-1)?.[0]).toBeUndefined();
+    expect(vi.mocked(useGetFittingRoomsFittingRoomId).mock.calls.at(-1)?.[1]).toMatchObject({
+      query: { enabled: true, retry: false },
+    });
+    expect(vi.mocked(useGetFittingRoomsFittingRoomId).mock.calls.at(-1)?.[1]?.query)
+      .not.toHaveProperty('refetchOnMount');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Wardrobe', level: 2 })).toBeInTheDocument());
+    expect(peekAddFromOutfitReturnNoFetch(ROOM_ID)).toBe(false);
+    expect(roomsMock.mock.calls.at(-1)?.[0]).toBeUndefined();
+    expect(vi.mocked(useGetFittingRoomsFittingRoomId).mock.calls.at(-1)?.[1]?.query)
+      .not.toHaveProperty('refetchOnMount');
+  });
+
+  it('keeps phone ticks and chooser state on refusal and leaves the captured cache untouched without a success notice', async () => {
+    const items = [stagedItem({ id: 'item-1', name: 'One' }), stagedItem({ id: 'item-2', name: 'Two' })];
+    mockRoom(roomDetail(items));
+    mockChooserOutfits([outfitForChooser('outfit-one', 'Weekend', ['item-2'])]);
+    const beforeTicks = [...(getFittingRoomSession().draft?.tickedIds ?? [])];
+    const tickRevisionBefore = getFittingRoomTickRevision();
+    stageItems.mockRejectedValueOnce({ response: { status: 400, data: { details: { imageLessItemIds: ['item-2'] } } } });
+    const { queryClient } = renderPhoneChooser();
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Weekend, 1 item, available, not selected' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(stageItems).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Nothing was added'));
+    expect(screen.getByRole('alert')).toHaveTextContent('1 piece has no image yet');
+    expect(screen.getByRole('checkbox', { name: 'Weekend, 1 item, available, selected' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('button', { name: 'Add' })).toBeEnabled();
+    expect(screen.getByTestId('location-probe')).toHaveAttribute('data-pathname', '/fitting-room/wizard/1/add-from-outfit');
+    expect(getFittingRoomSession().draft?.tickedIds).toEqual(beforeTicks);
+    expect(getFittingRoomTickRevision()).toBe(tickRevisionBefore);
+    expect(peekAddFromOutfitReturnNoFetch(ROOM_ID)).toBe(false);
+    expect(screen.queryByText(/The room now shows/)).toBeNull();
+    // Delivered error reconciliation keeps its captured-room/outfits invalidations.
+    expect(invalidate).toHaveBeenCalled();
   });
 });

@@ -1,25 +1,33 @@
-import { useId, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { Check, TriangleAlert } from 'lucide-react';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/mobile/TouchButton';
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Skeleton } from '@/components/ui/skeleton';
 import CachedImage from '../CachedImage';
 import OutfitCoverPlaceholder from '../OutfitCoverPlaceholder';
 import { useGetOutfits } from '@/api/endpoints/outfits/outfits';
-import type { GetOutfits200OutfitsItem } from '@/api/model/getOutfits200OutfitsItem';
-import { addFromOutfitInfo } from '@/lib/addFromOutfit';
+import {
+  addFromOutfitRows,
+  addFromOutfitSelection,
+  reviewAddFromOutfitSelection,
+  type AddFromOutfitSelection,
+  type AddFromOutfitSubmission,
+} from '@/lib/addFromOutfit';
 import { getOutfitLookImage } from '@/lib/image-utils';
 import { outfitCoverState } from '@/lib/outfitCover';
 import { cn } from '@/lib/utils';
 
+const STAGING_COPY =
+  'Adds the selected pieces to this room. Your current try-on choices stay unchanged and added pieces remain unticked.';
+
 export interface AddFromOutfitChooserProps {
-  /** Called only by an eligible row's Add; never before Add is activated. */
-  onAdd: (outfit: GetOutfits200OutfitsItem, memberIds: string[]) => void;
+  /** Called only by an eligible, reviewed selection's Add; never before Add. */
+  onAdd: (submission: AddFromOutfitSubmission) => void;
   onCancel: () => void;
-  /** The bounded commit is in flight: rows, Add and Cancel are disabled. */
+  /** The bounded commit is in flight: rows, removal, Add, Cancel and retry are disabled. */
   committing: boolean;
   /** Definitive refusal or unknown-outcome feedback, shown in context. */
   errorMessage: string | null;
@@ -29,11 +37,32 @@ function wordedMembers(count: number): string {
   return `${count} ${count === 1 ? 'item' : 'items'}`;
 }
 
+function selectionLabel(
+  name: string,
+  countLabel: string,
+  available: boolean,
+  selected: boolean,
+  ordinalLabel: string | null,
+): string {
+  return [
+    ...(ordinalLabel === null ? [] : [ordinalLabel]),
+    name,
+    countLabel,
+    available ? 'available' : 'unavailable',
+    selected ? 'selected' : 'not selected',
+  ].join(', ');
+}
+
+function summaryLabel(checkedCount: number, uniquePieceCount: number): string {
+  return `${checkedCount} ${checkedCount === 1 ? 'outfit' : 'outfits'} checked · ${uniquePieceCount} unique ${uniquePieceCount === 1 ? 'piece' : 'pieces'}`;
+}
+
 /**
  * Read-only saved-outfit chooser for Fitting Room Step 1. It reads only the
  * existing `GET /outfits` query, writes nothing until Add, keeps every row
- * visible (unavailable ones disabled with a reason), and exposes one official
- * `RadioGroup` single choice with no default.
+ * visible (unavailable ones disabled with a reason), and exposes official
+ * Base UI `Checkbox` rows in one group. Checked outfits retain the member-set
+ * snapshot and display label the person reviewed until explicitly removed.
  */
 export default function AddFromOutfitChooser({
   onAdd,
@@ -44,21 +73,51 @@ export default function AddFromOutfitChooser({
   // A failed read is shown immediately with its own Try again; do not hide the
   // failure behind automatic retry backoff.
   const { data, isLoading, isError, isFetching, refetch } = useGetOutfits({ query: { retry: false } });
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selections, setSelections] = useState<AddFromOutfitSelection[]>([]);
   const idPrefix = useId();
-  const outfits = data?.outfits ?? [];
-  const loading = isLoading || (isFetching && data === undefined);
-  const selectedOutfit = selectedId === null
-    ? null
-    : outfits.find((outfit) => outfit.id === selectedId) ?? null;
-  const selectedInfo = selectedOutfit === null ? null : addFromOutfitInfo(selectedOutfit);
-  const canAdd = selectedInfo !== null && selectedInfo.eligible && !committing;
+  const hasData = data !== undefined;
+  const outfits = useMemo(() => data?.outfits ?? [], [data]);
+  const loading = isLoading || (isFetching && !hasData);
+  const refreshing = isFetching && hasData;
+  const rows = useMemo(() => addFromOutfitRows(outfits), [outfits]);
+  const review = useMemo(
+    () => reviewAddFromOutfitSelection(outfits, selections),
+    [outfits, selections],
+  );
+  const resolvedById = useMemo(
+    () => new Map(review.entries.map((entry) => [entry.selection.id, entry])),
+    [review.entries],
+  );
+  const selectionById = useMemo(
+    () => new Map(review.entries.map((entry) => [entry.selection.id, entry.selection])),
+    [review.entries],
+  );
+  const tombstones = review.entries.filter((entry) => entry.status === 'missing');
+  const canAdd = hasData && review.ready && !committing;
+
+  const toggle = (outfitId: string, checked: boolean) => {
+    if (committing) return;
+    if (!checked) {
+      setSelections((current) => current.filter((selection) => selection.id !== outfitId));
+      return;
+    }
+    const next = addFromOutfitSelection(outfits, outfitId);
+    if (next === null) return;
+    setSelections((current) => (
+      current.some((selection) => selection.id === outfitId) ? current : [...current, next]
+    ));
+  };
+
+  const remove = (outfitId: string) => {
+    if (committing) return;
+    setSelections((current) => current.filter((selection) => selection.id !== outfitId));
+  };
 
   return (
     <div className="flex min-h-0 w-full min-w-0 flex-col">
       <div
         className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pr-0.5"
-        aria-busy={loading || undefined}
+        aria-busy={loading || refreshing || undefined}
       >
         {loading && (
           <div className="flex flex-col gap-2">
@@ -69,7 +128,7 @@ export default function AddFromOutfitChooser({
           </div>
         )}
 
-        {!loading && isError && (
+        {!hasData && !loading && isError && (
           <Alert variant="destructive" className="mb-3">
             <AlertDescription>
               <span className="flex min-w-0 items-start gap-2">
@@ -82,20 +141,39 @@ export default function AddFromOutfitChooser({
           </Alert>
         )}
 
-        {!loading && isError && (
+        {hasData && isError && (
+          <Alert variant="destructive" className="mb-3">
+            <AlertDescription>
+              <span className="flex min-w-0 items-start gap-2">
+                <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+                  We could not refresh your outfits. Showing the last loaded list.
+                </span>
+              </span>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {refreshing && (
+          <p role="status" className="mb-2 text-xs text-muted-foreground">Refreshing outfits…</p>
+        )}
+
+        {(!hasData || isError) && (
           <div className="mb-3">
             <Button
               type="button"
               variant="outline"
               disabled={committing}
-              onClick={() => { void refetch(); }}
+              onClick={() => {
+                if (!committing) void refetch();
+              }}
             >
               Try again
             </Button>
           </div>
         )}
 
-        {!loading && !isError && outfits.length === 0 && (
+        {hasData && outfits.length === 0 && (
           <div role="status" className="rounded-lg border p-3 text-sm">
             <p className="font-medium">No outfits yet.</p>
             <p className="mt-1 text-muted-foreground">
@@ -104,106 +182,198 @@ export default function AddFromOutfitChooser({
           </div>
         )}
 
-        {!loading && outfits.length > 0 && (
-          <RadioGroup
-            aria-label="Saved outfits"
-            className="grid w-full min-w-0 gap-2"
-            value={selectedId}
-            onValueChange={(value) => {
-              if (committing) return;
-              if (typeof value === 'string') setSelectedId(value);
-            }}
-          >
-            {outfits.map((outfit) => {
-              const info = addFromOutfitInfo(outfit);
-              const countLabel = wordedMembers(info.count);
-              const selected = selectedId === outfit.id;
-              const reasonId = `${idPrefix}-${outfit.id}-reason`;
+        {hasData && (rows.length > 0 || tombstones.length > 0) && (
+          <div role="group" aria-label="Saved outfits" className="grid w-full min-w-0 gap-2">
+            {rows.map(({ outfit, info, ordinalLabel }, index) => {
+              const resolved = resolvedById.get(outfit.id);
+              const selection = selectionById.get(outfit.id);
+              const checked = selection !== undefined;
+              const reviewedUnavailable = checked && resolved?.status !== 'eligible';
+              const unavailable = !info.eligible || reviewedUnavailable;
+              const disabled = committing || unavailable;
+              const displayName = selection?.displayName ?? info.name;
+              const displayOrdinal = selection ? selection.ordinalLabel : ordinalLabel;
+              const countLabel = wordedMembers(selection ? selection.memberIds.length : info.count);
+              const reason = checked ? resolved?.reason ?? null : info.reason;
+              const reasonId = reason === null ? undefined : `${idPrefix}-reason-${index}`;
+              const ariaLabel = selectionLabel(
+                displayName,
+                countLabel,
+                !unavailable,
+                checked,
+                displayOrdinal,
+              );
               const coverState = outfitCoverState(outfit);
               const lookImage = getOutfitLookImage(outfit.look);
-              const ariaLabel = info.eligible
-                ? `${info.name}, ${countLabel}${selected ? ', Selected' : ''}`
-                : `${info.name}, ${countLabel}, unavailable: ${info.reason}`;
+              const selectionName = displayOrdinal === null
+                ? displayName
+                : `${displayOrdinal}, ${displayName}`;
               return (
-                <label
+                <div
                   key={outfit.id}
                   data-testid={`add-from-outfit-option-${outfit.id}`}
-                  data-selected={selected || undefined}
+                  data-selected={checked || undefined}
                   className={cn(
-                    'flex min-h-14 w-full min-w-0 max-w-full cursor-pointer items-center gap-3 rounded-lg border border-input bg-transparent p-2 text-left text-sm font-normal',
-                    selected && 'border-primary bg-muted/40',
-                    !info.eligible && 'cursor-not-allowed',
+                    'min-w-0 rounded-lg border bg-transparent text-left text-sm font-normal',
+                    checked ? 'border-primary bg-muted/40' : 'border-input',
                   )}
                 >
-                  <RadioGroupItem
-                    value={outfit.id}
-                    disabled={!info.eligible || committing}
-                    aria-label={ariaLabel}
-                    aria-describedby={!info.eligible && info.reason !== null ? reasonId : undefined}
+                  <label
                     className={cn(
-                      'flex size-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full border-0 bg-transparent p-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-70 data-checked:border-transparent data-checked:bg-transparent data-checked:text-foreground',
+                      'flex min-h-14 w-full min-w-0 max-w-full items-center gap-3 p-2',
+                      disabled ? 'cursor-not-allowed' : 'cursor-pointer',
                     )}
-                    render={({ children, ...props }) => (
-                      <span {...props}>
+                  >
+                    <Checkbox
+                      checked={checked}
+                      onCheckedChange={(next) => toggle(outfit.id, next)}
+                      disabled={disabled}
+                      aria-disabled={disabled || undefined}
+                      aria-label={ariaLabel}
+                      aria-describedby={reasonId}
+                      className={cn(
+                        'size-11 min-h-11 min-w-11 shrink-0 rounded-md',
+                        'disabled:cursor-not-allowed disabled:opacity-70',
+                      )}
+                    />
+                    <span className="flex h-16 w-12 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted">
+                      {coverState === 'look' && lookImage ? (
+                        <CachedImage
+                          src={lookImage.src}
+                          cacheKey={lookImage.cacheKey}
+                          alt=""
+                          className="h-full w-full object-cover"
+                        />
+                      ) : coverState === 'generating' ? (
+                        <span aria-hidden="true" className="h-full w-full animate-pulse bg-muted" />
+                      ) : (
+                        <OutfitCoverPlaceholder compact />
+                      )}
+                    </span>
+                    <span className="flex min-w-0 flex-1 flex-col gap-1">
+                      {displayOrdinal !== null && (
+                        <span className="text-xs font-medium text-muted-foreground">{displayOrdinal}</span>
+                      )}
                       <span
-                        aria-hidden="true"
-                        className={cn(
-                          'flex size-5 shrink-0 items-center justify-center rounded-full border',
-                          selected ? 'border-primary bg-primary text-primary-foreground' : 'border-input',
-                        )}
+                        data-bounded-title
+                        className="line-clamp-2 min-w-0 break-words text-sm font-medium leading-5 [overflow-wrap:anywhere]"
                       >
-                        {selected && <Check className="size-3.5" />}
+                        {displayName}
                       </span>
-                        <span className="sr-only">{children}</span>
-                      </span>
-                    )}
-                  />
-                      <span className="flex h-16 w-12 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted">
-                        {coverState === 'look' && lookImage ? (
-                          <CachedImage
-                            src={lookImage.src}
-                            cacheKey={lookImage.cacheKey}
-                            alt=""
-                            className="h-full w-full object-cover"
-                          />
-                        ) : coverState === 'generating' ? (
-                          <span aria-hidden="true" className="h-full w-full animate-pulse bg-muted" />
-                        ) : (
-                          <OutfitCoverPlaceholder compact />
-                        )}
-                      </span>
-                      <span className="flex min-w-0 flex-1 flex-col gap-1">
-                        <span
-                          data-bounded-title
-                          className="line-clamp-2 min-w-0 break-words text-sm font-medium leading-5 [overflow-wrap:anywhere]"
-                        >
-                          {info.name}
+                      <span className="text-xs text-muted-foreground">{countLabel}</span>
+                      {checked && (
+                        <span className="flex">
+                          <Badge variant="secondary">
+                            <Check aria-hidden="true" />
+                            Selected
+                          </Badge>
                         </span>
-                        <span className="text-xs text-muted-foreground">{countLabel}</span>
-                        {selected && (
-                          <span className="flex">
-                            <Badge variant="secondary">
-                              <Check aria-hidden="true" />
-                              Selected
-                            </Badge>
-                          </span>
-                        )}
-                        {!info.eligible && info.reason !== null && (
-                          <span id={reasonId} className="text-xs font-medium text-destructive [overflow-wrap:anywhere]">
-                            {info.reason}
-                          </span>
-                        )}
-                      </span>
-                </label>
+                      )}
+                      {reason !== null && (
+                        <span
+                          id={reasonId}
+                          className="text-xs font-medium text-destructive [overflow-wrap:anywhere]"
+                        >
+                          {reason}
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                  {checked && (
+                    <div className="flex justify-end px-2 pb-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={committing}
+                        aria-label={`Remove ${selectionName} from selection`}
+                        aria-describedby={reasonId}
+                        onClick={() => remove(outfit.id)}
+                      >
+                        Remove
+                      </Button>
+                    </div>
+                  )}
+                </div>
               );
             })}
-          </RadioGroup>
+            {tombstones.map(({ selection }, index) => {
+              const reasonId = `${idPrefix}-removed-reason-${index}`;
+              const nameWithOrdinal = selection.ordinalLabel === null
+                ? selection.displayName
+                : `${selection.ordinalLabel}, ${selection.displayName}`;
+              return (
+                <div
+                  key={`missing-${selection.id}`}
+                  data-testid={`add-from-outfit-removed-${selection.id}`}
+                  data-selected="true"
+                  className="min-w-0 rounded-lg border border-dashed border-destructive/40 bg-muted/20 text-left text-sm"
+                >
+                  <div className="flex min-h-14 min-w-0 items-center gap-3 p-2">
+                    <span
+                      aria-hidden="true"
+                      className="flex size-11 shrink-0 items-center justify-center rounded-md border"
+                    >
+                      <TriangleAlert className="size-5" />
+                    </span>
+                    <span className="flex min-w-0 flex-1 flex-col gap-1">
+                      {selection.ordinalLabel !== null && (
+                        <span className="text-xs font-medium text-muted-foreground">
+                          {selection.ordinalLabel}
+                        </span>
+                      )}
+                      <span
+                        data-bounded-title
+                        className="line-clamp-2 min-w-0 break-words text-sm font-medium leading-5 [overflow-wrap:anywhere]"
+                      >
+                        {selection.displayName}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        {wordedMembers(selection.memberIds.length)}
+                      </span>
+                      <span className="flex">
+                        <Badge variant="secondary">
+                          <Check aria-hidden="true" />
+                          Selected
+                        </Badge>
+                      </span>
+                      <span
+                        id={reasonId}
+                        className="text-xs font-medium text-destructive [overflow-wrap:anywhere]"
+                      >
+                        This outfit is no longer in your saved outfits.
+                      </span>
+                    </span>
+                  </div>
+                  <div className="flex justify-end px-2 pb-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={committing}
+                      aria-label={`Remove ${nameWithOrdinal} from selection`}
+                      aria-describedby={reasonId}
+                      onClick={() => remove(selection.id)}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
 
       <div className="sticky bottom-0 z-10 mt-2 shrink-0 border-t bg-background pt-3">
         <p className="text-xs text-muted-foreground">
-          Keeps staged pieces and replaces your current selection.
+          {STAGING_COPY}
+        </p>
+        <p
+          role="status"
+          aria-live="polite"
+          data-testid="add-from-outfit-summary"
+          className="mt-2 text-xs font-medium text-foreground"
+        >
+          {summaryLabel(review.checkedCount, review.uniquePieceCount)}
         </p>
         {errorMessage && (
           <Alert variant="destructive" className="mt-2">
@@ -228,8 +398,14 @@ export default function AddFromOutfitChooser({
             type="button"
             disabled={!canAdd}
             onClick={() => {
-              if (!canAdd || selectedOutfit === null || selectedInfo === null) return;
-              onAdd(selectedOutfit, [...selectedInfo.memberIds]);
+              if (!canAdd || review.submission === null) return;
+              onAdd({
+                memberIds: [...review.submission.memberIds],
+                outfits: review.submission.outfits.map((outfit) => ({
+                  ...outfit,
+                  memberIds: [...outfit.memberIds],
+                })),
+              });
             }}
           >
             {committing ? 'Adding…' : 'Add'}

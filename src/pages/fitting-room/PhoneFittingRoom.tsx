@@ -45,7 +45,15 @@ import { resolveBasePhotoSelection } from '../../lib/basePhotoSelection';
 import { describeSelectionRefusal } from '../../lib/fittingRoomRefusal';
 import { describeSavedOutfitNotice } from '../../lib/outfitCover';
 import { getErrorMessage, getHttpStatus } from '../../lib/errors';
-import { addFromOutfitRefusalMessage } from '../../lib/addFromOutfit';
+import {
+  addFromOutfitNotice,
+  addFromOutfitRefusalMessage,
+  type AddFromOutfitSubmission,
+} from '../../lib/addFromOutfit';
+import {
+  cacheAddFromOutfitRoomDetail,
+  cacheAddFromOutfitRoomSnapshot,
+} from '../../lib/addFromOutfitCache';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
 import type { PostVtoGenerationsBody } from '../../api/model/postVtoGenerationsBody';
 import {
@@ -73,10 +81,12 @@ import { registerControlledOverlay } from '../../mobile/overlayRegistry';
 import { useProtectedRouteLeave, useRouteLeaveGuard } from '../../mobile/navigationGuard';
 import {
   consumeAddFromOutfitFocus,
+  clearAddFromOutfitReturnNoFetch,
+  peekAddFromOutfitReturnNoFetch,
   requestAddFromOutfitFocus,
+  requestAddFromOutfitReturnNoFetch,
   requestRouteLandingFocusSkip,
 } from '../../mobile/screenReturn';
-import type { GetOutfits200OutfitsItem } from '../../api/model/getOutfits200OutfitsItem';
 
 const TOO_MANY_SELECTED = `You can try on up to ${MAX_TICKED_ITEMS} at a time. Unselect one to add another.`;
 const NO_DRAFT_NOTICE = 'Start a try-on from Fitting Rooms to continue.';
@@ -115,17 +125,21 @@ function StepHeading({ step, title }: { step: WizardStep; title: string }) {
 }
 
 /** The phone Fitting Room data both the landing and every wizard step read. */
-function usePhoneFittingRoomData() {
+function usePhoneFittingRoomData({ returnNoFetch = false }: { returnNoFetch?: boolean } = {}) {
   const session = useFittingRoomSession();
   const queryClient = useQueryClient();
-  const roomsQuery = useGetFittingRooms();
+  const roomsQuery = useGetFittingRooms(returnNoFetch ? { query: { refetchOnMount: false } } : undefined);
   const rooms = useMemo(() => roomsQuery.data?.fittingRooms ?? [], [roomsQuery.data]);
   const preferred = session.draft?.roomId ?? session.selectedRoomId;
   const activeRoomId = preferred !== null && rooms.some((room) => room.id === preferred)
     ? preferred
     : rooms[0]?.id ?? null;
   const roomQuery = useGetFittingRoomsFittingRoomId(activeRoomId ?? '', {
-    query: { enabled: activeRoomId !== null, retry: false },
+    query: {
+      enabled: activeRoomId !== null,
+      retry: false,
+      ...(returnNoFetch ? { refetchOnMount: false as const } : {}),
+    },
   });
   const roomData = activeRoomId !== null ? roomQuery.data ?? null : null;
   const room = roomData !== null && roomData.id === activeRoomId ? roomData : null;
@@ -376,9 +390,17 @@ export function PhoneFittingRoomWizardRoute() {
 }
 
 function PhoneFittingRoomWizard({ step }: { step: WizardStep }) {
-  const data = usePhoneFittingRoomData();
+  const [returnNoFetch] = useState(() => (
+    step === 1 && peekAddFromOutfitReturnNoFetch(getFittingRoomSession().draft?.roomId ?? null)
+  ));
+  const data = usePhoneFittingRoomData({ returnNoFetch });
   const location = useLocation();
   const viewOnly = (location.state as Record<string, unknown> | null)?.[VIEW_CURRENT_RESULT_STATE] === true;
+  useEffect(() => {
+    // Pure peek happened during render; clear only after this returned Step-1
+    // mount committed, so discarded/interrupted renders cannot consume it.
+    if (returnNoFetch) clearAddFromOutfitReturnNoFetch();
+  }, [returnNoFetch]);
   useEffect(() => {
     // Viewing the accepted result as outcome-only state is not wizard progress:
     // it must never rewrite the resettable room-bound draft step.
@@ -482,8 +504,10 @@ export function PhoneAddFromOutfitPage() {
     );
   }
 
-  const handleAdd = async (outfit: GetOutfits200OutfitsItem, memberIds: string[]) => {
-    if (committing || memberIds.length === 0) return;
+  const handleAdd = async (submission: AddFromOutfitSubmission) => {
+    const memberSnapshot = [...submission.memberIds];
+    const noticeOutfits = submission.outfits.map(({ displayName }) => ({ displayName }));
+    if (committing || memberSnapshot.length === 0 || noticeOutfits.length === 0) return;
     const claim = claimAddFromOutfit();
     if (claim === null) return;
     const sessionEpoch = getFittingRoomSessionEpoch();
@@ -492,7 +516,6 @@ export function PhoneAddFromOutfitPage() {
     const tickRevision = getFittingRoomTickRevision();
     const capturedRoomId = activeRoomId;
     const acceptedId = session.accepted?.generationId ?? null;
-    const memberSnapshot = [...memberIds];
     setCommitting(true);
     setFeedback(null);
 
@@ -511,26 +534,22 @@ export function PhoneAddFromOutfitPage() {
         fittingRoomId: capturedRoomId,
         data: { wearable_item_ids: memberSnapshot },
       });
-      // Reconcile the captured room cache even when this completion is stale.
-      queryClient.setQueryData(getGetFittingRoomsFittingRoomIdQueryKey(capturedRoomId), updated);
       if (!stillCurrent()) {
-        void queryClient.invalidateQueries({
-          queryKey: getGetFittingRoomsFittingRoomIdQueryKey(capturedRoomId),
-        });
+        // A stale completion may store only the captured room detail.
+        cacheAddFromOutfitRoomDetail(queryClient, capturedRoomId, updated);
         return;
       }
-      const count = memberSnapshot.length;
-      const outfitName = typeof outfit.name === 'string' && outfit.name.trim().length > 0
-        ? outfit.name
-        : 'Untitled Outfit';
+      cacheAddFromOutfitRoomSnapshot(queryClient, capturedRoomId, updated);
       patchWizardDraftIfEpoch(draftEpoch, {
-        tickedIds: memberSnapshot,
-        notice: `Added ${count} ${count === 1 ? 'item' : 'items'} from “${outfitName}” to this room.`,
+        notice: addFromOutfitNotice({
+          submittedMemberIds: memberSnapshot,
+          selectedOutfits: noticeOutfits,
+          roomItems: updated.items,
+        }),
       });
       requestAddFromOutfitFocus();
       requestRouteLandingFocusSkip();
-      void queryClient.invalidateQueries({ queryKey: ['/fitting-rooms'] as const });
-      void queryClient.invalidateQueries({ queryKey: ['/outfits'] as const });
+      requestAddFromOutfitReturnNoFetch(capturedRoomId);
       navigate(-1);
     } catch (error) {
       if (isClientVersionRefused()) return;
@@ -540,7 +559,7 @@ export function PhoneAddFromOutfitPage() {
         if (stillCurrent()) {
           setFeedback(addFromOutfitRefusalMessage(
             error,
-            'This outfit could not be added. Your staged pieces and current selection are unchanged.',
+            'We could not add your selection. Your staged pieces and current selection are unchanged.',
           ));
         }
         void queryClient.invalidateQueries({
@@ -554,7 +573,7 @@ export function PhoneAddFromOutfitPage() {
       // captured-room and outfits reconciliation has settled; only then may the
       // person deliberately retry.
       if (stillCurrent()) {
-        setFeedback('We could not confirm whether this outfit was added. Check your staged pieces before trying again.');
+        setFeedback('We could not confirm whether your selection was added. Check your staged pieces before trying again.');
       }
       try {
         await Promise.all([
@@ -579,13 +598,13 @@ export function PhoneAddFromOutfitPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">Add from Outfit</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Choose one saved outfit to stage its pieces in this room and replace your current selection.
+            Choose one or more saved outfits to stage their pieces in this room.
           </p>
         </div>
         <AddFromOutfitChooser
           committing={committing}
           errorMessage={feedback}
-          onAdd={(outfit, ids) => { void handleAdd(outfit, ids); }}
+          onAdd={(submission) => { void handleAdd(submission); }}
           onCancel={() => { if (!committing) navigate(-1); }}
         />
       </div>

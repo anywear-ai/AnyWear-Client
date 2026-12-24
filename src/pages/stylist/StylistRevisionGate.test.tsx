@@ -103,6 +103,7 @@ function openSse(events: readonly Record<string, unknown>[]): {
   readonly response: Response;
   enqueue: (payload: Record<string, unknown>) => void;
   close: () => void;
+  fail: (error: unknown) => void;
 } {
   let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
   const response = new Response(new ReadableStream({
@@ -118,6 +119,9 @@ function openSse(events: readonly Record<string, unknown>[]): {
     },
     close() {
       controllerRef?.close();
+    },
+    fail(error) {
+      controllerRef?.error(error);
     },
   };
 }
@@ -1335,5 +1339,183 @@ describe('StylistPage — terminal revision-adoption gate (#528)', () => {
     };
     expect(first.attachments ?? []).toHaveLength(0);
     await expectSendBlockedDuring({ posts }, 1);
+  });
+
+  it('keeps the confirmed-cancellation reload gate when a warm terminal-cancelled reconnect returns', async () => {
+    seed();
+    const posts: Array<Record<string, any>> = [];
+    let cancels = 0;
+    let warm = false;
+    let reconnectPhase = false;
+    let reconnectHistoryReads = 0;
+    const reloadHistory = deferredResponse();
+    const stream = openSse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN1}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm-reply', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-reply', delta: 'Partial answer.' }),
+    ]);
+    const canonical = [userEntry(RUN1, 'Hello stylist')];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/cancel')) {
+        cancels += 1;
+        return json({ error: 'gateway_timeout' }, 504);
+      }
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) return json({ items: [] });
+        if (!url.endsWith('/chat')) throw new Error(`unexpected POST ${url}`);
+        posts.push(JSON.parse(String(init.body)) as Record<string, any>);
+        return stream.response;
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        if (!reconnectPhase) return json(historyPage('0', []));
+        reconnectHistoryReads += 1;
+        // The confirmed-cancellation reload's owning read is held; a second,
+        // generic reader would return immediately and steal its gate.
+        if (reconnectHistoryReads === 1) return reloadHistory.promise;
+        return json(historyPage('2', canonical));
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          if (!warm) return sse([]);
+          return sse([
+            event(10, { type: 'TEXT_MESSAGE_END', messageId: 'm-reply' }),
+            event(11, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN1}#1`, outcome: { type: 'cancelled' } }),
+          ]);
+        }
+        return warm
+          ? runStatus(RUN1, 'cancelled', true, 11)
+          : runStatus(RUN1, 'running', false, 3);
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected GET ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+    await screen.findByRole('textbox', { name: 'Message input' });
+
+    await sendTurn('Hello stylist');
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(await screen.findByText('Partial answer.')).toBeInTheDocument();
+
+    // Stop cannot be confirmed (504), the state stays unconfirmed and a late
+    // cancel response may still arrive. Then the live stream drops.
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop generating' }));
+    await waitFor(() => expect(cancels).toBe(1));
+    expect(await screen.findByText('Can’t confirm the stop yet; the reply may still be continuing.')).toBeInTheDocument();
+    stream.fail(new TypeError('network connection dropped'));
+    expect(await screen.findByText('Connection lost.')).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    warm = true;
+    reconnectPhase = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+
+    // The warm replay reaches terminal cancelled and calls the shared confirmed
+    // cleanup; its reload owns the gate and its canonical history GET is held.
+    await waitFor(() => expect(reconnectHistoryReads).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    // A finally fallback must not start a second reader against this gate.
+    expect(reconnectHistoryReads).toBe(1);
+
+    const composer = screen.getByRole('textbox', { name: 'Message input' });
+    fireEvent.change(composer, { target: { value: 'Blocked while the cancellation reload is held' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled());
+    fireEvent.keyDown(composer, { key: 'Enter' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(posts).toHaveLength(1);
+
+    reloadHistory.resolve(json(historyPage('2', canonical)));
+    await waitFor(() => expect(screen.queryByText('Partial answer.')).toBeNull());
+    expect(screen.getAllByText('Hello stylist')).toHaveLength(1);
+    // The confirmed-cancellation cleanup restores the pre-cancel composer text
+    // after its reload commits; type the follow-up again now that the gate is
+    // gone and the canonical revision adopted.
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message input' }), {
+      target: { value: 'After the cancellation reload' },
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    expect(reconnectHistoryReads).toBe(1);
+    expect(useChatStore.getState().durableRunId).toBeNull();
+    expect(screen.queryByText('Connection lost.')).toBeNull();
+  });
+
+  it('does not commit a Reconnect terminal rebuild superseded by a newer gate arm during its canonical read', async () => {
+    seed();
+    let completed = false;
+    const posts: Array<Record<string, any>> = [];
+    let historyReads = 0;
+    const held = deferredResponse();
+    const userOccurrence = userEntry(RUN1, 'Warm prompt');
+    const canonical = [userEntry(RUN1, 'Warm prompt'), assistantEntry(RUN1, 'Reply 1.')];
+    const prefix = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN1}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm-warm', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-warm', delta: 'Reply ' }),
+    ];
+    const full = [
+      ...prefix,
+      event(20, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-warm', delta: '1.' }),
+      event(21, { type: 'TEXT_MESSAGE_END', messageId: 'm-warm' }),
+      event(22, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN1}#1`, outcome: { type: 'success' } }),
+    ];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) return json({ items: [] });
+        if (!url.endsWith('/chat')) throw new Error(`unexpected POST ${url}`);
+        posts.push(JSON.parse(String(init.body)) as Record<string, any>);
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const payload of prefix) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+            setTimeout(() => controller.error(new TypeError('network connection dropped')), 20);
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        historyReads += 1;
+        if (historyReads === 1) return json(historyPage('0', []));
+        if (historyReads === 2) return json(historyPage('1', [userOccurrence]));
+        if (historyReads === 3) return held.promise;
+        return json(historyPage(completed ? '2' : '1', completed ? canonical : [userOccurrence]));
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          return sse(completed ? full : prefix);
+        }
+        return runStatus(RUN1, completed ? 'succeeded' : 'running', completed, completed ? 22 : 3);
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected GET ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+    await screen.findByRole('textbox', { name: 'Message input' });
+
+    await sendTurn('Warm prompt');
+    await waitFor(() => expect(posts).toHaveLength(1));
+    const reconnect = await screen.findByRole('button', { name: 'Reconnect' });
+    await waitFor(() => expect(historyReads).toBe(2));
+    completed = true;
+    fireEvent.click(reconnect);
+
+    // The warm replay armed the gate for its terminal success and is awaiting
+    // the canonical read that adopts the new revision.
+    await waitFor(() => expect(historyReads).toBe(3));
+    await expectSendBlockedDuring({ posts }, 1);
+    expect(screen.queryByText('Reply 1.')).toBeNull();
+
+    // A newer gate transition supersedes the replay's token while its read is
+    // held. The old read must neither adopt nor release the newer owner.
+    expect(armStylistRevisionGate()).toBeGreaterThan(0);
+    held.resolve(json(historyPage('2', canonical)));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(screen.queryByText('Reply 1.')).toBeNull();
+    await expectSendBlockedDuring({ posts }, 1);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(historyReads).toBe(3);
   });
 });

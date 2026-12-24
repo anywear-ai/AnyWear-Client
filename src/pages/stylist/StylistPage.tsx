@@ -494,7 +494,7 @@ export function StylistConversation({
   }));
   const reading = useRef(false);
   const resyncRef = useRef<() => void>(() => {});
-  const applyReadRef = useRef<(read: ColdRebuild, expectedGateToken?: number) => Promise<void>>(
+  const applyReadRef = useRef<(read: ColdRebuild, gateToken: number) => Promise<void>>(
     async () => undefined,
   );
   // Set from the orchestrator host once a Retry rollback restored the snapshot:
@@ -1367,11 +1367,14 @@ export function StylistConversation({
    */
   const reconcileTerminalPending = useCallback(async (
     runId: string,
+    gateToken: number,
     supplied?: ColdRebuild,
   ): Promise<boolean> => {
     const display = pendingReplyDisplayRef.current;
     if (display === null) return false;
-    const gateToken = revisionGateRef.current;
+    // The caller captured the owning token before its first await (0 when it
+    // armed no gate of its own). Never capture the then-current token here.
+    if (revisionGateRef.current !== gateToken) return false;
     let read: ColdRebuild;
     try {
       read = supplied ?? await agent.coldRebuild(runId);
@@ -1890,12 +1893,12 @@ export function StylistConversation({
    */
   const applyRead = useCallback(async (
     read: ColdRebuild,
-    expectedGateToken?: number,
+    gateToken: number,
   ): Promise<void> => {
     // The token this rebuild owns from its first line to its synchronous
-    // commit. A caller that awaited before invoking applyRead passes the token
-    // it captured, so stale input can never adopt over a newer transition.
-    const gateToken = expectedGateToken ?? revisionGateRef.current;
+    // commit. Every caller captured it before its first await (0 when the flow
+    // armed no gate of its own), so stale input can never adopt over a newer
+    // transition by capturing that transition's token here.
     if (revisionGateRef.current !== gateToken) return;
     if (read.stale !== undefined) {
       staleHandlerRef.current({ kind: 'stale', ...read.stale });
@@ -1906,7 +1909,7 @@ export function StylistConversation({
       return;
     }
     if (read.terminal && pendingReplyDisplayRef.current !== null) {
-      await reconcileTerminalPending(read.runId, read);
+      await reconcileTerminalPending(read.runId, gateToken, read);
       return;
     }
     try {
@@ -2247,8 +2250,12 @@ export function StylistConversation({
    * replay reached a terminator. #528: what remains is whatever canonical GET
    * projects — the whole repository is rebuilt from it.
    */
-  const reconcileRecoveredRun = useCallback(async (durableRunId: string): Promise<void> => {
+  const reconcileRecoveredRun = useCallback(async (
+    durableRunId: string,
+    gateToken: number,
+  ): Promise<void> => {
     const read = await agent.coldRebuild(durableRunId);
+    if (revisionGateRef.current !== gateToken) return;
     if (read.stale !== undefined) {
       staleHandlerRef.current({ kind: 'stale', ...read.stale });
       return;
@@ -2262,10 +2269,10 @@ export function StylistConversation({
       return;
     }
     if (read.terminal && pendingReplyDisplayRef.current !== null) {
-      await reconcileTerminalPending(durableRunId, read);
+      await reconcileTerminalPending(durableRunId, gateToken, read);
       return;
     }
-    await applyRead(read);
+    await applyRead(read, gateToken);
     if (read.terminal) setFailure({ kind: 'none' });
   }, [agent, applyRead, finishConfirmedCancellation, reconcileTerminalPending]);
 
@@ -2276,12 +2283,15 @@ export function StylistConversation({
     if (recoveryRunId === null) return;
     let cancelled = false;
     const recover = async (): Promise<void> => {
+      // This recovery flow never arms a gate of its own: it may only commit
+      // while no newer owner holds one (0 is the only token it can match).
+      const gateToken = 0;
       try {
         const { events, terminated } = await agent.warmReattach(recoveryRunId);
         if (cancelled) return;
         const last = events[events.length - 1];
         if (terminated && last?.kind === EventType.RUN_ERROR) {
-          const handled = await reconcileTerminalPending(recoveryRunId);
+          const handled = await reconcileTerminalPending(recoveryRunId, gateToken);
           if (cancelled) return;
           if (!handled) {
             // Canonical reconciliation failed and already kept the pending
@@ -2313,7 +2323,7 @@ export function StylistConversation({
                 finishConfirmedCancellation(recoveryRunId);
                 return;
               }
-              await applyRead(read);
+              await applyRead(read, gateToken);
               if (cancelled) return;
               setRecoveryRunId(null);
               return;
@@ -2327,7 +2337,7 @@ export function StylistConversation({
             return;
           }
         }
-        const handled = await reconcileTerminalPending(recoveryRunId);
+        const handled = await reconcileTerminalPending(recoveryRunId, gateToken);
         if (cancelled) return;
         if (!handled) {
           if (pendingReplyDisplayRef.current !== null) {
@@ -2335,7 +2345,7 @@ export function StylistConversation({
             // intact instead of clearing it with the unhandled fallback.
             return;
           }
-          await reconcileRecoveredRun(recoveryRunId);
+          await reconcileRecoveredRun(recoveryRunId, gateToken);
         }
         if (cancelled) return;
         setRecoveryRunId(null);
@@ -2387,6 +2397,10 @@ export function StylistConversation({
     reading.current = true;
     setReconnecting(true);
     const orchestrator = refreshOrchestrator;
+    // Only the gate this replay arms itself may ever be released or adopted
+    // by the replay (or by its finally fallback). Flows that arm nothing pass
+    // 0, so only a state without a newer owner can be committed.
+    let replayGateToken: number | null = null;
     try {
       if (orchestrator?.isPending === true) {
         const pendingReplacement = orchestrator.pendingReplacement;
@@ -2428,7 +2442,7 @@ export function StylistConversation({
                 finishConfirmedCancellation(durableRunId);
                 return;
               }
-              await applyRead(read);
+              await applyRead(read, 0);
               return;
             }
             setRunTruth('reconnecting');
@@ -2522,7 +2536,9 @@ export function StylistConversation({
       const warmSuccessOutcome = last?.kind === EventType.RUN_FINISHED
         ? (last.payload as { readonly outcome?: { readonly type?: unknown } }).outcome?.type
         : undefined;
-      if (isSuccessfulRunOutcome(warmSuccessOutcome) || terminalStatusSucceeded) armRevisionGate();
+      if (isSuccessfulRunOutcome(warmSuccessOutcome) || terminalStatusSucceeded) {
+        replayGateToken = armRevisionGate();
+      }
       if (statusWaiting) {
         const read = await agent.coldRebuild(durableRunId);
         if (!read.reachable) {
@@ -2535,7 +2551,7 @@ export function StylistConversation({
           return;
         }
         const terminalPending = read.terminal && pendingReplyDisplayRef.current !== null;
-        await applyRead(read);
+        await applyRead(read, replayGateToken ?? 0);
         if (terminalPending) {
           if (pendingReplyDisplayRef.current === null) clearResolvedPendingFailure();
         } else {
@@ -2555,7 +2571,7 @@ export function StylistConversation({
         // must still run and decide whether the pending slot can be cleared.
         // A cold-recovery RUN_ERROR owns the same pending slot; Reconnect
         // retries its failed canonical cleanup when terminal status is failed.
-        const resolved = await reconcileTerminalPending(durableRunId);
+        const resolved = await reconcileTerminalPending(durableRunId, replayGateToken ?? 0);
         if (resolved) {
           setRecoveryRunId(null);
           if (pendingReplyDisplayRef.current === null) clearResolvedPendingFailure();
@@ -2574,7 +2590,7 @@ export function StylistConversation({
           return;
         }
         const terminalPending = read.terminal && pendingReplyDisplayRef.current !== null;
-        await applyRead(read);
+        await applyRead(read, replayGateToken ?? 0);
         if (terminalPending) {
           if (pendingReplyDisplayRef.current === null) clearResolvedPendingFailure();
         } else {
@@ -2615,7 +2631,7 @@ export function StylistConversation({
           // #528: rebuild the whole repository from canonical history plus the
           // one pending region instead of adopting a partial root reply.
           const terminalPending = read.terminal && pendingReplyDisplayRef.current !== null;
-          await applyRead(read);
+          await applyRead(read, replayGateToken ?? 0);
           // The successful reconnect cleared the transport banner: a resolved
           // pending slot drops it only once canonical import removed it, and an
           // ordinary terminal read clears it here (as every other applyRead
@@ -2645,15 +2661,33 @@ export function StylistConversation({
     } finally {
       reading.current = false;
       setReconnecting(false);
-      if (revisionGateRef.current !== 0) {
+      const ownedReplayToken = replayGateToken;
+      if (ownedReplayToken !== null && revisionGateRef.current === ownedReplayToken) {
         // A terminal arrived while this replay owned the canonical read, so its
         // settle was deferred. Adopt the server's current revision directly
         // (without replacing the view this replay built) instead of leaving the
-        // gate armed with no read to release it.
-        const gateToken = revisionGateRef.current;
+        // gate armed with no read to release it. Only the exact token this
+        // replay armed may be adopted/released here: a gate owned by
+        // finishConfirmedCancellation, a rollback or another transition is not
+        // ours to read against.
         const threadId = pointers.getThreadId();
-        if (threadId === null) releaseRevisionGate(gateToken);
-        else void readThreadHistory(threadId).catch(() => undefined);
+        if (threadId === null) {
+          releaseRevisionGate(ownedReplayToken);
+        } else {
+          void (async () => {
+            try {
+              const page = await readThreadHistoryOwned(threadId, ownedReplayToken);
+              if (page === null) return;
+              agent.adoptHistoryState(page);
+              adoptHistoryPage(page);
+              releaseRevisionGate(ownedReplayToken);
+            } catch {
+              // A read error must not leave this replay's own gate wedged; a
+              // superseded/unmounted token is a no-op.
+              releaseRevisionGate(ownedReplayToken);
+            }
+          })();
+        }
       }
     }
   }, [
@@ -2669,7 +2703,8 @@ export function StylistConversation({
     clearResolvedPendingFailure,
     recoveryRunId,
     pointers,
-    readThreadHistory,
+    readThreadHistoryOwned,
+    adoptHistoryPage,
     releaseRevisionGate,
     armRevisionGate,
   ]);

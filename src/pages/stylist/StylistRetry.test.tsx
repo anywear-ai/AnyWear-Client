@@ -845,6 +845,138 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
       .some((read) => read.accept.includes('text/event-stream'))).toBe(true);
   });
 
+
+  it('keeps the rollback reconciliation gate when a pending-Retry reconnect failure returns', async () => {
+    seed();
+    const parkedEvents = parkedRetryEvents();
+    const resumeEvents = [
+      event(10, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#2` }),
+      event(11, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
+      event(12, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Retry candidate partial.' }),
+    ];
+    const journal = [...parkedEvents];
+    const approvals: Record<string, unknown>[] = [RETRY_APPROVAL];
+    const operations = { send: true, edit: true, retry: true };
+    const droppedResume = (): Response => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const payload of resumeEvents) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          }
+          setTimeout(() => controller.error(new TypeError('network connection dropped')), 20);
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+    let rollbackPage: readonly unknown[] = PRIOR;
+    const fetchOptions: {
+      journalEvents: Record<string, unknown>[];
+      approvals: Record<string, unknown>[];
+      operations: { send: boolean; edit: boolean; retry: boolean };
+      runStatus: string;
+      terminal: boolean;
+      chatReply: (body: Record<string, any>) => Response | Promise<Response>;
+      canonicalAccepted: () => boolean;
+      history: () => readonly unknown[];
+    } = {
+      journalEvents: journal,
+      approvals,
+      operations,
+      runStatus: 'waiting_approval',
+      terminal: false,
+      history: () => rollbackPage,
+      chatReply: (body) => {
+        if (Array.isArray(body.resume) && body.resume.length > 0) return droppedResume();
+        operations.send = false;
+        operations.edit = false;
+        operations.retry = false;
+        return sse(parkedEvents);
+      },
+      canonicalAccepted: () => false,
+    };
+    const context = installRetryFetch(fetchOptions);
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Allow' })).toHaveLength(1);
+      expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+        .toHaveLength(3);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(2));
+    await waitFor(() => expect(screen.getByText('Connection lost.')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+
+    journal.push(
+      ...resumeEvents,
+      event(13, { type: 'RUN_ERROR', message: 'The stylist failed.', code: 'model_error' }),
+    );
+    fetchOptions.runStatus = 'failed';
+    fetchOptions.terminal = true;
+    operations.send = true;
+    operations.edit = true;
+    operations.retry = true;
+    approvals.length = 0;
+
+    // Hold the rollback reconciliation's authoritative status read and the
+    // canonical history read its reload starts.
+    let statusStarted = 0;
+    let historyStarted = 0;
+    const statusHold = deferred();
+    const historyHold = deferred();
+    const baseFetch = globalThis.fetch.bind(globalThis);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const accept = new Headers(init?.headers).get('accept') ?? '';
+      if (!accept.includes('text/event-stream')
+        && url.includes(`/chat/runs/${RETRY_RUN}/events`)
+        && new URL(url).searchParams.get('after_seq') === '0') {
+        statusStarted += 1;
+        await statusHold.promise;
+      }
+      if (url.includes(`/chat/threads/${THREAD}/messages`)) {
+        historyStarted += 1;
+        await historyHold.promise;
+      }
+      return baseFetch(input, init);
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(statusStarted).toBeGreaterThan(0));
+
+    // The reconnect returned through the pending rollback: the reconciliation
+    // owns the gate while its status read is held. No admission may slip in.
+    const composer = screen.getByRole('textbox', { name: 'Message input' });
+    fireEvent.change(composer, { target: { value: 'Blocked while reconnect rollback reconciliation is held' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled());
+    fireEvent.keyDown(composer, { key: 'Enter' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(context.getChatPosts()).toHaveLength(2);
+
+    statusHold.resolve();
+    await waitFor(() => expect(historyStarted).toBeGreaterThan(0));
+    // Still the rollback reconciliation's gate through its canonical reload.
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+
+    // The canonical page now carries the reply the reload would install. Only
+    // the owning reload may commit and release; the finally fallback must not
+    // run a second generic reader against the same gate.
+    rollbackPage = [
+      ...PRIOR,
+      {
+        run_id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        message: { id: 'history:recovered:1', role: 'assistant', content: 'Recovered canonical reply.' },
+      },
+    ];
+    historyHold.resolve();
+    await waitFor(() => expect(screen.getByText('Recovered canonical reply.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    expect(context.getChatPosts()).toHaveLength(2);
+  });
   it('fences new admissions while the cancelled-status rollback reconciliation holds its reads', async () => {
     seed();
     const parkedEvents = parkedRetryEvents();

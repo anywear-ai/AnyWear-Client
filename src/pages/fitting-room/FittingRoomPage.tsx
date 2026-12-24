@@ -34,7 +34,15 @@ import { resolveBasePhotoSelection } from '../../lib/basePhotoSelection';
 import { describeSelectionRefusal } from '../../lib/fittingRoomRefusal';
 import { describeSavedOutfitNotice } from '../../lib/outfitCover';
 import { getErrorMessage, getHttpStatus } from '../../lib/errors';
-import { addFromOutfitRefusalMessage } from '../../lib/addFromOutfit';
+import {
+  addFromOutfitNotice,
+  addFromOutfitRefusalMessage,
+  type AddFromOutfitSubmission,
+} from '../../lib/addFromOutfit';
+import {
+  cacheAddFromOutfitRoomDetail,
+  cacheAddFromOutfitRoomSnapshot,
+} from '../../lib/addFromOutfitCache';
 import { isClientVersionRefused } from '../../store/clientVersionRefusalStore';
 import { useAppMode } from '../../mobile/widthPolicy';
 import { useRouteHistoryVersion } from '../../mobile/routeHistory';
@@ -52,7 +60,6 @@ import {
   isAddFromOutfitClaimActive,
   releaseAddFromOutfitClaim,
 } from '@/mobile/fittingRoomSession';
-import type { GetOutfits200OutfitsItem } from '@/api/model/getOutfits200OutfitsItem';
 
 /** The sentence a sixth tick shows: refused on the Client, before any request. */
 const TOO_MANY_SELECTED = `You can try on up to ${MAX_TICKED_ITEMS} at a time. Unselect one to add another.`;
@@ -344,12 +351,19 @@ export function FittingRoomDesktopPage({ initialRoomId = null }: { initialRoomId
 
   /**
    * Step-1 `Add from Outfit` commit: one atomic whole-batch staging POST with
-   * the chosen outfit's complete original member-ID set. Ticks change to exactly
-   * those ids only after acknowledged success on the still-current context; no
-   * look, base photo, prompt, switch, outfit binding, generation or save is copied.
+   * the reviewed deduplicated union. Add stages only; the existing raw ticks,
+   * their order and tick revision stay unchanged. No look, base photo, prompt,
+   * switch, outfit binding, generation or save is copied.
    */
-  const handleAddFromOutfit = async (outfit: GetOutfits200OutfitsItem, memberIds: string[]) => {
-    if (addFromOutfitCommitting || activeRoomId === null || memberIds.length === 0) return;
+  const handleAddFromOutfit = async (submission: AddFromOutfitSubmission) => {
+    const memberSnapshot = [...submission.memberIds];
+    const noticeOutfits = submission.outfits.map(({ displayName }) => ({ displayName }));
+    if (
+      addFromOutfitCommitting
+      || activeRoomId === null
+      || memberSnapshot.length === 0
+      || noticeOutfits.length === 0
+    ) return;
     const claim = claimAddFromOutfit();
     if (claim === null) return;
     const capturedRoomId = activeRoomId;
@@ -358,10 +372,6 @@ export function FittingRoomDesktopPage({ initialRoomId = null }: { initialRoomId
     const capturedAcceptedId = vtoId;
     const capturedOwner = addFromOutfitOwnerRef.current;
     const capturedOpen = addFromOutfitOpenRef.current;
-    const memberSnapshot = [...memberIds];
-    const outfitName = typeof outfit.name === 'string' && outfit.name.trim().length > 0
-      ? outfit.name
-      : 'Untitled Outfit';
     setAddFromOutfitCommitting(true);
     setAddFromOutfitError(null);
 
@@ -380,22 +390,20 @@ export function FittingRoomDesktopPage({ initialRoomId = null }: { initialRoomId
         fittingRoomId: capturedRoomId,
         data: { wearable_item_ids: memberSnapshot },
       });
-      queryClient.setQueryData(getGetFittingRoomsFittingRoomIdQueryKey(capturedRoomId), updated);
       if (!stillCurrent()) {
-        void queryClient.invalidateQueries({
-          queryKey: getGetFittingRoomsFittingRoomIdQueryKey(capturedRoomId),
-        });
+        cacheAddFromOutfitRoomDetail(queryClient, capturedRoomId, updated);
         return;
       }
-      setTickedIds(memberSnapshot);
-      const count = memberSnapshot.length;
-      setNotice(`Added ${count} ${count === 1 ? 'item' : 'items'} from “${outfitName}” to this room.`);
+      cacheAddFromOutfitRoomSnapshot(queryClient, capturedRoomId, updated);
+      setNotice(addFromOutfitNotice({
+        submittedMemberIds: memberSnapshot,
+        selectedOutfits: noticeOutfits,
+        roomItems: updated.items,
+      }));
       addFromOutfitOwnerRef.current += 1;
       addFromOutfitFocusAfterClose.current = true;
       setIsAddFromOutfitOpen(false);
       setAddFromOutfitError(null);
-      void queryClient.invalidateQueries({ queryKey: ['/fitting-rooms'] as const });
-      void queryClient.invalidateQueries({ queryKey: ['/outfits'] as const });
     } catch (error) {
       if (isClientVersionRefused()) return;
       const status = getHttpStatus(error);
@@ -404,7 +412,7 @@ export function FittingRoomDesktopPage({ initialRoomId = null }: { initialRoomId
         if (stillCurrent()) {
           setAddFromOutfitError(addFromOutfitRefusalMessage(
             error,
-            'This outfit could not be added. Your staged pieces and current selection are unchanged.',
+            'We could not add your selection. Your staged pieces and current selection are unchanged.',
           ));
         }
         void queryClient.invalidateQueries({
@@ -417,7 +425,7 @@ export function FittingRoomDesktopPage({ initialRoomId = null }: { initialRoomId
       // until the captured-room and outfits reconciliation settles, then let a
       // deliberate retry through the finally release.
       if (stillCurrent()) {
-        setAddFromOutfitError('We could not confirm whether this outfit was added. Check your staged pieces before trying again.');
+        setAddFromOutfitError('We could not confirm whether your selection was added. Check your staged pieces before trying again.');
       }
       try {
         await Promise.all([
@@ -692,7 +700,7 @@ export function FittingRoomDesktopPage({ initialRoomId = null }: { initialRoomId
               closeAddFromOutfit();
             }}
             title="Add from Outfit"
-            description="Choose one saved outfit to stage its pieces and replace your current selection."
+            description="Choose one or more saved outfits to stage their pieces in this room."
             maxWidthClassName="sm:max-w-xl"
             bodyClassName="flex min-h-0 flex-col overflow-hidden p-0"
           >
@@ -700,7 +708,7 @@ export function FittingRoomDesktopPage({ initialRoomId = null }: { initialRoomId
               <AddFromOutfitChooser
                 committing={addFromOutfitCommitting}
                 errorMessage={addFromOutfitError}
-                onAdd={(outfit, ids) => { void handleAddFromOutfit(outfit, ids); }}
+                onAdd={(submission) => { void handleAddFromOutfit(submission); }}
                 onCancel={closeAddFromOutfit}
               />
             </div>

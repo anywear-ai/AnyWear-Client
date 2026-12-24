@@ -24,6 +24,7 @@ export interface ColdReturnTarget {
 let landingFocusRequests = 0;
 let addFromOutfitFocusRequests = 0;
 let routeLandingFocusSkips = 0;
+let addFromOutfitReturnNoFetch: { roomId: string } | null = null;
 
 /** Ask the destination screen to take focus after the next replace navigation. */
 export function requestLandingFocus(): void {
@@ -41,6 +42,7 @@ export function resetLandingFocusForTests(): void {
   landingFocusRequests = 0;
   addFromOutfitFocusRequests = 0;
   routeLandingFocusSkips = 0;
+  addFromOutfitReturnNoFetch = null;
 }
 
 /** The next Step-1 mount restores focus and scroll to its `Add from Outfit` button. */
@@ -52,6 +54,30 @@ export function consumeAddFromOutfitFocus(): boolean {
   if (addFromOutfitFocusRequests <= 0) return false;
   addFromOutfitFocusRequests = 0;
   return true;
+}
+
+/**
+ * The next Step-1 mount for this captured room is the successful Add return.
+ * It reads the just-updated room/list caches without a mount refetch; ordinary
+ * entry, another room and every later mount keep the normal query policy.
+ */
+export function requestAddFromOutfitReturnNoFetch(roomId: string): void {
+  addFromOutfitReturnNoFetch = { roomId };
+}
+
+/**
+ * Pure render read: the pending suppression is cleared in a committed effect,
+ * so a discarded render/interrupted attempt never consumes the one-shot intent.
+ */
+export function peekAddFromOutfitReturnNoFetch(roomId: string | null): boolean {
+  return addFromOutfitReturnNoFetch !== null
+    && roomId !== null
+    && addFromOutfitReturnNoFetch.roomId === roomId;
+}
+
+/** Clear after the returned Step-1 mount has committed. */
+export function clearAddFromOutfitReturnNoFetch(): void {
+  addFromOutfitReturnNoFetch = null;
 }
 
 /**

@@ -795,7 +795,15 @@ export function StylistConversation({
               : next.kind === 'disconnected'
                 ? 'The connection dropped while replacing the message. Reloading the latest messages…'
                 : 'The message could not be replaced. Try again.');
-          if (next.kind === 'disconnected') resyncRef.current();
+          // #528: a committed Edit whose admission acknowledgement was lost
+          // never reached RUN_STARTED, so the admission-time Edit arm did not
+          // fire. The server may already have cut the suffix and moved the
+          // revision: block new admissions until the canonical read started
+          // below adopts it. A definitive validation refusal is ungated.
+          if (next.kind === 'disconnected' || next.kind === 'failed') {
+            armRevisionGate();
+            resyncRef.current();
+          }
           return;
         }
         // A terminal failed reply (a wire RUN_ERROR, or a spent stream the
@@ -1930,7 +1938,16 @@ export function StylistConversation({
     const gateToken = revisionGateRef.current;
     const durableRunId = pointers.getDurableRunId();
     if (durableRunId === null) {
-      releaseRevisionGate(gateToken);
+      if (gateToken === 0) return;
+      // A pending gate may only be released by a canonical read that adopts
+      // the current revision. With no durable run to rebuild (for example an
+      // Edit whose acknowledgement was lost before RUN_STARTED), reload the
+      // canonical history under the token instead of releasing it unread.
+      if (pointers.getThreadId() === null) {
+        releaseRevisionGate(gateToken);
+        return;
+      }
+      void reloadCanonicalNow();
       return;
     }
     void agent.coldRebuild(durableRunId).then(
@@ -1967,7 +1984,7 @@ export function StylistConversation({
         setFailure({ kind: 'disconnected' });
       },
     );
-  }, [agent, applyRead, finishConfirmedCancellation, pointers, releaseRevisionGate]);
+  }, [agent, applyRead, finishConfirmedCancellation, pointers, releaseRevisionGate, reloadCanonicalNow]);
   useEffect(() => {
     resyncRef.current = resync;
   }, [resync]);

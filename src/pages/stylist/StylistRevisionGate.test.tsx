@@ -730,4 +730,106 @@ describe('StylistPage — terminal revision-adoption gate (#528)', () => {
     await waitFor(() => expect(posts).toHaveLength(2));
     expect(posts[1]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('2');
   });
+
+  it('blocks a resubmitted Edit and Send after a committed Edit loses its stream before RUN_STARTED', async () => {
+    // No durable run pointer survived the last read: the pre-admission Edit
+    // failure path has no run to rebuild, so resync must adopt the canonical
+    // revision directly instead of releasing the gate without a read.
+    seed();
+    const prior = [userEntry(PRIOR_RUN, 'Original question'), assistantEntry(PRIOR_RUN, 'Original reply.')];
+    const edited = [userEntry(EDIT_RUN, 'Edited question'), assistantEntry(EDIT_RUN, 'Edited reply.')];
+    const posts: Array<Record<string, any>> = [];
+    let historyReads = 0;
+    let editCommitted = false;
+    const held = deferredResponse();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) return json({ items: [] });
+        if (!url.endsWith('/chat')) throw new Error(`unexpected POST ${url}`);
+        posts.push(JSON.parse(String(init.body)) as Record<string, any>);
+        if (posts.length === 1) {
+          // The destructive Edit transaction committed at admission (3 -> 4)
+          // but the response stream dropped before any event, so no
+          // RUN_STARTED ever named the edit run.
+          editCommitted = true;
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.error(new TypeError('network connection dropped'));
+            },
+          });
+          return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        }
+        return json({ error: 'revision_conflict', transcript_revision: editCommitted ? '4' : '3' }, 409);
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        historyReads += 1;
+        if (historyReads === 1) return json(historyPage('3', prior));
+        if (historyReads === 2) return held.promise;
+        return json(historyPage(editCommitted ? '4' : '3', editCommitted ? edited : prior));
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return runStatus(EDIT_RUN, 'succeeded', true, 1);
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected GET ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Original question')).toBeInTheDocument());
+
+    const userRoot = screen.getByText('Original question').closest('[data-slot="aui_user-message-root"]');
+    expect(userRoot).not.toBeNull();
+    fireEvent.mouseEnter(userRoot!);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const input = await screen.findByRole('textbox', { name: 'Edit message' }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'Edited question' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+    await screen.findByText('Replace this message?');
+    fireEvent.click(screen.getByRole('button', { name: 'Replace message' }));
+
+    await waitFor(() => expect(posts).toHaveLength(1));
+    const anywear = posts[0]!.forwardedProps.runConfig.anywear as Record<string, unknown>;
+    expect(anywear.editTarget).toEqual({ version: 1, targetUserId: `user:${PRIOR_RUN}:0` });
+    expect(anywear.expectedRevision).toBe('3');
+
+    // The stream dropped before RUN_STARTED: the pre-admission branch kept the
+    // Edit dialog and the gate stays armed until the canonical read adopts 4.
+    expect(await screen.findByText(
+      'The connection dropped while replacing the message. Reloading the latest messages…',
+    )).toBeInTheDocument();
+
+    // Resubmitting the retained Edit must not reach the server while the gate
+    // holds. Without the fix the stale revision 3 is POSTed here.
+    fireEvent.click(screen.getByRole('button', { name: 'Replace message' }));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(posts).toHaveLength(1);
+    expect(screen.getByText('Editing is not available right now.')).toBeInTheDocument();
+
+    // Close the dialog: the canonical read the gate waits for is the one the
+    // pre-admission path started (held), and neither Send nor Edit/Retry opens.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByText('Replace this message?')).toBeNull());
+    // Leave the official Edit composer as well, back to the thread view.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.getByText('Original question')).toBeInTheDocument());
+    await waitFor(() => expect(historyReads).toBe(2));
+    await expectSendBlockedDuring({ posts }, 1);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    const retainedRoot = screen.getByText('Original question').closest('[data-slot="aui_user-message-root"]');
+    expect(retainedRoot).not.toBeNull();
+    fireEvent.mouseEnter(retainedRoot!);
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(document.querySelectorAll('.aui-user-action-edit')).toHaveLength(0);
+
+    // The fallback canonical read adopts the committed Edit revision 4.
+    held.resolve(json(historyPage('4', edited)));
+    await waitFor(() => expect(screen.getByText('Edited reply.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    await sendTurn('Follow-up question');
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('4');
+  });
 });

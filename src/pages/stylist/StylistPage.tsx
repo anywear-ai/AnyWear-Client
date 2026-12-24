@@ -68,7 +68,7 @@ import { ChatImageAttachmentAdapter } from '../../lib/chat/image-attachments';
 import type { ChatCapabilities } from '../../lib/chat/image-service';
 import { applyJournalEvent, isParkedPage, type JournalMessageState } from '../../lib/chat/journal-page';
 import { AUTHORIZATION_INTERRUPT_REASON, isExpired as isInterruptExpired, openInterrupt } from '../../lib/chat/interrupts';
-import { withAuthoritativeInterrupts } from '../../lib/chat/local-history';
+import { TOOL_APPROVAL_REASON, withAuthoritativeInterrupts } from '../../lib/chat/local-history';
 import { blocksSend, failureFor, type ChatFailure } from '../../lib/chat/failure';
 import {
   cancelledDurableRunIdOfEvent,
@@ -88,7 +88,21 @@ import {
   type PendingReplacement,
   type ReplacementReconciliation,
 } from '../../lib/chat/reply-refresh';
-import { createStylistAgent, createStylistImageService } from './stylistAgent';
+import {
+  createStylistAgent,
+  createStylistImageService,
+  createStylistVtoSelectionClient,
+} from './stylistAgent';
+import { tryOnSelectionEnabled } from '../../lib/chat/capabilities';
+import { currentExplicitGateIds, type VtoSelectionRequest } from '../../lib/chat/vto-selection';
+import {
+  VtoSelectionContext,
+  type VtoSelectionContextValue,
+  type VtoSelectionFocusRequest,
+  type VtoSelectionReviseOutcome,
+} from '../../components/stylist/vto-selection-context';
+import { CLIENT_VERSION } from '../../lib/client-version';
+import { cn } from '../../lib/utils';
 import {
   buildConversationHistory,
   buildPendingConversationView,
@@ -393,11 +407,13 @@ export function StylistConversation({
     return {
       agent: createStylistAgent(pointers),
       imageService: createStylistImageService(),
+      vtoSelection: createStylistVtoSelectionClient(),
       hadConversation,
     };
   });
   const agent = bootstrap.agent;
   const imageService = bootstrap.imageService;
+  const vtoSelectionClient = bootstrap.vtoSelection;
   const hadConversation = useRef(bootstrap.hadConversation);
   const [failure, setFailure] = useState<ChatFailure>({ kind: 'none' });
   const failureRef = useRef<ChatFailure>(failure);
@@ -455,6 +471,12 @@ export function StylistConversation({
   const [capabilities, setCapabilities] = useState<ChatCapabilities | null>(null);
   const [capabilitiesLoaded, setCapabilitiesLoaded] = useState(false);
   const [attachmentBlocked, setAttachmentBlocked] = useState(false);
+  // #529: the app-owned selection summary/picker state. Ephemeral only; the
+  // authoritative gate always comes back from the journal/projection.
+  const [vtoFocusRequest, setVtoFocusRequest] = useState<VtoSelectionFocusRequest | null>(null);
+  const [vtoStatus, setVtoStatus] = useState('');
+  const vtoStatusRef = useRef<HTMLDivElement | null>(null);
+  const vtoFocusToken = useRef(0);
   const [attachmentAdapter] = useState(() => new ChatImageAttachmentAdapter({
     api: imageService,
     onIssue: (message) => setIssue(message),
@@ -691,6 +713,8 @@ export function StylistConversation({
   }), [agent, resolveImages, thinkingVisible, setRecoveryRunId, applyPendingReplyDisplay, readThreadHistory, pointers]);
 
   const imageInputAvailable = capabilities?.imageInput.available === true;
+  const vtoSelectionAvailable = capabilitiesLoaded
+    && tryOnSelectionEnabled(capabilities?.tryOnSelection, CLIENT_VERSION);
   const adapters = useMemo(() => ({
     history,
     ...(imageInputAvailable ? { attachments: attachmentAdapter } : {}),
@@ -1479,6 +1503,17 @@ export function StylistConversation({
   const pending = useRuntimePendingInterrupts(runtime, epoch);
   const parked = pending.length > 0;
   const grantPending = pending.some((interrupt) => interrupt.reason === AUTHORIZATION_INTERRUPT_REASON);
+  // The current tool-approval interrupts from the one authoritative projection.
+  const vtoCurrentGates = useMemo(() => {
+    const gates = new Map<string, { readonly expiresAt: string | null }>();
+    for (const interrupt of pending) {
+      if (interrupt.reason !== TOOL_APPROVAL_REASON) continue;
+      gates.set(interrupt.id, {
+        expiresAt: typeof interrupt.expiresAt === 'string' ? interrupt.expiresAt : null,
+      });
+    }
+    return gates;
+  }, [pending]);
   useEffect(() => {
     if (!parked || pendingReplyDisplayRef.current !== null) return;
     const messages = runtime.thread.getState().messages;
@@ -1646,6 +1681,131 @@ export function StylistConversation({
   useEffect(() => {
     applyReadRef.current = applyRead;
   }, [applyRead]);
+
+  const announceVto = useCallback((text: string): void => {
+    setVtoStatus(text);
+  }, []);
+
+  const consumeVtoFocus = useCallback((token: number): void => {
+    setVtoFocusRequest((current) => (
+      current !== null && current.token === token ? null : current
+    ));
+  }, []);
+
+  // A 409/lost response focuses the live status line when the re-read leaves no
+  // current explicit-selection gate to land on.
+  useEffect(() => {
+    const request = vtoFocusRequest;
+    if (request === null || request.kind !== 'status') return;
+    vtoStatusRef.current?.focus({ preventScroll: true });
+    queueMicrotask(() => consumeVtoFocus(request.token));
+  }, [vtoFocusRequest, consumeVtoFocus]);
+
+  /**
+   * Re-reads the current run's journal/projection after a selection revision
+   * outcome. This is the only repaint path: no card is marked approved and no
+   * approval id is mutated in place.
+   */
+  const rereadVtoProjection = useCallback(async (): Promise<boolean> => {
+    const durableRunId = pointers.getDurableRunId();
+    if (durableRunId === null) return false;
+    try {
+      const read = await agent.coldRebuild(durableRunId);
+      if (pointers.getDurableRunId() !== durableRunId) return false;
+      if (!read.reachable) return false;
+      await applyReadRef.current(read);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [agent, pointers]);
+
+  const rereadVtoProjectionRef = useRef(rereadVtoProjection);
+  useEffect(() => {
+    rereadVtoProjectionRef.current = rereadVtoProjection;
+  }, [rereadVtoProjection]);
+
+  /**
+   * The inherited expiry is a projection fact. When the earliest current gate
+   * crosses its `expiresAt` while the reply is mounted, re-read the
+   * authoritative journal so local history drops the expired gate and its
+   * official Allow/Deny controls, not only the app-owned summary. One timer
+   * for the earliest expiry; it is cleared on unmount and when the projection
+   * changes.
+   */
+  useEffect(() => {
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const gate of vtoCurrentGates.values()) {
+      if (gate.expiresAt === null) continue;
+      const at = Date.parse(gate.expiresAt);
+      if (Number.isFinite(at)) earliest = Math.min(earliest, at);
+    }
+    if (!Number.isFinite(earliest)) return undefined;
+    const delay = Math.min(Math.max(0, earliest - Date.now() + 100), 2_147_483_647);
+    const timer = window.setTimeout(() => {
+      void rereadVtoProjectionRef.current();
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [vtoCurrentGates]);
+
+  /**
+   * The #529 non-decision revision: send only the typed selector, then accept
+   * only the server's projection. A 400 leaves the gate untouched; 200/409/404/
+   * 503 and a lost response re-read the current journal and pending approvals.
+   */
+  const reviseVtoSelection = useCallback(async (
+    approvalId: string,
+    selection: VtoSelectionRequest,
+  ): Promise<VtoSelectionReviseOutcome> => {
+    if (!vtoSelectionAvailable) {
+      return { kind: 'invalid', message: 'Selection changes are unavailable in this app version.' };
+    }
+    const durableRunId = pointers.getDurableRunId();
+    if (durableRunId === null) {
+      return { kind: 'invalid', message: 'There is no active try-on proposal to change.' };
+    }
+    const outcome = await vtoSelectionClient.revise(durableRunId, approvalId, selection);
+    if (outcome.kind === 'invalid') {
+      return {
+        kind: 'invalid',
+        message: outcome.message
+          ?? 'That selection could not be used. Choose a different Outfit or garments.',
+      };
+    }
+    const restored = await rereadVtoProjection();
+    const currentGateIds = restored
+      ? currentExplicitGateIds(runtime.thread.getState().messages)
+      : [];
+    const focusedGate = outcome.kind === 'revised'
+      && currentGateIds.includes(outcome.response.approval_id)
+      ? outcome.response.approval_id
+      : currentGateIds[0] ?? null;
+    vtoFocusToken.current += 1;
+    if (outcome.kind === 'revised') {
+      setVtoStatus('Selection updated. Review the new try-on summary, then choose Allow or Deny.');
+    } else if (outcome.kind === 'conflict') {
+      setVtoStatus('This try-on proposal changed. The latest proposal is shown.');
+    } else if (outcome.kind === 'not_found') {
+      setVtoStatus('This try-on proposal is no longer available.');
+    } else {
+      setVtoStatus(restored
+        ? 'We couldn’t confirm the change. The latest try-on proposal is shown.'
+        : 'We couldn’t confirm the change. Reconnect to see the latest try-on proposal.');
+    }
+    setVtoFocusRequest(focusedGate === null
+      ? { kind: 'status', token: vtoFocusToken.current }
+      : { kind: 'gate', approvalId: focusedGate, token: vtoFocusToken.current });
+    if (outcome.kind === 'revised') return { kind: 'revised' };
+    if (outcome.kind === 'conflict') return { kind: 'conflict' };
+    if (outcome.kind === 'not_found') return { kind: 'not_found' };
+    return { kind: 'lost' };
+  }, [
+    vtoSelectionAvailable,
+    pointers,
+    vtoSelectionClient,
+    rereadVtoProjection,
+    runtime,
+  ]);
 
   /** Re-reads the authoritative state and rebuilds the whole official history. */
   const resync = useCallback((): void => {
@@ -2347,6 +2507,21 @@ export function StylistConversation({
     ? (grantPending ? { kind: 'awaiting_grant' } : { kind: 'awaiting_approval' })
     : { kind: 'none' };
   const shown: ChatFailure = failure.kind === 'none' ? parkFailure : failure;
+  const vtoSelectionContext = useMemo<VtoSelectionContextValue>(() => ({
+    enabled: vtoSelectionAvailable,
+    currentGates: vtoCurrentGates,
+    revise: reviseVtoSelection,
+    focusRequest: vtoFocusRequest,
+    consumeFocus: consumeVtoFocus,
+    announce: announceVto,
+  }), [
+    vtoSelectionAvailable,
+    vtoCurrentGates,
+    reviseVtoSelection,
+    vtoFocusRequest,
+    consumeVtoFocus,
+    announceVto,
+  ]);
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -2364,6 +2539,20 @@ export function StylistConversation({
                 onReconnect={() => { void warmReattach(); }}
                 onContinueGrant={continueAfterGrant}
               />
+              <div
+                ref={vtoStatusRef}
+                tabIndex={-1}
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                data-slot="stylist-vto-selection-status"
+                className={cn(
+                  'rounded-md px-2 text-sm text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  vtoStatus === '' && 'sr-only',
+                )}
+              >
+                {vtoStatus}
+              </div>
               <EditConfirmDialog
                 open={editRequest !== null}
                 submitting={editSubmitting}
@@ -2391,15 +2580,17 @@ export function StylistConversation({
               >
                 <StylistImageDataRenderer />
                 <StylistRunTruthContext.Provider value={runTruth}>
-                  <StylistChildErrorContext.Provider value={authoritativeChildErrors}>
-                    <ChildGateApprovalContext.Provider value={respondToChildGate}>
-                      <PendingReplacementDenyContext.Provider value={denyReplacement}>
-                        <PendingReplyContext.Provider value={pendingReplyDisplay}>
-                          <SessionThread autoFocus={false} components={sessionThreadComponents} />
-                        </PendingReplyContext.Provider>
-                      </PendingReplacementDenyContext.Provider>
-                    </ChildGateApprovalContext.Provider>
-                  </StylistChildErrorContext.Provider>
+                  <VtoSelectionContext.Provider value={vtoSelectionContext}>
+                    <StylistChildErrorContext.Provider value={authoritativeChildErrors}>
+                      <ChildGateApprovalContext.Provider value={respondToChildGate}>
+                        <PendingReplacementDenyContext.Provider value={denyReplacement}>
+                          <PendingReplyContext.Provider value={pendingReplyDisplay}>
+                            <SessionThread autoFocus={false} components={sessionThreadComponents} />
+                          </PendingReplyContext.Provider>
+                        </PendingReplacementDenyContext.Provider>
+                      </ChildGateApprovalContext.Provider>
+                    </StylistChildErrorContext.Provider>
+                  </VtoSelectionContext.Provider>
                 </StylistRunTruthContext.Provider>
               </div>
             </div>

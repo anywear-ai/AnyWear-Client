@@ -26,7 +26,7 @@ import {
   ReasoningText,
   ReasoningTrigger,
 } from "@/components/assistant-ui/elements/reasoning.aui";
-import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
+import StylistToolCall from "./StylistToolCall";
 import {
   ToolGroupContent,
   ToolGroupRoot,
@@ -798,7 +798,7 @@ const SessionAssistantMessageContent: FC = () => {
             case "reasoning":
               return <Reasoning {...part} />;
             case "tool-call":
-              return part.toolUI ?? <ToolFallback {...part} />;
+              return part.toolUI ?? <StylistToolCall {...part} />;
             case "data":
               return part.dataRendererUI;
             case "file":

@@ -33,7 +33,6 @@ import {
   ReasoningText,
   ReasoningTrigger,
 } from '@/components/assistant-ui/elements/reasoning.aui';
-import { ToolFallback } from '@/components/assistant-ui/elements/tool-fallback.aui';
 import {
   ToolGroupContent,
   ToolGroupRoot,
@@ -50,6 +49,7 @@ import {
 } from './pending-reply-context';
 import StylistTaskGroup from './StylistTaskCard';
 import { useStylistRunTruth } from './stylist-run-activity-context';
+import StylistToolCall from './StylistToolCall';
 
 // The official Thread's `components.AssistantMessage` composition point.
 //
@@ -237,10 +237,10 @@ const StylistToolFallback: ToolCallMessagePartComponent = (props) => {
   const pending = usePendingReplyDisplay();
   const denyReplacement = useContext(PendingReplacementDenyContext);
   if (pending?.identity !== 'replacement' || denyReplacement === null) {
-    return <ToolFallback {...props} />;
+    return <StylistToolCall {...props} />;
   }
   return (
-    <ToolFallback
+    <StylistToolCall
       {...props}
       respondToApproval={async (response) => {
         if ('approved' in response && response.approved === false) {

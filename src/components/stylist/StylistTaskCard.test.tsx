@@ -28,6 +28,7 @@ import { ChatImageServiceContext } from './chat-image-context';
 import { ChildGateApprovalContext, type ChildGateResponder } from './delegated-approval-context';
 import { StylistRunTruthContext, type StylistRunTruth } from './stylist-run-activity-context';
 import { settleUnattachedActionState } from '@/lib/chat/local-history';
+import { VtoSelectionContext, type VtoSelectionContextValue } from './vto-selection-context';
 
 type Subscriber = Record<string, ((payload: any) => void) | undefined>;
 
@@ -466,6 +467,76 @@ describe('#509 task card: approval gate and failure states', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
     await waitFor(() => expect(deny).toHaveBeenCalledWith('approval-1', { approved: false }));
     expect(deny).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a nested explicit-selection child gate on the official ToolFallback only, with no app-owned summary or picker', async () => {
+    const respond = vi.fn<ChildGateResponder>(async () => undefined);
+    const childMessage = 'Try on 2 selected garments: White Shirt, Blue Jeans. '
+      + 'One daily AI credit is the estimated cost when you choose Allow. '
+      + 'The virtual try-on starts only when you choose Allow. '
+      + 'Nothing is generated or charged without your approval.';
+    const childGate = { ...GATE, message: childMessage };
+    const explicitSelector = JSON.stringify({
+      wearable_item_ids: [
+        '11111111-1111-4111-8111-111111111111',
+        '22222222-2222-4222-8222-222222222222',
+      ],
+    });
+    const script = (sub: Subscriber): void => {
+      emit(sub, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` });
+      say(sub, 'm1', 'Let me check your wardrobe.');
+      call(sub, 'tc-task', 'task', '{"subagent_type":"wardrobe_scout"}');
+      emit(sub, {
+        type: 'SUBAGENT_STARTED', subagentRunId: 'child-1', name: 'wardrobe_scout',
+        parentToolCallId: 'tc-task',
+      });
+      say(sub, 'cm1', 'CHILD WORKING TEXT', 'child-1');
+      call(sub, 'tc-gate', 'start_vto', explicitSelector, 'child-1', 'cm1');
+      emit(sub, { type: 'SUBAGENT_FINISHED', subagentRunId: 'child-1' });
+      emit(sub, {
+        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
+        outcome: { type: 'interrupt', interrupts: [childGate] },
+      });
+    };
+    const vto: VtoSelectionContextValue = {
+      enabled: true,
+      currentGates: new Map([['approval-1', { expiresAt: '2030-01-01T00:00:00.000Z' }]]),
+      revise: vi.fn(async () => ({ kind: 'revised' as const })),
+      focusRequest: null,
+      consumeFocus: vi.fn(),
+      announce: vi.fn(),
+    };
+    const scripted = scriptedAgent(script);
+    render(
+      <VtoSelectionContext.Provider value={vto}>
+        <DelegatedThread agent={scripted.agent} respond={respond} />
+      </VtoSelectionContext.Provider>,
+    );
+    await flush();
+    await act(async () => {
+      await latestRuntime!.thread.append({
+        role: 'user',
+        content: [{ type: 'text', text: 'show me my clothes' }],
+      });
+    });
+    await flushMany();
+
+    // The root wrapper has capability, a current explicit gate id and a valid
+    // expiry, yet the child gate is not the root-level composition point: only
+    // the official ToolFallback for the child gate is rendered.
+    expect(card()).toHaveAttribute('data-state', 'waiting');
+    expect(within(actions()!).getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    expect(within(actions()!).getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(actions()!).toHaveTextContent(childMessage);
+    expect(screen.queryByRole('group', { name: 'Try-on selection summary' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change selection' })).toBeNull();
+    expect(document.querySelector('[data-slot="stylist-vto-gate"]')).toBeNull();
+
+    // The official child decision seam still answers the original child id.
+    fireEvent.click(within(actions()!).getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(respond).toHaveBeenCalledWith('approval-1', { approved: false }));
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(vto.revise).not.toHaveBeenCalled();
   });
 
   it('Allow through the runtime seam resumes the same reply with one resume entry carrying the original approval id', async () => {

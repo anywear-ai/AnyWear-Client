@@ -982,7 +982,11 @@ export function StylistConversation({
             ),
           });
         } else {
-          if (pendingReplyDisplayRef.current?.identity === 'replacement') applyPendingReplyDisplay(null);
+          // The pending Retry owned this display whatever identity the latest
+          // canonical read gave it: a park rebuild makes the candidate
+          // ordinary, and every rollback (failed/cancelled/not-activated) must
+          // release the display so the restored old chain is interactive again.
+          applyPendingReplyDisplay(null);
           lostRaceSuccessRef.current = null;
           agent.clearRunCommand();
         }
@@ -1444,10 +1448,13 @@ export function StylistConversation({
       };
       if (outcome === 'interrupt') {
         // #528: a park's run-scoped MESSAGES_SNAPSHOT was imported by the
-        // pinned controller. Rebuild the committed repository from canonical
-        // history plus the one pending region so no root sibling survives.
-        if (snapshotLiveRef.current && durableRunId !== null && !reading.current
-          && refreshOrchestrator?.pendingReplacement === null) {
+        // pinned controller, replacing the repository with only the pending
+        // reply. Rebuild the committed repository from canonical history plus
+        // the one pending region so no root sibling survives. This covers a
+        // pending Retry candidate too: its snapshot drops the old replies, so
+        // the rebuild restores them beside the candidate gate (an ordinary
+        // pending region, so Deny resumes the gate with approved:false).
+        if (snapshotLiveRef.current && durableRunId !== null && !reading.current) {
           settleFromCanonical(durableRunId);
         }
         snapshotLiveRef.current = false;

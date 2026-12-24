@@ -687,6 +687,20 @@ export class AnyWearChatAgent extends HttpAgent {
     this.#latch.set({ kind: 'idle' });
   }
 
+  /**
+   * Forgets the AG-UI client's latched pending interrupts after an
+   * authoritative rollback or terminal cancellation. The pinned AbstractAgent
+   * stores them when a replayed `RUN_FINISHED(interrupt)` is processed; when a
+   * duplicate terminal terminator then throws in its validator, the reset it
+   * carries is skipped, and the next `startRun` rejects with "Thread has N
+   * pending interrupt(s) not addressed by resume" before sending. Clear only
+   * once the pending state has authoritatively ended: a live pending gate must
+   * still be answered.
+   */
+  clearPendingInterrupts(): void {
+    this.pendingInterrupts = [];
+  }
+
   /** The client version this build announces. */
   get clientVersion(): number {
     return this.#config.clientVersion;

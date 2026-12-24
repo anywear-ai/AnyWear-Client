@@ -8,6 +8,7 @@ vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn(), signOut: vi.fn()
 
 import StylistConversationHarness from './stylistConversationTestHarness';
 import { armStylistRevisionGate, lastStylistRuntime } from './stylistRuntimeTestHook';
+import { retryDenyReplayEvents } from './stylistRetryDenyReplayFixture';
 import { useChatStore } from '../../store/chatStore';
 import { useAuthStore } from '../../store/authStore';
 
@@ -689,6 +690,121 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     expect(document.querySelectorAll('.aui-branch-picker-root')).toHaveLength(0);
   });
 
+  it('Deny on the real captured Retry replay admits the next Send without the latched pending interrupt', async () => {
+    seed();
+    const realReplay = retryDenyReplayEvents();
+    const realParked = realReplay.slice(0, -1);
+    const operations = { send: true, edit: true, retry: true };
+    const journal = [...realParked];
+    const approvals: Record<string, unknown>[] = [RETRY_APPROVAL];
+    const FOLLOW_RUN = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const followPrompt = 'Which boots go with it?';
+    const followUpEvents = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${FOLLOW_RUN}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'followup-message', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'followup-message', delta: 'Follow-up reply.' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'followup-message' }),
+      event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${FOLLOW_RUN}#1`, outcome: { type: 'success' } }),
+    ];
+    const canonicalFollow = [
+      ...PRIOR,
+      {
+        run_id: FOLLOW_RUN,
+        message: { id: `user:${FOLLOW_RUN}:0`, role: 'user', content: followPrompt },
+        occurrence_id: `user:${FOLLOW_RUN}:0`,
+      },
+      { run_id: FOLLOW_RUN, message: assistant(`history:${FOLLOW_RUN}:1`, 'Follow-up reply.') },
+    ];
+    let admissions = 0;
+    let followAccepted = false;
+    const options = {
+      chatReply: (body: Record<string, any>): Response | Promise<Response> => {
+        if (Array.isArray(body.resume) && body.resume.length > 0) {
+          // Real chunked replay: 83 events, including the parked interrupt and
+          // then the duplicate cancelled RUN_FINISHED the validator rejects.
+          operations.send = true;
+          operations.edit = true;
+          operations.retry = true;
+          options.runStatus = 'cancelled';
+          options.terminal = true;
+          approvals.length = 0;
+          journal.length = 0;
+          journal.push(...realReplay);
+          return chunkedSse(realReplay);
+        }
+        admissions += 1;
+        if (admissions === 1) {
+          operations.send = false;
+          operations.edit = false;
+          operations.retry = false;
+          return sse(realParked);
+        }
+        // The first Send after the Deny cleanup is an ordinary new turn.
+        followAccepted = true;
+        options.runStatus = 'succeeded';
+        options.terminal = true;
+        approvals.length = 0;
+        journal.length = 0;
+        journal.push(...followUpEvents);
+        return sse(followUpEvents);
+      },
+      journalEvents: journal,
+      approvals,
+      runStatus: 'waiting_approval',
+      terminal: false,
+      canonicalAccepted: () => followAccepted,
+      canonicalAfter: () => canonicalFollow,
+      operations,
+    };
+    const context = installRetryFetch(options);
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Deny' })).toHaveLength(1);
+      expect(screen.getAllByText('First reply.')).toHaveLength(1);
+      expect(screen.getAllByText('Second reply.')).toHaveLength(1);
+    }, { timeout: 5000 });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(2));
+    // The real 83-event replay takes a few seconds in jsdom (one macrotask per
+    // frame); the post-Deny cleanup wait needs the longer timeout.
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+      expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+      expect(screen.getAllByText('First reply.')).toHaveLength(1);
+      expect(screen.getAllByText('Second reply.')).toHaveLength(1);
+      expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+        .toHaveLength(2);
+    }, { timeout: 10000 });
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+    expect(screen.queryByText('Retried reply.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(document.querySelectorAll('.aui-branch-picker-root')).toHaveLength(0);
+
+    // Actually click Send: the follow-up must reach the server (third POST)
+    // instead of throwing the pinned client's pending-interrupt validation error.
+    const composer = screen.getByRole('textbox', { name: 'Message input' });
+    fireEvent.change(composer, { target: { value: followPrompt } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(3), { timeout: 5000 });
+    expect(context.getChatPosts()[2]?.resume).toBeUndefined();
+    expect(context.getChatPosts()[2]?.forwardedProps.runConfig.anywear.expectedRevision).toBe('5');
+
+    await waitFor(() => expect(screen.getByText('Follow-up reply.')).toBeInTheDocument(), { timeout: 5000 });
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.getByText(followPrompt)).toBeInTheDocument();
+    expect(composer).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeInTheDocument();
+  }, 20000);
+
   it('Allow on a parked Retry candidate that fails restores the old replies and unlocks the composer', async () => {
     seed();
     const parkedEvents = parkedRetryEvents();
@@ -700,6 +816,27 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
       event(12, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Retry candidate partial.' }),
       event(13, { type: 'RUN_ERROR', message: 'The stylist failed.', code: 'model_error' }),
     ];
+    const approvals: Record<string, unknown>[] = [RETRY_APPROVAL];
+    const FOLLOW_RUN = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const followPrompt = 'A new message after the failed Retry';
+    const followUpEvents = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${FOLLOW_RUN}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'followup-message', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'followup-message', delta: 'Follow-up reply.' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'followup-message' }),
+      event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${FOLLOW_RUN}#1`, outcome: { type: 'success' } }),
+    ];
+    const canonicalFollow = [
+      ...PRIOR,
+      {
+        run_id: FOLLOW_RUN,
+        message: { id: `user:${FOLLOW_RUN}:0`, role: 'user', content: followPrompt },
+        occurrence_id: `user:${FOLLOW_RUN}:0`,
+      },
+      { run_id: FOLLOW_RUN, message: assistant(`history:${FOLLOW_RUN}:1`, 'Follow-up reply.') },
+    ];
+    let admissions = 0;
+    let followAccepted = false;
     const options = {
       chatReply: (body: Record<string, any>): Response | Promise<Response> => {
         if (Array.isArray(body.resume) && body.resume.length > 0) {
@@ -710,21 +847,33 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
           operations.retry = true;
           options.runStatus = 'failed';
           options.terminal = true;
+          approvals.length = 0;
           journal.push(...resumeEvents);
           return sse(resumeEvents);
         }
-        // The admitted candidate is waiting on its gate: while parked the
-        // authoritative canonical history page advertises blocked operations.
-        operations.send = false;
-        operations.edit = false;
-        operations.retry = false;
-        return sse(parkedEvents);
+        admissions += 1;
+        if (admissions === 1) {
+          // The admitted candidate is waiting on its gate: while parked the
+          // authoritative canonical history page advertises blocked operations.
+          operations.send = false;
+          operations.edit = false;
+          operations.retry = false;
+          return sse(parkedEvents);
+        }
+        // The first Send after the failed Retry rollback is an ordinary new turn.
+        followAccepted = true;
+        options.runStatus = 'succeeded';
+        options.terminal = true;
+        journal.length = 0;
+        journal.push(...followUpEvents);
+        return sse(followUpEvents);
       },
       journalEvents: journal,
-      approvals: [RETRY_APPROVAL],
+      approvals,
       runStatus: 'waiting_approval',
       terminal: false,
-      canonicalAccepted: () => false,
+      canonicalAccepted: () => followAccepted,
+      canonicalAfter: () => canonicalFollow,
       operations,
     };
     const context = installRetryFetch(options);
@@ -753,7 +902,19 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     // orchestrator rolls its snapshot back; the display owned by that Retry
     // must be released with it or the restored old replies stay locked.
     await expectOldChainRestoredAndUnlocked(context);
-  });
+    // The genuine failure banner is still the rollback's required state.
+    expect(screen.getByText('The reply failed.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    // Actually click Send: the follow-up must reach the server (third POST)
+    // instead of throwing the pinned client's pending-interrupt validation error.
+    const send = screen.getByRole('button', { name: 'Send message' });
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+    await waitFor(() => expect(context.getChatPosts()).toHaveLength(3), { timeout: 5000 });
+    expect(context.getChatPosts()[2]?.resume).toBeUndefined();
+    expect(context.getChatPosts()[2]?.forwardedProps.runConfig.anywear.expectedRevision).toBe('5');
+    await waitFor(() => expect(screen.getByText('Follow-up reply.')).toBeInTheDocument(), { timeout: 5000 });
+  }, 20000);
 
   it('Reconnect on a dropped resumed Retry that ends in RUN_ERROR restores the old replies and unlocks the composer', async () => {
     seed();

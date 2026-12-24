@@ -31,6 +31,22 @@ function sse(events: readonly Record<string, unknown>[]): Response {
   }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
 }
 
+/**
+ * One macrotask between frames, as a continuation replay arrives on the wire:
+ * the interrupt's canonical settle can interleave with the next event.
+ */
+function chunkedSse(events: readonly Record<string, unknown>[]): Response {
+  return new Response(new ReadableStream({
+    async start(controller) {
+      for (const payload of events) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      controller.close();
+    },
+  }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 }
@@ -161,6 +177,8 @@ function installRetryFetch(options: {
   readonly journalEvents?: readonly Record<string, unknown>[];
   /** The pending rows the approvals read returns (default none). */
   readonly approvals?: readonly Record<string, unknown>[];
+  /** The canonical transcript operations (blocked while a candidate is parked). */
+  readonly operations?: { readonly send: boolean; readonly edit: boolean; readonly retry: boolean };
   /** The `replacement` descriptor the candidate run JSON reports (default the real Retry replacement). */
   readonly replacement?: Record<string, unknown>;
 } = {}): RetryCtx {
@@ -206,7 +224,7 @@ function installRetryFetch(options: {
       return json({
         thread_id: THREAD,
         transcript_revision: revision,
-        operations: { send: true, edit: true, retry: true },
+        operations: options.operations ?? { send: true, edit: true, retry: true },
         messages: canonicalAccepted ? (options.canonicalAfter?.() ?? AFTER) : PRIOR,
         next_cursor: null,
       });
@@ -295,6 +313,17 @@ async function expectOldChainRestoredAndUnlocked(context: RetryCtx): Promise<voi
   expect(document.querySelectorAll('.aui-branch-picker-root')).toHaveLength(0);
   expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
   expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+  // The rollback also adopts the server's current `operations`: the canonical
+  // user occurrence offers its Edit action again (hover reveals the autohidden
+  // bar).
+  const newestUser = screen.getByText('Second question').closest<HTMLElement>(
+    '[data-slot="aui_user-message-root"]',
+  );
+  expect(newestUser).not.toBeNull();
+  fireEvent.mouseEnter(newestUser!);
+  expect(await within(newestUser!).findByRole('button', { name: 'Edit' })).toBeEnabled();
+  expect(document.querySelectorAll('.aui-user-action-edit').length).toBeGreaterThan(0);
   expectSingleChain([`user:${RUN1}:0`, `history:${RUN1}:1`, `user:${RUN2}:0`, `history:${RUN2}:1`]);
   expect(new Set(context.getHistoryRevisions())).toEqual(new Set(['5']));
   expect(context.getCancelUrls()).toHaveLength(0);
@@ -510,27 +539,49 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
   it('Deny on a parked Retry candidate sends resume[] approved:false and the retry_denied cancellation restores the old canonical reply', async () => {
     seed();
     const parkedEvents = parkedRetryEvents();
-    // The Agent's answer to approved:false on a Retry candidate: an atomic
-    // server-side cancellation (cancelled / retry_denied), never a reply.
-    const deniedRetry = (): Response => sse([
-      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#1` }),
-      event(2, {
-        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`,
-        outcome: { type: 'cancelled', stopReason: 'retry_denied' },
-      }),
-    ]);
-    const context = installRetryFetch({
-      chatReply: (body) => (
-        Array.isArray(body.resume) && body.resume.length > 0 ? deniedRetry() : sse(parkedEvents)
-      ),
+    const operations = { send: true, edit: true, retry: true };
+    const journal = [...parkedEvents];
+    const approvals: Record<string, unknown>[] = [RETRY_APPROVAL];
+    // The Agent's answer to approved:false on a Retry candidate: the
+    // continuation SSE replays the parked candidate stream and ends in a
+    // SECOND RUN_FINISHED for the same run (cancelled / retry_denied). The
+    // pinned AG-UI validator rejects that terminator before event delivery, so
+    // the cancellation is observable only through the candidate's status.
+    const cancelledRetry = event(10, {
+      type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`,
+      outcome: { type: 'cancelled', stopReason: 'retry_denied' },
+    });
+    const options = {
+      chatReply: (body: Record<string, any>): Response | Promise<Response> => {
+        if (Array.isArray(body.resume) && body.resume.length > 0) {
+          // The denial committed the cancellation: canonical reads now report
+          // the terminal cancelled run (operations open) and no pending gate.
+          operations.send = true;
+          operations.edit = true;
+          operations.retry = true;
+          options.runStatus = 'cancelled';
+          options.terminal = true;
+          approvals.length = 0;
+          journal.push(cancelledRetry);
+          return chunkedSse([...parkedEvents, cancelledRetry]);
+        }
+        // The admitted candidate is waiting on its gate: while parked the
+        // authoritative canonical history page advertises blocked operations.
+        operations.send = false;
+        operations.edit = false;
+        operations.retry = false;
+        return sse(parkedEvents);
+      },
       // The canonical rebuild after the park reads the same candidate journal
       // the live SSE delivered, plus the authoritative pending approval row.
-      journalEvents: parkedEvents,
-      approvals: [RETRY_APPROVAL],
+      journalEvents: journal,
+      approvals,
       runStatus: 'waiting_approval',
       terminal: false,
       canonicalAccepted: () => false,
-    });
+      operations,
+    };
+    const context = installRetryFetch(options);
     render(<StylistConversationHarness />);
     await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
     expect(context.getHistoryRevisions().at(-1)).toBe('5');
@@ -589,9 +640,18 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
 
     // The server's terminal cancelled/retry_denied outcome is not success: the
     // old canonical reply returns once, the overlay and gate are gone, and the
-    // transcript revision is unchanged.
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull());
-    await waitFor(() => expect(screen.queryByText('Retry candidate draft.')).toBeNull());
+    // transcript revision is unchanged. The parked page's blocked `operations`
+    // and the validator's synthetic failure are reconciled from that
+    // authoritative cancelled state, not shown as an error.
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+      expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+      expect(screen.getAllByText('First reply.')).toHaveLength(1);
+      expect(screen.getAllByText('Second reply.')).toHaveLength(1);
+    });
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
     expect(screen.getAllByText('Second reply.')).toHaveLength(1);
     expect(screen.queryByText('Retried reply.')).toBeNull();
     expect(document.querySelectorAll('[data-slot="aui_assistant-message-pending"]')).toHaveLength(0);
@@ -599,6 +659,20 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     expect(screen.getByText('First reply.')).toBeInTheDocument();
     expect(screen.getAllByText('Second question')).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+    // The rollback adopted the fresh canonical operations: Edit is offered on
+    // the canonical user occurrences again (hover reveals the autohidden bar),
+    // and Send is back after typing.
+    const newestUser = screen.getByText('Second question').closest<HTMLElement>(
+      '[data-slot="aui_user-message-root"]',
+    );
+    expect(newestUser).not.toBeNull();
+    fireEvent.mouseEnter(newestUser!);
+    expect(await within(newestUser!).findByRole('button', { name: 'Edit' })).toBeEnabled();
+    expect(document.querySelectorAll('.aui-user-action-edit').length).toBeGreaterThan(0);
+    const composer = screen.getByRole('textbox', { name: 'Message input' });
+    fireEvent.change(composer, { target: { value: 'A follow-up after the denied Retry' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
     expectSingleChain([`user:${RUN1}:0`, `history:${RUN1}:1`, `user:${RUN2}:0`, `history:${RUN2}:1`]);
     expect(new Set(context.getHistoryRevisions())).toEqual(new Set(['5']));
     expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
@@ -608,22 +682,42 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
   it('Allow on a parked Retry candidate that fails restores the old replies and unlocks the composer', async () => {
     seed();
     const parkedEvents = parkedRetryEvents();
-    const failedRetry = (): Response => sse([
+    const operations = { send: true, edit: true, retry: true };
+    const journal = [...parkedEvents];
+    const resumeEvents = [
       event(10, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#2` }),
       event(11, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
       event(12, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Retry candidate partial.' }),
       event(13, { type: 'RUN_ERROR', message: 'The stylist failed.', code: 'model_error' }),
-    ]);
-    const context = installRetryFetch({
-      chatReply: (body) => (
-        Array.isArray(body.resume) && body.resume.length > 0 ? failedRetry() : sse(parkedEvents)
-      ),
-      journalEvents: parkedEvents,
+    ];
+    const options = {
+      chatReply: (body: Record<string, any>): Response | Promise<Response> => {
+        if (Array.isArray(body.resume) && body.resume.length > 0) {
+          // The resumed candidate failed terminally: the canonical page reports
+          // the failed run and is no longer blocked.
+          operations.send = true;
+          operations.edit = true;
+          operations.retry = true;
+          options.runStatus = 'failed';
+          options.terminal = true;
+          journal.push(...resumeEvents);
+          return sse(resumeEvents);
+        }
+        // The admitted candidate is waiting on its gate: while parked the
+        // authoritative canonical history page advertises blocked operations.
+        operations.send = false;
+        operations.edit = false;
+        operations.retry = false;
+        return sse(parkedEvents);
+      },
+      journalEvents: journal,
       approvals: [RETRY_APPROVAL],
       runStatus: 'waiting_approval',
       terminal: false,
       canonicalAccepted: () => false,
-    });
+      operations,
+    };
+    const context = installRetryFetch(options);
     render(<StylistConversationHarness />);
     await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
 
@@ -661,6 +755,7 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     ];
     const journal = [...parkedEvents];
     const approvals: Record<string, unknown>[] = [RETRY_APPROVAL];
+    const operations = { send: true, edit: true, retry: true };
     const droppedResume = (): Response => {
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -675,6 +770,7 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     const fetchOptions: {
       journalEvents: Record<string, unknown>[];
       approvals: Record<string, unknown>[];
+      operations: { send: boolean; edit: boolean; retry: boolean };
       runStatus: string;
       terminal: boolean;
       chatReply: (body: Record<string, any>) => Response | Promise<Response>;
@@ -682,11 +778,18 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     } = {
       journalEvents: journal,
       approvals,
+      operations,
       runStatus: 'waiting_approval',
       terminal: false,
-      chatReply: (body) => (
-        Array.isArray(body.resume) && body.resume.length > 0 ? droppedResume() : sse(parkedEvents)
-      ),
+      chatReply: (body) => {
+        if (Array.isArray(body.resume) && body.resume.length > 0) return droppedResume();
+        // The admitted candidate is waiting on its gate: while parked the
+        // authoritative canonical history page advertises blocked operations.
+        operations.send = false;
+        operations.edit = false;
+        operations.retry = false;
+        return sse(parkedEvents);
+      },
       canonicalAccepted: () => false,
     };
     const context = installRetryFetch(fetchOptions);
@@ -718,6 +821,9 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     );
     fetchOptions.runStatus = 'failed';
     fetchOptions.terminal = true;
+    operations.send = true;
+    operations.edit = true;
+    operations.retry = true;
     approvals.length = 0;
     const readsBeforeReconnect = context.getRunReads().length;
 

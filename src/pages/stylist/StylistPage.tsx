@@ -492,6 +492,11 @@ export function StylistConversation({
   const reading = useRef(false);
   const resyncRef = useRef<() => void>(() => {});
   const applyReadRef = useRef<(read: ColdRebuild) => Promise<void>>(async () => undefined);
+  // Set from the orchestrator host once a Retry rollback restored the snapshot:
+  // reconcile the restored view with the candidate run's authoritative status.
+  const reconcileAfterRetryRollbackRef = useRef<
+    (pending: PendingReplacement, failure: ChatFailure) => void
+  >(() => undefined);
   // #528: a 409 revision_conflict/edit_target_retired or 410 run_retired
   // invalidates the staged command, cursor and pointers; reload canonical.
   const staleHandlerRef = useRef<(failure: Extract<ChatFailure, { kind: 'stale' }>) => void>(() => {});
@@ -991,6 +996,9 @@ export function StylistConversation({
           agent.clearRunCommand();
         }
       },
+      onRolledBack: (pending, failure) => {
+        reconcileAfterRetryRollbackRef.current(pending, failure);
+      },
     });
     setRefreshOrchestrator(orchestrator);
     return () => {
@@ -1118,6 +1126,47 @@ export function StylistConversation({
     reloadCanonicalNow,
     armRevisionGate,
   ]);
+
+  /**
+   * Reconciles a restored Retry snapshot with the candidate run's authoritative
+   * terminal state.
+   *
+   * A rollback restores the pre-Retry branch, but the last canonical history
+   * read was the parked page: its `operations` were blocked (send/edit/retry
+   * false) and the rollback failure may be the pinned AG-UI validator
+   * rejecting a replayed duplicate RUN_FINISHED for a server-side
+   * `cancelled / retry_denied` run. Read the candidate status:
+   *   * terminal cancelled → the normal confirmed-cancellation cleanup clears
+   *     the synthetic failure and reloads canonical history;
+   *   * otherwise (a genuine failure or unknown state) → keep that failure's
+   *     banner but reload canonical history so Send/Edit/Retry adopt the
+   *     current operations.
+   * A disconnected rollback keeps its pending Retry and the Reconnect path.
+   */
+  const reconcileAfterRetryRollback = useCallback(async (
+    pending: PendingReplacement,
+    failure: ChatFailure,
+  ): Promise<void> => {
+    const runId = pending.replacingRunId;
+    if (runId === null || failure.kind === 'disconnected') return;
+    try {
+      const state = await agent.readTerminalState(runId, 0);
+      if (state.terminal && state.status === 'cancelled') {
+        finishConfirmedCancellation(runId);
+        return;
+      }
+    } catch {
+      // The status read failed; the canonical history read below can still
+      // adopt fresh operations without clearing the rollback failure.
+    }
+    await reloadCanonicalNow();
+  }, [agent, finishConfirmedCancellation, reloadCanonicalNow]);
+
+  useEffect(() => {
+    reconcileAfterRetryRollbackRef.current = (pending, failure) => {
+      void reconcileAfterRetryRollback(pending, failure);
+    };
+  }, [reconcileAfterRetryRollback]);
 
   /**
    * `already_terminal` success: the cancel lost the race. Clear Stop state,

@@ -449,17 +449,31 @@ test('an explicit Stop during a live delegated run shows no error banner and dis
   interface Harness {
     controller: ReadableStreamDefaultController<Uint8Array> | null;
     cancelUrls: string[];
+    abortedStreams: number;
   }
   await page.addInitScript((runId: string) => {
     const w = window as unknown as { fetch: typeof window.fetch; __delegatedHarness: Harness };
-    const harness: Harness = { controller: null, cancelUrls: [] };
+    const harness: Harness = { controller: null, cancelUrls: [], abortedStreams: 0 };
     w.__delegatedHarness = harness;
     const original = w.fetch.bind(window);
     w.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (init?.method === 'POST' && url.endsWith('/chat')) {
         const stream = new ReadableStream<Uint8Array>({
-          start(controller) { harness.controller = controller; },
+          start(controller) {
+            harness.controller = controller;
+            // The composer's cancel aborts the in-flight POST /chat fetch. Model
+            // that transport failure: the pinned @ag-ui/client converts the
+            // AbortError into a synthetic RUN_ERROR with code 'abort'.
+            init.signal?.addEventListener('abort', () => {
+              harness.abortedStreams += 1;
+              try {
+                controller.error(new DOMException('The operation was aborted.', 'AbortError'));
+              } catch {
+                // The stream already ended.
+              }
+            }, { once: true });
+          },
         });
         return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
       }
@@ -512,6 +526,11 @@ test('an explicit Stop during a live delegated run shows no error banner and dis
   await expect.poll(async () => page.evaluate(() => (
     window as unknown as { __delegatedHarness: Harness }
   ).__delegatedHarness.cancelUrls.length)).toBe(1);
+  // The cancel aborted the live POST /chat stream; its client-only synthetic
+  // RUN_ERROR must not arm a second revision gate over the canonical reload.
+  await expect.poll(async () => page.evaluate(() => (
+    window as unknown as { __delegatedHarness: Harness }
+  ).__delegatedHarness.abortedStreams)).toBe(1);
   // Confirmed cancellation is not a failure: #508's ordinary-run cleanup
   // discards the partial card and its reply, leaves the user occurrence once
   // and shows no error banner or fabricated terminal status.
@@ -520,6 +539,10 @@ test('an explicit Stop during a live delegated run shows no error banner and dis
   await expect(page.getByText('The reply failed.', { exact: true })).toHaveCount(0);
   await expect(page.getByText('show me my clothes', { exact: true })).toHaveCount(1);
   await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeVisible();
+  // The user-only canonical page released the one cancellation gate, so a
+  // follow-up draft can be sent again instead of being stuck disabled.
+  await page.getByRole('textbox', { name: 'Message input', exact: true }).fill('show me a raincoat');
+  await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeEnabled({ timeout: 15_000 });
 });
 
 test('last-turn history rebuild and the following cold reload keep the delegated image step on its text root', async ({

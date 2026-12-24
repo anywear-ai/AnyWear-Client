@@ -1167,6 +1167,10 @@ export function StylistConversation({
    * candidate's in-memory snapshot is dropped, never restored over an Edit cut.
    */
   const finishConfirmedCancellation = useCallback((runId: string): void => {
+    // The server has authoritatively ended the run, so any interrupt the
+    // pinned AG-UI client latched from a replayed parked stream must no longer
+    // demand a resume on the next send. Live pending gates stay untouched.
+    agent.clearPendingInterrupts();
     if (handledCancelledRunRef.current === runId) return;
     handledCancelledRunRef.current = runId;
     // A confirmed cancellation is terminal: block new admissions until the
@@ -1197,6 +1201,7 @@ export function StylistConversation({
     };
     void reloadCanonicalNow().finally(restoreComposer);
   }, [
+    agent,
     runtime,
     refreshOrchestrator,
     clearStopRequest,
@@ -1236,6 +1241,11 @@ export function StylistConversation({
   const reconcileAfterRetryRollback = useCallback(async (
     pending: PendingReplacement,
   ): Promise<void> => {
+    // Every rollback ends the replacement's pending gate, including the
+    // validator failure after a replayed interrupt and the genuine
+    // model_error path. Drop the AG-UI client's latched pending interrupts
+    // before any await so the next admission is not rejected synchronously.
+    agent.clearPendingInterrupts();
     const runId = pending.replacingRunId;
     if (runId === null) return;
     // Before the first await: block every new admission while this

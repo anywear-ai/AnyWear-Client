@@ -1406,6 +1406,7 @@ export function StylistConversation({
     const record = (typeof event === 'object' && event !== null ? event : {}) as {
       readonly type?: unknown;
       readonly outcome?: { readonly type?: unknown } | null;
+      readonly code?: unknown;
     };
     if (record.type === EventType.RUN_STARTED) {
       snapshotLiveRef.current = false;
@@ -1471,9 +1472,15 @@ export function StylistConversation({
         }
       }
     } else if (record.type === EventType.RUN_ERROR) {
-      // A wire RUN_ERROR is an authoritative terminal failure (the synthetic
-      // RUN_ERROR the pinned runtime raises on a dropped stream never reaches
-      // this adapter-level handler).
+      // The pinned @ag-ui/client converts the AbortError raised when the
+      // composer cancels the in-flight POST /chat fetch into a local synthetic
+      // RUN_ERROR with code 'abort'. It is not a wire failure and committed no
+      // journal revision: the confirmed-cancellation cleanup already armed the
+      // one revision gate that its canonical reload releases, so ignore this
+      // event before any mutation (a second arm would never be released).
+      if (record.code === 'abort') return;
+      // A legitimate wire RUN_ERROR (an Agent RUN_ERROR code) is an
+      // authoritative terminal failure.
       setRunTruth('failed');
       clearStopRequest();
       // A terminal failed reply still committed its admission revision; the

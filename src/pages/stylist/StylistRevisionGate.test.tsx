@@ -349,6 +349,95 @@ describe('StylistPage — terminal revision-adoption gate (#528)', () => {
     expect(posts[1]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('1');
   });
 
+  it('ignores the abort RUN_ERROR the cancelled /chat stream synthesizes so the canonical reload releases the gate', async () => {
+    seed();
+    let revision = '0';
+    const posts: Array<Record<string, any>> = [];
+    let historyReads = 0;
+    let cancelRequests = 0;
+    let abortedStreams = 0;
+    const held = deferredResponse();
+    const canonical = [userEntry(RUN1, 'First question')];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const cancelMatch = /\/chat\/runs\/([^/]+)\/cancel$/.exec(url);
+      if (init?.method === 'POST' && cancelMatch !== null) {
+        cancelRequests += 1;
+        return json({
+          run_id: RUN1,
+          status: 'cancelled',
+          terminal: true,
+          outcome: 'cancelled',
+          stop_reason: 'client_cancel',
+          error_code: null,
+          last_seq: 10,
+        });
+      }
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) return json({ items: [] });
+        if (!url.endsWith('/chat')) throw new Error(`unexpected POST ${url}`);
+        posts.push(JSON.parse(String(init.body)) as Record<string, any>);
+        revision = '1';
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const payload of [
+              event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN1}#1` }),
+              event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm-pending', role: 'assistant' }),
+              event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-pending', delta: 'Still writing…' }),
+            ]) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+            // composer.cancel() aborts the in-flight POST /chat fetch. The
+            // pinned @ag-ui/client turns the local AbortError into a synthetic
+            // RUN_ERROR ({ code: 'abort' }), never a journal or wire event.
+            init.signal?.addEventListener('abort', () => {
+              abortedStreams += 1;
+              try {
+                controller.error(new DOMException('The operation was aborted.', 'AbortError'));
+              } catch {
+                // The stream already ended.
+              }
+            }, { once: true });
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        historyReads += 1;
+        if (historyReads === 1) return json(historyPage('0', []));
+        if (historyReads === 2) return held.promise;
+        return json(historyPage(revision, canonical));
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return runStatus(RUN1, cancelRequests > 0 ? 'cancelled' : 'running', cancelRequests > 0, 10);
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected GET ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+    await screen.findByRole('textbox', { name: 'Message input' });
+
+    await sendTurn('First question');
+    await waitFor(() => expect(posts).toHaveLength(1));
+    await screen.findByText('Still writing…');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop generating' }));
+    await waitFor(() => expect(cancelRequests).toBe(1));
+    await waitFor(() => expect(historyReads).toBe(2));
+    await waitFor(() => expect(abortedStreams).toBe(1));
+
+    await expectSendBlockedDuring({ posts }, 1);
+
+    held.resolve(json(historyPage('1', canonical)));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    // The follow-up draft the blocked attempt left in the composer can be sent.
+    await sendTurn('Second question');
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('1');
+  });
+
   it('blocks Send after an Edit admission until the canonical read adopts the edited revision', async () => {
     seed();
     const prior = [userEntry(PRIOR_RUN, 'Original question'), assistantEntry(PRIOR_RUN, 'Original reply.')];

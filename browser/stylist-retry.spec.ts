@@ -188,6 +188,17 @@ test('a parked Retry candidate keeps both old replies beside one gate; Deny resu
       outcome: { type: 'cancelled', stopReason: 'retry_denied' },
     }),
   ];
+  // The real v2 Retry candidate descriptor: a `replacement` targeting the
+  // newest old reply (anchor matches that canonical id, reply_run_id RUN2).
+  const retryReplacement = {
+    version: 1,
+    kind: 'replacement',
+    target: {
+      anchor: `history:${RUN2}:0`,
+      reply_run_id: RUN2,
+      withhold_through_reply_run_id: RUN2,
+    },
+  };
   let parked = false;
   const posts: Array<Record<string, unknown>> = [];
   const cancels: string[] = [];
@@ -229,7 +240,7 @@ test('a parked Retry candidate keeps both old replies beside one gate; Deny resu
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
-        replacement: { version: 1, kind: 'ordinary', target: null },
+        replacement: retryReplacement,
         run_id: RETRY_RUN,
         status: parked ? 'waiting_approval' : 'cancelled',
         terminal: !parked,

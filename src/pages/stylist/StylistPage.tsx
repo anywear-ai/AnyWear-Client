@@ -982,7 +982,11 @@ export function StylistConversation({
             ),
           });
         } else {
-          if (pendingReplyDisplayRef.current?.identity === 'replacement') applyPendingReplyDisplay(null);
+          // The pending Retry owned this display whatever identity the latest
+          // canonical read gave it: a park rebuild makes the candidate
+          // ordinary, and every rollback (failed/cancelled/not-activated) must
+          // release the display so the restored old chain is interactive again.
+          applyPendingReplyDisplay(null);
           lostRaceSuccessRef.current = null;
           agent.clearRunCommand();
         }

@@ -295,6 +295,45 @@ describe('conversation-wide history parsing and paging', () => {
     const invalid = await agent(400, { error: 'invalid_cursor' }).readThreadHistory(THREAD).catch((error: unknown) => error);
     expect((invalid as HistoryReadError).code).toBe('invalid_cursor');
   });
+
+  it('adopts a history page revision and operations only on the default read or an explicit commit', async () => {
+    const page = (revision: string, send: boolean) => ({
+      thread_id: THREAD,
+      transcript_revision: revision,
+      operations: { send, edit: true, retry: true },
+      messages: [],
+      next_cursor: null,
+    });
+    const pages = [page('7', true), page('9', false)];
+    const agent = new AnyWearChatAgent({
+      baseUrl: 'http://agent.test',
+      clientVersion: 21,
+      getAuthToken: async () => 'token',
+      getDurableRunId: () => null,
+      getThreadId: () => THREAD,
+      getTurnId: () => null,
+      fetch: async () => new Response(JSON.stringify(pages.shift()), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    });
+
+    const committed = await agent.readThreadHistory(THREAD);
+    expect(committed.transcriptRevision).toBe('7');
+    expect(agent.transcriptRevision).toBe('7');
+    expect(agent.operations?.send).toBe(true);
+
+    // A gate-owning rebuild reads without adopting: a superseded page cannot
+    // overwrite the committed revision/operations while it is in flight.
+    const owned = await agent.readThreadHistory(THREAD, { adopt: false });
+    expect(owned.transcriptRevision).toBe('9');
+    expect(agent.transcriptRevision).toBe('7');
+    expect(agent.operations?.send).toBe(true);
+
+    agent.adoptHistoryState(owned);
+    expect(agent.transcriptRevision).toBe('9');
+    expect(agent.operations?.send).toBe(false);
+  });
 });
 
 describe('sequence-cursor dedupe', () => {

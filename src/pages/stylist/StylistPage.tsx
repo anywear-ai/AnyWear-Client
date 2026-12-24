@@ -494,7 +494,9 @@ export function StylistConversation({
   }));
   const reading = useRef(false);
   const resyncRef = useRef<() => void>(() => {});
-  const applyReadRef = useRef<(read: ColdRebuild) => Promise<void>>(async () => undefined);
+  const applyReadRef = useRef<(read: ColdRebuild, expectedGateToken?: number) => Promise<void>>(
+    async () => undefined,
+  );
   // Set from the orchestrator host once a Retry rollback restored the snapshot:
   // reconcile the restored view with the candidate run's authoritative status.
   const reconcileAfterRetryRollbackRef = useRef<(pending: PendingReplacement) => void>(
@@ -632,6 +634,31 @@ export function StylistConversation({
       throw error;
     }
   }, [agent, adoptHistoryPage, releaseRevisionGate]);
+
+  /**
+   * The canonical history read for a rebuild that owns `gateToken` through its
+   * whole commit. Unlike `readThreadHistory`, this neither adopts the page
+   * (operations / occurrence ids / canonical entries) nor releases the gate:
+   * the caller re-checks the token after every await and calls
+   * `adoptHistoryPage` only in its final synchronous commit. A token
+   * superseded while the GET was in flight returns null without touching the
+   * newer state.
+   */
+  const readThreadHistoryOwned = useCallback(async (
+    threadId: string,
+    gateToken: number,
+  ): Promise<ThreadHistoryPage | null> => {
+    try {
+      const page = await agent.readThreadHistory(threadId, { adopt: false });
+      return revisionGateRef.current === gateToken ? page : null;
+    } catch (error) {
+      if (revisionGateRef.current === gateToken
+        && error instanceof HistoryReadError && error.status === 404) {
+        onMissingThreadRef.current?.();
+      }
+      throw error;
+    }
+  }, [agent]);
 
   /**
    * The history adapter the official runtime loads once on mount. It reads the
@@ -886,7 +913,14 @@ export function StylistConversation({
       releaseRevisionGate(gateToken);
       return { kind: 'not-activated', failure: { kind: 'failed' } };
     }
-    const page = await readThreadHistory(threadId);
+    let page: ThreadHistoryPage | null;
+    try {
+      page = await readThreadHistoryOwned(threadId, gateToken);
+    } catch (error) {
+      releaseRevisionGate(gateToken);
+      throw error;
+    }
+    if (page === null) return { kind: 'not-activated', failure: { kind: 'disconnected' } };
     const entries = page.entries;
     const activeReply = entries.some(
       (entry) => entry.runId === runId && entry.message.role === 'assistant',
@@ -902,6 +936,9 @@ export function StylistConversation({
         }
       } catch {
         // The canonical projection alone is a complete committed transcript.
+      }
+      if (revisionGateRef.current !== gateToken) {
+        return { kind: 'not-activated', failure: { kind: 'disconnected' } };
       }
     }
     // #509: the activated retry rebuild carries the journal's child-run
@@ -919,8 +956,12 @@ export function StylistConversation({
       showThinking: thinkingVisible,
       resolveImages,
     });
+    if (revisionGateRef.current !== gateToken) {
+      return { kind: 'not-activated', failure: { kind: 'disconnected' } };
+    }
+    agent.adoptHistoryState(page);
+    adoptHistoryPage(page);
     replaceCanonicalThread(runtime, messages);
-    canonicalHistoryRef.current = entries;
     setAuthoritativeChildErrors(childErrors);
     if (read !== null) {
       agent.adoptCursor(read.lastSeq);
@@ -929,6 +970,7 @@ export function StylistConversation({
     applyPendingReplyDisplay(null);
     setRunTruth('live');
     setEpoch((value) => value + 1);
+    releaseRevisionGate(gateToken);
     if (!activeReply) return { kind: 'not-activated', failure: { kind: 'failed' } };
     return { kind: 'activated' };
   }, [
@@ -937,7 +979,8 @@ export function StylistConversation({
     runtime,
     applyPendingReplyDisplay,
     pointers,
-    readThreadHistory,
+    readThreadHistoryOwned,
+    adoptHistoryPage,
     agent,
     releaseRevisionGate,
   ]);
@@ -1063,16 +1106,13 @@ export function StylistConversation({
         replaceCanonicalThread(runtime, []);
         return;
       }
-      let page: ThreadHistoryPage;
+      let page: ThreadHistoryPage | null;
       try {
-        page = await agent.readThreadHistory(threadId);
-      } catch (error) {
-        if (revisionGateRef.current === gateToken
-          && error instanceof HistoryReadError && error.status === 404) {
-          onMissingThreadRef.current?.();
-        }
+        page = await readThreadHistoryOwned(threadId, gateToken);
+      } catch {
         return;
       }
+      if (page === null) return;
       if (revisionGateRef.current !== gateToken) return;
       const messages = await buildConversationHistory({
         historyEntries: page.entries,
@@ -1082,6 +1122,7 @@ export function StylistConversation({
         resolveImages,
       });
       if (revisionGateRef.current !== gateToken) return;
+      agent.adoptHistoryState(page);
       adoptHistoryPage(page);
       replaceCanonicalThread(runtime, messages);
       applyPendingReplyDisplay(null);
@@ -1099,6 +1140,7 @@ export function StylistConversation({
     runtime,
     thinkingVisible,
     resolveImages,
+    readThreadHistoryOwned,
     adoptHistoryPage,
     applyPendingReplyDisplay,
     releaseRevisionGate,
@@ -1235,7 +1277,8 @@ export function StylistConversation({
     try {
       const threadId = pointers.getThreadId();
       if (threadId === null) throw new Error('No thread to reconcile');
-      const page = await readThreadHistory(threadId);
+      const page = await readThreadHistoryOwned(threadId, gateToken);
+      if (page === null) return;
       if (refreshOrchestrator?.pendingReplacement !== null) {
         refreshOrchestrator?.handleCancel();
       }
@@ -1250,6 +1293,7 @@ export function StylistConversation({
       } catch {
         // canonical history carries the committed rows
       }
+      if (revisionGateRef.current !== gateToken) return;
       const parentLinks = subagentParentLinks(read?.events ?? []);
       const childErrors = subagentErrors(read?.events ?? []);
       const messages = await buildConversationHistory({
@@ -1261,6 +1305,9 @@ export function StylistConversation({
         showThinking: thinkingVisible,
         resolveImages,
       });
+      if (revisionGateRef.current !== gateToken) return;
+      agent.adoptHistoryState(page);
+      adoptHistoryPage(page);
       replaceCanonicalThread(runtime, messages);
       setAuthoritativeChildErrors(childErrors);
       if (read !== null) {
@@ -1274,6 +1321,8 @@ export function StylistConversation({
       verifiedRunIdRef.current = runId;
       if (lastSeq !== undefined) agent.adoptCursor(lastSeq);
       lostRaceSuccessRef.current = null;
+      // The owning token is released only after this synchronous commit.
+      releaseRevisionGate(gateToken);
     } catch {
       releaseRevisionGate(gateToken);
       lostRaceSuccessRef.current = { runId, lastSeq };
@@ -1290,7 +1339,8 @@ export function StylistConversation({
     setEpoch,
     applyPendingReplyDisplay,
     pointers,
-    readThreadHistory,
+    readThreadHistoryOwned,
+    adoptHistoryPage,
     setAuthoritativeChildErrors,
     armRevisionGate,
     releaseRevisionGate,
@@ -1326,11 +1376,14 @@ export function StylistConversation({
     try {
       read = supplied ?? await agent.coldRebuild(runId);
     } catch {
-      releaseRevisionGate(gateToken);
-      setRunTruth('reconnecting');
-      setFailure({ kind: 'disconnected' });
+      if (revisionGateRef.current === gateToken) {
+        releaseRevisionGate(gateToken);
+        setRunTruth('reconnecting');
+        setFailure({ kind: 'disconnected' });
+      }
       return false;
     }
+    if (revisionGateRef.current !== gateToken) return false;
     if (!read.reachable) {
       releaseRevisionGate(gateToken);
       setRunTruth('reconnecting');
@@ -1354,18 +1407,20 @@ export function StylistConversation({
       setFailure({ kind: 'disconnected' });
       return false;
     }
-    let page: ThreadHistoryPage;
+    let page: ThreadHistoryPage | null;
     try {
-      page = await readThreadHistory(threadId);
+      page = await readThreadHistoryOwned(threadId, gateToken);
     } catch {
-      releaseRevisionGate(gateToken);
-      setRunTruth('reconnecting');
-      setFailure({ kind: 'disconnected' });
+      if (revisionGateRef.current === gateToken) {
+        releaseRevisionGate(gateToken);
+        setRunTruth('reconnecting');
+        setFailure({ kind: 'disconnected' });
+      }
       return false;
     }
+    if (page === null) return false;
     try {
       const entries = page.entries;
-      canonicalHistoryRef.current = entries;
       const activeReply = entries.some(
         (entry) => entry.runId === runId && entry.message.role === 'assistant',
       );
@@ -1386,6 +1441,9 @@ export function StylistConversation({
         showThinking: thinkingVisible,
         resolveImages,
       });
+      if (revisionGateRef.current !== gateToken) return false;
+      agent.adoptHistoryState(page);
+      adoptHistoryPage(page);
       agent.adoptCursor(read.lastSeq);
       replaceCanonicalThread(runtime, messages);
       applyPendingReplyDisplay(null);
@@ -1398,10 +1456,14 @@ export function StylistConversation({
         setFailure(read.status === 'failed' || (success && !activeReply) ? { kind: 'failed' } : { kind: 'none' });
       }
       setEpoch((value) => value + 1);
+      releaseRevisionGate(gateToken);
       return true;
     } catch {
-      setRunTruth('reconnecting');
-      setFailure({ kind: 'disconnected' });
+      if (revisionGateRef.current === gateToken) {
+        releaseRevisionGate(gateToken);
+        setRunTruth('reconnecting');
+        setFailure({ kind: 'disconnected' });
+      }
       return false;
     }
   }, [
@@ -1412,7 +1474,8 @@ export function StylistConversation({
     finishConfirmedCancellation,
     applyPendingReplyDisplay,
     pointers,
-    readThreadHistory,
+    readThreadHistoryOwned,
+    adoptHistoryPage,
     releaseRevisionGate,
   ]);
 
@@ -1540,7 +1603,7 @@ export function StylistConversation({
                 releaseRevisionGate(gateToken);
                 return;
               }
-              await applyReadRef.current(read);
+              await applyReadRef.current(read, gateToken);
             } catch {
               releaseRevisionGate(gateToken);
               // The disconnected banner and Reconnect own a failed rebuild.
@@ -1644,7 +1707,7 @@ export function StylistConversation({
                 releaseRevisionGate(gateToken);
                 return;
               }
-              await applyReadRef.current(read);
+              await applyReadRef.current(read, gateToken);
             } catch {
               releaseRevisionGate(gateToken);
               // Reconnect reads the canonical cut again.
@@ -1825,7 +1888,15 @@ export function StylistConversation({
    * region. No `current.slice(...)` suffix, no live-wire-id prompt insertion and
    * no branch membership survive.
    */
-  const applyRead = useCallback(async (read: ColdRebuild): Promise<void> => {
+  const applyRead = useCallback(async (
+    read: ColdRebuild,
+    expectedGateToken?: number,
+  ): Promise<void> => {
+    // The token this rebuild owns from its first line to its synchronous
+    // commit. A caller that awaited before invoking applyRead passes the token
+    // it captured, so stale input can never adopt over a newer transition.
+    const gateToken = expectedGateToken ?? revisionGateRef.current;
+    if (revisionGateRef.current !== gateToken) return;
     if (read.stale !== undefined) {
       staleHandlerRef.current({ kind: 'stale', ...read.stale });
       return;
@@ -1838,30 +1909,31 @@ export function StylistConversation({
       await reconcileTerminalPending(read.runId, read);
       return;
     }
-    if (read.terminal && (pendingStopRef.current === null || read.runId === verifiedRunIdRef.current)) {
-      clearStopRequest();
-    }
-    setRunTruth(runTruthOf(read.status));
-    setAuthoritativeChildErrors(subagentErrors(read.events));
-    agent.adoptCursor(read.lastSeq);
-    rememberSubagentLinks(subagentLinksRef.current, read.events);
-    const threadId = pointers.getThreadId();
-    let page: ThreadHistoryPage | null = null;
-    if (threadId !== null) {
-      try {
-        page = await readThreadHistory(threadId);
-      } catch {
-        page = null;
-      }
-    }
-    if (page === null) {
-      setRunTruth('reconnecting');
-      setFailure({ kind: 'disconnected' });
-      return;
-    }
-    const entries = page.entries;
-    canonicalHistoryRef.current = entries;
     try {
+      if (revisionGateRef.current !== gateToken) return;
+      if (read.terminal && (pendingStopRef.current === null || read.runId === verifiedRunIdRef.current)) {
+        clearStopRequest();
+      }
+      setRunTruth(runTruthOf(read.status));
+      setAuthoritativeChildErrors(subagentErrors(read.events));
+      agent.adoptCursor(read.lastSeq);
+      rememberSubagentLinks(subagentLinksRef.current, read.events);
+      const threadId = pointers.getThreadId();
+      let page: ThreadHistoryPage | null = null;
+      if (threadId !== null) {
+        try {
+          page = await readThreadHistoryOwned(threadId, gateToken);
+        } catch {
+          page = null;
+        }
+      }
+      if (revisionGateRef.current !== gateToken) return;
+      if (page === null) {
+        setRunTruth('reconnecting');
+        setFailure({ kind: 'disconnected' });
+        return;
+      }
+      const entries = page.entries;
       if (!read.terminal) {
         if (read.status === 'unknown') setFailure({ kind: 'disconnected' });
         const view = await buildPendingConversationView({
@@ -1878,6 +1950,9 @@ export function StylistConversation({
           showThinking: thinkingVisible,
           resolveImages,
         });
+        if (revisionGateRef.current !== gateToken) return;
+        agent.adoptHistoryState(page);
+        adoptHistoryPage(page);
         replaceCanonicalThread(runtime, view.messages);
         applyPendingReplyDisplay({
           identity: view.identity.kind,
@@ -1901,12 +1976,21 @@ export function StylistConversation({
         showThinking: thinkingVisible,
         resolveImages,
       });
+      if (revisionGateRef.current !== gateToken) return;
+      agent.adoptHistoryState(page);
+      adoptHistoryPage(page);
       replaceCanonicalThread(runtime, messages);
       applyPendingReplyDisplay(null);
       setEpoch((value) => value + 1);
     } catch {
+      if (revisionGateRef.current !== gateToken) return;
       setRunTruth('reconnecting');
       setFailure({ kind: 'disconnected' });
+    } finally {
+      // Only the token this rebuild owned: a superseded/unmounted token is a
+      // no-op, and an owning token is released after the sync commit (or on
+      // the error path) so a failed rebuild cannot wedge the composer.
+      releaseRevisionGate(gateToken);
     }
   }, [
     agent,
@@ -1918,7 +2002,9 @@ export function StylistConversation({
     reconcileTerminalPending,
     applyPendingReplyDisplay,
     pointers,
-    readThreadHistory,
+    readThreadHistoryOwned,
+    adoptHistoryPage,
+    releaseRevisionGate,
   ]);
   useEffect(() => {
     applyReadRef.current = applyRead;
@@ -1951,11 +2037,12 @@ export function StylistConversation({
   const rereadVtoProjection = useCallback(async (): Promise<boolean> => {
     const durableRunId = pointers.getDurableRunId();
     if (durableRunId === null) return false;
+    const gateToken = revisionGateRef.current;
     try {
       const read = await agent.coldRebuild(durableRunId);
       if (pointers.getDurableRunId() !== durableRunId) return false;
       if (!read.reachable) return false;
-      await applyReadRef.current(read);
+      await applyReadRef.current(read, gateToken);
       return true;
     } catch {
       return false;
@@ -2087,7 +2174,7 @@ export function StylistConversation({
           return;
         }
         try {
-          await applyRead(read);
+          await applyRead(read, gateToken);
         } catch {
           releaseRevisionGate(gateToken);
           setRunTruth('reconnecting');
@@ -2106,6 +2193,7 @@ export function StylistConversation({
   }, [resync]);
 
   const repaint = useCallback((durableRunId: string): void => {
+    const gateToken = revisionGateRef.current;
     void agent.coldRebuild(durableRunId).then(
       async (read) => {
         if (pointers.getDurableRunId() !== durableRunId) return;
@@ -2124,7 +2212,7 @@ export function StylistConversation({
         }
         const terminalPending = read.terminal && pendingReplyDisplayRef.current !== null;
         try {
-          await applyRead(read);
+          await applyRead(read, gateToken);
         } catch {
           setRunTruth('reconnecting');
           setFailure({ kind: 'disconnected' });

@@ -125,3 +125,183 @@ test('only the newest committed reply offers Retry; success swaps it in place wi
   ]);
   expect(entries.filter((entry) => entry.message.role === 'user')).toHaveLength(2);
 });
+
+// #528 rewind: a newest-leaf Retry candidate that parks on a `start_vto`
+// approval delivers a run-scoped `MESSAGES_SNAPSHOT` in its SSE stream. The
+// canonical rebuild after that park must keep the old committed replies beside
+// the one candidate gate, and Deny must use the official `approved:false`
+// resume (never the whole-run cancel) so the old chain is what returns.
+test('a parked Retry candidate keeps both old replies beside one gate; Deny resumes approved:false and restores the old chain', async ({
+  authenticatedPage: page,
+}) => {
+  await installLayerRoutes(page, { threadId: THREAD_ID });
+  const PRIOR = [
+    {
+      run_id: RUN1,
+      message: { id: `user:${RUN1}:0`, role: 'user', content: 'First question' },
+      occurrence_id: `user:${RUN1}:0`,
+    },
+    { run_id: RUN1, message: { id: `history:${RUN1}:0`, role: 'assistant', content: 'First reply.' } },
+    {
+      run_id: RUN2,
+      message: { id: `user:${RUN2}:0`, role: 'user', content: 'Second question' },
+      occurrence_id: `user:${RUN2}:0`,
+    },
+    { run_id: RUN2, message: { id: `history:${RUN2}:0`, role: 'assistant', content: 'Second reply.' } },
+  ];
+  const gate = {
+    id: 'approval-retry',
+    reason: 'tool_call',
+    message: 'approval required for start_vto',
+    toolCallId: 'call-retry',
+    expiresAt: '2030-01-01T00:00:00.000Z',
+    responseSchema: {
+      type: 'object',
+      properties: { approved: { type: 'boolean' } },
+      required: ['approved'],
+    },
+  };
+  const parkedEvents = [
+    event(1, { type: 'RUN_STARTED', threadId: THREAD_ID, runId: `${RETRY_RUN}#1` }),
+    event(2, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
+    event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Retry candidate draft.' }),
+    event(4, { type: 'TEXT_MESSAGE_END', messageId: 'retry-message' }),
+    event(5, { type: 'TOOL_CALL_START', toolCallId: 'call-retry', toolCallName: 'start_vto', parentMessageId: 'retry-message' }),
+    event(6, { type: 'TOOL_CALL_ARGS', toolCallId: 'call-retry', delta: '{}' }),
+    event(7, { type: 'TOOL_CALL_END', toolCallId: 'call-retry' }),
+    event(8, {
+      type: 'MESSAGES_SNAPSHOT',
+      messages: [{
+        id: 'retry-message', role: 'assistant', content: '',
+        toolCalls: [{ id: 'call-retry', type: 'function', function: { name: 'start_vto', arguments: '{}' } }],
+      }],
+    }),
+    event(9, {
+      type: 'RUN_FINISHED', threadId: THREAD_ID, runId: `${RETRY_RUN}#1`,
+      outcome: { type: 'interrupt', interrupts: [gate] },
+    }),
+  ];
+  const deniedEvents = [
+    event(1, { type: 'RUN_STARTED', threadId: THREAD_ID, runId: `${RETRY_RUN}#1` }),
+    event(2, {
+      type: 'RUN_FINISHED', threadId: THREAD_ID, runId: `${RETRY_RUN}#1`,
+      outcome: { type: 'cancelled', stopReason: 'retry_denied' },
+    }),
+  ];
+  let parked = false;
+  const posts: Array<Record<string, unknown>> = [];
+  const cancels: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'POST'
+      && /\/chat\/runs\/[^/]+\/cancel$/.test(new URL(request.url()).pathname)) {
+      cancels.push(request.url());
+    }
+  });
+  await page.route('http://localhost:3000/chat', (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    posts.push(body);
+    const resuming = Array.isArray(body.resume) && body.resume.length > 0;
+    parked = !resuming;
+    return route.fulfill({ contentType: 'text/event-stream', body: sse(resuming ? deniedEvents : parkedEvents) });
+  });
+  await page.route('http://localhost:3000/chat/approvals', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      approvals: parked ? [{
+        id: 'approval-retry',
+        run_id: RETRY_RUN,
+        tool_name: 'start_vto',
+        args_hash: 'hash',
+        expires_at: '2030-01-01T00:00:00.000Z',
+      }] : [],
+    }),
+  }));
+  await page.route(/\/chat\/runs\/[^/]+\/events(\?.*)?$/, (route) => {
+    if ((route.request().headers().accept ?? '').includes('text/event-stream')) {
+      return route.fulfill({
+        contentType: 'text/event-stream',
+        body: sse(parked ? parkedEvents : deniedEvents),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        replacement: { version: 1, kind: 'ordinary', target: null },
+        run_id: RETRY_RUN,
+        status: parked ? 'waiting_approval' : 'cancelled',
+        terminal: !parked,
+        last_seq: 9,
+        events: [],
+      }),
+    });
+  });
+  await page.route(/\/chat\/threads\/[^/]+\/messages(\?.*)?$/, (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      thread_id: THREAD_ID,
+      transcript_revision: '5',
+      operations: { send: true, edit: true, retry: true },
+      messages: PRIOR,
+      next_cursor: null,
+    }),
+  }));
+
+  await openStylistLayer(page);
+  await expect(page.getByText('First reply.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Second reply.', { exact: true })).toBeVisible();
+  const roots = page.locator('[data-slot="aui_assistant-message-root"][data-role="assistant"]');
+  await expect(roots).toHaveCount(2);
+  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(1);
+
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  const retryForwarded = posts[0]?.forwardedProps as {
+    runConfig?: { anywear?: Record<string, unknown> };
+  } | undefined;
+  const retryTarget = retryForwarded?.runConfig?.anywear?.retryTarget as {
+    version?: unknown;
+    targetAssistantId?: unknown;
+  } | undefined;
+  expect(retryTarget?.version).toBe(1);
+  expect(retryTarget?.targetAssistantId).toBe(`history:${RUN2}:0`);
+
+  // The run-scoped snapshot is the only reply the pinned controller would
+  // leave behind. The canonical rebuild restores both old replies and appends
+  // the one candidate gate after them — never a duplicate gate or reply.
+  const deny = page.getByRole('button', { name: 'Deny', exact: true });
+  await expect(deny).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Allow', exact: true })).toHaveCount(1);
+  await expect(page.getByText('First reply.', { exact: true })).toHaveCount(1);
+  await expect(page.getByText('Second reply.', { exact: true })).toHaveCount(1);
+  await expect(roots).toHaveCount(3);
+  await expect(roots.nth(0)).toContainText('First reply.');
+  await expect(roots.nth(1)).toContainText('Second reply.');
+  await expect(roots.nth(2)).toContainText('start_vto');
+  await expect(roots.nth(2).getByRole('button', { name: 'Deny', exact: true })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
+  await expect(page.locator('.aui-branch-picker-root')).toHaveCount(0);
+
+  await deny.click();
+  await expect.poll(() => posts.length).toBe(2);
+  expect(posts[1]?.resume).toEqual([
+    { interruptId: 'approval-retry', status: 'resolved', payload: { approved: false } },
+  ]);
+  expect(cancels).toHaveLength(0);
+
+  // `retry_denied` is a terminal cancellation, not a reply: the gate and the
+  // candidate are gone, both canonical old replies are once, and the newest
+  // old reply again owns the only Retry control.
+  await expect(deny).toHaveCount(0);
+  await expect(page.getByText('First reply.', { exact: true })).toHaveCount(1);
+  await expect(page.getByText('Second reply.', { exact: true })).toHaveCount(1);
+  await expect(roots).toHaveCount(2);
+  await expect(page.locator('[data-message-id="retry-message"]')).toHaveCount(0);
+  await expect(page.locator('.aui-branch-picker-root')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(1);
+  expect(posts).toHaveLength(2);
+});

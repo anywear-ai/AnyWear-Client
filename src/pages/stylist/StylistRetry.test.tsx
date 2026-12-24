@@ -88,6 +88,8 @@ function installRetryFetch(options: {
   readonly cancelStopReason?: string;
   /** The committed journal events the run-events read returns (SSE/JSON). */
   readonly journalEvents?: readonly Record<string, unknown>[];
+  /** The pending rows the approvals read returns (default none). */
+  readonly approvals?: readonly Record<string, unknown>[];
 } = {}): RetryCtx {
   let accepted = false;
   const posts: Array<Record<string, any>> = [];
@@ -148,7 +150,7 @@ function installRetryFetch(options: {
         events: [],
       });
     }
-    if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+    if (url.endsWith('/chat/approvals')) return json({ approvals: options.approvals ?? [] });
     throw new Error(`unexpected GET ${url}`);
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -409,7 +411,7 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
         required: ['approved'],
       },
     };
-    const parkedRetry = (): Response => sse([
+    const parkedEvents = [
       event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RETRY_RUN}#1` }),
       event(2, { type: 'TEXT_MESSAGE_START', messageId: 'retry-message', role: 'assistant' }),
       event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'retry-message', delta: 'Retry candidate draft.' }),
@@ -417,11 +419,23 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
       event(5, { type: 'TOOL_CALL_START', toolCallId: 'call-retry', toolCallName: 'start_vto', parentMessageId: 'retry-message' }),
       event(6, { type: 'TOOL_CALL_ARGS', toolCallId: 'call-retry', delta: '{}' }),
       event(7, { type: 'TOOL_CALL_END', toolCallId: 'call-retry' }),
+      // #528: the real Retry candidate SSE carries a run-scoped
+      // MESSAGES_SNAPSHOT: the pinned controller imports it as the whole
+      // repository, so without the canonical rebuild the old replies vanish
+      // and only this candidate gate remains.
       event(8, {
+        type: 'MESSAGES_SNAPSHOT',
+        messages: [{
+          id: 'retry-message', role: 'assistant', content: '',
+          toolCalls: [{ id: 'call-retry', type: 'function', function: { name: 'start_vto', arguments: '{}' } }],
+        }],
+      }),
+      event(9, {
         type: 'RUN_FINISHED', threadId: THREAD, runId: `${RETRY_RUN}#1`,
         outcome: { type: 'interrupt', interrupts: [gate] },
       }),
-    ]);
+    ];
+    const parkedRetry = (): Response => sse(parkedEvents);
     // The Agent's answer to approved:false on a Retry candidate: an atomic
     // server-side cancellation (cancelled / retry_denied), never a reply.
     const deniedRetry = (): Response => sse([
@@ -435,6 +449,16 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
       chatReply: (body) => (
         Array.isArray(body.resume) && body.resume.length > 0 ? deniedRetry() : parkedRetry()
       ),
+      // The canonical rebuild after the park reads the same candidate journal
+      // the live SSE delivered, plus the authoritative pending approval row.
+      journalEvents: parkedEvents,
+      approvals: [{
+        id: 'approval-retry',
+        run_id: RETRY_RUN,
+        tool_name: 'start_vto',
+        args_hash: 'hash',
+        expires_at: '2030-01-01T00:00:00.000Z',
+      }],
       runStatus: 'waiting_approval',
       terminal: false,
       canonicalAccepted: () => false,
@@ -445,10 +469,48 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(context.getChatPosts()).toHaveLength(1));
-    expect(await screen.findByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    // While parked, the run-scoped snapshot's candidate gate and BOTH old
+    // canonical replies are visible: the canonical rebuild restores the
+    // committed chain and appends only the one transient Retry candidate. The
+    // summoned session thread classifies that candidate pending in
+    // `pendingReplyDisplay` state (no separate root slot), so it is the third
+    // assistant root beside the two canonical ones.
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Deny' })).toHaveLength(1);
+      expect(screen.getAllByText('First reply.')).toHaveLength(1);
+      expect(screen.getAllByText('Second reply.')).toHaveLength(1);
+      expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]'))
+        .toHaveLength(3);
+    });
+    const deny = screen.getByRole('button', { name: 'Deny' });
+    expect(deny).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Allow' })).toHaveLength(1);
+    const assistantRoots = [...document.querySelectorAll<HTMLElement>(
+      '[data-slot="aui_assistant-message-root"][data-role="assistant"]',
+    )];
+    expect(assistantRoots).toHaveLength(3);
+    const [firstRoot, secondRoot, candidateRoot] = assistantRoots as [
+      HTMLElement, HTMLElement, HTMLElement,
+    ];
+    expect(firstRoot).toHaveTextContent('First reply.');
+    expect(secondRoot).toHaveTextContent('Second reply.');
+    expect(candidateRoot).toHaveTextContent('start_vto');
+    expect(candidateRoot.contains(deny)).toBe(true);
+    // Both committed replies stay before the one candidate approval gate.
+    for (const committedRoot of [firstRoot, secondRoot]) {
+      expect(
+        committedRoot.compareDocumentPosition(candidateRoot) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+    // The pending-reply classification keeps admission actions unavailable:
+    // no Retry or Edit is offered while the Retry candidate is parked.
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(document.querySelectorAll('.aui-user-action-edit')).toHaveLength(0);
+    expect(document.querySelectorAll('.aui-branch-picker-root')).toHaveLength(0);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    fireEvent.click(deny);
     await waitFor(() => expect(context.getChatPosts()).toHaveLength(2));
     // The parked candidate is denied through the official server path: a
     // resume[] entry with approved:false, never a local success or a cancel.
@@ -468,6 +530,7 @@ describe('StylistPage — newest-leaf Retry (#528)', () => {
     expect(document.querySelectorAll('[data-slot="aui_assistant-message-root"][data-role="assistant"]')).toHaveLength(2);
     expect(screen.getByText('First reply.')).toBeInTheDocument();
     expect(screen.getAllByText('Second question')).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
     expectSingleChain([`user:${RUN1}:0`, `history:${RUN1}:1`, `user:${RUN2}:0`, `history:${RUN2}:1`]);
     expect(new Set(context.getHistoryRevisions())).toEqual(new Set(['5']));
     expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();

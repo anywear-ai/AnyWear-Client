@@ -481,6 +481,43 @@ describe('ReplyRefreshOrchestrator', () => {
     orchestrator.dispose();
   });
 
+  it('rolls a non-committed replacement back as disconnected when its canonical read throws and notifies the rollback owner', async () => {
+    const old = message('a1');
+    const { host, state, reconcileActivated, onRolledBack } = fakeHost({
+      messages: [old],
+      cursor: 4,
+      durableRunId: 'old-run',
+      reconcile: async () => { throw new Error('canonical read failed'); },
+    });
+    const orchestrator = new ReplyRefreshOrchestrator(host);
+    orchestrator.connect();
+    orchestrator.beginVerifiedRetry('a1', vi.fn());
+    state.running = true;
+    state.listener?.();
+    state.cursor = 22;
+    state.durableRunId = 'new-run';
+    state.running = false;
+    state.listener?.();
+
+    await vi.waitFor(() => expect(orchestrator.pendingReplacement).toBeNull());
+
+    expect(reconcileActivated).toHaveBeenCalledTimes(1);
+    expect(state.messages.map((item) => item.id)).toEqual(['a1']);
+    expect(state.cursor).toBe(4);
+    expect(state.durableRunId).toBe('old-run');
+    // The settle-catch rollback carries a disconnected failure: the page still
+    // owns it through onRolledBack so it can adopt the canonical operations
+    // while keeping the disconnected banner/Reconnect.
+    expect(state.failure).toEqual({ kind: 'disconnected' });
+    expect(onRolledBack).toHaveBeenCalledTimes(1);
+    expect(onRolledBack.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+      targetAssistantId: 'a1',
+      replacingRunId: 'new-run',
+    }));
+    expect(onRolledBack.mock.calls[0]?.[1]).toEqual({ kind: 'disconnected' });
+    orchestrator.dispose();
+  });
+
   it('rolls a committed terminal success back on a successful negative canonical result', async () => {
     const old = message('a1');
     const { host, state, reconcileActivated } = fakeHost({

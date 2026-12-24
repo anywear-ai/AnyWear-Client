@@ -494,9 +494,9 @@ export function StylistConversation({
   const applyReadRef = useRef<(read: ColdRebuild) => Promise<void>>(async () => undefined);
   // Set from the orchestrator host once a Retry rollback restored the snapshot:
   // reconcile the restored view with the candidate run's authoritative status.
-  const reconcileAfterRetryRollbackRef = useRef<
-    (pending: PendingReplacement, failure: ChatFailure) => void
-  >(() => undefined);
+  const reconcileAfterRetryRollbackRef = useRef<(pending: PendingReplacement) => void>(
+    () => undefined,
+  );
   // #528: a 409 revision_conflict/edit_target_retired or 410 run_retired
   // invalidates the staged command, cursor and pointers; reload canonical.
   const staleHandlerRef = useRef<(failure: Extract<ChatFailure, { kind: 'stale' }>) => void>(() => {});
@@ -996,8 +996,8 @@ export function StylistConversation({
           agent.clearRunCommand();
         }
       },
-      onRolledBack: (pending, failure) => {
-        reconcileAfterRetryRollbackRef.current(pending, failure);
+      onRolledBack: (pending) => {
+        reconcileAfterRetryRollbackRef.current(pending);
       },
     });
     setRefreshOrchestrator(orchestrator);
@@ -1141,30 +1141,58 @@ export function StylistConversation({
    *   * otherwise (a genuine failure or unknown state) → keep that failure's
    *     banner but reload canonical history so Send/Edit/Retry adopt the
    *     current operations.
-   * A disconnected rollback keeps its pending Retry and the Reconnect path.
+   * A rollback that carries `{kind:'disconnected'}` (the settle catch after a
+   * thrown canonical read) also arrives here: its banner and Reconnect stay,
+   * while the canonical operations are still adopted. A disconnected `onError`
+   * never rolls back, so that path keeps its pending Retry and Reconnect.
+   *
+   * The rollback has already cleared the pending display and armed no gate, so
+   * this owns a fresh revision gate from the synchronous rollback call stack
+   * until its canonical read adopts the page. A superseded gate (newer
+   * transition or unmount) fences any stale completion.
    */
   const reconcileAfterRetryRollback = useCallback(async (
     pending: PendingReplacement,
-    failure: ChatFailure,
   ): Promise<void> => {
     const runId = pending.replacingRunId;
-    if (runId === null || failure.kind === 'disconnected') return;
+    if (runId === null) return;
+    // Before the first await: block every new admission while this
+    // reconciliation is outstanding (a failed banner alone does not).
+    const gateToken = armRevisionGate();
     try {
-      const state = await agent.readTerminalState(runId, 0);
-      if (state.terminal && state.status === 'cancelled') {
+      let cancelled = false;
+      try {
+        const state = await agent.readTerminalState(runId, 0);
+        if (revisionGateRef.current !== gateToken) return;
+        cancelled = state.terminal && state.status === 'cancelled';
+      } catch {
+        // The status read failed; the canonical history read below can still
+        // adopt fresh operations without clearing the rollback failure.
+        if (revisionGateRef.current !== gateToken) return;
+      }
+      if (cancelled) {
         finishConfirmedCancellation(runId);
         return;
       }
-    } catch {
-      // The status read failed; the canonical history read below can still
-      // adopt fresh operations without clearing the rollback failure.
+      if (revisionGateRef.current !== gateToken) return;
+      await reloadCanonicalNow();
+    } finally {
+      // A no-op once finishConfirmedCancellation or the canonical read armed
+      // and released a newer token; otherwise releases the original gate on an
+      // early return (including the idempotent confirmed-cancellation guard).
+      releaseRevisionGate(gateToken);
     }
-    await reloadCanonicalNow();
-  }, [agent, finishConfirmedCancellation, reloadCanonicalNow]);
+  }, [
+    agent,
+    armRevisionGate,
+    finishConfirmedCancellation,
+    releaseRevisionGate,
+    reloadCanonicalNow,
+  ]);
 
   useEffect(() => {
-    reconcileAfterRetryRollbackRef.current = (pending, failure) => {
-      void reconcileAfterRetryRollback(pending, failure);
+    reconcileAfterRetryRollbackRef.current = (pending) => {
+      void reconcileAfterRetryRollback(pending);
     };
   }, [reconcileAfterRetryRollback]);
 

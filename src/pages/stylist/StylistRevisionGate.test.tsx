@@ -1,0 +1,733 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fetchAuthSession, signOut } from 'aws-amplify/auth';
+
+vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn(), signOut: vi.fn() }));
+
+import StylistConversationHarness from './stylistConversationTestHarness';
+import { useChatStore } from '../../store/chatStore';
+import { useAuthStore } from '../../store/authStore';
+
+// #528 revision-adoption gate (the regression exposed by the #529 Beta gate):
+// after a terminal the canonical GET that adopts the new transcript_revision
+// is still in flight, so a new admission must not start with the previous
+// revision (`409 revision_conflict`, the send is dropped). Each case holds the
+// post-terminal canonical history read, proves no Send can POST while it is
+// outstanding, resolves the read with the new revision, and proves the next
+// POST carries it.
+
+const THREAD = '11111111-1111-4111-8111-111111111111';
+const RUN1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const EDIT_RUN = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const PRIOR_RUN = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+const encoder = new TextEncoder();
+
+function event(seq: number, body: Record<string, unknown>): Record<string, unknown> {
+  return { ...body, metadata: { anywear: { seq } } };
+}
+
+function sse(events: readonly Record<string, unknown>[]): Response {
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (const payload of events) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+      controller.close();
+    },
+  }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+}
+
+function deferredResponse(): { promise: Promise<Response>; resolve: (response: Response) => void } {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((settle) => { resolve = settle; });
+  return { promise, resolve };
+}
+
+const CAPABILITIES = {
+  image_input: { available: false },
+  image_output: { max_images_per_message: 4 },
+};
+
+function historyPage(revision: string, messages: readonly unknown[]) {
+  return {
+    thread_id: THREAD,
+    transcript_revision: revision,
+    operations: { send: true, edit: true, retry: true },
+    messages,
+    next_cursor: null,
+  };
+}
+
+function userEntry(runId: string, text: string) {
+  return {
+    run_id: runId,
+    message: { id: `user:${runId}:0`, role: 'user', content: text },
+    occurrence_id: `user:${runId}:0`,
+  };
+}
+
+function assistantEntry(runId: string, text: string) {
+  return {
+    run_id: runId,
+    message: { id: `history:${runId}:1`, role: 'assistant', content: text },
+  };
+}
+
+function runStatus(runId: string, status: string, terminal: boolean, lastSeq: number): Response {
+  return json({
+    replacement: { version: 1, kind: 'ordinary', target: null },
+    run_id: runId,
+    status,
+    terminal,
+    last_seq: lastSeq,
+    events: [],
+  });
+}
+
+function successEvents(runId: string, text: string, start = 1): Record<string, unknown>[] {
+  return [
+    event(start, { type: 'RUN_STARTED', threadId: THREAD, runId: `${runId}#1` }),
+    event(start + 1, { type: 'TEXT_MESSAGE_START', messageId: 'm-reply', role: 'assistant' }),
+    event(start + 2, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-reply', delta: text }),
+    event(start + 3, { type: 'TEXT_MESSAGE_END', messageId: 'm-reply' }),
+    event(start + 4, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${runId}#1`, outcome: { type: 'success' } }),
+  ];
+}
+
+function seed(): void {
+  useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+}
+
+async function sendTurn(text: string): Promise<void> {
+  const composer = await screen.findByRole('textbox', { name: 'Message input' });
+  fireEvent.change(composer, { target: { value: text } });
+  fireEvent.keyDown(composer, { key: 'Enter' });
+}
+
+/** The official composer's Send control must be disabled while the gate holds. */
+async function expectSendBlockedDuring(
+  state: { readonly posts: readonly unknown[] },
+  expectedPosts: number,
+): Promise<void> {
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled());
+  const composer = screen.getByRole('textbox', { name: 'Message input' });
+  fireEvent.change(composer, { target: { value: 'Attempted while the revision is unadopted' } });
+  fireEvent.keyDown(composer, { key: 'Enter' });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  expect(state.posts).toHaveLength(expectedPosts);
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+  useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
+  useAuthStore.setState({ isAuthenticated: true, isSigningOut: false, logoutError: null });
+  vi.mocked(fetchAuthSession).mockResolvedValue({
+    tokens: { accessToken: { toString: () => 'access-token' } },
+  } as never);
+  vi.mocked(signOut).mockResolvedValue(undefined);
+});
+
+afterEach(() => cleanup());
+
+describe('StylistPage — terminal revision-adoption gate (#528)', () => {
+  it('blocks Send after a terminal success until the canonical read adopts transcript_revision 2', async () => {
+    seed();
+    let revision = '0';
+    let terminal = false;
+    const posts: Array<Record<string, any>> = [];
+    let historyReads = 0;
+    const held = deferredResponse();
+    const events = successEvents(RUN1, 'First reply.');
+    const canonical = [userEntry(RUN1, 'First question'), assistantEntry(RUN1, 'First reply.')];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) return json({ items: [] });
+        if (!url.endsWith('/chat')) throw new Error(`unexpected POST ${url}`);
+        const body = JSON.parse(String(init.body)) as Record<string, any>;
+        posts.push(body);
+        if (posts.length === 1) {
+          // The admission commits 0 -> 1 and the visible root step commits
+          // 1 -> 2 in the terminal transaction, before RUN_FINISHED is read.
+          revision = '2';
+          terminal = true;
+          return sse(events);
+        }
+        return json({ error: 'revision_conflict', transcript_revision: revision }, 409);
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        historyReads += 1;
+        if (historyReads === 1) return json(historyPage(revision, []));
+        if (historyReads === 2) return held.promise;
+        return json(historyPage(revision, canonical));
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse(events);
+        return runStatus(RUN1, terminal ? 'succeeded' : 'running', terminal, 5);
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected GET ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+    await screen.findByRole('textbox', { name: 'Message input' });
+
+    await sendTurn('First question');
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('0');
+
+    // RUN_FINISHED committed revision 2; the settle's canonical read is held.
+    await waitFor(() => expect(historyReads).toBe(2));
+    await waitFor(() => expect(screen.getByText('First reply.')).toBeInTheDocument());
+    // The pending revision also blocks the Edit/Retry admission guards.
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+
+    await expectSendBlockedDuring({ posts }, 1);
+
+    held.resolve(json(historyPage('2', canonical)));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    await sendTurn('Second question');
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('2');
+  });
+
+  it('blocks Send after a terminal RUN_ERROR until the canonical read adopts the admitted revision', async () => {
+    seed();
+    let revision = '0';
+    let terminal = false;
+    const posts: Array<Record<string, any>> = [];
+    let historyReads = 0;
+    const held = deferredResponse();
+    const events = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN1}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm-failed', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-failed', delta: 'Partial answer.' }),
+      event(4, { type: 'RUN_ERROR', message: 'The stylist failed.', code: 'model_error' }),
+    ];
+    const canonical = [userEntry(RUN1, 'First question')];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) return json({ items: [] });
+        if (!url.endsWith('/chat')) throw new Error(`unexpected POST ${url}`);
+        posts.push(JSON.parse(String(init.body)) as Record<string, any>);
+        if (posts.length === 1) {
+          // A failed turn still committed its admitted user occurrence: 0 -> 1.
+          revision = '1';
+          terminal = true;
+          return sse(events);
+        }
+        return json({ error: 'revision_conflict', transcript_revision: revision }, 409);
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        historyReads += 1;
+        if (historyReads === 1) return json(historyPage(revision, []));
+        if (historyReads === 2) return held.promise;
+        return json(historyPage(revision, canonical));
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse(events);
+        return runStatus(RUN1, terminal ? 'failed' : 'running', terminal, 4);
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected GET ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+    await screen.findByRole('textbox', { name: 'Message input' });
+
+    await sendTurn('First question');
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('0');
+
+    await waitFor(() => expect(historyReads).toBe(2));
+    await waitFor(() => expect(screen.getByText('The reply failed.')).toBeInTheDocument());
+    await expectSendBlockedDuring({ posts }, 1);
+
+    held.resolve(json(historyPage('1', canonical)));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    await sendTurn('Second question');
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('1');
+  });
+
+  it('blocks Send after a confirmed cancellation until the canonical reload adopts the admitted revision', async () => {
+    seed();
+    let revision = '0';
+    const posts: Array<Record<string, any>> = [];
+    let historyReads = 0;
+    let cancelRequests = 0;
+    const held = deferredResponse();
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const canonical = [userEntry(RUN1, 'First question')];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const cancelMatch = /\/chat\/runs\/([^/]+)\/cancel$/.exec(url);
+      if (init?.method === 'POST' && cancelMatch !== null) {
+        cancelRequests += 1;
+        // The cancellation commits and the same run's open stream terminates
+        // with the cancelled RUN_FINISHED outcome.
+        streamController?.enqueue(encoder.encode(`data: ${JSON.stringify(event(9, {
+          type: 'TEXT_MESSAGE_END', messageId: 'm-pending',
+        }))}\n\n`));
+        streamController?.enqueue(encoder.encode(`data: ${JSON.stringify(event(10, {
+          type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN1}#1`,
+          outcome: { type: 'cancelled' },
+        }))}\n\n`));
+        streamController?.close();
+        return json({
+          run_id: RUN1,
+          status: 'cancelled',
+          terminal: true,
+          outcome: 'cancelled',
+          stop_reason: 'client_cancel',
+          error_code: null,
+          last_seq: 10,
+        });
+      }
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) return json({ items: [] });
+        if (!url.endsWith('/chat')) throw new Error(`unexpected POST ${url}`);
+        posts.push(JSON.parse(String(init.body)) as Record<string, any>);
+        revision = '1';
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+            for (const payload of [
+              event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN1}#1` }),
+              event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm-pending', role: 'assistant' }),
+              event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-pending', delta: 'Still writing…' }),
+            ]) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        historyReads += 1;
+        if (historyReads === 1) return json(historyPage('0', []));
+        if (historyReads === 2) return held.promise;
+        return json(historyPage(revision, canonical));
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse([]);
+        return runStatus(RUN1, cancelRequests > 0 ? 'cancelled' : 'running', cancelRequests > 0, 10);
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected GET ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+    await screen.findByRole('textbox', { name: 'Message input' });
+
+    await sendTurn('First question');
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('0');
+    await screen.findByText('Still writing…');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop generating' }));
+    await waitFor(() => expect(cancelRequests).toBe(1));
+    await waitFor(() => expect(historyReads).toBe(2));
+
+    await expectSendBlockedDuring({ posts }, 1);
+
+    held.resolve(json(historyPage('1', canonical)));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    await sendTurn('Second question');
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('1');
+  });
+
+  it('blocks Send after an Edit admission until the canonical read adopts the edited revision', async () => {
+    seed();
+    const prior = [userEntry(PRIOR_RUN, 'Original question'), assistantEntry(PRIOR_RUN, 'Original reply.')];
+    const edited = [userEntry(EDIT_RUN, 'Edited question'), assistantEntry(EDIT_RUN, 'Edited reply.')];
+    const posts: Array<Record<string, any>> = [];
+    let historyReads = 0;
+    const held: Array<ReturnType<typeof deferredResponse>> = [];
+    const events = successEvents(EDIT_RUN, 'Edited reply.');
+    let releaseRest: (() => void) | null = null;
+    const restGate = new Promise<void>((resolve) => { releaseRest = resolve; });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) return json({ items: [] });
+        if (!url.endsWith('/chat')) throw new Error(`unexpected POST ${url}`);
+        posts.push(JSON.parse(String(init.body)) as Record<string, any>);
+        // The destructive cut commits at admission (3 -> 4) and the terminal
+        // (4 -> 5): the server's current revision is 5 before RUN_FINISHED.
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(events[0])}\n\n`));
+            await restGate;
+            for (const payload of events.slice(1)) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+            }
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        historyReads += 1;
+        if (historyReads === 1) return json(historyPage('3', prior));
+        const pending = deferredResponse();
+        held.push(pending);
+        return pending.promise;
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse(events);
+        return runStatus(EDIT_RUN, 'succeeded', true, 5);
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected GET ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Original question')).toBeInTheDocument());
+
+    const userRoot = screen.getByText('Original question').closest('[data-slot="aui_user-message-root"]');
+    expect(userRoot).not.toBeNull();
+    fireEvent.mouseEnter(userRoot!);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const input = await screen.findByRole('textbox', { name: 'Edit message' }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'Edited question' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+    await screen.findByText('Replace this message?');
+    fireEvent.click(screen.getByRole('button', { name: 'Replace message' }));
+
+    await waitFor(() => expect(posts).toHaveLength(1));
+    const anywear = posts[0]!.forwardedProps.runConfig.anywear as Record<string, unknown>;
+    expect(anywear.editTarget).toEqual({ version: 1, targetUserId: `user:${PRIOR_RUN}:0` });
+    expect(anywear.expectedRevision).toBe('3');
+
+    // The admission read (started at RUN_STARTED, before the terminal was
+    // observed) is held. Only then does the stream deliver the terminal.
+    await waitFor(() => expect(historyReads).toBe(2));
+    releaseRest!();
+    await waitFor(() => expect(historyReads).toBe(3));
+    await expectSendBlockedDuring({ posts }, 1);
+
+    // The older admission read adopts the admission-only revision 4. Its
+    // token is older than the terminal's gate, so it cannot release it: Send
+    // stays blocked (a send with 4 would be refused now that the server is 5).
+    held[0]!.resolve(json(historyPage('4', edited)));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+    expect(posts).toHaveLength(1);
+
+    // The read started after the terminal adopts revision 5 and releases it.
+    held[1]!.resolve(json(historyPage('5', edited)));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    await screen.findByText('Edited reply.');
+    await sendTurn('Follow-up question');
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('5');
+  });
+
+  it('blocks Send across a successful Retry until its canonical activation read adopts the new revision', async () => {
+    seed();
+    const prior = [
+      userEntry(PRIOR_RUN, 'First question'),
+      assistantEntry(PRIOR_RUN, 'First reply.'),
+      userEntry(RUN1, 'Second question'),
+      assistantEntry(RUN1, 'Second reply.'),
+    ];
+    const after = [
+      userEntry(PRIOR_RUN, 'First question'),
+      assistantEntry(PRIOR_RUN, 'First reply.'),
+      userEntry(RUN1, 'Second question'),
+      assistantEntry(EDIT_RUN, 'Retried reply.'),
+    ];
+    const posts: Array<Record<string, any>> = [];
+    let historyReads = 0;
+    let accepted = false;
+    const held = deferredResponse();
+    const events = successEvents(EDIT_RUN, 'Retried reply.');
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) return json({ items: [] });
+        if (!url.endsWith('/chat')) throw new Error(`unexpected POST ${url}`);
+        posts.push(JSON.parse(String(init.body)) as Record<string, any>);
+        accepted = true;
+        return sse(events);
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        historyReads += 1;
+        if (historyReads === 1) return json(historyPage('5', prior));
+        if (historyReads === 2) return held.promise;
+        return json(historyPage(accepted ? '6' : '5', accepted ? after : prior));
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse(events);
+        return runStatus(EDIT_RUN, 'succeeded', true, 5);
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected GET ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('Second reply.')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.forwardedProps.runConfig.anywear.retryTarget)
+      .toEqual({ version: 1, targetAssistantId: `history:${RUN1}:1` });
+    expect(posts[0]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('5');
+
+    // The activation settles through applyRead: its canonical history read is
+    // held, and the pending Retry keeps the new admission blocked.
+    await waitFor(() => expect(historyReads).toBe(2));
+    await expectSendBlockedDuring({ posts }, 1);
+
+    held.resolve(json(historyPage('6', after)));
+    await waitFor(() => expect(screen.getByText('Retried reply.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    await sendTurn('Follow-up question');
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('6');
+  });
+
+  it('holds Send after a Reconnect replay reaches a terminal until the canonical read adopts the new revision', async () => {
+    seed();
+    let completed = false;
+    const posts: Array<Record<string, any>> = [];
+    let historyReads = 0;
+    const held = deferredResponse();
+    const userOccurrence = userEntry(RUN1, 'Warm prompt');
+    const canonical = [userEntry(RUN1, 'Warm prompt'), assistantEntry(RUN1, 'Reply 1.')];
+    const prefix = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN1}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'm-warm', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-warm', delta: 'Reply ' }),
+    ];
+    const full = [
+      ...prefix,
+      event(20, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm-warm', delta: '1.' }),
+      event(21, { type: 'TEXT_MESSAGE_END', messageId: 'm-warm' }),
+      event(22, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN1}#1`, outcome: { type: 'success' } }),
+    ];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) return json({ items: [] });
+        if (!url.endsWith('/chat')) throw new Error(`unexpected POST ${url}`);
+        posts.push(JSON.parse(String(init.body)) as Record<string, any>);
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const payload of prefix) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+            setTimeout(() => controller.error(new TypeError('network connection dropped')), 20);
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        historyReads += 1;
+        if (historyReads === 1) return json(historyPage('0', []));
+        if (historyReads === 2) return json(historyPage('1', [userOccurrence]));
+        if (historyReads === 3) return held.promise;
+        return json(historyPage(completed ? '2' : '1', completed ? canonical : [userOccurrence]));
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) {
+          return sse(completed ? full : prefix);
+        }
+        return runStatus(RUN1, completed ? 'succeeded' : 'running', completed, completed ? 22 : 3);
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected GET ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+    await screen.findByRole('textbox', { name: 'Message input' });
+
+    await sendTurn('Warm prompt');
+    await waitFor(() => expect(posts).toHaveLength(1));
+    // The stream drops mid-reply; resync re-reads and the runtime raises a
+    // Reconnect action with the pending reply display still on screen.
+    const reconnect = await screen.findByRole('button', { name: 'Reconnect' });
+    await waitFor(() => expect(historyReads).toBe(2));
+    completed = true;
+    fireEvent.click(reconnect);
+
+    // The replay reaches RUN_FINISHED without a live event handler: the
+    // terminal reconciliation read is held and Send stays blocked.
+    await waitFor(() => expect(historyReads).toBe(3));
+    await expectSendBlockedDuring({ posts }, 1);
+
+    held.resolve(json(historyPage('2', canonical)));
+    await waitFor(() => expect(screen.getByText('Reply 1.')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    await sendTurn('Second prompt');
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('2');
+  });
+
+  it('clears the gate when the post-terminal canonical read fails so the surface is not wedged', async () => {
+    seed();
+    let revision = '0';
+    let terminal = false;
+    const posts: Array<Record<string, any>> = [];
+    let historyReads = 0;
+    const events = successEvents(RUN1, 'First reply.');
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) return json({ items: [] });
+        if (!url.endsWith('/chat')) throw new Error(`unexpected POST ${url}`);
+        posts.push(JSON.parse(String(init.body)) as Record<string, any>);
+        revision = '2';
+        terminal = true;
+        return sse(events);
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        historyReads += 1;
+        if (historyReads === 1) return json(historyPage(revision, []));
+        if (historyReads === 2) throw new TypeError('network connection dropped');
+        return json(historyPage(revision, []));
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse(events);
+        return runStatus(RUN1, terminal ? 'succeeded' : 'running', terminal, 5);
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected GET ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+    await screen.findByRole('textbox', { name: 'Message input' });
+
+    await sendTurn('First question');
+    await waitFor(() => expect(posts).toHaveLength(1));
+    await waitFor(() => expect(historyReads).toBe(2));
+
+    // The failed adoption read released the gate with the disconnected banner
+    // and its Reconnect action in charge of the retry.
+    expect(await screen.findByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message input' }), { target: { value: 'Try again' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    expect(posts).toHaveLength(1);
+  });
+
+  it('stale reload after a terminal run_retired adopts the server revision and only then releases Send', async () => {
+    seed();
+    const posts: Array<Record<string, any>> = [];
+    let historyReads = 0;
+    const held = deferredResponse();
+    const events = successEvents(RUN1, 'First reply.');
+    const canonical = [userEntry(RUN1, 'First question'), assistantEntry(RUN1, 'First reply.')];
+    let runStateReads = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) return json({ items: [] });
+        if (!url.endsWith('/chat')) throw new Error(`unexpected POST ${url}`);
+        posts.push(JSON.parse(String(init.body)) as Record<string, any>);
+        return sse(events);
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        historyReads += 1;
+        if (historyReads === 1) return json(historyPage('0', []));
+        if (historyReads === 2) return held.promise;
+        return json(historyPage('4', canonical));
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse(events);
+        runStateReads += 1;
+        // The post-terminal run read reports that the run was retired by a
+        // newer canonical cut; the stale response names revision 4.
+        return json({ error: 'run_retired', transcript_revision: '4' }, 410);
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected GET ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<StylistConversationHarness />);
+    await screen.findByRole('textbox', { name: 'Message input' });
+
+    await sendTurn('First question');
+    await waitFor(() => expect(posts).toHaveLength(1));
+
+    // The settle's cold rebuild saw 410 run_retired, the stale handler adopted
+    // revision 4 and reloads canonical history; that reload is still held.
+    await waitFor(() => expect(historyReads).toBe(2));
+    expect(runStateReads).toBeGreaterThanOrEqual(1);
+    await expectSendBlockedDuring({ posts }, 1);
+
+    held.resolve(json(historyPage('4', canonical)));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled());
+    await sendTurn('Second question');
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('4');
+  });
+
+  it('discards the gate on unmount so a later mount starts clean and adopts the current revision', async () => {
+    seed();
+    let revision = '0';
+    let terminal = false;
+    const posts: Array<Record<string, any>> = [];
+    let historyReads = 0;
+    const held = deferredResponse();
+    const events = successEvents(RUN1, 'First reply.');
+    const canonical = [userEntry(RUN1, 'First question'), assistantEntry(RUN1, 'First reply.')];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        if (url.endsWith('/images/urls')) return json({ items: [] });
+        if (!url.endsWith('/chat')) throw new Error(`unexpected POST ${url}`);
+        posts.push(JSON.parse(String(init.body)) as Record<string, any>);
+        revision = '2';
+        terminal = true;
+        return sse(events);
+      }
+      if (url.endsWith('/chat/capabilities')) return json(CAPABILITIES);
+      if (url.includes('/chat/threads/')) {
+        historyReads += 1;
+        if (historyReads === 1) return json(historyPage('0', []));
+        if (historyReads === 2) return held.promise;
+        return json(historyPage(revision, canonical));
+      }
+      if (url.includes('/chat/runs/')) {
+        if (new Headers(init?.headers).get('accept')?.includes('text/event-stream')) return sse(events);
+        return runStatus(RUN1, terminal ? 'succeeded' : 'running', terminal, 5);
+      }
+      if (url.endsWith('/chat/approvals')) return json({ approvals: [] });
+      throw new Error(`unexpected GET ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const view = render(<StylistConversationHarness />);
+    await screen.findByRole('textbox', { name: 'Message input' });
+
+    await sendTurn('First question');
+    await waitFor(() => expect(historyReads).toBe(2));
+
+    view.unmount();
+    held.resolve(json(historyPage('2', canonical)));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    // A fresh mount reads the canonical history at revision 2 and can send
+    // immediately; the discarded mount's gate is not inherited.
+    render(<StylistConversationHarness />);
+    await waitFor(() => expect(screen.getByText('First reply.')).toBeInTheDocument());
+    await sendTurn('Second question');
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]!.forwardedProps.runConfig.anywear.expectedRevision).toBe('2');
+  });
+});

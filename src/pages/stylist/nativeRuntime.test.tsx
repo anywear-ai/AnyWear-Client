@@ -1320,11 +1320,11 @@ describe('PARK-SNAPSHOT-01 a run-scoped park MESSAGES_SNAPSHOT never replaces th
 });
 
 /** A delegated reply node in the Agent's fixed payload shape (root + child records + links). */
-function delegatedReplyNode(): TreeFixtureNode {
+function delegatedReplyNode(parentId = 'U1', ordinal = '2'): TreeFixtureNode {
   return {
     nodeId: 'A-delegated',
-    parentId: 'U1',
-    ordinal: '2',
+    parentId,
+    ordinal,
     kind: 'assistant',
     messages: [
       { id: 'root-reasoning', role: 'reasoning', content: 'I will inspect the wardrobe.' },
@@ -1377,6 +1377,70 @@ const DELEGATED_QUESTION = 'Show me my wardrobe.';
 function seedDelegatedImageUrls(): void {
   chatImageUrlCache.set('img-root', 'https://img.test/root.png');
   chatImageUrlCache.set('img-child', 'https://img.test/child.png');
+}
+
+const LIVE_DELEGATED_TURN = 'What warm coat works for the gallery?';
+
+/**
+ * One live delegated reply: root reasoning/text, the task call, a parented
+ * child transcript (reasoning, text, tool call/result, image activity), the
+ * task result, a root fallback tool and the root image activity.
+ */
+function delegatedLiveEvents(): Record<string, unknown>[] {
+  let seq = 0;
+  const at = (body: Record<string, unknown>): Record<string, unknown> => event(++seq, body);
+  const child = { subagentRunId: 'child-1' };
+  return [
+    at({ type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+    at({ type: 'REASONING_START', messageId: 'root-reason' }),
+    at({ type: 'REASONING_MESSAGE_START', messageId: 'root-reason', role: 'reasoning' }),
+    at({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'root-reason', delta: 'I will inspect the wardrobe.' }),
+    at({ type: 'REASONING_MESSAGE_END', messageId: 'root-reason' }),
+    at({ type: 'REASONING_END', messageId: 'root-reason' }),
+    at({ type: 'TEXT_MESSAGE_START', messageId: 'A-delegated', role: 'assistant' }),
+    at({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'A-delegated', delta: 'Let me check your wardrobe.' }),
+    at({ type: 'TEXT_MESSAGE_END', messageId: 'A-delegated' }),
+    at({ type: 'TOOL_CALL_START', toolCallId: 'call-task', toolCallName: 'task', parentMessageId: 'A-delegated' }),
+    at({ type: 'TOOL_CALL_ARGS', toolCallId: 'call-task', delta: '{"subagent_type":"wardrobe_scout"}' }),
+    at({ type: 'TOOL_CALL_END', toolCallId: 'call-task' }),
+    at({ type: 'SUBAGENT_STARTED', subagentRunId: 'child-1', name: 'wardrobe_scout', parentToolCallId: 'call-task' }),
+    at({ type: 'REASONING_START', messageId: 'child-reasoning', ...child }),
+    at({ type: 'REASONING_MESSAGE_START', messageId: 'child-reasoning', role: 'reasoning', ...child }),
+    at({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'child-reasoning', delta: 'Search the coat first.', ...child }),
+    at({ type: 'REASONING_MESSAGE_END', messageId: 'child-reasoning', ...child }),
+    at({ type: 'REASONING_END', messageId: 'child-reasoning', ...child }),
+    at({ type: 'TEXT_MESSAGE_START', messageId: 'child-text', role: 'assistant', ...child }),
+    at({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'child-text', delta: 'Found a warm coat.', ...child }),
+    at({ type: 'TEXT_MESSAGE_END', messageId: 'child-text', ...child }),
+    at({
+      type: 'TOOL_CALL_START', toolCallId: 'child-tool', toolCallName: 'query_wardrobe',
+      parentMessageId: 'child-text', ...child,
+    }),
+    at({ type: 'TOOL_CALL_ARGS', toolCallId: 'child-tool', delta: '{"query":"coat"}', ...child }),
+    at({ type: 'TOOL_CALL_END', toolCallId: 'child-tool', ...child }),
+    at({
+      type: 'TOOL_CALL_RESULT', toolCallId: 'child-tool', content: '{"items":["coat"]}',
+      role: 'tool', messageId: 'child-tool:result', ...child,
+    }),
+    at({
+      type: 'ACTIVITY_SNAPSHOT', messageId: 'child-activity', activityType: 'anywear.image',
+      replace: true, content: { version: 1, images: [{ imageId: 'img-child' }] }, ...child,
+    }),
+    at({ type: 'SUBAGENT_FINISHED', subagentRunId: 'child-1' }),
+    at({ type: 'TOOL_CALL_RESULT', toolCallId: 'call-task', content: 'null', role: 'tool', messageId: 'call-task:result' }),
+    at({ type: 'TOOL_CALL_START', toolCallId: 'call-images', toolCallName: 'show_wardrobe_images' }),
+    at({ type: 'TOOL_CALL_ARGS', toolCallId: 'call-images', delta: '{}' }),
+    at({ type: 'TOOL_CALL_END', toolCallId: 'call-images' }),
+    at({
+      type: 'TOOL_CALL_RESULT', toolCallId: 'call-images', content: '{"images":[]}',
+      role: 'tool', messageId: 'call-images:result',
+    }),
+    at({
+      type: 'ACTIVITY_SNAPSHOT', messageId: 'root-activity', activityType: 'anywear.image',
+      replace: true, content: { version: 1, images: [{ imageId: 'img-root' }] },
+    }),
+    at({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }),
+  ];
 }
 
 describe('TREE-DELEGATED-RELOAD-01 a delegated #509 TaskCard survives native tree-history reload', () => {
@@ -1474,5 +1538,84 @@ describe('TREE-DELEGATED-RELOAD-01 a delegated #509 TaskCard survives native tre
     expect(entries.filter((entry) => entry.parentId === null).map((entry) => entry.message.id)).toEqual(['U1']);
     expect(entryPath(entries, 'A2')).toEqual(['U1', 'A-delegated', 'U2', 'A2']);
     expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
+  });
+
+  it('keeps the delegated TaskCard from a live stream through tree reload and the next turn', async () => {
+    seedDelegatedImageUrls();
+    current = world({ nodes: [userNode('U1', null, '1', DELEGATED_QUESTION)], headId: 'U1' });
+    current.onPost = () => sse(delegatedLiveEvents());
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByText(DELEGATED_QUESTION)).toBeInTheDocument();
+    await sendTurn(LIVE_DELEGATED_TURN);
+    await waitFor(() => expect(document.querySelector('[data-slot="task-card"]')).not.toBeNull());
+
+    // Live render: root text/reasoning, the task card, root image and the
+    // generic fallback group (the task itself is nested under the card).
+    expect(screen.getByText('Let me check your wardrobe.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="reasoning-root"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="anywear-image-item"][data-image-id="img-root"]')).not.toBeNull();
+    expect(await screen.findByRole('button', { name: /1 tool call/ })).toBeInTheDocument();
+    expect(screen.queryByText('2 tool calls')).toBeNull();
+    const liveCard = document.querySelector<HTMLElement>('[data-slot="task-card"]')!;
+    const liveHeader = liveCard.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    fireEvent.click(liveHeader);
+    const liveTranscript = liveCard.querySelector<HTMLElement>('[data-slot="task-card-transcript"]');
+    expect(liveTranscript).not.toBeNull();
+    expect(liveTranscript).toHaveTextContent('Found a warm coat.');
+    expect(liveTranscript).toHaveTextContent('query_wardrobe');
+    expect(liveTranscript!.querySelector('[data-slot="reasoning-root"]')).not.toBeNull();
+    expect(liveTranscript!.querySelector('[data-slot="anywear-image-item"][data-image-id="img-child"]')).not.toBeNull();
+    const liveEntries = lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[];
+    expect(liveEntries.filter((entry) => entry.parentId === null).map((entry) => entry.message.id)).toEqual(['U1']);
+    const liveUser = liveEntries.find((entry) => entry.message.role === 'user' && entry.message.id !== 'U1')!;
+    expect(liveUser.parentId).toBe('U1');
+    const liveAssistant = liveEntries.find((entry) => entry.message.role === 'assistant')!;
+    expect(entryPath(liveEntries, liveAssistant.message.id)).toEqual(['U1', liveUser.message.id, liveAssistant.message.id]);
+    expect(current.posts).toHaveLength(1);
+
+    // Reload from the terminal tree node shape: the admitted Turn-2 user node
+    // (U2) sits between the prior U1 and the stored delegated assistant node.
+    cleanup();
+    current.nodes = [
+      userNode('U1', null, '1', DELEGATED_QUESTION),
+      userNode('U2', 'U1', '2', LIVE_DELEGATED_TURN),
+      delegatedReplyNode('U2', '3'),
+    ];
+    current.headId = 'A-delegated';
+    // The reload has no active run; the next turn uses the default success reply.
+    current.onPost = undefined;
+    renderConversation();
+    expect(await screen.findByText('Let me check your wardrobe.')).toBeInTheDocument();
+    expect(screen.getByText(LIVE_DELEGATED_TURN)).toBeInTheDocument();
+    expect(screen.getByText(DELEGATED_QUESTION)).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="task-card"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="anywear-image-item"][data-image-id="img-root"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="reasoning-root"]')).not.toBeNull();
+    const reloadedCard = document.querySelector<HTMLElement>('[data-slot="task-card"]')!;
+    fireEvent.click(reloadedCard.querySelector<HTMLButtonElement>('button[aria-expanded]')!);
+    const reloadedTranscript = reloadedCard.querySelector<HTMLElement>('[data-slot="task-card-transcript"]');
+    expect(reloadedTranscript).not.toBeNull();
+    expect(reloadedTranscript).toHaveTextContent('Found a warm coat.');
+    expect(reloadedTranscript).toHaveTextContent('query_wardrobe');
+    expect(reloadedTranscript!.querySelector('[data-slot="anywear-image-item"][data-image-id="img-child"]')).not.toBeNull();
+    const reloadedEntries = lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[];
+    expect(reloadedEntries.filter((entry) => entry.parentId === null).map((entry) => entry.message.id)).toEqual(['U1']);
+    expect(entryPath(reloadedEntries, 'A-delegated')).toEqual(['U1', 'U2', 'A-delegated']);
+    expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
+
+    // The next turn with the default success reply must keep the prior card,
+    // root text, reasoning and root image on the same path.
+    await sendTurn('What about shoes?');
+    expect(await screen.findByText('Reply.')).toBeInTheDocument();
+    expect(screen.getByText('Let me check your wardrobe.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="task-card"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="anywear-image-item"][data-image-id="img-root"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="reasoning-root"]')).not.toBeNull();
+    const afterEntries = lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[];
+    expect(afterEntries.filter((entry) => entry.parentId === null).map((entry) => entry.message.id)).toEqual(['U1']);
+    expect(entryPath(afterEntries, 'A-delegated')).toEqual(['U1', 'U2', 'A-delegated']);
+    expect(current.posts).toHaveLength(2);
+    expect(current.posts[1]!.body.messages).not.toHaveLength(0);
   });
 });

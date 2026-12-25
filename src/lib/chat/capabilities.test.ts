@@ -128,4 +128,32 @@ describe('#549 native_thread_tree capability', () => {
   ])('fails closed on malformed declaration %o', (body) => {
     expect(parseNativeThreadTreeCapability(body)).toBeNull();
   });
+
+  it('keeps the native tree floor at or above the retained selection floor, carries no retired flags and is reached by the compiled Client', () => {
+    const body = {
+      native_thread_tree: { version: 1, min_client_version: 25 },
+      try_on_selection: { version: 1, min_client_version: 24 },
+      image_input: { available: false },
+      image_output: { max_images_per_message: 4 },
+      conversations: { version: 1, enabled: true },
+      // Retired #528 members: an older Agent may still send them; the parsed
+      // capability must not carry them into this Client's contract.
+      edit: { version: 1 },
+      retry: { version: 1 },
+      revision_cursor: 'stale-cursor',
+    };
+    const native = parseNativeThreadTreeCapability(body);
+    const selection = parseTryOnSelectionCapability(body);
+    expect(native).toEqual({ version: 1, minClientVersion: 25 });
+    expect(selection).toEqual({ version: 1, minClientVersion: 24 });
+    expect(native!.minClientVersion).toBeGreaterThanOrEqual(selection!.minClientVersion);
+    expect(native!.minClientVersion).toBeGreaterThanOrEqual(24);
+    expect(CLIENT_VERSION).toBeGreaterThanOrEqual(native!.minClientVersion);
+    expect(tryOnSelectionEnabled(selection, CLIENT_VERSION)).toBe(true);
+    const parsed = parseChatCapabilities(body)!;
+    expect(parsed.nativeThreadTree).toEqual(native);
+    expect(parsed.tryOnSelection).toEqual(selection);
+    expect(Object.keys(parsed).sort()).toEqual(['imageInput', 'imageOutput', 'nativeThreadTree', 'tryOnSelection']);
+    expect(JSON.stringify(parsed)).not.toMatch(/revision_cursor|revisionCursor|"edit"|"retry"/);
+  });
 });

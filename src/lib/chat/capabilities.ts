@@ -45,3 +45,28 @@ export function tryOnSelectionEnabled(
   if (!Number.isSafeInteger(clientVersion) || clientVersion < 0) return false;
   return clientVersion >= capability.minClientVersion;
 }
+
+/**
+ * The Phase 2 tree-transport feature declaration:
+ * `native_thread_tree: { version: 1, min_client_version: N }`.
+ *
+ * It is a feature declaration, not a compatibility gate: the compiled
+ * Client-version floor refuses old builds at the Agent boundary, and a missing
+ * or malformed member never selects an old transcript reader.
+ */
+export const NATIVE_THREAD_TREE_VERSION = 1;
+
+export interface NativeThreadTreeCapability {
+  readonly version: typeof NATIVE_THREAD_TREE_VERSION;
+  readonly minClientVersion: number;
+}
+
+export function parseNativeThreadTreeCapability(body: unknown): NativeThreadTreeCapability | null {
+  if (!isRecord(body)) return null;
+  const raw = body.native_thread_tree;
+  if (!isRecord(raw)) return null;
+  if (raw.version !== NATIVE_THREAD_TREE_VERSION) return null;
+  const min = raw.min_client_version;
+  if (typeof min !== 'number' || !Number.isSafeInteger(min) || min < 0) return null;
+  return { version: NATIVE_THREAD_TREE_VERSION, minClientVersion: min };
+}

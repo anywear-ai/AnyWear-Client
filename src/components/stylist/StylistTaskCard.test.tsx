@@ -23,11 +23,10 @@ import {
 import { Thread } from '@/components/assistant-ui/elements/thread.aui';
 import StylistImageDataRenderer from './StylistImageDataRenderer';
 import StylistTaskGroup from './StylistTaskCard';
-import VerifiedAssistantMessage from './VerifiedAssistantMessage';
+import { SessionAssistantMessage } from './SessionThread';
 import { ChatImageServiceContext } from './chat-image-context';
 import { ChildGateApprovalContext, type ChildGateResponder } from './delegated-approval-context';
 import { StylistRunTruthContext, type StylistRunTruth } from './stylist-run-activity-context';
-import { settleUnattachedActionState } from '@/lib/chat/local-history';
 import { VtoSelectionContext, type VtoSelectionContextValue } from './vto-selection-context';
 
 type Subscriber = Record<string, ((payload: any) => void) | undefined>;
@@ -143,7 +142,7 @@ function DelegatedThread({
             <StylistImageDataRenderer />
             <Thread
               autoFocus={false}
-              components={{ AssistantMessage: VerifiedAssistantMessage, TaskGroup: StylistTaskGroup }}
+              components={{ AssistantMessage: SessionAssistantMessage, TaskGroup: StylistTaskGroup }}
             />
           </StylistRunTruthContext.Provider>
         </ChildGateApprovalContext.Provider>
@@ -320,11 +319,10 @@ describe('#509 task card: live delegated work', () => {
     expect(root.contains(bars[0]!)).toBe(true);
     const bar = bars[0] as HTMLElement;
     expect(within(bar).getByRole('button', { name: 'Copy' })).toBeInTheDocument();
-    // #528: no message-level Refresh/Reload exists any more. The Retry action
-    // is composed only by the active SessionThread (newest reply, operations
-    // allowing it), never by this legacy assistant composition.
+    // #549: the native Reload action is the official ActionBarPrimitive.Reload;
+    // the retired Retry/Refresh names never exist.
     expect(within(bar).queryByRole('button', { name: 'Refresh' })).toBeNull();
-    expect(within(bar).queryByRole('button', { name: 'Reload' })).toBeNull();
+    expect(within(bar).getByRole('button', { name: 'Reload' })).toBeInTheDocument();
     expect(within(bar).queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(within(bar).getByRole('button', { name: 'More' })).toBeInTheDocument();
 
@@ -864,9 +862,13 @@ describe('#509 task card: rebuilt view of an authoritatively active run', () => 
     { id: 'cm1', role: 'assistant', subagentRunId: 'child-1', content: 'Still looking for the coat.' },
   ];
   const links = new Map<string, string | undefined>([['child-1', 'tc-task']]);
-  const converted = settleUnattachedActionState(
-    (fromAgUiSnapshotMessages as any)(inFlight, { showThinking: true, joinAdjacentAssistantMessages: true }, links),
-  );
+  const converted = ((fromAgUiSnapshotMessages as any)(
+    inFlight, { showThinking: true, joinAdjacentAssistantMessages: true }, links,
+  ) as any[]).map((message) => (
+    // A stored terminal node carries its explicit status; the converter itself
+    // cannot restore it (the history adapter applies it).
+    message.role === 'assistant' ? { ...message, status: { type: 'complete', reason: 'unknown' } } : message
+  ));
   const history: ThreadHistoryAdapter = {
     load: async () => ExportedMessageRepository.fromArray(converted as any),
     append: async () => undefined,
@@ -904,8 +906,8 @@ describe('#509 task card: rebuilt view of an authoritatively active run', () => 
       ...inFlight,
       { id: 'tc-task:result', role: 'tool', toolCallId: 'tc-task', content: 'null' },
     ];
-    const settled = settleUnattachedActionState(
-      (fromAgUiSnapshotMessages as any)(settledRaw, { showThinking: true, joinAdjacentAssistantMessages: true }, links),
+    const settled = (fromAgUiSnapshotMessages as any)(
+      settledRaw, { showThinking: true, joinAdjacentAssistantMessages: true }, links,
     );
     const settledHistory: ThreadHistoryAdapter = {
       load: async () => ExportedMessageRepository.fromArray(settled as any),
@@ -929,8 +931,8 @@ describe('#509 task card: transport/run truth beats the synthetic runtime state'
     { id: 'cm1', role: 'assistant', subagentRunId: 'child-1', content: 'Still looking for the coat.' },
   ];
   const links = new Map<string, string | undefined>([['child-1', 'tc-task']]);
-  const rebuilt = settleUnattachedActionState(
-    (fromAgUiSnapshotMessages as any)(inFlight, { showThinking: true, joinAdjacentAssistantMessages: true }, links),
+  const rebuilt = (fromAgUiSnapshotMessages as any)(
+    inFlight, { showThinking: true, joinAdjacentAssistantMessages: true }, links,
   );
   // What the pinned runtime leaves after a dropped stream: it synthesizes
   // RUN_ERROR and marks the nested child incomplete/error with that message.
@@ -1002,8 +1004,8 @@ describe('#509 task card: transport/run truth beats the synthetic runtime state'
       ...inFlight,
       { id: 'tc-task:result', role: 'tool', toolCallId: 'tc-task', content: 'null' },
     ];
-    const settled = settleUnattachedActionState(
-      (fromAgUiSnapshotMessages as any)(settledRaw, { showThinking: true, joinAdjacentAssistantMessages: true }, links),
+    const settled = (fromAgUiSnapshotMessages as any)(
+      settledRaw, { showThinking: true, joinAdjacentAssistantMessages: true }, links,
     );
     render(<DelegatedThread agent={scriptedAgent(() => undefined).agent} history={asHistory(settled)} runTruth="reconnecting" />);
     await flushMany(8);

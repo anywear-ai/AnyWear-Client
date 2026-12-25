@@ -5,6 +5,7 @@ import { CHAT_CAPABILITIES } from './mock-boundaries';
 export const LAYER_CAPABILITIES = {
   ...CHAT_CAPABILITIES,
   conversations: { version: 1, enabled: true },
+  native_thread_tree: { version: 1, min_client_version: 25 },
 };
 
 const MOCK_ISSUER = 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_mockpool';
@@ -29,9 +30,14 @@ export interface LayerWireTurn {
   readonly runId: string;
   readonly threadId: string;
   readonly turnId: string | null;
-  /** The canonical Option B user occurrence (id `user:<runId>:<index>`). */
+  /** The newly admitted user wire message, or null for a reload. */
   readonly user: Record<string, unknown> | null;
+  /** The branch parent of the turn's user node (deepest known node). */
+  readonly userParentId: string | null;
+  /** The user node a reload's assistant attempt branches from. */
+  readonly parentUserId: string | null;
   readonly text: string;
+  readonly textMessageId: string | null;
   readonly images: readonly Record<string, unknown>[];
   readonly status: string;
   readonly terminal: boolean;
@@ -49,16 +55,11 @@ const EMPTY_WIRE: LayerWireState = { turns: [], revision: 0 };
 
 /**
  * Installs the in-page Agent wire recorder. It wraps `window.fetch` so every
- * `POST /chat` the page makes is recorded: the admitted user message, the run's
- * id once `RUN_STARTED` names it, each committed assistant text delta, every
- * `anywear.image` activity and the terminal status. The browser-side recorder
- * is what lets `GET /chat/threads/{id}/messages` and
- * `GET /chat/runs/{id}/events` answer with the state the test's own `/chat`
- * stream produced (#528's canonical settle re-reads both after `RUN_FINISHED`).
- *
- * `installLayerRoutes` calls this before its routes. A spec that patches
- * `window.fetch` itself (a manually driven stream) calls it again *after* its
- * own patch so the recorder sits outermost; the guard prevents double records.
+ * `POST /chat` the page makes is recorded: the admitted user wire message, the
+ * run's id once `RUN_STARTED` names it, each committed assistant text delta,
+ * every `anywear.image` activity and the terminal status. The tree read served
+ * by `installLayerRoutes` is built from this recorded state, mirroring the
+ * server-owned parented thread tree.
  */
 export function browserStylistWireRecorder(): void {
   const w = window as unknown as {
@@ -77,71 +78,82 @@ export function browserStylistWireRecorder(): void {
     const seq = anywear?.seq;
     return typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0 ? seq : null;
   };
+
+  const nodeIdsFor = (turns: Record<string, unknown>[], threadId: string): Set<string> => {
+    const ids = new Set<string>();
+    for (const turn of turns) {
+      if (turn.threadId !== threadId) continue;
+      const user = turn.user as Record<string, unknown> | null | undefined;
+      if (user !== null && user !== undefined && typeof user.id === 'string') ids.add(user.id);
+      if (typeof turn.textMessageId === 'string') ids.add(turn.textMessageId);
+    }
+    return ids;
+  };
+
   let activeRunId: string | null = null;
   const record = (
     post: {
       threadId: string;
       turnId: string | null;
       lastUser: Record<string, unknown> | null;
-      editTargetUserId: string | null;
-      retryTargetAssistantId: string | null;
+      resuming: boolean;
+      messageIds: string[];
     },
     event: Record<string, unknown>,
   ): void => {
     const type = event.type;
     if (typeof type !== 'string') return;
+    const turns = wire.turns as Array<Record<string, unknown>>;
     let turn: Record<string, unknown> | undefined;
     if (type === 'RUN_STARTED') {
       const runId = String(event.runId ?? '').split('#')[0];
       if (runId === '') return;
-      turn = (wire.turns as Array<Record<string, unknown>>).find((candidate) => candidate.runId === runId);
+      turn = turns.find((candidate) => candidate.runId === runId);
       if (turn === undefined) {
-        // #528 newest-leaf Retry: the candidate adds no user occurrence and,
-        // on success, replaces the reply it targets (see RUN_FINISHED below).
-        const retrying = post.retryTargetAssistantId !== null;
-        // #528 destructive Edit: an accepted editTarget retires the target user
-        // occurrence and every later canonical row before the new run's turn
-        // is admitted. The new run then owns the edited occurrence only.
-        if (post.editTargetUserId !== null) {
-          const target = post.editTargetUserId;
-          const at = (wire.turns as Array<Record<string, unknown>>).findIndex((candidate) => {
-            const user = candidate.user as Record<string, unknown> | null | undefined;
-            return user !== null && user !== undefined && user.id === target;
-          });
-          if (at >= 0) (wire.turns as Array<Record<string, unknown>>).splice(at);
+        const known = nodeIdsFor(turns, post.threadId);
+        const lastUserId = post.lastUser !== null && typeof post.lastUser.id === 'string'
+          ? post.lastUser.id
+          : null;
+        const newUser = !post.resuming
+          && post.lastUser !== null
+          && lastUserId !== null
+          && !known.has(lastUserId);
+        let deepestKnown: string | null = null;
+        for (let index = post.messageIds.length - 1; index >= 0; index -= 1) {
+          const id = post.messageIds[index]!;
+          if (known.has(id)) { deepestKnown = id; break; }
         }
+        const parentUserId = newUser ? null : lastUserId ?? deepestKnown;
         turn = {
           runId,
           threadId: post.threadId,
           turnId: post.turnId,
-          user: retrying || post.lastUser === null ? null : { ...post.lastUser, id: `user:${runId}:0` },
-          retryTargetAssistantId: post.retryTargetAssistantId,
+          user: newUser ? { ...post.lastUser } : null,
+          userParentId: newUser ? deepestKnown : null,
+          parentUserId,
           text: '',
+          textMessageId: null,
           images: [],
           status: 'running',
           terminal: false,
           lastSeq: 0,
           events: [],
         };
-        wire.turns.push(turn);
+        turns.push(turn);
         wire.revision += 1;
-      }
-      activeRunId = runId;
-      // Another attempt of the same durable run (a resume) starts running again.
-      if (turn.terminal === true) {
+      } else if (turn.terminal === true) {
         turn.status = 'running';
         turn.terminal = false;
       }
+      activeRunId = runId;
     } else {
       if (activeRunId === null) return;
-      turn = (wire.turns as Array<Record<string, unknown>>).find((candidate) => candidate.runId === activeRunId);
+      turn = turns.find((candidate) => candidate.runId === activeRunId);
     }
     if (turn === undefined) return;
-    if (type === 'CUSTOM' && event.name === 'anywear.user_message') {
-      const value = event.value as Record<string, unknown> | undefined;
-      const message = value?.message as Record<string, unknown> | undefined;
-      if (message !== undefined && message !== null && typeof message === 'object' && message.role === 'user') {
-        turn.user = { ...message, id: `user:${String(turn.runId)}:0` };
+    if (type === 'TEXT_MESSAGE_START' || type === 'TEXT_MESSAGE_CONTENT') {
+      if (event.subagentRunId === undefined && typeof event.messageId === 'string' && event.messageId !== '') {
+        if (typeof turn.textMessageId !== 'string') turn.textMessageId = event.messageId;
       }
     }
     if (type === 'TEXT_MESSAGE_CONTENT' && typeof event.delta === 'string' && event.subagentRunId === undefined) {
@@ -160,26 +172,15 @@ export function browserStylistWireRecorder(): void {
     }
     if (type === 'RUN_FINISHED') {
       const outcome = event.outcome as Record<string, unknown> | undefined;
-      if (outcome?.type === 'success') {
-        if (typeof turn.retryTargetAssistantId === 'string') {
-          // Success-only activation: clear the newest preceding committed
-          // assistant reply's text/images; a failed candidate clears nothing.
-          const turns = wire.turns as Array<Record<string, unknown>>;
-          for (let index = turns.indexOf(turn) - 1; index >= 0; index -= 1) {
-            const candidate = turns[index]!;
-            if (String(candidate.text ?? '') !== ''
-              || (Array.isArray(candidate.images) && candidate.images.length > 0)) {
-              candidate.text = '';
-              candidate.images = [];
-              break;
-            }
-          }
-        }
-        turn.status = 'succeeded';
-        turn.terminal = true;
-      } else if (outcome?.type === 'interrupt') {
+      if (outcome?.type === 'interrupt') {
         turn.status = 'waiting_approval';
         turn.terminal = false;
+      } else if (outcome?.type === 'cancelled') {
+        turn.status = 'cancelled';
+        turn.terminal = true;
+      } else if (outcome?.type === 'success') {
+        turn.status = 'succeeded';
+        turn.terminal = true;
       } else {
         turn.status = 'succeeded';
         turn.terminal = true;
@@ -235,23 +236,16 @@ export function browserStylistWireRecorder(): void {
     }
     const messages = Array.isArray(body.messages) ? body.messages as Array<Record<string, unknown>> : [];
     const lastUser = [...messages].reverse().find((message) => message?.role === 'user') ?? null;
+    const messageIds = messages
+      .map((message) => message?.id)
+      .filter((id): id is string => typeof id === 'string');
     const forwarded = (body.forwardedProps ?? {}) as Record<string, unknown>;
-    const runConfig = (forwarded.runConfig ?? {}) as Record<string, unknown>;
-    const anywearConfig = (runConfig.anywear ?? {}) as Record<string, unknown>;
-    const editTarget = anywearConfig.editTarget as Record<string, unknown> | undefined;
-    const retryTarget = anywearConfig.retryTarget as Record<string, unknown> | undefined;
     const post = {
       threadId: typeof body.threadId === 'string' ? body.threadId : '',
       turnId: typeof forwarded.turnId === 'string' ? forwarded.turnId : null,
       lastUser,
-      editTargetUserId: editTarget !== undefined && editTarget !== null
-        && typeof editTarget.targetUserId === 'string'
-        ? editTarget.targetUserId
-        : null,
-      retryTargetAssistantId: retryTarget !== undefined && retryTarget !== null
-        && typeof retryTarget.targetAssistantId === 'string'
-        ? retryTarget.targetAssistantId
-        : null,
+      resuming: Array.isArray(body.resume) && body.resume.length > 0,
+      messageIds,
     };
     const response = await original(input, init);
     const contentType = response.headers.get('content-type') ?? '';
@@ -327,8 +321,6 @@ async function readWire(page: Page): Promise<LayerWireState> {
     const state = (window as unknown as { __anywearStylistWire?: unknown }).__anywearStylistWire;
     return state === undefined ? null : JSON.parse(JSON.stringify(state)) as unknown;
   });
-  // The recorder flags its in-flight `__attached` latch on the same objects;
-  // only the declared transcript fields cross into the envelope.
   if (value === null || typeof value !== 'object') return EMPTY_WIRE;
   const raw = value as { turns?: unknown[]; revision?: unknown };
   const turns: LayerWireTurn[] = [];
@@ -341,7 +333,10 @@ async function readWire(page: Page): Promise<LayerWireState> {
       threadId: turn.threadId,
       turnId: typeof turn.turnId === 'string' ? turn.turnId : null,
       user: turn.user !== null && typeof turn.user === 'object' ? turn.user as Record<string, unknown> : null,
+      userParentId: typeof turn.userParentId === 'string' ? turn.userParentId : null,
+      parentUserId: typeof turn.parentUserId === 'string' ? turn.parentUserId : null,
       text: typeof turn.text === 'string' ? turn.text : '',
+      textMessageId: typeof turn.textMessageId === 'string' ? turn.textMessageId : null,
       images: Array.isArray(turn.images) ? turn.images as Record<string, unknown>[] : [],
       status: typeof turn.status === 'string' ? turn.status : 'unknown',
       terminal: turn.terminal === true,
@@ -352,45 +347,68 @@ async function readWire(page: Page): Promise<LayerWireState> {
   return { turns, revision: typeof raw.revision === 'number' ? raw.revision : 0 };
 }
 
-/** The canonical assistant/activity rows a run's journal-folded steps expose. */
-export function canonicalAssistantRows(turn: LayerWireTurn): Record<string, unknown>[] {
-  // Only a run that reached a successful terminal state owns canonical reply
-  // rows. A cancelled/failed/partial run contributes its admitted user
-  // occurrence and nothing else; its partial journal output is not a reply.
-  if (turn.status !== 'succeeded') return [];
-  if (turn.text === '' && turn.images.length === 0) return [];
-  return [
-    { id: `history:${turn.runId}:0`, role: 'assistant', content: turn.text },
-    ...(turn.images.length === 0 ? [] : [{
-      id: `history:${turn.runId}:0:image`,
-      role: 'activity',
-      activityType: 'anywear.image',
-      content: { version: 1, images: turn.images },
-    }]),
-  ];
-}
-
-/** The #528 canonical page for one thread, from the recorded wire. */
-export function canonicalHistoryPage(wire: LayerWireState, threadId: string): Record<string, unknown> {
+/** The parented tree page for one thread, built from the recorded wire. */
+export function wireTreePage(wire: LayerWireState, threadId: string): Record<string, unknown> {
+  const nodes: Array<Record<string, unknown>> = [];
   const turns = wire.turns.filter((turn) => turn.threadId === threadId);
-  const messages: Array<Record<string, unknown>> = [];
   for (const turn of turns) {
-    if (turn.user !== null) {
-      messages.push({ run_id: turn.runId, message: turn.user, occurrence_id: turn.user.id });
+    const createdAt = '2026-12-25T00:00:00.000Z';
+    if (turn.user !== null && typeof turn.user.id === 'string') {
+      nodes.push({
+        node_id: turn.user.id,
+        parent_id: turn.userParentId,
+        ordinal: String(nodes.length + 1),
+        kind: 'user',
+        run_id: turn.runId,
+        payload: { version: 1, messages: [turn.user] },
+        created_at: createdAt,
+      });
     }
-    for (const message of canonicalAssistantRows(turn)) messages.push({ run_id: turn.runId, message });
+    const adopted = turn.terminal && typeof turn.textMessageId === 'string';
+    if (adopted) {
+      const messages: Array<Record<string, unknown>> = [
+        { id: turn.textMessageId, role: 'assistant', content: turn.text },
+      ];
+      if (turn.images.length > 0) {
+        messages.push({
+          id: `${turn.textMessageId}:image`,
+          role: 'activity',
+          activityType: 'anywear.image',
+          content: { version: 1, images: turn.images },
+        });
+      }
+      nodes.push({
+        node_id: turn.textMessageId,
+        parent_id: turn.user !== null && typeof turn.user.id === 'string'
+          ? turn.user.id
+          : turn.parentUserId,
+        ordinal: String(nodes.length + 1),
+        kind: 'assistant',
+        run_id: turn.runId,
+        payload: {
+          version: 1,
+          messages,
+          status: turn.status === 'failed'
+            ? { type: 'incomplete', reason: 'error' }
+            : turn.status === 'cancelled'
+              ? { type: 'incomplete', reason: 'cancelled' }
+              : { type: 'complete', reason: 'unknown' },
+        },
+        created_at: createdAt,
+      });
+    }
   }
-  const blocked = turns.some((turn) => !turn.terminal);
-  const hasOccurrence = turns.some((turn) => turn.user !== null);
-  const last = messages[messages.length - 1];
-  const retry = !blocked && last !== undefined
-    && (last.message as Record<string, unknown>).role === 'assistant';
+  const headId = nodes.length === 0 ? null : String(nodes[nodes.length - 1]!.node_id);
+  const active = [...turns].reverse().find((turn) => !turn.terminal);
   return {
     thread_id: threadId,
-    transcript_revision: String(wire.revision),
-    operations: { send: !blocked, edit: !blocked && hasOccurrence, retry },
-    messages,
+    snapshot_ordinal: String(nodes.length),
+    head_id: headId,
+    nodes,
     next_cursor: null,
+    resume: active === undefined
+      ? null
+      : { run_id: active.runId, status: active.status, last_event_seq: active.lastSeq },
   };
 }
 
@@ -402,12 +420,11 @@ function sse(events: readonly Record<string, unknown>[]): string {
  * Browser-only layer harness for specs that exercise the summoned layer. It
  * makes the signed-in Workbench capability-enabled, seeds one server-backed
  * thread so the shared summoned-layer conversation runtime mounts with that
- * thread selected, and answers the canonical #528 reads from the wire the
- * spec's own `/chat` stream produced.
+ * thread selected, and answers the parented tree read from the wire the spec's
+ * own `/chat` stream produced.
  *
  * Register this BEFORE the spec's own mock routes: Playwright resolves routes
- * last-registered-first, so the spec's `/chat` / events / approvals / messages
- * handlers keep precedence.
+ * last-registered-first, so the spec's `/chat` handlers keep precedence.
  */
 export async function installLayerRoutes(page: Page, seed: LayerThreadSeed): Promise<void> {
   await page.addInitScript(browserStylistWireRecorder);
@@ -441,28 +458,34 @@ export async function installLayerRoutes(page: Page, seed: LayerThreadSeed): Pro
     contentType: 'application/json',
     body: JSON.stringify({ thread: summary }),
   }));
-  await page.route(new RegExp(`/chat/threads/${seed.threadId}/messages(\\?.*)?$`), async (route) => {
+  await page.route(new RegExp(`/chat/threads/${seed.threadId}/tree(\\?.*)?$`), async (route) => {
     const wire = await readWire(page);
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify(canonicalHistoryPage(wire, seed.threadId)),
+      body: JSON.stringify(wireTreePage(wire, seed.threadId)),
     });
   });
   await page.route(/\/chat\/runs\/[^/]+\/events(\?.*)?$/, async (route) => {
     const url = new URL(route.request().url());
     const runId = decodeURIComponent(/\/chat\/runs\/([^/]+)\/events/.exec(url.pathname)?.[1] ?? '');
+    const afterSeq = Number(url.searchParams.get('after_seq') ?? '0');
     const wire = await readWire(page);
     const turn = wire.turns.find((candidate) => candidate.runId === runId);
     if (turn === undefined) {
       return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'not_found' }) });
     }
     const accept = route.request().headers().accept ?? '';
+    const stored = turn.events.map((entry) => entry.payload);
     if (accept.includes('text/event-stream')) {
+      const delivered = turn.events
+        .filter((entry) => entry.seq > afterSeq)
+        .map((entry) => entry.payload);
+      void stored;
       return route.fulfill({
         status: 200,
         contentType: 'text/event-stream',
-        body: sse(turn.events.map((entry) => entry.payload)),
+        body: sse(delivered),
       });
     }
     return route.fulfill({
@@ -474,7 +497,6 @@ export async function installLayerRoutes(page: Page, seed: LayerThreadSeed): Pro
         terminal: turn.terminal,
         last_seq: turn.lastSeq,
         events: turn.events,
-        replacement: { version: 1, kind: 'ordinary', target: null },
       }),
     });
   });
@@ -494,10 +516,9 @@ export async function openStylistLayer(page: Page): Promise<void> {
 }
 
 /**
- * Waits until the canonical settle that follows `RUN_FINISHED` has no request
- * still in flight. The live runtime paints the answer first and the settled
- * whole-chain rebuild then replaces those DOM nodes; a spec that measures or
- * clicks a node from the live paint would race the replacement.
+ * Waits until the stored-tree reads have no request still in flight. The
+ * native runtime no longer rebuilds the repository after settlement, so this
+ * is only a network-idle settle for tests that measured during the old rebuild.
  */
 export async function waitForCanonicalSettle(page: Page): Promise<void> {
   await page.waitForLoadState('networkidle');

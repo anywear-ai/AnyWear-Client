@@ -6,7 +6,9 @@ import type {
   PostImagesUploadUrlBody,
 } from '../../api/model';
 import {
+  parseNativeThreadTreeCapability,
   parseTryOnSelectionCapability,
+  type NativeThreadTreeCapability,
   type TryOnSelectionCapability,
 } from './capabilities';
 
@@ -77,6 +79,8 @@ export interface ChatCapabilities {
   readonly imageOutput: { readonly maxImagesPerMessage: number };
   /** The #529 per-gate try-on selection capability, or null when not advertised. */
   readonly tryOnSelection: TryOnSelectionCapability | null;
+  /** The Phase 2 tree-transport feature declaration (not a compatibility gate). */
+  readonly nativeThreadTree: NativeThreadTreeCapability | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -114,6 +118,7 @@ export function parseChatCapabilities(body: unknown): ChatCapabilities | null {
       maxImagesPerMessage: finiteNumber(output.max_images_per_message, 4),
     },
     tryOnSelection: parseTryOnSelectionCapability(body),
+    nativeThreadTree: parseNativeThreadTreeCapability(body),
   };
 }
 

@@ -1,4 +1,5 @@
 import { useChatSessionStore } from '../../store/chatSessionStore';
+import { useChatLayerStore } from '../../store/chatLayerStore';
 
 // The app-owned conversation runtime reads and writes its recovery pointers
 // through this narrow seam. The #517 summoned layer binds it to one thread's
@@ -63,7 +64,18 @@ export function createSessionChatPointerHost(
     setTurnId: (id) => write({ turnId: id }),
     resetConversation: () => write({ durableRunId: null, turnId: null }),
     getThinkingVisible: () => useChatSessionStore.getState().thinkingVisible,
-    hasConversation: () => !options.isDraft,
+    hasConversation: () => {
+      if (!options.isDraft) return true;
+      // A draft's first admitted turn writes its durable run pointer at
+      // RUN_STARTED and the layer moves the selection to `thread`. The host is
+      // stable across that transition, so the answer must read live state:
+      // after admission the same thread id is a persisted conversation whose
+      // tree 404 is a missing thread, not an empty draft.
+      const pointer = useChatSessionStore.getState().pointers[threadId];
+      if ((pointer?.durableRunId ?? null) !== null) return true;
+      const selection = useChatLayerStore.getState().selection;
+      return selection?.kind === 'thread' && selection.id === threadId;
+    },
     subscribe: (listener) => useChatSessionStore.subscribe(listener),
     subscribeTransition: (listener) => {
       let previous = current();

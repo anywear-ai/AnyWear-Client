@@ -1,14 +1,14 @@
 "use client";
 
-// The #517 summoned-layer Thread composition.
+// The #517 summoned-layer Thread composition, updated for #549.
 //
-// It composes the same official assistant-ui primitives as the delivered
-// `StylistThread`, but the pre-#528 controls are NOT RENDERED AT ALL: no
-// earlier-user Edit, no arbitrary-reply Reload/Refresh, no view-original or
-// rollback reveal, and no BranchPicker / branch count. Ordinary new-turn chat,
-// Copy, attachments, official ToolFallback approvals, Stop and error states
-// remain. Nothing here is hidden with CSS — the controls do not exist in the
-// tree or the accessibility tree.
+// It composes the official assistant-ui primitives (`ThreadPrimitive`,
+// `MessagePrimitive`, `ComposerPrimitive`, `ActionBarPrimitive`,
+// `BranchPickerPrimitive`, `ToolFallback`) so the native runtime owns the
+// message tree: the official Edit composer appends an edited sibling branch,
+// ActionBarPrimitive.Reload regenerates an assistant branch, and
+// BranchPickerPrimitive switches the local head. Phone reveals the action bars
+// through the documented `autohide` prop; nothing is hidden with CSS.
 
 import {
   ComposerAddAttachment,
@@ -26,7 +26,6 @@ import {
   ReasoningText,
   ReasoningTrigger,
 } from "@/components/assistant-ui/elements/reasoning.aui";
-import StylistToolCall from "./StylistToolCall";
 import {
   ToolGroupContent,
   ToolGroupRoot,
@@ -38,8 +37,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { DESKTOP_MEDIA_QUERY, useAppMode } from "@/mobile/widthPolicy";
 import {
+  ActionBarMorePrimitive,
   ActionBarPrimitive,
   AuiIf,
+  BranchPickerPrimitive,
   ComposerPrimitive,
   ErrorPrimitive,
   groupPartByType,
@@ -54,11 +55,14 @@ import {
 import {
   ArrowDownIcon,
   ArrowUpIcon,
-  AudioLinesIcon,
   CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   CopyIcon,
+  DownloadIcon,
   Loader2Icon,
   MicIcon,
+  MoreHorizontalIcon,
   PencilIcon,
   RefreshCwIcon,
   SquareIcon,
@@ -77,10 +81,9 @@ import {
   type PropsWithChildren,
 } from "react";
 
+import StylistToolCall from "./StylistToolCall";
 import StylistTaskGroup from "./StylistTaskCard";
 import { useStylistRunTruth } from "./stylist-run-activity-context";
-import { useReplyRefreshControls } from "./reply-refresh-context";
-import { visibleReplyAnchor } from "@/lib/chat/reply-refresh";
 
 export type SessionThreadGroupPart = MessagePrimitive.GroupedParts.GroupPart;
 
@@ -215,10 +218,10 @@ const SessionThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
             !isEmpty &&
               "sticky bottom-0 mt-auto rounded-t-(--composer-radius)",
           )}
-        >
-          <SessionThreadScrollToBottom />
-          <ThreadFollowupSuggestions />
-          <SessionComposer autoFocus={autoFocus} />
+          >
+            <SessionThreadScrollToBottom />
+            <ThreadFollowupSuggestions />
+            <SessionComposer autoFocus={autoFocus} />
           <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
             <SessionThreadSuggestions />
           </AuiIf>
@@ -233,49 +236,9 @@ const SessionThreadMessage: FC = () => {
     useContext(SessionThreadComponentsContext);
   const role = useAuiState((s) => s.message.role);
   const isEditing = useAuiState((s) => s.message.composer.isEditing);
-  const isSpoken = useAuiState((s) => s.message.metadata.modality === "voice");
   if (isEditing) return <SessionEditComposer />;
-  if (isSpoken) return <SpokenMessage />;
   if (role === "user") return <SessionUserMessage />;
   return <AssistantMessageComponent />;
-};
-
-const SpokenMessage: FC = () => {
-  const role = useAuiState((s) => s.message.role);
-  const isSpeaking = useAuiState(
-    (s) =>
-      s.message.role === "assistant" && s.message.status?.type === "running",
-  );
-  return (
-    <MessagePrimitive.Root
-      data-slot="aui_spoken-message-root"
-      data-role={role}
-      className="aui-spoken-message bg-muted/40 mx-2 rounded-xl px-3 py-1.5"
-    >
-      <div className="aui-spoken-message-content text-foreground flex items-start gap-2 text-sm leading-relaxed">
-        <span className="text-muted-foreground mt-1 shrink-0" aria-hidden>
-          {role === "user" ? <MicIcon className="size-3.5" /> : <AudioLinesIcon className="size-3.5" />}
-        </span>
-        <div className="min-w-0 flex-1 wrap-break-word">
-          <MessagePrimitive.Parts
-            components={{
-              Text: ({ text }: { text: string }) => <p className="aui-spoken-message-text m-0">{text}</p>,
-            }}
-          />
-          {isSpeaking && (
-            <span
-              data-slot="aui_spoken-message-indicator"
-              role="status"
-              className="text-muted-foreground ms-1 animate-pulse font-sans motion-reduce:animate-none"
-              aria-label="Assistant is speaking"
-            >
-              ●
-            </span>
-          )}
-        </div>
-      </div>
-    </MessagePrimitive.Root>
-  );
 };
 
 const FOCUSABLE_SELECTOR =
@@ -550,6 +513,15 @@ const SessionThreadReplyStatus: FC = () => {
         <span className="min-w-0 flex-1">
           This response was interrupted before it finished.
         </span>
+        <ThreadPrimitive.Resume asChild>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1.5 border-amber-500/40 bg-transparent hover:bg-amber-500/15 disabled:hidden dark:border-amber-400/30"
+          >
+            Resume
+          </Button>
+        </ThreadPrimitive.Resume>
       </div>
     );
   }
@@ -606,19 +578,13 @@ const SessionUserMessage: FC = () => (
         <SessionUserActionBar />
       </div>
     </div>
+    <SessionBranchPicker className="col-span-full col-start-1 -me-1 justify-end" />
   </MessagePrimitive.Root>
 );
 
-/**
- * #528: the official `ActionBarPrimitive.Edit` affordance, kept on every
- * canonical user occurrence (including earlier ones and on phone) while the
- * server advertises `operations.edit` and nothing is running/parked.
- */
+/** The official user-message Edit affordance, revealed without hover on phone. */
 const SessionUserActionBar: FC = () => {
   const isPhone = useAppMode() === "phone";
-  const controls = useReplyRefreshControls();
-  const messageId = useAuiState((s) => s.message.id);
-  if (controls === null || !controls.canEdit(messageId)) return null;
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning
@@ -634,114 +600,33 @@ const SessionUserActionBar: FC = () => {
   );
 };
 
-/**
- * #528 app-owned Edit composer: the official `ComposerPrimitive` editing
- * message is shown, but its Update button opens the destructive confirmation
- * instead of the official append-sibling `edit()` path. The official form's
- * own Enter submit is intercepted the same way (defaultPrevented stops the
- * official `composer.send()`), so Enter opens the confirmation and never
- * reaches `runtime.append({ parentId, sourceId })`. Cancel keeps the official
- * cancel. Nothing is sent until `Replace message` is confirmed.
- */
-const SessionEditComposer: FC = () => {
-  const controls = useReplyRefreshControls();
-  const messageId = useAuiState((s) => s.message.id);
-  const text = useAuiState((s) => s.composer.text);
-  const editable = controls !== null && controls.canEdit(messageId);
-  return (
-    <MessagePrimitive.Root
-      data-slot="aui_edit-composer-wrapper"
-      className="flex flex-col px-2 [contain-intrinsic-size:auto_200px] [content-visibility:auto]"
-    >
-      <ComposerPrimitive.Root
-        onSubmit={(event) => {
-          // Enter (or any native form submit) must open the same destructive
-          // confirmation the Update button opens. preventDefault makes the
-          // official Root skip its composer.send() append-sibling path.
-          event.preventDefault();
-          if (editable) controls?.requestEdit({ messageId, text });
-        }}
-        className="aui-edit-composer-root border-foreground/10 focus-within:border-foreground/25 ms-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) transition-[border-color]"
-      >
-        <ComposerPrimitive.Input
-          className="aui-edit-composer-input text-foreground min-h-14 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-base outline-none"
-          autoFocus
-          aria-label="Edit message"
-        />
-        <div className="aui-edit-composer-footer mx-2.5 mb-2.5 flex items-center gap-1.5 self-end">
-          <ComposerPrimitive.Cancel asChild>
-            <Button variant="ghost" size="sm" className="h-8 px-3">
-              Cancel
-            </Button>
-          </ComposerPrimitive.Cancel>
-          <Button
-            type="button"
-            size="sm"
-            className="h-8 px-3"
-            disabled={!editable}
-            onClick={() => controls?.requestEdit({ messageId, text })}
-          >
+/** The official native Edit composer: Update appends an edited sibling branch. */
+const SessionEditComposer: FC = () => (
+  <MessagePrimitive.Root
+    data-slot="aui_edit-composer-wrapper"
+    className="flex flex-col px-2 [contain-intrinsic-size:auto_200px] [content-visibility:auto]"
+  >
+    <ComposerPrimitive.Root className="aui-edit-composer-root border-foreground/10 focus-within:border-foreground/25 ms-auto flex w-full max-w-[85%] cursor-text flex-col rounded-(--composer-radius) border bg-(--composer-bg) transition-[border-color]">
+      <ComposerPrimitive.Input
+        className="aui-edit-composer-input text-foreground min-h-14 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-base outline-none"
+        autoFocus
+        aria-label="Edit message"
+      />
+      <div className="aui-edit-composer-footer mx-2.5 mb-2.5 flex items-center gap-1.5 self-end">
+        <ComposerPrimitive.Cancel asChild>
+          <Button variant="ghost" size="sm" className="h-8 px-3">
+            Cancel
+          </Button>
+        </ComposerPrimitive.Cancel>
+        <ComposerPrimitive.Send asChild>
+          <Button size="sm" className="h-8 px-3">
             Update
           </Button>
-        </div>
-      </ComposerPrimitive.Root>
-    </MessagePrimitive.Root>
-  );
-};
-
-const AssistantActionBar: FC<{ focusWithin: boolean }> = ({ focusWithin }) => {
-  const isPhone = useAppMode() === "phone";
-  const controls = useReplyRefreshControls();
-  const anchor = useAuiState((s) => visibleReplyAnchor({
-    id: s.message.id,
-    metadata: s.message.metadata,
-  }));
-  const retry = controls !== null && controls.canRetry(anchor);
-  return (
-    <ActionBarPrimitive.Root
-      hideWhenRunning
-      autohide={isPhone || focusWithin ? "never" : "not-last"}
-      className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in col-start-3 row-start-2 -ms-1 flex gap-1 duration-200 motion-reduce:animate-none"
-    >
-      <ActionBarPrimitive.Copy asChild>
-        <TooltipIconButton tooltip="Copy">
-          <AuiIf condition={(s) => s.message.isCopied}>
-            <CheckIcon className="animate-in zoom-in-50 fade-in duration-200 ease-out motion-reduce:animate-none" />
-          </AuiIf>
-          <AuiIf condition={(s) => !s.message.isCopied}>
-            <CopyIcon className="animate-in zoom-in-75 fade-in duration-150 motion-reduce:animate-none" />
-          </AuiIf>
-        </TooltipIconButton>
-      </ActionBarPrimitive.Copy>
-      <AuiIf condition={(s) => s.thread.capabilities.feedback}>
-        <ActionBarPrimitive.FeedbackPositive asChild>
-          <TooltipIconButton
-            tooltip="Helpful"
-            className="data-[submitted=true]:bg-accent data-[submitted=true]:text-accent-foreground"
-          >
-            <ThumbsUpIcon />
-          </TooltipIconButton>
-        </ActionBarPrimitive.FeedbackPositive>
-        <ActionBarPrimitive.FeedbackNegative asChild>
-          <TooltipIconButton
-            tooltip="Not helpful"
-            className="data-[submitted=true]:bg-accent data-[submitted=true]:text-accent-foreground"
-          >
-            <ThumbsDownIcon />
-          </TooltipIconButton>
-        </ActionBarPrimitive.FeedbackNegative>
-      </AuiIf>
-      {retry && (
-        <TooltipIconButton
-          tooltip="Retry"
-          onClick={() => controls?.beginVerifiedRetry(anchor)}
-        >
-          <RefreshCwIcon />
-        </TooltipIconButton>
-      )}
-    </ActionBarPrimitive.Root>
-  );
-};
+        </ComposerPrimitive.Send>
+      </div>
+    </ComposerPrimitive.Root>
+  </MessagePrimitive.Root>
+);
 
 const SessionDefaultToolGroup: FC<PropsWithChildren<{ group: SessionThreadGroupPart }>> = ({
   group,
@@ -764,7 +649,7 @@ const SessionDefaultToolGroup: FC<PropsWithChildren<{ group: SessionThreadGroupP
 };
 
 const SessionAssistantMessageContent: FC = () => {
-  const { TaskGroup } = useContext(SessionThreadComponentsContext);
+  const { TaskGroup = StylistTaskGroup } = useContext(SessionThreadComponentsContext);
   return (
     <div
       data-slot="aui_assistant-message-content"
@@ -834,16 +719,11 @@ const SessionAssistantMessageContent: FC = () => {
 };
 
 /**
- * The session's committed assistant root: official primitives, no
- * BranchPicker, no Reload/Refresh, no Export menu, no view-original reveal.
+ * The session's assistant message: official primitives with native Edit
+ * (on the user message), Reload and BranchPicker; no app intercept.
  */
 export const SessionAssistantMessage: FC = () => {
   const isPhone = useAppMode() === "phone";
-  // The delivered desktop action bar reveals non-last actions on hover or
-  // keyboard focus. The focus state must live on the message root that owns
-  // the tab stop: an action bar hidden by `autohide="not-last"` cannot receive
-  // focus or mount its own handlers. `focusWithin` flips its autohide to
-  // "never" while focus is inside this message, then back when focus leaves.
   const [actionBarFocusWithin, setActionBarFocusWithin] = useState(false);
   const messageRootRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
@@ -883,13 +763,102 @@ export const SessionAssistantMessage: FC = () => {
       <SessionAssistantMessageContent />
       <div
         data-slot="aui_assistant-message-footer"
-        className="ms-2 flex min-h-7.5 items-center pt-1.5"
+        className="ms-2 flex min-h-7.5 items-center gap-1 pt-1.5"
       >
+        <SessionBranchPicker />
         <AssistantActionBar focusWithin={actionBarFocusWithin} />
       </div>
     </MessagePrimitive.Root>
   );
 };
 
-// The one task-group component the layer passes through its `components`.
-export const SessionTaskGroup: typeof StylistTaskGroup = StylistTaskGroup;
+const AssistantActionBar: FC<{ focusWithin: boolean }> = ({ focusWithin }) => {
+  const isPhone = useAppMode() === "phone";
+  return (
+    <ActionBarPrimitive.Root
+      hideWhenRunning
+      autohide={isPhone || focusWithin ? "never" : "not-last"}
+      className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in col-start-3 row-start-2 -ms-1 flex gap-1 duration-200 motion-reduce:animate-none"
+    >
+      <ActionBarPrimitive.Copy asChild>
+        <TooltipIconButton tooltip="Copy">
+          <AuiIf condition={(s) => s.message.isCopied}>
+            <CheckIcon className="animate-in zoom-in-50 fade-in duration-200 ease-out motion-reduce:animate-none" />
+          </AuiIf>
+          <AuiIf condition={(s) => !s.message.isCopied}>
+            <CopyIcon className="animate-in zoom-in-75 fade-in duration-150 motion-reduce:animate-none" />
+          </AuiIf>
+        </TooltipIconButton>
+      </ActionBarPrimitive.Copy>
+      <AuiIf condition={(s) => s.thread.capabilities.feedback}>
+        <ActionBarPrimitive.FeedbackPositive asChild>
+          <TooltipIconButton
+            tooltip="Helpful"
+            className="data-[submitted=true]:bg-accent data-[submitted=true]:text-accent-foreground"
+          >
+            <ThumbsUpIcon />
+          </TooltipIconButton>
+        </ActionBarPrimitive.FeedbackPositive>
+        <ActionBarPrimitive.FeedbackNegative asChild>
+          <TooltipIconButton
+            tooltip="Not helpful"
+            className="data-[submitted=true]:bg-accent data-[submitted=true]:text-accent-foreground"
+          >
+            <ThumbsDownIcon />
+          </TooltipIconButton>
+        </ActionBarPrimitive.FeedbackNegative>
+      </AuiIf>
+      <ActionBarPrimitive.Reload asChild>
+        <TooltipIconButton tooltip="Reload">
+          <RefreshCwIcon />
+        </TooltipIconButton>
+      </ActionBarPrimitive.Reload>
+      <ActionBarMorePrimitive.Root>
+        <ActionBarMorePrimitive.Trigger asChild>
+          <TooltipIconButton tooltip="More" className="data-[state=open]:bg-accent">
+            <MoreHorizontalIcon />
+          </TooltipIconButton>
+        </ActionBarMorePrimitive.Trigger>
+        <ActionBarMorePrimitive.Content
+          side="bottom"
+          align="start"
+          sideOffset={6}
+          className="aui-action-bar-more-content bg-popover text-popover-foreground data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:animate-in data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=closed]:animate-out data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 z-50 min-w-[8rem] overflow-hidden rounded-xl border p-1.5 motion-reduce:data-[state=closed]:animate-none motion-reduce:data-[state=open]:animate-none"
+        >
+          <ActionBarPrimitive.ExportMarkdown asChild>
+            <ActionBarMorePrimitive.Item className="aui-action-bar-more-item hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none">
+              <DownloadIcon className="size-4" />
+              Export as Markdown
+            </ActionBarMorePrimitive.Item>
+          </ActionBarPrimitive.ExportMarkdown>
+        </ActionBarMorePrimitive.Content>
+      </ActionBarMorePrimitive.Root>
+    </ActionBarPrimitive.Root>
+  );
+};
+
+/** The official BranchPickerPrimitive composition; hidden for a single branch. */
+const SessionBranchPicker: FC<{ className?: string }> = ({ className }) => (
+  <BranchPickerPrimitive.Root
+    hideWhenSingleBranch
+    data-slot="aui_branch-picker-root"
+    className={cn(
+      "aui-branch-picker-root text-muted-foreground -ms-2 me-2 inline-flex items-center text-xs",
+      className,
+    )}
+  >
+    <BranchPickerPrimitive.Previous asChild>
+      <TooltipIconButton tooltip="Previous">
+        <ChevronLeftIcon />
+      </TooltipIconButton>
+    </BranchPickerPrimitive.Previous>
+    <span className="aui-branch-picker-state font-medium">
+      <BranchPickerPrimitive.Number /> / <BranchPickerPrimitive.Count />
+    </span>
+    <BranchPickerPrimitive.Next asChild>
+      <TooltipIconButton tooltip="Next">
+        <ChevronRightIcon />
+      </TooltipIconButton>
+    </BranchPickerPrimitive.Next>
+  </BranchPickerPrimitive.Root>
+);

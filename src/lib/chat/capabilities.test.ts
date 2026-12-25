@@ -3,19 +3,21 @@ import { describe, expect, it } from 'vitest';
 import clientVersion from '../../../client-version.json';
 import { CLIENT_VERSION } from '../client-version';
 import {
+  NATIVE_THREAD_TREE_VERSION,
+  parseNativeThreadTreeCapability,
   TRY_ON_SELECTION_VERSION,
   parseTryOnSelectionCapability,
   tryOnSelectionEnabled,
 } from './capabilities';
 import { parseChatCapabilities } from './image-service';
 
-/** The delivered #529 Client value (client-version.json) and Agent minimum. */
-const DELIVERED_CLIENT_VERSION = 24;
+/** The delivered #549 Client value (client-version.json). */
+const DELIVERED_CLIENT_VERSION = 25;
 
 const SELECTION = { version: 1, min_client_version: 24 } as const;
 
 describe('#529 try_on_selection capability', () => {
-  it('ships client_version 24 and compiles the same value into the build constant', () => {
+  it('ships client_version 25 and compiles the same value into the build constant', () => {
     expect(clientVersion.schema_version).toBe(1);
     expect(clientVersion.client_version).toBe(DELIVERED_CLIENT_VERSION);
     expect(CLIENT_VERSION).toBe(DELIVERED_CLIENT_VERSION);
@@ -29,8 +31,8 @@ describe('#529 try_on_selection capability', () => {
       try_on_selection: SELECTION,
     });
     expect(parsed).toEqual({ version: 1, minClientVersion: 24 });
-    // The Agent advertises the Client version it was built against.
-    expect(parsed?.minClientVersion).toBe(clientVersion.client_version);
+    // #529's floor stays 24 while this Client advances to the #549 tree floor.
+    expect(parsed?.minClientVersion).toBe(24);
     expect(parsed?.version).toBe(TRY_ON_SELECTION_VERSION);
   });
 
@@ -60,6 +62,7 @@ describe('#529 try_on_selection capability', () => {
     expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 24 }, 25)).toBe(true);
     expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 24 }, 23)).toBe(false);
     expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 25 }, 24)).toBe(false);
+    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 25 }, 25)).toBe(true);
     expect(tryOnSelectionEnabled(null, 24)).toBe(false);
     expect(tryOnSelectionEnabled(undefined, 24)).toBe(false);
     expect(tryOnSelectionEnabled({ version: 2 as 1, minClientVersion: 1 }, 24)).toBe(false);
@@ -97,5 +100,32 @@ describe('#529 try_on_selection capability', () => {
     const legacy = parseChatCapabilities({ image_input: { available: true }, image_output: {} });
     expect(legacy).not.toBeNull();
     expect(legacy?.tryOnSelection).toBeNull();
+  });
+});
+
+describe('#549 native_thread_tree capability', () => {
+  it('parses {version:1,min_client_version:25} as a feature declaration only', () => {
+    const body = {
+      native_thread_tree: { version: 1, min_client_version: 25 },
+      image_input: { available: true, types: [], max_bytes: 1, min_side_px: 1, max_side_px: 1, max_pixels: 1, max_images_per_message: 1, vision_model_configured: false },
+      image_output: {},
+      conversations: { version: 1, enabled: true },
+    };
+    expect(parseNativeThreadTreeCapability(body)).toEqual({ version: 1, minClientVersion: 25 });
+    expect(parseChatCapabilities(body)?.nativeThreadTree).toEqual({ version: 1, minClientVersion: 25 });
+    expect(NATIVE_THREAD_TREE_VERSION).toBe(1);
+  });
+
+  it.each([
+    undefined,
+    {},
+    { native_thread_tree: null },
+    { native_thread_tree: { version: 2, min_client_version: 25 } },
+    { native_thread_tree: { version: 1 } },
+    { native_thread_tree: { version: 1, min_client_version: '25' } },
+    { native_thread_tree: { version: 1, min_client_version: 25.5 } },
+    { native_thread_tree: { version: 1, min_client_version: -1 } },
+  ])('fails closed on malformed declaration %o', (body) => {
+    expect(parseNativeThreadTreeCapability(body)).toBeNull();
   });
 });

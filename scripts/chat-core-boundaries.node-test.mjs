@@ -334,28 +334,37 @@ test('[c2] the transcript is the official vendored Thread, not an app-drawn fold
   assert.doesNotMatch(page, /variant === 'delivered'|variant="delivered"|variant = 'delivered'/, 'no delivered variant remains in the shared conversation');
   assert.equal(existsSync(join(sourceRoot, 'components', 'stylist', 'StylistThread.tsx')), false, 'the delivered StylistThread route composition is removed');
   assert.equal(existsSync(join(sourceRoot, 'layouts', 'shell', 'ChatEntry.tsx')), false, 'the retired top-row Ask Stylist entry is removed');
-  // #521/#528: the session Thread is the app-owned official-primitive composition;
-  // phone Actions use the documented `autohide` prop. It composes the official
-  // Edit affordance for the destructive confirmation and a newest-only Retry,
-  // but never renders a BranchPicker, a message-level Refresh/Reload or sends
-  // the retired `reloadTarget` wire member.
+  // #549: the session Thread is the app-owned official-primitive composition;
+  // phone Actions use the documented `autohide` prop. The pinned runtime owns
+  // the tree and native Edit/Reload/BranchPicker are composed from the official
+  // primitives; the retired app-owned confirmation, Retry overlay and revision
+  // choreography are gone.
   const sessionThread = read(join(sourceRoot, 'components', 'stylist', 'SessionThread.tsx'));
   assert.match(sessionThread, /ThreadPrimitive\.Root/, 'the session Thread uses the official root');
   assert.match(sessionThread, /ThreadPrimitive\.Messages/, 'the session Thread uses official Messages');
   assert.match(sessionThread, /autohide=\{isPhone \|\| focusWithin \? "never" : "not-last"\}/, 'session ActionBars use the official autohide prop');
-  assert.doesNotMatch(sessionThread, /BranchPickerPrimitive|ActionBarPrimitive\.RefreshRun|reloadTarget/, 'no branch picker, message Refresh or reloadTarget is part of the session Thread');
-  assert.match(sessionThread, /ActionBarPrimitive\.Edit/, 'the official Edit affordance is composed for the destructive confirmation');
-  assert.match(sessionThread, /tooltip="Retry"/, 'the newest committed assistant reply offers Retry');
-  const verified = read(join(sourceRoot, 'components', 'stylist', 'VerifiedAssistantMessage.tsx'));
-  assert.doesNotMatch(verified, /BranchPickerPrimitive|BranchPicker\b|reloadTarget|beginVerifiedRefresh/, 'no app-owned branch picker or arbitrary-reply Refresh composition remains');
-  const dialog = read(join(sourceRoot, 'components', 'stylist', 'EditConfirmDialog.tsx'));
-  assert.match(dialog, /Replace this message\?/, 'the destructive confirmation title is exact');
-  assert.match(dialog, /Editing replaces this message and everything after it\. This cannot be undone\./, 'the destructive confirmation warning is exact');
-  assert.match(dialog, /Replace message/, 'the destructive confirmation action is exact');
-  assert.match(page, /const replyRefreshControls = useMemo<ReplyRefreshControls>\(\(\) => \(\{[\s\S]*?\}\), \[beginVerifiedRetry, canRetry, canEdit, requestEdit\]\);/);
+  assert.match(sessionThread, /autohide=\{isPhone \? "never" : "not-last"\}/, 'phone reveals the user Edit action without hover');
+  assert.match(sessionThread, /BranchPickerPrimitive\.Root/, 'the session Thread composes the official BranchPicker');
+  assert.match(sessionThread, /ActionBarPrimitive\.Reload/, 'the session Thread composes the official Reload action');
+  assert.match(sessionThread, /ActionBarPrimitive\.Edit/, 'the session Thread composes the official Edit action');
+  assert.match(sessionThread, /ComposerPrimitive\.Send/, 'the official Edit composer sends the native sibling');
+  assert.doesNotMatch(sessionThread, /ActionBarPrimitive\.RefreshRun|reloadTarget|ReplyRefresh|visibleReplyAnchor|beginVerifiedRetry|requestEdit|Replace this message|This cannot be undone/, 'no retired custom Edit/Retry choreography is part of the session Thread');
+  assert.doesNotMatch(page, /ReplyRefreshOrchestrator|applyRead|reconcileTerminalPending|reconcileActivated|reconcileAfterRetryRollback|finishLostRaceSuccess|finishConfirmedCancellation|replaceCanonicalThread|armRevisionGate|releaseRevisionGate|expectedRevision|editTarget|retryTarget|transcript_revision|ReplyRefreshContext|EditConfirmDialog|visibleReplyAnchor/, 'no retired #528 machinery remains in the conversation page');
+  for (const deleted of [
+    join('src', 'components', 'stylist', 'EditConfirmDialog.tsx'),
+    join('src', 'components', 'stylist', 'VerifiedAssistantMessage.tsx'),
+    join('src', 'components', 'stylist', 'reply-refresh-context.ts'),
+    join('src', 'components', 'stylist', 'pending-reply-context.ts'),
+    join('src', 'lib', 'chat', 'reply-refresh.ts'),
+    join('src', 'lib', 'chat', 'replacement-identity.ts'),
+    join('src', 'lib', 'chat', 'local-history.ts'),
+    join('src', 'lib', 'chat', 'journal-page.ts'),
+    join('src', 'pages', 'stylist', 'stylistHistory.ts'),
+  ]) {
+    assert.equal(existsSync(join(root, deleted)), false, `${deleted} is retired by the native thread tree`);
+  }
   assert.doesNotMatch(page, /reloadTarget|verifiedReloadRunConfig/, 'no app code sends the retired reloadTarget');
   assert.doesNotMatch(page, /ordinaryCanonicalMembership|replyReplacementMembership|tailRetirementMembership|alternateUserRoots|importThreadSnapshot/, 'no branch-preserving canonical membership remains');
-  assert.match(page, /<SessionThread autoFocus=\{false\} components=\{sessionThreadComponents\} \/>/);
   assert.doesNotMatch(
     page,
     /(?:Welcome|Indicator|ToolFallback|ToolGroup|ReasoningGroup)\s*:/,

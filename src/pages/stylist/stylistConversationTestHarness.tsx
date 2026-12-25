@@ -3,13 +3,13 @@ import { useMemo } from 'react';
 import type { ChatPointerHost, ChatPointerSnapshot } from '../../lib/chat/chat-pointer-host';
 import { useChatStore } from '../../store/chatStore';
 import { StylistConversation } from './StylistPage';
-import { recordStylistRevisionGate, recordStylistRuntime } from './stylistRuntimeTestHook';
+import { recordStylistRuntime } from './stylistRuntimeTestHook';
 
 /**
- * Test-only harness for the retired single-thread conversation coverage. It
- * binds the shared session StylistConversation to the legacy pointer store so
- * the existing runtime/approval/Stop/image cases keep exercising the same
- * conversation code without maintaining a legacy production page or route.
+ * Test-only harness for the conversation coverage. It binds the shared session
+ * StylistConversation to the legacy pointer store so the existing runtime,
+ * approval, Stop and image cases keep exercising the same conversation code
+ * without maintaining a legacy production page or route.
  */
 function createLegacyTestPointerHost(): ChatPointerHost {
   const snapshotOf = (state: {
@@ -43,15 +43,15 @@ function createLegacyTestPointerHost(): ChatPointerHost {
   };
 }
 
-export default function StylistConversationHarness() {
+export default function StylistConversationHarness({
+  onMissingThread,
+}: { readonly onMissingThread?: () => void } = {}) {
   const pointers = useMemo(() => createLegacyTestPointerHost(), []);
   return (
     <StylistConversation
       pointers={pointers}
-      onRuntime={(runtime, armRevisionGate) => {
-        recordStylistRuntime(runtime);
-        recordStylistRevisionGate(armRevisionGate);
-      }}
+      {...(onMissingThread === undefined ? {} : { onMissingThread })}
+      onRuntime={(runtime) => recordStylistRuntime(runtime)}
     />
   );
 }

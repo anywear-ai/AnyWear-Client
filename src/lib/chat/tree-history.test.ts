@@ -282,6 +282,97 @@ describe('TREE-PAYLOAD-01 pinned conversion of stored nodes', () => {
     expect(JSON.stringify(plain.content)).not.toContain('Found a warm coat.');
   });
 
+  it('TREE-PAYLOAD-ORDER-01 preserves the interleaved wire order around the task card on reload', () => {
+    const orderedMessages: unknown[] = [
+      { id: 'root-reasoning-order', role: 'reasoning', content: 'I will inspect the wardrobe.' },
+      {
+        id: 'A-order', role: 'assistant', content: '',
+        toolCalls: [{
+          id: 'call-task', type: 'function',
+          function: { name: 'task', arguments: '{"subagent_type":"wardrobe_scout"}' },
+        }],
+        metadata: { custom: { agui: { subagentParentToolCallIds: { 'child-1': 'call-task' } } } },
+      },
+      {
+        id: 'A-order-task-result', role: 'tool', toolCallId: 'call-task', content: 'null',
+      },
+      { id: 'A-order-text-a', role: 'assistant', content: 'Let me check your wardrobe.' },
+      {
+        id: 'root-image-order', role: 'activity', activityType: 'anywear.image',
+        content: { images: [{ imageId: 'img-root' }] },
+      },
+      { id: 'A-order-text-b', role: 'assistant', content: 'Wear the warm coat with the boots.' },
+      // Child-scoped groups follow the root records (the Agent payload shape),
+      // each internally in the same wire interleaving.
+      { id: 'child-reasoning-order', role: 'reasoning', content: 'Search the coat first.', subagentRunId: 'child-1' },
+      { id: 'child-text-order', role: 'assistant', content: 'Found a warm coat.', subagentRunId: 'child-1' },
+      {
+        id: 'child-tool-order', role: 'assistant', content: '', subagentRunId: 'child-1',
+        toolCalls: [{
+          id: 'child-tool', type: 'function',
+          function: { name: 'query_wardrobe', arguments: '{"query":"coat"}' },
+        }],
+      },
+      {
+        id: 'child-tool-result-order', role: 'tool', toolCallId: 'child-tool',
+        content: '{"items":["coat"]}', subagentRunId: 'child-1',
+      },
+      {
+        id: 'child-image-order', role: 'activity', activityType: 'anywear.image',
+        content: { images: [{ imageId: 'img-child' }] }, subagentRunId: 'child-1',
+      },
+      {
+        id: 'child-trailing-order', role: 'assistant',
+        content: 'The warm coat is ready to style.', subagentRunId: 'child-1',
+      },
+    ];
+    const converted = convertTreeNode({
+      nodeId: 'A-order', parentId: 'U1', ordinal: '2', kind: 'assistant', runId: RUN,
+      payload: {
+        version: 1,
+        messages: orderedMessages,
+        status: { type: 'complete', reason: 'unknown' },
+      },
+      createdAt: '2026-12-25T00:00:00.000Z',
+    }, { showThinking: true });
+    expect(converted.role).toBe('assistant');
+    expect(converted.id).toBe('A-order');
+    const shapeOf = (content: unknown): string[] =>
+      (content as Array<Record<string, unknown>>).map((part) => {
+        if (part.type === 'tool-call') return `tool:${String(part.toolName)}`;
+        if (part.type === 'text') return `text:${String(part.text)}`;
+        if (part.type === 'data') return `data:${String(part.name)}`;
+        return String(part.type);
+      });
+    const parts = converted.content as unknown as Array<Record<string, unknown>>;
+    // The pinned converter folds adjacent assistant records in payload order
+    // and appends an activity at its wire position; no local reordering.
+    expect(shapeOf(converted.content)).toEqual([
+      'reasoning',
+      'tool:task',
+      'text:Let me check your wardrobe.',
+      'data:agui-activity/anywear.image',
+      'text:Wear the warm coat with the boots.',
+    ]);
+    const task = parts.find((part) => part.type === 'tool-call' && part.toolName === 'task');
+    expect(task).toBeDefined();
+    expect(task).toHaveProperty('result');
+    const children = task!.messages as Array<Record<string, unknown>> | undefined;
+    expect(children).toHaveLength(1);
+    expect(children![0]!.role).toBe('assistant');
+    // Child records keep their own wire order: text, image, trailing text
+    // (with the child reasoning and tool call/result at their positions).
+    expect(shapeOf(children![0]!.content)).toEqual([
+      'reasoning',
+      'text:Found a warm coat.',
+      'tool:query_wardrobe',
+      'data:agui-activity/anywear.image',
+      'text:The warm coat is ready to style.',
+    ]);
+    expect(JSON.stringify(children![0])).toContain('img-child');
+    expect(JSON.stringify(children![0])).toContain('coat');
+  });
+
   it('ignores malformed subagent parent-link metadata and keeps the plain pinned conversion', () => {
     const links = {
       'child-bad-1': 123,

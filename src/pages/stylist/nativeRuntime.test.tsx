@@ -1443,6 +1443,136 @@ function delegatedLiveEvents(): Record<string, unknown>[] {
   ];
 }
 
+const ORDER_TEXT_A = 'Let me check your wardrobe.';
+const ORDER_TEXT_B = 'Wear the warm coat with the boots.';
+const ORDER_CHILD_TRAILING = 'The warm coat is ready to style.';
+
+/**
+ * The Agent's fixed terminal delegated node payload in actual wire order: the
+ * root activity sits between text A and the trailing text B, and the child
+ * group has the same interleaving (text → image → trailing text).
+ */
+function orderedDelegatedReplyNode(parentId = 'U1', ordinal = '2'): TreeFixtureNode {
+  return {
+    nodeId: 'A-ordered',
+    parentId,
+    ordinal,
+    kind: 'assistant',
+    messages: [
+      { id: 'ordered-root-reasoning', role: 'reasoning', content: 'I will inspect the wardrobe.' },
+      {
+        id: 'A-ordered', role: 'assistant', content: '',
+        toolCalls: [{
+          id: 'call-task', type: 'function',
+          function: { name: 'task', arguments: '{"subagent_type":"wardrobe_scout"}' },
+        }],
+        metadata: { custom: { agui: { subagentParentToolCallIds: { 'child-1': 'call-task' } } } },
+      },
+      { id: 'ordered-task-result', role: 'tool', toolCallId: 'call-task', content: 'null' },
+      { id: 'ordered-text-a', role: 'assistant', content: ORDER_TEXT_A },
+      {
+        id: 'ordered-root-activity', role: 'activity', activityType: 'anywear.image',
+        content: { images: [{ imageId: 'img-root' }] },
+      },
+      { id: 'ordered-text-b', role: 'assistant', content: ORDER_TEXT_B },
+      // Child-scoped groups follow the root records (the Agent payload shape),
+      // each internally in the same wire interleaving.
+      { id: 'ordered-child-reasoning', role: 'reasoning', content: 'Search the coat first.', subagentRunId: 'child-1' },
+      { id: 'ordered-child-text', role: 'assistant', content: 'Found a warm coat.', subagentRunId: 'child-1' },
+      {
+        id: 'ordered-child-tool-record', role: 'assistant', content: '', subagentRunId: 'child-1',
+        toolCalls: [{
+          id: 'child-tool', type: 'function',
+          function: { name: 'query_wardrobe', arguments: '{"query":"coat"}' },
+        }],
+      },
+      {
+        id: 'ordered-child-tool-result', role: 'tool', toolCallId: 'child-tool',
+        content: '{"items":["coat"]}', subagentRunId: 'child-1',
+      },
+      {
+        id: 'ordered-child-activity', role: 'activity', activityType: 'anywear.image',
+        content: { images: [{ imageId: 'img-child' }] }, subagentRunId: 'child-1',
+      },
+      {
+        id: 'ordered-child-trailing', role: 'assistant',
+        content: ORDER_CHILD_TRAILING, subagentRunId: 'child-1',
+      },
+    ],
+    status: { type: 'complete', reason: 'unknown' },
+  };
+}
+
+/** The live wire for gate 10: task call → text A → image activity → trailing text B. */
+function orderedDelegatedLiveEvents(): Record<string, unknown>[] {
+  let seq = 0;
+  const at = (body: Record<string, unknown>): Record<string, unknown> => event(++seq, body);
+  const child = { subagentRunId: 'child-1' };
+  return [
+    at({ type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+    at({ type: 'REASONING_START', messageId: 'ordered-root-reason' }),
+    at({ type: 'REASONING_MESSAGE_START', messageId: 'ordered-root-reason', role: 'reasoning' }),
+    at({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'ordered-root-reason', delta: 'I will inspect the wardrobe.' }),
+    at({ type: 'REASONING_MESSAGE_END', messageId: 'ordered-root-reason' }),
+    at({ type: 'REASONING_END', messageId: 'ordered-root-reason' }),
+    at({ type: 'TOOL_CALL_START', toolCallId: 'call-task', toolCallName: 'task' }),
+    at({ type: 'TOOL_CALL_ARGS', toolCallId: 'call-task', delta: '{"subagent_type":"wardrobe_scout"}' }),
+    at({ type: 'TOOL_CALL_END', toolCallId: 'call-task' }),
+    at({ type: 'SUBAGENT_STARTED', subagentRunId: 'child-1', name: 'wardrobe_scout', parentToolCallId: 'call-task' }),
+    at({ type: 'REASONING_START', messageId: 'ordered-child-reason', ...child }),
+    at({ type: 'REASONING_MESSAGE_START', messageId: 'ordered-child-reason', role: 'reasoning', ...child }),
+    at({ type: 'REASONING_MESSAGE_CONTENT', messageId: 'ordered-child-reason', delta: 'Search the coat first.', ...child }),
+    at({ type: 'REASONING_MESSAGE_END', messageId: 'ordered-child-reason', ...child }),
+    at({ type: 'REASONING_END', messageId: 'ordered-child-reason', ...child }),
+    at({ type: 'TEXT_MESSAGE_START', messageId: 'ordered-child-text', role: 'assistant', ...child }),
+    at({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'ordered-child-text', delta: 'Found a warm coat.', ...child }),
+    at({ type: 'TEXT_MESSAGE_END', messageId: 'ordered-child-text', ...child }),
+    at({
+      type: 'TOOL_CALL_START', toolCallId: 'child-tool', toolCallName: 'query_wardrobe',
+      parentMessageId: 'ordered-child-text', ...child,
+    }),
+    at({ type: 'TOOL_CALL_ARGS', toolCallId: 'child-tool', delta: '{"query":"coat"}', ...child }),
+    at({ type: 'TOOL_CALL_END', toolCallId: 'child-tool', ...child }),
+    at({
+      type: 'TOOL_CALL_RESULT', toolCallId: 'child-tool', content: '{"items":["coat"]}',
+      role: 'tool', messageId: 'child-tool:result', ...child,
+    }),
+    at({
+      type: 'ACTIVITY_SNAPSHOT', messageId: 'ordered-child-activity', activityType: 'anywear.image',
+      replace: true, content: { version: 1, images: [{ imageId: 'img-child' }] }, ...child,
+    }),
+    at({ type: 'TEXT_MESSAGE_START', messageId: 'ordered-child-trailing', role: 'assistant', ...child }),
+    at({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'ordered-child-trailing', delta: ORDER_CHILD_TRAILING, ...child }),
+    at({ type: 'TEXT_MESSAGE_END', messageId: 'ordered-child-trailing', ...child }),
+    at({ type: 'SUBAGENT_FINISHED', subagentRunId: 'child-1' }),
+    at({ type: 'TOOL_CALL_RESULT', toolCallId: 'call-task', content: 'null', role: 'tool', messageId: 'call-task:result' }),
+    at({ type: 'TEXT_MESSAGE_START', messageId: 'ordered-text-a', role: 'assistant' }),
+    at({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'ordered-text-a', delta: ORDER_TEXT_A }),
+    at({ type: 'TEXT_MESSAGE_END', messageId: 'ordered-text-a' }),
+    at({
+      type: 'ACTIVITY_SNAPSHOT', messageId: 'ordered-root-activity', activityType: 'anywear.image',
+      replace: true, content: { version: 1, images: [{ imageId: 'img-root' }] },
+    }),
+    at({ type: 'TEXT_MESSAGE_START', messageId: 'ordered-text-b', role: 'assistant' }),
+    at({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'ordered-text-b', delta: ORDER_TEXT_B }),
+    at({ type: 'TEXT_MESSAGE_END', messageId: 'ordered-text-b' }),
+    at({ type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }),
+  ];
+}
+
+function partSequenceOf(content: unknown): string[] {
+  return (content as Array<Record<string, unknown>>).map((part) => {
+    if (part.type === 'tool-call') return `tool:${String(part.toolName)}`;
+    if (part.type === 'text') return `text:${String(part.text)}`;
+    if (part.type === 'data') return `data:${String(part.name)}`;
+    return String(part.type);
+  });
+}
+
+function precedesInDocument(a: Element, b: Element): boolean {
+  return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+}
+
 describe('TREE-DELEGATED-RELOAD-01 a delegated #509 TaskCard survives native tree-history reload', () => {
   it('reloads the task card with child transcript, reasoning, images and the generic tool fallback, then keeps them on the next turn', async () => {
     seedDelegatedImageUrls();
@@ -1617,5 +1747,114 @@ describe('TREE-DELEGATED-RELOAD-01 a delegated #509 TaskCard survives native tre
     expect(entryPath(afterEntries, 'A-delegated')).toEqual(['U1', 'U2', 'A-delegated']);
     expect(current.posts).toHaveLength(2);
     expect(current.posts[1]!.body.messages).not.toHaveLength(0);
+  });
+});
+
+describe('TREE-PAYLOAD-ORDER-01 gate 10 keeps task → text → image → trailing text order live and after reload', () => {
+  it('renders the same root and child content order from the live delegated stream through reload and the next turn', async () => {
+    const expectedRoot = [
+      'reasoning',
+      'tool:task',
+      `text:${ORDER_TEXT_A}`,
+      'data:agui-activity/anywear.image',
+      `text:${ORDER_TEXT_B}`,
+    ];
+    const expectedChild = [
+      'reasoning',
+      'text:Found a warm coat.',
+      'tool:query_wardrobe',
+      'data:agui-activity/anywear.image',
+      `text:${ORDER_CHILD_TRAILING}`,
+    ];
+    seedDelegatedImageUrls();
+    current = world({ nodes: [userNode('U1', null, '1', DELEGATED_QUESTION)], headId: 'U1' });
+    current.onPost = () => sse(orderedDelegatedLiveEvents());
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByText(DELEGATED_QUESTION)).toBeInTheDocument();
+    await sendTurn(LIVE_DELEGATED_TURN);
+    await waitFor(() => expect(document.querySelector('[data-slot="task-card"]')).not.toBeNull());
+
+    // Live: the final root text really is rendered after the root image, both
+    // in the exported native message and in the document.
+    const liveAssistant = lastStylistRuntime()!.thread.export().messages
+      .find((entry) => entry.message.role === 'assistant')!;
+    expect(partSequenceOf(liveAssistant.message.content)).toEqual(expectedRoot);
+    const liveTask = (liveAssistant.message.content as unknown as Array<Record<string, unknown>>)
+      .find((part) => part.type === 'tool-call' && part.toolName === 'task')!;
+    const liveChild = (liveTask.messages as Array<Record<string, unknown>>)[0]!;
+    expect(partSequenceOf(liveChild.content)).toEqual(expectedChild);
+    const liveCard = document.querySelector<HTMLElement>('[data-slot="task-card"]')!;
+    const liveTextA = screen.getByText(ORDER_TEXT_A);
+    const liveImage = document.querySelector<HTMLElement>('[data-slot="anywear-image-item"][data-image-id="img-root"]')!;
+    const liveTextB = screen.getByText(ORDER_TEXT_B);
+    expect(precedesInDocument(liveCard, liveTextA)).toBe(true);
+    expect(precedesInDocument(liveTextA, liveImage)).toBe(true);
+    expect(precedesInDocument(liveImage, liveTextB)).toBe(true);
+    // Child transcript order is text → image → trailing text.
+    fireEvent.click(liveCard.querySelector<HTMLButtonElement>('button[aria-expanded]')!);
+    const liveTranscript = liveCard.querySelector<HTMLElement>('[data-slot="task-card-transcript"]')!;
+    expect(liveTranscript).not.toBeNull();
+    expect(precedesInDocument(
+      within(liveTranscript).getByText('Found a warm coat.'),
+      liveTranscript.querySelector<HTMLElement>('[data-slot="anywear-image-item"][data-image-id="img-child"]')!,
+    )).toBe(true);
+    expect(precedesInDocument(
+      liveTranscript.querySelector<HTMLElement>('[data-slot="anywear-image-item"][data-image-id="img-child"]')!,
+      within(liveTranscript).getByText(ORDER_CHILD_TRAILING),
+    )).toBe(true);
+    expect(document.querySelector('[data-slot="reasoning-root"]')).not.toBeNull();
+
+    // Reload from the terminal delegated tree node with the same interleaved
+    // wire record order: content order must be identical to the live stream.
+    cleanup();
+    current.nodes = [
+      userNode('U1', null, '1', DELEGATED_QUESTION),
+      userNode('U2', 'U1', '2', LIVE_DELEGATED_TURN),
+      orderedDelegatedReplyNode('U2', '3'),
+    ];
+    current.headId = 'A-ordered';
+    current.onPost = undefined;
+    renderConversation();
+    expect(await screen.findByText(ORDER_TEXT_B)).toBeInTheDocument();
+    const reloadedEntries = lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[];
+    expect(reloadedEntries.filter((entry) => entry.parentId === null).map((entry) => entry.message.id)).toEqual(['U1']);
+    expect(entryPath(reloadedEntries, 'A-ordered')).toEqual(['U1', 'U2', 'A-ordered']);
+    const reloadedAssistant = reloadedEntries.find((entry) => entry.message.id === 'A-ordered')!;
+    expect(partSequenceOf(reloadedAssistant.message.content)).toEqual(expectedRoot);
+    const reloadedTask = (reloadedAssistant.message.content as unknown as Array<Record<string, unknown>>)
+      .find((part) => part.type === 'tool-call' && part.toolName === 'task')!;
+    expect(partSequenceOf((reloadedTask.messages as Array<Record<string, unknown>>)[0]!.content)).toEqual(expectedChild);
+    expect(reloadedTask).toHaveProperty('result');
+    const reloadedCard = document.querySelector<HTMLElement>('[data-slot="task-card"]')!;
+    const reloadedTextA = screen.getByText(ORDER_TEXT_A);
+    const reloadedImage = document.querySelector<HTMLElement>('[data-slot="anywear-image-item"][data-image-id="img-root"]')!;
+    const reloadedTextB = screen.getByText(ORDER_TEXT_B);
+    expect(precedesInDocument(reloadedCard, reloadedTextA)).toBe(true);
+    expect(precedesInDocument(reloadedTextA, reloadedImage)).toBe(true);
+    expect(precedesInDocument(reloadedImage, reloadedTextB)).toBe(true);
+    expect(document.querySelector('[data-slot="reasoning-root"]')).not.toBeNull();
+    fireEvent.click(reloadedCard.querySelector<HTMLButtonElement>('button[aria-expanded]')!);
+    const reloadedTranscript = reloadedCard.querySelector<HTMLElement>('[data-slot="task-card-transcript"]')!;
+    expect(reloadedTranscript).not.toBeNull();
+    expect(reloadedTranscript).toHaveTextContent('Found a warm coat.');
+    expect(reloadedTranscript).toHaveTextContent(ORDER_CHILD_TRAILING);
+    expect(reloadedTranscript.querySelector('[data-slot="anywear-image-item"][data-image-id="img-child"]')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
+
+    // The next turn must not disturb the reloaded content order.
+    await sendTurn('What about shoes?');
+    expect(await screen.findByText('Reply.')).toBeInTheDocument();
+    const afterEntries = lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[];
+    const afterAssistant = afterEntries.find((entry) => entry.message.id === 'A-ordered')!;
+    expect(partSequenceOf(afterAssistant.message.content)).toEqual(expectedRoot);
+    const afterCard = document.querySelector<HTMLElement>('[data-slot="task-card"]')!;
+    const afterTextA = screen.getByText(ORDER_TEXT_A);
+    const afterImage = document.querySelector<HTMLElement>('[data-slot="anywear-image-item"][data-image-id="img-root"]')!;
+    const afterTextB = screen.getByText(ORDER_TEXT_B);
+    expect(precedesInDocument(afterCard, afterTextA)).toBe(true);
+    expect(precedesInDocument(afterTextA, afterImage)).toBe(true);
+    expect(precedesInDocument(afterImage, afterTextB)).toBe(true);
+    expect(entryPath(afterEntries, 'A-ordered')).toEqual(['U1', 'U2', 'A-ordered']);
   });
 });

@@ -39,7 +39,9 @@ describe('image admission refusals (#500 AC8)', () => {
     const invalid = httpError(422, { error: 'invalid_request' });
     expect(messageNotSentForAdmissionRefusal(invalid)).toBe(invalid);
     expect(failureFor(invalid)).toEqual({ kind: 'invalid' });
-    expect(blocksSend(failureFor(invalid))).toBe(true);
+    // An ordinary invalid admission keeps the composer usable (#549 native
+    // runtime: no transcript revision gate stands in front of a new send).
+    expect(blocksSend(failureFor(invalid))).toBe(false);
 
     const unavailable = httpError(503, { error: 'not_configured' });
     expect(messageNotSentForAdmissionRefusal(unavailable)).toBe(unavailable);
@@ -55,15 +57,28 @@ describe('image admission refusals (#500 AC8)', () => {
     expect(messageNotSentForAdmissionRefusal('plain')).toBe('plain');
   });
 
-  it('keeps run_active and client-version refusals on their existing routes', () => {
+  it('keeps run_active reloading natively and client-version refusals on their existing routes', () => {
     const conflict = httpError(409, { error: 'run_active', run_id: 'run-7', status: 'running' });
     expect(messageNotSentForAdmissionRefusal(conflict)).toBe(conflict);
-    expect(failureFor(conflict)).toEqual({ kind: 'conflict', runId: 'run-7' });
+    expect(failureFor(conflict)).toEqual({ kind: 'none' });
     const refusal = httpError(400, {
       error: 'CLIENT_VERSION_UNSUPPORTED', minimum_client_version: 22, received_client_version: 21,
     });
     expect(messageNotSentForAdmissionRefusal(refusal)).toBe(refusal);
     expect(failureFor(refusal).kind).toBe('refusal');
+  });
+
+  it('wraps invalid_branch_command / invalid_branch_path so the draft is kept, and maps them honestly', () => {
+    for (const code of ['invalid_branch_command', 'invalid_branch_path'] as const) {
+      const refusal = httpError(422, { error: code });
+      const wrapped = messageNotSentForAdmissionRefusal(refusal);
+      expect(wrapped).toBeInstanceOf(MessageNotSentError);
+      expect(failureFor(wrapped)).toEqual({ kind: 'branch_invalid' });
+      expect(blocksSend(failureFor(wrapped))).toBe(false);
+    }
+    const conflict = httpError(409, { error: 'idempotency_conflict' });
+    expect(messageNotSentForAdmissionRefusal(conflict)).toBe(conflict);
+    expect(failureFor(conflict)).toEqual({ kind: 'idempotency_conflict' });
   });
 });
 

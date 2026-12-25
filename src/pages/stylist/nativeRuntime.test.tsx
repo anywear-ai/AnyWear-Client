@@ -1,0 +1,774 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import '@testing-library/jest-dom/vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fetchAuthSession, signOut } from 'aws-amplify/auth';
+
+vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn(), signOut: vi.fn() }));
+
+const vtoApi = vi.hoisted(() => ({ outfits: [] as unknown[], wardrobe: [] as unknown[], archived: [] as unknown[] }));
+vi.mock('@/api/endpoints/outfits/outfits', () => ({
+  useGetOutfits: () => ({ data: { outfits: vtoApi.outfits }, isLoading: false, isError: false, isFetching: false, refetch: vi.fn() }),
+}));
+vi.mock('@/api/endpoints/wardrobe/wardrobe', () => ({
+  useGetWardrobe: (params?: { archive_status?: string }) => ({
+    data: params?.archive_status === 'archived' ? vtoApi.archived : vtoApi.wardrobe,
+    isLoading: false, isError: false, isFetching: false, refetch: vi.fn(),
+  }),
+}));
+
+import StylistConversationHarness from './stylistConversationTestHarness';
+import { useChatStore } from '../../store/chatStore';
+import { useAuthStore } from '../../store/authStore';
+import { clearChatImageUrlCache } from '../../lib/chat/image-url-cache';
+import { lastStylistRuntime } from './stylistRuntimeTestHook';
+
+const THREAD = '11111111-1111-4111-8111-111111111111';
+const RUN = '22222222-2222-4222-8222-222222222222';
+const encoder = new TextEncoder();
+
+const CAPABILITIES = {
+  image_input: {
+    available: false, types: [], max_bytes: 10485760, min_side_px: 64, max_side_px: 8192,
+    max_pixels: 50000000, max_images_per_message: 4, vision_model_configured: false,
+  },
+  image_output: { max_images_per_message: 4 },
+  conversations: { version: 1, enabled: true },
+  native_thread_tree: { version: 1, min_client_version: 25 },
+};
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+}
+
+function event(seq: number, body: Record<string, unknown>): Record<string, unknown> {
+  return { ...body, metadata: { ...(body.metadata as object ?? {}), anywear: { seq } } };
+}
+
+function sse(events: readonly Record<string, unknown>[]): Response {
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (const payload of events) controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+      controller.close();
+    },
+  }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+interface ManualStream {
+  readonly response: Response;
+  send(payload: Record<string, unknown>): void;
+  close(): void;
+}
+
+function manualStream(): ManualStream {
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start(c) { controller = c; },
+  }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  return {
+    response,
+    send: (payload) => controller?.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)),
+    close: () => controller?.close(),
+  };
+}
+
+interface TreeFixtureNode {
+  readonly nodeId: string;
+  readonly parentId: string | null;
+  readonly ordinal: string;
+  readonly kind: 'user' | 'assistant';
+  readonly runId?: string;
+  readonly messages: readonly unknown[];
+  readonly status?: unknown;
+  readonly createdAt?: string;
+}
+
+function toWire(node: TreeFixtureNode): Record<string, unknown> {
+  return {
+    node_id: node.nodeId,
+    parent_id: node.parentId,
+    ordinal: node.ordinal,
+    kind: node.kind,
+    run_id: node.runId ?? RUN,
+    payload: {
+      version: 1,
+      messages: node.messages,
+      ...(node.kind === 'assistant' ? { status: node.status ?? { type: 'complete', reason: 'unknown' } } : {}),
+    },
+    created_at: node.createdAt ?? '2026-12-25T00:00:00.000Z',
+  };
+}
+
+interface MockWorld {
+  nodes: readonly TreeFixtureNode[];
+  headId: string | null;
+  resume: { run_id: string; status: string; last_event_seq: number } | null;
+  capabilities: unknown;
+  posts: Array<{ body: Record<string, unknown>; headers: Headers; init: RequestInit }>;
+  treeCalls: string[];
+  eventCalls: Array<{ runId: string; afterSeq: string | null }>;
+  cancelCalls: string[];
+  onPost?: (body: Record<string, unknown>, init: RequestInit) => Response | Promise<Response>;
+  onEvents?: (runId: string, afterSeq: string | null, init: RequestInit) => Response | Promise<Response>;
+  onTree?: (after: string | null, threadId: string) => Response | Promise<Response>;
+}
+
+function world(overrides: Partial<MockWorld> = {}): MockWorld {
+  return {
+    nodes: [], headId: null, resume: null, capabilities: CAPABILITIES,
+    posts: [], treeCalls: [], eventCalls: [], cancelCalls: [], ...overrides,
+  };
+}
+
+let current: MockWorld;
+
+function installFetch(target: MockWorld = current): void {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(String(input));
+    const method = (init.method ?? 'GET').toUpperCase();
+    const path = url.pathname;
+    if (url.origin !== 'http://localhost:3000') throw new Error(`unexpected origin ${url.toString()}`);
+    if (method === 'GET' && path === '/chat/capabilities') return json(target.capabilities);
+    if (method === 'GET' && /\/chat\/threads\/[^/]+\/tree$/.test(path)) {
+      const after = url.searchParams.get('after');
+      const threadId = decodeURIComponent(path.split('/')[3] ?? '');
+      target.treeCalls.push(after ?? '<first>');
+      if (target.onTree !== undefined) return target.onTree(after, threadId);
+      return json({
+        thread_id: threadId,
+        snapshot_ordinal: String(target.nodes.length),
+        head_id: target.headId,
+        nodes: target.nodes.map(toWire),
+        next_cursor: null,
+        resume: target.resume,
+      });
+    }
+    const eventsMatch = /^\/chat\/runs\/([^/]+)\/events$/.exec(path);
+    if (method === 'GET' && eventsMatch !== null) {
+      const runId = decodeURIComponent(eventsMatch[1]!);
+      const after = url.searchParams.get('after_seq');
+      target.eventCalls.push({ runId, afterSeq: after });
+      if (target.onEvents !== undefined) return target.onEvents(runId, after, init);
+      return sse([]);
+    }
+    const cancelMatch = /^\/chat\/runs\/([^/]+)\/cancel$/.exec(path);
+    if (method === 'POST' && cancelMatch !== null) {
+      const runId = decodeURIComponent(cancelMatch[1]!);
+      target.cancelCalls.push(runId);
+      return json({ run_id: runId, status: 'cancelled', terminal: true, outcome: 'cancelled', last_seq: 2 });
+    }
+    if (path === '/chat/approvals') return json({ approvals: [] });
+    if (method === 'POST' && path === '/chat') {
+      const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+      target.posts.push({ body, headers: new Headers(init.headers), init });
+      if (target.onPost !== undefined) return target.onPost(body, init);
+      return sse([
+        event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+        event(2, { type: 'TEXT_MESSAGE_START', messageId: 'assistant-reply', role: 'assistant' }),
+        event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'assistant-reply', delta: 'Reply.' }),
+        event(4, { type: 'TEXT_MESSAGE_END', messageId: 'assistant-reply' }),
+        event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }),
+      ]);
+    }
+    throw new Error(`unexpected request ${method} ${url.toString()}`);
+  }));
+}
+
+const userNode = (id: string, parentId: string | null, ordinal: string, text: string): TreeFixtureNode => ({
+  nodeId: id, parentId, ordinal, kind: 'user',
+  messages: [{ id, role: 'user', content: text }],
+});
+
+const assistantNode = (id: string, parentId: string | null, ordinal: string, text: string, extra: Partial<TreeFixtureNode> = {}): TreeFixtureNode => ({
+  nodeId: id, parentId, ordinal, kind: 'assistant',
+  messages: [{ id, role: 'assistant', content: text }],
+  ...extra,
+});
+
+function renderConversation() {
+  return render(<StylistConversationHarness />);
+}
+
+async function composer(): Promise<HTMLElement> {
+  return screen.findByRole('textbox', { name: 'Message input' });
+}
+
+async function sendTurn(text: string): Promise<HTMLElement> {
+  const input = await composer();
+  fireEvent.change(input, { target: { value: text } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  return input;
+}
+
+async function hoverEdit(text: string): Promise<void> {
+  const roots = Array.from(document.querySelectorAll<HTMLElement>('[data-slot="aui_user-message-root"]'));
+  const root = roots.find((candidate) => candidate.textContent?.includes(text));
+  if (root === undefined) throw new Error(`no user message containing ${text}`);
+  fireEvent.mouseEnter(root);
+  await waitFor(() => {
+    expect(within(root).getByRole('button', { name: 'Edit' })).toBeInTheDocument();
+  });
+  fireEvent.click(within(root).getByRole('button', { name: 'Edit' }));
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+  clearChatImageUrlCache();
+  vtoApi.outfits = [];
+  vtoApi.wardrobe = [];
+  vtoApi.archived = [];
+  useChatStore.setState({ thinkingVisible: true, threadId: THREAD, durableRunId: null, turnId: null });
+  useAuthStore.setState({ isAuthenticated: true, isSigningOut: false, logoutError: null });
+  vi.mocked(fetchAuthSession).mockResolvedValue({
+    tokens: { accessToken: { toString: () => 'access-token' } },
+  } as never);
+  vi.mocked(signOut).mockResolvedValue(undefined);
+  current = world();
+  installFetch(current);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe('NATIVE-BRANCH-01 native Edit creates a sibling branch', () => {
+  it('appends an edited user sibling, keeps the old root, and switches between them locally', async () => {
+    current = world({
+      nodes: [
+        userNode('U1', null, '1', 'First question'),
+        assistantNode('A1', 'U1', '2', 'First answer'),
+      ],
+      headId: 'A1',
+    });
+    current.onPost = () => sse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#edit` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'A-edit', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'A-edit', delta: 'Edited answer' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'A-edit' }),
+      event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#edit`, outcome: { type: 'success' } }),
+    ]);
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByText('First answer')).toBeInTheDocument();
+
+    await hoverEdit('First question');
+    const editInput = await screen.findByRole('textbox', { name: 'Edit message' });
+    fireEvent.change(editInput, { target: { value: 'Edited question' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+
+    await waitFor(() => expect(screen.getByText('Edited answer')).toBeInTheDocument());
+    expect(screen.getByText('Edited question')).toBeInTheDocument();
+    expect(current.posts).toHaveLength(1);
+    const body = current.posts[0]!.body;
+    const messages = body.messages as Array<Record<string, unknown>>;
+    // The root Edit creates one new root sibling: no new-user target field, and
+    // the body ends with the newly edited user message only.
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({ role: 'user', content: 'Edited question' });
+    expect(body.forwardedProps).toHaveProperty('turnId');
+    expect(JSON.stringify(body)).not.toMatch(/expectedRevision|editTarget|retryTarget|reloadTarget/);
+    expect(current.posts[0]!.headers.get('x-anywear-client-version')).toBe('25');
+
+    // Both root branches exist in the runtime repository and the BranchPicker
+    // can navigate back to the original root locally (no server write).
+    const runtime = lastStylistRuntime()!;
+    const repository = runtime.thread.export();
+    const roots = repository.messages.filter(({ parentId }) => parentId === null);
+    expect(roots.map(({ message }) => message.id)).toEqual(expect.arrayContaining(['U1']));
+    expect(roots.length).toBe(2);
+    const pickers = document.querySelectorAll('.aui-branch-picker-root');
+    expect(pickers.length).toBeGreaterThan(0);
+    const postsBefore = current.posts.length;
+    const previousRootBranch = screen.getAllByRole('button', { name: 'Previous' }).find(
+      (button) => !(button as HTMLButtonElement).disabled,
+    );
+    expect(previousRootBranch).toBeDefined();
+    fireEvent.click(previousRootBranch!);
+    await waitFor(() => expect(screen.getByText('First answer')).toBeInTheDocument());
+    expect(screen.getByText('First question')).toBeInTheDocument();
+    expect(current.posts.length).toBe(postsBefore);
+  });
+});
+
+describe('NATIVE-REGEN-01 native Reload creates an assistant sibling', () => {
+  it('reloads from the parent user path without a new user and keeps the old reply selectable', async () => {
+    current = world({
+      nodes: [
+        userNode('U1', null, '1', 'What should I wear?'),
+        assistantNode('A1', 'U1', '2', 'Old reply'),
+      ],
+      headId: 'A1',
+    });
+    current.onPost = () => sse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#reload` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'A2', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'A2', delta: 'Regenerated reply' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'A2' }),
+      event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#reload`, outcome: { type: 'success' } }),
+    ]);
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByText('Old reply')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await waitFor(() => expect(screen.getByText('Regenerated reply')).toBeInTheDocument());
+    expect(current.posts).toHaveLength(1);
+    const body = current.posts[0]!.body;
+    const messages = body.messages as Array<Record<string, unknown>>;
+    // Reload sends the parent user path and excludes the clicked assistant.
+    expect(messages.map((message) => message.role)).toEqual(['user']);
+    expect(messages[0]!.id).toBe('U1');
+    expect(JSON.stringify(body)).not.toMatch(/retryTarget|reloadTarget|editTarget|expectedRevision/);
+    expect(body.forwardedProps).toHaveProperty('turnId');
+
+    // Both assistant siblings exist; switching back shows the old reply.
+    await waitFor(() => {
+      const previous = screen.getAllByRole('button', { name: 'Previous' }).find(
+        (button) => !(button as HTMLButtonElement).disabled,
+      );
+      expect(previous).toBeDefined();
+    });
+    const previous = screen.getAllByRole('button', { name: 'Previous' }).find(
+      (button) => !(button as HTMLButtonElement).disabled,
+    )!;
+    fireEvent.click(previous);
+    await waitFor(() => expect(screen.getByText('Old reply')).toBeInTheDocument());
+  });
+
+  it('keeps a partial-visible failed reload as a local branch and leaves the old reply reachable', async () => {
+    current = world({
+      nodes: [
+        userNode('U1', null, '1', 'What should I wear?'),
+        assistantNode('A1', 'U1', '2', 'Old reply'),
+      ],
+      headId: 'A1',
+    });
+    current.onPost = () => sse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#reload-fail` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'A2', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'A2', delta: 'Partial attempt' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'A2' }),
+      event(5, { type: 'RUN_ERROR', message: 'The reply failed.', code: 'model_error' }),
+    ]);
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByText('Old reply')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await waitFor(() => expect(screen.getByText('Partial attempt')).toBeInTheDocument());
+    const runtime = lastStylistRuntime()!;
+    const siblings = runtime.thread.export().messages.filter(({ parentId }) => parentId === 'U1');
+    expect(siblings.length).toBe(2);
+    expect(document.querySelectorAll('.aui-branch-picker-root').length).toBeGreaterThan(0);
+  });
+});
+
+describe('TREE-HEAD-02 a no-wire reload leaves the stored leaf reachable through BranchPicker', () => {
+  it('restores the server default head A1 and exposes the other stored assistant sibling', async () => {
+    current = world({
+      nodes: [
+        userNode('U1', null, '1', 'What should I wear?'),
+        assistantNode('A1', 'U1', '2', 'Stored first reply'),
+        assistantNode('A2', 'U1', '3', 'Stored second reply'),
+      ],
+      headId: 'A1',
+    });
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByText('Stored first reply')).toBeInTheDocument();
+    // head_id was A1, not the highest-ordinal A2.
+    expect(screen.queryByText('Stored second reply')).not.toBeInTheDocument();
+    const next = screen.getAllByRole('button', { name: 'Next' }).find(
+      (button) => !(button as HTMLButtonElement).disabled,
+    );
+    expect(next).toBeDefined();
+    fireEvent.click(next!);
+    await waitFor(() => expect(screen.getByText('Stored second reply')).toBeInTheDocument());
+    // Local browsing is not a server write.
+    expect(current.posts).toHaveLength(0);
+    expect(current.eventCalls).toHaveLength(0);
+  });
+});
+
+describe('NATIVE-STREAM-01 Stop calls the durable cancel route', () => {
+  it('aborts the stream and POSTs /chat/runs/{runId}/cancel for the active run', async () => {
+    current = world();
+    const stream = manualStream();
+    current.onPost = () => stream.response;
+    installFetch(current);
+    renderConversation();
+    await sendTurn('Please answer slowly');
+    await waitFor(() => expect(current.posts).toHaveLength(1));
+    stream.send(event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }));
+    stream.send(event(2, { type: 'TEXT_MESSAGE_START', messageId: 'live', role: 'assistant' }));
+    stream.send(event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'live', delta: 'Working…' }));
+    await waitFor(() => expect(screen.getByText('Working…')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
+    await waitFor(() => expect(current.cancelCalls).toEqual([RUN]));
+    // A stopped stream produces no assistant ghost after reload: the server
+    // tree this Client reloads contains only the stored nodes.
+    current.nodes = [];
+    current.headId = null;
+    cleanup();
+    renderConversation();
+    await waitFor(() => expect(current.treeCalls.length).toBeGreaterThan(1));
+    expect(screen.queryByText('Working…')).not.toBeInTheDocument();
+  });
+});
+
+describe('NATIVE-NO-ACCIDENTAL-SIBLING-01 ordinary send', () => {
+  it('mints a fresh turnId per new-root attempt and sends the standard branch path only', async () => {
+    current = world();
+    installFetch(current);
+    renderConversation();
+    await sendTurn('First');
+    await waitFor(() => expect(screen.getByText('Reply.')).toBeInTheDocument());
+    await sendTurn('Second');
+    await waitFor(() => expect(current.posts).toHaveLength(2));
+    const first = current.posts[0]!.body as { forwardedProps: { turnId: string }; messages: Array<Record<string, unknown>> };
+    const second = current.posts[1]!.body as { forwardedProps: { turnId: string }; messages: Array<Record<string, unknown>> };
+    expect(first.forwardedProps.turnId).toBeTruthy();
+    expect(second.forwardedProps.turnId).toBeTruthy();
+    expect(first.forwardedProps.turnId).not.toBe(second.forwardedProps.turnId);
+    // No retired command members are sent on a new-root attempt.
+    expect(JSON.stringify(second)).not.toMatch(/expectedRevision|editTarget|retryTarget|nativeTree|reloadTarget/);
+    // The second attempt carries the prior turn plus exactly one new user.
+    const users = second.messages.filter((message) => message.role === 'user');
+    expect(users).toHaveLength(2);
+    expect(second.messages.at(-1)).toMatchObject({ role: 'user' });
+  });
+});
+
+describe('NATIVE-HISTORY-01 a deferred thread A tree read cannot paint thread B', () => {
+  it('drops thread A load after switching to thread B', async () => {
+    const THREAD_B = '33333333-3333-4333-8333-333333333333';
+    let resolveA!: (response: Response) => void;
+    const aTree = new Promise<Response>((resolve) => { resolveA = resolve; });
+    current = world({
+      onTree: (_after, threadId) => {
+        if (threadId === THREAD) return aTree;
+        return json({
+          thread_id: THREAD_B, snapshot_ordinal: '2', head_id: 'B-A1',
+          nodes: [
+            { node_id: 'B-U1', parent_id: null, ordinal: '1', kind: 'user', run_id: RUN, payload: { version: 1, messages: [{ id: 'B-U1', role: 'user', content: 'B question' }] }, created_at: '2026-12-25T00:00:00.000Z' },
+            { node_id: 'B-A1', parent_id: 'B-U1', ordinal: '2', kind: 'assistant', run_id: RUN, payload: { version: 1, messages: [{ id: 'B-A1', role: 'assistant', content: 'B reply' }], status: { type: 'complete', reason: 'unknown' } }, created_at: '2026-12-25T00:00:01.000Z' },
+          ],
+          next_cursor: null,
+          resume: null,
+        });
+      },
+    });
+    installFetch(current);
+    const first = renderConversation();
+    await waitFor(() => expect(current.treeCalls).toHaveLength(1));
+    first.unmount();
+    useChatStore.setState({ threadId: THREAD_B });
+    renderConversation();
+    expect(await screen.findByText('B reply')).toBeInTheDocument();
+
+    await act(async () => {
+      resolveA(json({
+        thread_id: THREAD, snapshot_ordinal: '2', head_id: 'A-A1',
+        nodes: [
+          { node_id: 'A-U1', parent_id: null, ordinal: '1', kind: 'user', run_id: RUN, payload: { version: 1, messages: [{ id: 'A-U1', role: 'user', content: 'A question' }] }, created_at: '2026-12-25T00:00:00.000Z' },
+          { node_id: 'A-A1', parent_id: 'A-U1', ordinal: '2', kind: 'assistant', run_id: RUN, payload: { version: 1, messages: [{ id: 'A-A1', role: 'assistant', content: 'A SECRET' }], status: { type: 'complete', reason: 'unknown' } }, created_at: '2026-12-25T00:00:01.000Z' },
+        ],
+        next_cursor: null,
+        resume: null,
+      }));
+      await aTree;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(screen.queryByText('A SECRET')).not.toBeInTheDocument();
+    expect(screen.getByText('B reply')).toBeInTheDocument();
+  });
+});
+
+const GATE = {
+  id: 'approval-1', reason: 'tool_call', toolCallId: 'call-1', message: 'Run try-on?',
+};
+
+function parkedEvents(interrupt: Record<string, unknown>, runId = RUN): Record<string, unknown>[] {
+  return [
+    event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${runId}#1` }),
+    event(2, { type: 'TOOL_CALL_START', toolCallId: 'call-1', toolCallName: 'start_vto' }),
+    event(3, { type: 'TOOL_CALL_ARGS', toolCallId: 'call-1', delta: '{"outfit_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}' }),
+    event(4, { type: 'TOOL_CALL_END', toolCallId: 'call-1' }),
+    event(5, {
+      type: 'RUN_FINISHED', threadId: THREAD, runId: `${runId}#1`,
+      outcome: { type: 'interrupt', interrupts: [interrupt] },
+    }),
+  ];
+}
+
+function parkedWorld(interrupt: Record<string, unknown> = GATE, extra: Partial<MockWorld> = {}): MockWorld {
+  const target = world({
+    nodes: [userNode('U1', null, '1', 'Show me a try-on')],
+    headId: 'U1',
+    resume: { run_id: RUN, status: 'waiting_approval', last_event_seq: 0 },
+    ...extra,
+  });
+  target.onEvents = (runId, afterSeq, init) => {
+    const accept = new Headers(init.headers).get('accept') ?? '';
+    if (accept.includes('application/json')) {
+      return json({
+        run_id: runId, status: 'waiting_approval', terminal: false,
+        last_seq: 5, events: [],
+      });
+    }
+    const after = afterSeq === null ? 0 : Number(afterSeq);
+    return sse(parkedEvents(interrupt, runId).filter((payload) => {
+      const seq = ((payload.metadata as { anywear?: { seq?: number } } | undefined)?.anywear?.seq) ?? 0;
+      return seq > after;
+    }));
+  };
+  target.onPost = () => sse([
+    event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#2` }),
+    event(2, { type: 'TEXT_MESSAGE_START', messageId: 'A2', role: 'assistant' }),
+    event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'A2', delta: 'Approved reply' }),
+    event(4, { type: 'TEXT_MESSAGE_END', messageId: 'A2' }),
+    event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#2`, outcome: { type: 'success' } }),
+  ]);
+  return target;
+}
+
+describe('NATIVE-RESUME-01 parked approval resumes exactly one run from stored events', () => {
+  it('reloads the parked gate from stored events and resumes the same run with one resume entry', async () => {
+    current = parkedWorld({
+      ...GATE,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    installFetch(current);
+    renderConversation();
+    const allow = await screen.findByRole('button', { name: 'Allow' });
+    expect(allow).toBeInTheDocument();
+    expect(current.eventCalls).toEqual([{ runId: RUN, afterSeq: '0' }]);
+    expect(current.posts).toHaveLength(0);
+
+    fireEvent.click(allow);
+    await waitFor(() => expect(current.posts).toHaveLength(1));
+    const body = current.posts[0]!.body as {
+      resume?: Array<Record<string, unknown>>;
+      forwardedProps?: Record<string, unknown>;
+    };
+    expect(body.resume).toEqual([{
+      interruptId: 'approval-1', status: 'resolved', payload: { approved: true },
+    }]);
+    expect(body.forwardedProps).not.toHaveProperty('turnId');
+    expect(await screen.findByText('Approved reply')).toBeInTheDocument();
+    // Replaying the stored events again would be a new run; no duplicate POST
+    // and no new user node were created by the resume.
+    expect(current.posts).toHaveLength(1);
+    const users = (body as unknown as { messages?: Array<{ role?: string }> }).messages?.filter((m) => m.role === 'user') ?? [];
+    expect(users).toHaveLength(1);
+  });
+
+  it('replays from 0 when the resume position holds no self-contained terminal sequence', async () => {
+    current = parkedWorld({ ...GATE, expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    // The server names a suffix position; a fresh runtime cannot rebuild a park
+    // from a mid-stream suffix, so the transport replays the same run from 0.
+    current.resume = { run_id: RUN, status: 'waiting_approval', last_event_seq: 5 };
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(current.eventCalls[0]).toEqual({ runId: RUN, afterSeq: '5' });
+    expect(current.eventCalls.at(-1)).toEqual({ runId: RUN, afterSeq: '0' });
+    expect(current.eventCalls.every((call) => call.runId === RUN)).toBe(true);
+    expect(current.eventCalls.filter((call) => call.afterSeq === '0')).toHaveLength(1);
+  });
+});
+
+describe('NATIVE-APPROVAL-01 decisions stay on the native resume seam', () => {
+  it('Deny sends approved:false for the same interrupt and creates no new user message or run', async () => {
+    current = parkedWorld({
+      ...GATE,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    installFetch(current);
+    renderConversation();
+    fireEvent.click(await screen.findByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(current.posts).toHaveLength(1));
+    const body = current.posts[0]!.body as { resume?: Array<Record<string, unknown>> };
+    expect(body.resume).toEqual([{
+      interruptId: 'approval-1', status: 'resolved', payload: { approved: false },
+    }]);
+    expect(current.posts).toHaveLength(1);
+  });
+
+  it('does not create a node/branch for an expiry-triggered reload; it reloads the stored terminal tree', async () => {
+    current = parkedWorld({
+      ...GATE,
+      expiresAt: new Date(Date.now() - 1000).toISOString(),
+    });
+    let treeCalls = 0;
+    current.onTree = () => {
+      treeCalls += 1;
+      if (treeCalls === 1) {
+        return json({
+          thread_id: THREAD, snapshot_ordinal: '1', head_id: 'U1',
+          nodes: [toWire(userNode('U1', null, '1', 'Show me a try-on'))],
+          next_cursor: null,
+          resume: { run_id: RUN, status: 'waiting_approval', last_event_seq: 0 },
+        });
+      }
+      return json({
+        thread_id: THREAD, snapshot_ordinal: '2', head_id: 'A-expired',
+        nodes: [
+          toWire(userNode('U1', null, '1', 'Show me a try-on')),
+          toWire(assistantNode('A-expired', 'U1', '2', 'This try-on expired.', {
+            messages: [{ id: 'A-expired', role: 'assistant', content: 'This try-on expired.' }],
+            status: { type: 'incomplete', reason: 'error' },
+          })),
+        ],
+        next_cursor: null,
+        resume: null,
+      });
+    };
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    await waitFor(() => expect(treeCalls).toBeGreaterThanOrEqual(2), { timeout: 2000 });
+    expect(await screen.findByText('This try-on expired.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Allow' })).not.toBeInTheDocument();
+    expect(current.posts).toHaveLength(0);
+    expect(current.cancelCalls).toHaveLength(0);
+  });
+
+  it('shows the #529 explicit try-on summary beside the official gate and never dispatches a resume by itself', async () => {
+    current = parkedWorld({
+      ...GATE,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    current.capabilities = {
+      ...CAPABILITIES,
+      try_on_selection: { version: 1, min_client_version: 24 },
+    };
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(await screen.findByText('Try-on selection')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Change selection' })).toBeInTheDocument();
+    expect(current.posts).toHaveLength(0);
+  });
+});
+
+describe('NATIVE-PERSIST-01 server head survives reload; local browsing is not persisted', () => {
+  it('restores the server default head on remount after local branch browsing', async () => {
+    current = world({
+      nodes: [
+        userNode('U1', null, '1', 'What should I wear?'),
+        assistantNode('A1', 'U1', '2', 'Stored first reply'),
+        assistantNode('A2', 'U1', '3', 'Stored second reply'),
+      ],
+      headId: 'A1',
+    });
+    installFetch(current);
+    const first = renderConversation();
+    expect(await screen.findByText('Stored first reply')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Next' }).find(
+      (button) => !(button as HTMLButtonElement).disabled,
+    )!);
+    await waitFor(() => expect(screen.getByText('Stored second reply')).toBeInTheDocument());
+    expect(current.posts).toHaveLength(0);
+    expect(current.treeCalls).toHaveLength(1);
+    first.unmount();
+    renderConversation();
+    expect(await screen.findByText('Stored first reply')).toBeInTheDocument();
+    expect(screen.queryByText('Stored second reply')).not.toBeInTheDocument();
+    expect(JSON.stringify(localStorage)).not.toMatch(/Stored second reply|Stored first reply|headId/);
+    expect(current.posts).toHaveLength(0);
+  });
+});
+
+describe('NATIVE-CONCURRENT-01 a refused 409 run_active reloads the winner tree natively', () => {
+  it('loads the stored tree, follows the active run and keeps the refused body unchanged', async () => {
+    const WIN = '44444444-4444-4444-8444-444444444444';
+    current = world();
+    let postCount = 0;
+    current.onPost = () => {
+      postCount += 1;
+      if (postCount === 1) return json({ error: 'run_active', run_id: WIN, status: 'running' }, 409);
+      return sse([]);
+    };
+    current.onTree = () => {
+      if (current.treeCalls.length === 1) {
+        return json({
+          thread_id: THREAD, snapshot_ordinal: '0', head_id: null,
+          nodes: [], next_cursor: null, resume: null,
+        });
+      }
+      return json({
+        thread_id: THREAD, snapshot_ordinal: '1', head_id: 'U-win',
+        nodes: [toWire(userNode('U-win', null, '1', 'Race'))],
+        next_cursor: null,
+        resume: { run_id: WIN, status: 'waiting_approval', last_event_seq: 0 },
+      });
+    };
+    current.onEvents = (runId) => {
+      if (runId !== WIN) return sse([]);
+      return sse([
+        event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${WIN}#1` }),
+        event(2, { type: 'TEXT_MESSAGE_START', messageId: 'W', role: 'assistant' }),
+        event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'W', delta: 'Winner reply' }),
+        event(4, { type: 'TEXT_MESSAGE_END', messageId: 'W' }),
+        event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${WIN}#1`, outcome: { type: 'success' } }),
+      ]);
+    };
+    installFetch(current);
+    renderConversation();
+    await sendTurn('Race');
+    expect(await screen.findByText('Winner reply')).toBeInTheDocument();
+    expect(current.eventCalls.some((call) => call.runId === WIN)).toBe(true);
+    expect(current.treeCalls.length).toBeGreaterThanOrEqual(2);
+    // No local resend of the refused admission and no local rollback write.
+    expect(current.posts).toHaveLength(1);
+    expect(current.cancelCalls).toHaveLength(0);
+    expect(screen.getByText('Race')).toBeInTheDocument();
+  });
+});
+
+describe('the Client error table reloads or presents the server answer', () => {
+  it('409 idempotency_conflict presents the error and the next action gets a fresh turnId', async () => {
+    current = world();
+    current.onPost = () => json({ error: 'idempotency_conflict' }, 409);
+    installFetch(current);
+    renderConversation();
+    await sendTurn('Conflict');
+    expect(await screen.findByText(/This message conflicts with an earlier attempt/)).toBeInTheDocument();
+    expect(current.posts).toHaveLength(1);
+    const firstTurn = (current.posts[0]!.body as { forwardedProps: { turnId: string } }).forwardedProps.turnId;
+
+    await sendTurn('Conflict');
+    await waitFor(() => expect(current.posts).toHaveLength(2));
+    const secondTurn = (current.posts[1]!.body as { forwardedProps: { turnId: string } }).forwardedProps.turnId;
+    expect(secondTurn).not.toBe(firstTurn);
+  });
+
+  it('422 invalid_branch reloads the stored tree and keeps the composer draft', async () => {
+    current = world();
+    current.onPost = () => json({ error: 'invalid_branch_command' }, 422);
+    installFetch(current);
+    renderConversation();
+    await sendTurn('Orphan attempt');
+    expect(await screen.findByText(/That message can’t be added to this branch/)).toBeInTheDocument();
+    await waitFor(() => expect(current.treeCalls.length).toBeGreaterThanOrEqual(2));
+    const input = await composer();
+    await waitFor(() => expect(input).toHaveValue('Orphan attempt'));
+    expect(lastStylistRuntime()!.thread.getState().messages).toHaveLength(0);
+    expect(current.posts).toHaveLength(1);
+  });
+
+  it('404 not_found reports the stale conversation through the existing missing-thread seam', async () => {
+    current = world();
+    current.onTree = () => json({ error: 'not_found' }, 404);
+    installFetch(current);
+    const onMissingThread = vi.fn();
+    render(<StylistConversationHarness onMissingThread={onMissingThread} />);
+    await waitFor(() => expect(onMissingThread).toHaveBeenCalled());
+    expect(screen.queryByText('A SECRET')).not.toBeInTheDocument();
+  });
+});

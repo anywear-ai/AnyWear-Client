@@ -3,7 +3,7 @@ import { Button } from '@/mobile/TouchButton';
 import type { ChatFailure } from '../../lib/chat/failure';
 
 /** What the banner can offer. `null` means the banner states and offers nothing. */
-type BannerAction = 'Reattach' | 'Try again' | 'Reconnect' | 'Continue this conversation';
+type BannerAction = 'Try again' | 'Reconnect' | 'Continue this conversation';
 
 interface BannerContent {
   readonly variant: 'default' | 'destructive';
@@ -25,13 +25,6 @@ function bannerFor(failure: ChatFailure): BannerContent | null {
   switch (failure.kind) {
     case 'none':
       return null;
-    case 'conflict':
-      return {
-        variant: 'default',
-        role: 'status',
-        message: 'Another reply is already running in this conversation.',
-        action: 'Reattach',
-      };
     case 'refusal': {
       const versions = failure.minimum !== null && failure.received !== null
         ? ` It requires version ${failure.minimum}; this build is ${failure.received}.`
@@ -115,11 +108,18 @@ function bannerFor(failure: ChatFailure): BannerContent | null {
         message: 'This conversation is waiting for you to sign in again.',
         action: 'Continue this conversation',
       };
-    case 'stale':
+    case 'idempotency_conflict':
       return {
         variant: 'destructive',
         role: 'alert',
-        message: 'This conversation changed. The latest messages were loaded.',
+        message: 'This message conflicts with an earlier attempt. Send it again to start a new action.',
+        action: null,
+      };
+    case 'branch_invalid':
+      return {
+        variant: 'destructive',
+        role: 'alert',
+        message: 'That message can’t be added to this branch. Your draft is kept and the latest conversation is shown.',
         action: null,
       };
     default:
@@ -133,7 +133,6 @@ function assertNever(value: never): never {
 
 export interface ChatErrorBannerProps {
   readonly failure: ChatFailure;
-  readonly onReattach: () => void;
   readonly onRetry: () => void;
   readonly onReconnect: () => void;
   readonly onContinueGrant: () => void;
@@ -145,7 +144,6 @@ export interface ChatErrorBannerProps {
  */
 export default function ChatErrorBanner({
   failure,
-  onReattach,
   onRetry,
   onReconnect,
   onContinueGrant,
@@ -154,7 +152,6 @@ export default function ChatErrorBanner({
   if (content === null) return null;
 
   const handlers: Record<BannerAction, () => void> = {
-    Reattach: onReattach,
     'Try again': onRetry,
     Reconnect: onReconnect,
     'Continue this conversation': onContinueGrant,

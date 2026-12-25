@@ -112,13 +112,45 @@ function installFetch(state: MockState) {
       if (detail === undefined) return json({ error: 'not_found' }, 404);
       return json({ thread: detail });
     }
-    const historyMatch = /^\/chat\/threads\/([^/]+)\/messages$/.exec(path);
+    const historyMatch = /^\/chat\/threads\/([^/]+)\/tree$/.exec(path);
     if (historyMatch !== null && method === 'GET') {
       const id = historyMatch[1]!;
+      const entries = (state.history[id]?.messages ?? []) as Array<{
+        run_id?: string;
+        message: { id?: string; role?: string };
+      }>;
+      let previous: string | null = null;
+      const nodes = entries.map((entry, index) => {
+        const message = entry.message;
+        const nodeId = String(message.id ?? `node-${index + 1}`);
+        const kind = message.role === 'user' ? 'user' : 'assistant';
+        const node = {
+          node_id: nodeId,
+          parent_id: previous,
+          ordinal: String(index + 1),
+          run_id: entry.run_id ?? '00000000-0000-4000-8000-000000000000',
+          kind,
+          payload: {
+            version: 1,
+            messages: [message],
+            ...(kind === 'assistant' ? { status: { type: 'complete', reason: 'unknown' } } : {}),
+          },
+          created_at: '2026-12-25T00:00:00.000Z',
+        };
+        previous = nodeId;
+        return node;
+      });
+      const latest = state.details[id]?.latest_run ?? null;
+      const resume = latest !== null && !latest.terminal
+        ? { run_id: latest.run_id, status: latest.status, last_event_seq: 0 }
+        : null;
       return json({
         thread_id: id,
-        messages: state.history[id]?.messages ?? [],
+        snapshot_ordinal: String(nodes.length),
+        head_id: previous,
+        nodes,
         next_cursor: null,
+        resume,
       });
     }
     if (path === '/chat/approvals') return json({ approvals: [] });
@@ -655,8 +687,8 @@ describe('conversation directory', () => {
   });
 });
 
-describe('the #528 boundary and the session transcript', () => {
-  it('does not render earlier-user Edit, arbitrary-reply Refresh, branch controls or rollback reveals', async () => {
+describe('the native transcript affordances', () => {
+  it('renders the official Edit and Reload actions and hides BranchPicker for a single branch', async () => {
     const state = seeded();
     state.history[THREAD_A] = {
       messages: [
@@ -671,16 +703,20 @@ describe('the #528 boundary and the session transcript', () => {
     expect(await screen.findByText('A warm coat.')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Copy' }).length).toBeGreaterThan(0);
 
-    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    // The official Edit action bar is revealed by hovering the user message on
+    // desktop (the phone call site uses autohide="never").
+    const userRoot = document.querySelector<HTMLElement>('[data-slot="aui_user-message-root"]');
+    expect(userRoot).not.toBeNull();
+    fireEvent.mouseEnter(userRoot!);
+    expect(screen.getAllByRole('button', { name: 'Edit' }).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Reload' }).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'More' }).length).toBeGreaterThan(0);
     expect(screen.queryByText('Export as Markdown')).toBeNull();
     expect(document.querySelector('.aui-branch-picker-root')).toBeNull();
-    expect(document.querySelector('.aui-user-action-edit')).toBeNull();
-    expect(screen.queryByText(/branch/i)).toBeNull();
+    expect(document.querySelector('.aui-user-action-edit')).not.toBeNull();
     expect(screen.queryByText(/temporarily hidden/)).toBeNull();
   });
 });

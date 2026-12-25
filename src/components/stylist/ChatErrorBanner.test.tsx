@@ -8,7 +8,6 @@ import type { ChatFailure } from '../../lib/chat/failure';
 
 function renderBanner(failure: ChatFailure) {
   const handlers = {
-    onReattach: vi.fn(),
     onRetry: vi.fn(),
     onReconnect: vi.fn(),
     onContinueGrant: vi.fn(),
@@ -27,7 +26,6 @@ describe('ChatErrorBanner — official Alert + Button (D12)', () => {
     const { container } = render(
       <ChatErrorBanner
         failure={{ kind: 'none' }}
-        onReattach={() => {}}
         onRetry={() => {}}
         onReconnect={() => {}}
         onContinueGrant={() => {}}
@@ -36,13 +34,17 @@ describe('ChatErrorBanner — official Alert + Button (D12)', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('uses the default Alert (role=status) and Reattach for a conflict', () => {
-    const handlers = renderBanner({ kind: 'conflict', runId: 'run-7' });
-    const alert = screen.getByRole('status');
-    expect(alert).toHaveAttribute('data-slot', 'alert');
-    expect(alert).toHaveTextContent('Another reply is already running in this conversation.');
-    fireEvent.click(screen.getByRole('button', { name: 'Reattach' }));
-    expect(handlers.onReattach).toHaveBeenCalledTimes(1);
+  it('states an idempotency conflict and an invalid branch without an action', () => {
+    renderBanner({ kind: 'idempotency_conflict' });
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'This message conflicts with an earlier attempt. Send it again to start a new action.',
+    );
+    cleanup();
+    renderBanner({ kind: 'branch_invalid' });
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'That message can’t be added to this branch. Your draft is kept and the latest conversation is shown.',
+    );
+    expect(screen.queryAllByRole('button')).toHaveLength(0);
   });
 
   it.each<[ChatFailure, string]>([

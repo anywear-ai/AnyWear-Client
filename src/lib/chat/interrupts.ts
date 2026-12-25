@@ -12,6 +12,9 @@ import type { Interrupt } from '@ag-ui/client';
 /** The reason a credential park carries on the wire. */
 export const AUTHORIZATION_INTERRUPT_REASON = 'anywear:authorization_required';
 
+/** The reason an ordinary tool-approval gate carries on the wire. */
+export const TOOL_APPROVAL_REASON = 'tool_call';
+
 /** One open interrupt, flattened to the fields the credential banner reads. */
 export interface OpenInterrupt {
   /** The public interrupt id. */

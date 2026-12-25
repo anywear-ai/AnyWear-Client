@@ -16,6 +16,7 @@ import {
   UserMessageAttachments,
 } from "@/components/assistant-ui/elements/attachment.aui";
 import { File, getFileHref } from "@/components/assistant-ui/elements/file";
+import { ThreadFollowupSuggestions } from "@/components/assistant-ui/elements/follow-up-suggestions.aui";
 import { Image as MessageImage } from "@/components/assistant-ui/elements/image";
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import {
@@ -217,9 +218,10 @@ const SessionThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
             !isEmpty &&
               "sticky bottom-0 mt-auto rounded-t-(--composer-radius)",
           )}
-        >
-          <SessionThreadScrollToBottom />
-          <SessionComposer autoFocus={autoFocus} />
+          >
+            <SessionThreadScrollToBottom />
+            <ThreadFollowupSuggestions />
+            <SessionComposer autoFocus={autoFocus} />
           <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
             <SessionThreadSuggestions />
           </AuiIf>

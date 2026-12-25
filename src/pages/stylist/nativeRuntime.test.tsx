@@ -58,6 +58,7 @@ interface ManualStream {
   readonly response: Response;
   send(payload: Record<string, unknown>): void;
   close(): void;
+  error(reason?: unknown): void;
 }
 
 function manualStream(): ManualStream {
@@ -69,6 +70,7 @@ function manualStream(): ManualStream {
     response,
     send: (payload) => controller?.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)),
     close: () => controller?.close(),
+    error: (reason) => controller?.error(reason),
   };
 }
 
@@ -919,5 +921,118 @@ describe('NATIVE-NO-ACCIDENTAL-SIBLING-01 echo snapshot and Deny do not duplicat
     const userNodes = runtime.thread.export().messages.filter(({ message }) => message.role === 'user');
     expect(userNodes).toHaveLength(1);
     expect(screen.getAllByText('Echo me')).toHaveLength(1);
+  });
+});
+
+describe('NATIVE-STREAM-01 a Stop before RUN_STARTED still reaches the durable cancel route', () => {
+  it('holds the admission until RUN_STARTED names the run, then cancels once and stops the stream', async () => {
+    current = world();
+    const stream = manualStream();
+    current.onPost = () => stream.response;
+    installFetch(current);
+    renderConversation();
+    await sendTurn('Stop me early');
+    await waitFor(() => expect(current.posts).toHaveLength(1));
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop generating' }));
+    // The admission is still open so it can name its durable run; no cancel
+    // can be sent for an unknown id.
+    expect(current.cancelCalls).toEqual([]);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop generating' })).toBeNull());
+
+    stream.send(event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }));
+    await waitFor(() => expect(current.cancelCalls).toEqual([RUN]));
+    expect(current.cancelCalls).toHaveLength(1);
+    // The single run has one local status and no assistant ghost.
+    expect(screen.queryByText('Ghost')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Stopping…')).toBeNull());
+    expect(current.posts).toHaveLength(1);
+  });
+
+  it('clears the stop intent when the admission fails before RUN_STARTED and never cancels a later run', async () => {
+    current = world();
+    const failing = manualStream();
+    let posts = 0;
+    current.onPost = () => {
+      posts += 1;
+      if (posts === 1) return failing.response;
+      return sse([
+        event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#later` }),
+        event(2, { type: 'TEXT_MESSAGE_START', messageId: 'later', role: 'assistant' }),
+        event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'later', delta: 'Later reply' }),
+        event(4, { type: 'TEXT_MESSAGE_END', messageId: 'later' }),
+        event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#later`, outcome: { type: 'success' } }),
+      ]);
+    };
+    installFetch(current);
+    renderConversation();
+    await sendTurn('Fails early');
+    await waitFor(() => expect(current.posts).toHaveLength(1));
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop generating' }));
+    expect(current.cancelCalls).toEqual([]);
+    failing.error(new TypeError('network failed before RUN_STARTED'));
+    await waitFor(() => expect(screen.queryByText('Stopping…')).toBeNull());
+
+    await sendTurn('Later attempt');
+    await waitFor(() => expect(current.posts).toHaveLength(2));
+    expect(await screen.findByText('Later reply')).toBeInTheDocument();
+    expect(current.cancelCalls).toEqual([]);
+  });
+
+  it('cancels only the old attempt when its late RUN_STARTED arrives after a new attempt started', async () => {
+    const RUN_OLD = '66666666-6666-4666-8666-666666666666';
+    const RUN_NEW = '77777777-7777-4777-8777-777777777777';
+    current = world();
+    const oldStream = manualStream();
+    const newStream = manualStream();
+    let posts = 0;
+    current.onPost = () => {
+      posts += 1;
+      return posts === 1 ? oldStream.response : newStream.response;
+    };
+    installFetch(current);
+    renderConversation();
+    await sendTurn('Old attempt');
+    await waitFor(() => expect(current.posts).toHaveLength(1));
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop generating' }));
+    await sendTurn('New attempt');
+    await waitFor(() => expect(current.posts).toHaveLength(2));
+
+    oldStream.send(event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN_OLD}#1` }));
+    await waitFor(() => expect(current.cancelCalls).toEqual([RUN_OLD]));
+    // The old attempt's late RUN_STARTED must not clobber the new attempt's
+    // pointer or cancel its still-open stream.
+    expect(useChatStore.getState().durableRunId).not.toBe(RUN_OLD);
+    expect(current.cancelCalls).not.toContain(RUN_NEW);
+
+    newStream.send(event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN_NEW}#1` }));
+    await waitFor(() => expect(useChatStore.getState().durableRunId).toBe(RUN_NEW));
+    newStream.send(event(2, { type: 'TEXT_MESSAGE_START', messageId: 'new-reply', role: 'assistant' }));
+    newStream.send(event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'new-reply', delta: 'New reply' }));
+    newStream.send(event(4, { type: 'TEXT_MESSAGE_END', messageId: 'new-reply' }));
+    newStream.send(event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN_NEW}#1`, outcome: { type: 'success' } }));
+    await waitFor(() => expect(screen.getByText('New reply')).toBeInTheDocument());
+    expect(current.cancelCalls).toEqual([RUN_OLD]);
+  });
+});
+
+describe('the official follow-up suggestions are restored for non-empty threads', () => {
+  it('renders the follow-up suggestion row after history loads and not for the empty new chat', async () => {
+    current = world({ nodes: [userNode('U1', null, '1', 'What should I wear?'), assistantNode('A1', 'U1', '2', 'Stored reply A1')], headId: 'A1' });
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByText('Stored reply A1')).toBeInTheDocument();
+    const row = document.querySelector('.aui-thread-followup-suggestions');
+    expect(row).not.toBeNull();
+    expect(within(row as HTMLElement).getByRole('button', { name: 'What should I wear for a date night?' }))
+      .toBeInTheDocument();
+    expect(screen.queryByText('How can I help you today?')).not.toBeInTheDocument();
+
+    cleanup();
+    current = world();
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByText('How can I help you today?')).toBeInTheDocument();
+    // The official component hides follow-up chips on an empty thread.
+    expect(document.querySelector('.aui-thread-followup-suggestions')).toBeNull();
   });
 });

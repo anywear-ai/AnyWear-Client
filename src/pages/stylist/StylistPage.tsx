@@ -253,6 +253,7 @@ function StylistConversationRuntime({
       getAuthToken: amplifyAccessToken,
       getShowThinking: () => pointers.getThinkingVisible(),
       resolveImages: (imageIds) => imageService.resolveUrls(imageIds),
+      hasConversation: () => pointers.hasConversation(),
       onNotFound: () => onMissingThread?.(),
       onResume: (resume) => agent.setResumeState(resume),
     });

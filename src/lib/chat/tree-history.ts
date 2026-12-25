@@ -49,6 +49,13 @@ export interface TreeHistoryDependencies {
   readonly resolveImages?: (imageIds: readonly string[]) => Promise<ChatImageUrlLookup>;
   /** A 404 tree read: the selected conversation is gone. */
   readonly onNotFound?: () => void;
+  /**
+   * Whether the selected thread id can already have server history. A
+   * client-minted New-chat draft returns false: the Agent answers its unknown
+   * thread id with 404, which is an empty conversation, not a vanished one.
+   * Absent means an existing conversation (a 404 reports the missing thread).
+   */
+  readonly hasConversation?: () => boolean;
   /** The first page's active-run resume, when the tree names one. */
   readonly onResume?: (resume: TreeResume | null) => void;
 }
@@ -172,7 +179,21 @@ export async function loadThreadTree(deps: TreeHistoryDependencies): Promise<Loa
           firstPage = true;
           continue;
         }
-        if (response.status === 404) deps.onNotFound?.();
+        if (response.status === 404) {
+          // A New-chat draft is a client-minted id the server has never seen;
+          // its 404 is the empty repository, never a vanished conversation.
+          // A persisted thread's 404 still reports the missing conversation.
+          if (deps.hasConversation !== undefined && !deps.hasConversation()) {
+            deps.onResume?.(null);
+            return {
+              threadId,
+              headId: null,
+              resume: null,
+              repository: { headId: null, messages: [] },
+            };
+          }
+          deps.onNotFound?.();
+        }
         throw new TreeReadError(response.status, code);
       }
       let page: ThreadTreePage;

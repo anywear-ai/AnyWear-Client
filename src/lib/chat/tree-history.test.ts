@@ -322,6 +322,21 @@ describe('the real history adapter reads the tree', () => {
     expect(calls).toBe(4);
   });
 
+  it('returns the empty repository for a draft 404 while a persisted thread 404 still reports missing', async () => {
+    const onNotFound = vi.fn();
+    let canHaveHistory = false;
+    const adapter = createTreeHistoryAdapter(deps(() => json({ error: 'not_found' }, 404), {
+      hasConversation: () => canHaveHistory,
+      onNotFound,
+    }));
+    await expect(adapter.load()).resolves.toEqual({ messages: [], headId: null });
+    expect(onNotFound).not.toHaveBeenCalled();
+
+    canHaveHistory = true;
+    await expect(adapter.load()).rejects.toMatchObject({ name: 'TreeReadError', status: 404 });
+    expect(onNotFound).toHaveBeenCalledTimes(1);
+  });
+
   it('parses defensively and refuses malformed node payloads', () => {
     expect(() => parseThreadTreePage({ nodes: [{ node_id: 'x', ordinal: '1', kind: 'user', run_id: RUN, payload: { version: 1, messages: [] }, parent_id: null }] }))
       .not.toThrow();

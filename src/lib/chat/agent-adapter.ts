@@ -1,8 +1,10 @@
 import {
   HttpAgent,
+  type AgentSubscriber,
   type BaseEvent,
   type RunAgentInput,
   type RunAgentParameters,
+  type RunAgentResult,
 } from '@ag-ui/client';
 import { fetchAuthSession } from 'aws-amplify/auth';
 
@@ -227,6 +229,21 @@ type ReplayObservable = {
 };
 
 /**
+ * One in-flight POST /chat attempt. The HttpAgent owns a controller per
+ * `runAgent`; holding it here lets a Stop that arrives before RUN_STARTED keep
+ * the admission open just long enough to learn the durable run id, and lets a
+ * late RUN_STARTED from a superseded attempt be cancelled without touching the
+ * newer attempt's stream.
+ */
+interface ChatAttempt {
+  readonly controller: AbortController;
+  durableRunId: string | null;
+  pendingStop: boolean;
+  stopIssued: boolean;
+  ended: boolean;
+}
+
+/**
  * The application's chat agent.
  *
  * Extends `@ag-ui/client`'s `HttpAgent`, so the runtime consumes it as any other
@@ -240,7 +257,9 @@ export class AnyWearChatAgent extends HttpAgent {
   #resume: TreeResume | null = null;
   #appliedSeq = 0;
   #activeRunId: string | null = null;
-  #pendingStop = false;
+  #attempt: ChatAttempt | null = null;
+  #lastCancelRunId: string | null = null;
+  #cancelRequestToken = 0;
   #replayAbort: AbortController | null = null;
   #eventHandler: ((event: unknown) => void) | undefined;
 
@@ -260,21 +279,6 @@ export class AnyWearChatAgent extends HttpAgent {
           if (event.type === 'MESSAGES_SNAPSHOT' && Array.isArray(event.messages)) {
             const hydrated = hydrateSnapshotImageRefs(event.messages);
             if (hydrated !== event.messages) event.messages = hydrated as unknown[];
-          }
-          if (event.type === 'RUN_STARTED') {
-            const durable = durableRunIdOf(event.runId);
-            if (durable !== null) {
-              this.#activeRunId = durable;
-              this.#config.onDurableRunId?.(durable);
-            }
-            this.#config.onStopState?.('idle');
-            if (this.#pendingStop) {
-              this.#pendingStop = false;
-              this.#requestDurableCancel();
-            }
-          }
-          if (event.type === 'RUN_FINISHED' || event.type === 'RUN_ERROR') {
-            this.#pendingStop = false;
           }
         }
         const seq = seqOfEvent(event);
@@ -327,11 +331,6 @@ export class AnyWearChatAgent extends HttpAgent {
    * a new admission and carries no turn id.
    */
   override run(input: RunAgentInput): ReturnType<HttpAgent['run']> {
-    // A new attempt starts: a stop intent from an admission that never named
-    // its durable run must not cancel this new run, and the previous run's id
-    // is no longer the active one.
-    this.#pendingStop = false;
-    this.#activeRunId = null;
     const forwarded = isRecord(input.forwardedProps) ? { ...input.forwardedProps } : {};
     const resuming = Array.isArray(input.resume) && input.resume.length > 0;
     if (resuming) delete forwarded.turnId;
@@ -340,37 +339,167 @@ export class AnyWearChatAgent extends HttpAgent {
   }
 
   /**
+   * One POST /chat attempt with its own AbortController and event observer.
+   * The pinned controller passes its input/subscriber and ignores extra
+   * arguments; the attempt-scoped observer is what lets a Stop that arrives
+   * before RUN_STARTED keep the admission open until the durable run id is
+   * known, and stops a late RUN_STARTED from a superseded attempt from
+   * touching the newer attempt's active run or stream.
+   */
+  override async runAgent(
+    parameters?: RunAgentParameters & { abortController?: AbortController },
+    subscriber?: AgentSubscriber,
+  ): Promise<RunAgentResult> {
+    const attempt: ChatAttempt = {
+      controller: new AbortController(),
+      durableRunId: null,
+      pendingStop: false,
+      stopIssued: false,
+      ended: false,
+    };
+    this.#attempt = attempt;
+    this.#activeRunId = null;
+    // A cancel settle from the previous attempt must not drive this attempt's
+    // Stop presentation.
+    this.#cancelRequestToken += 1;
+    try {
+      return await super.runAgent(
+        { ...(parameters ?? {}), abortController: attempt.controller },
+        this.#wrapAttemptSubscriber(attempt, subscriber),
+      );
+    } finally {
+      this.#endAttempt(attempt);
+    }
+  }
+
+  #wrapAttemptSubscriber(attempt: ChatAttempt, subscriber: AgentSubscriber | undefined): AgentSubscriber {
+    return {
+      ...subscriber,
+      onEvent: async (params) => {
+        await subscriber?.onEvent?.(params);
+        this.#observeAttemptEvent(attempt, params.event);
+      },
+      onRunFailed: async (params) => {
+        this.#endAttempt(attempt);
+        await subscriber?.onRunFailed?.(params);
+      },
+      onRunFinalized: async (params) => {
+        this.#endAttempt(attempt);
+        await subscriber?.onRunFinalized?.(params);
+      },
+    };
+  }
+
+  #observeAttemptEvent(attempt: ChatAttempt, event: BaseEvent): void {
+    if (!isRecord(event) || typeof event.type !== 'string') return;
+    const isCurrent = this.#attempt === attempt;
+    if (event.type === 'RUN_STARTED') {
+      const durable = durableRunIdOf(event.runId);
+      if (durable === null) return;
+      attempt.durableRunId = durable;
+      if (isCurrent) {
+        this.#activeRunId = durable;
+        this.#config.onDurableRunId?.(durable);
+      }
+      if (attempt.pendingStop && !attempt.stopIssued) {
+        attempt.pendingStop = false;
+        attempt.stopIssued = true;
+        this.#lastCancelRunId = durable;
+        // A superseded attempt's late RUN_STARTED still needs its durable
+        // cancel, but its presentation belongs to the old run.
+        this.#requestDurableCancel(durable, isCurrent);
+        attempt.controller.abort();
+      } else if (isCurrent) {
+        this.#config.onStopState?.('idle');
+      }
+      return;
+    }
+    if (event.type === 'RUN_FINISHED' || event.type === 'RUN_ERROR') {
+      if (attempt.pendingStop && !attempt.stopIssued) {
+        // The admission ended without ever naming a durable run: nothing can be
+        // cancelled and the stop intent must not survive into a later attempt.
+        attempt.pendingStop = false;
+        if (isCurrent) this.#config.onStopState?.('idle');
+      }
+      attempt.ended = true;
+    }
+  }
+
+  #endAttempt(attempt: ChatAttempt): void {
+    attempt.ended = true;
+    if (attempt.pendingStop && !attempt.stopIssued) {
+      attempt.pendingStop = false;
+      if (this.#attempt === attempt) this.#config.onStopState?.('idle');
+    }
+  }
+
+  /**
    * Stops following the active stream and asks the server to durably cancel the
    * active run. The local abort alone is not cancellation; the cancel command
    * is the same owner-scoped existing route.
+   *
+   * A Stop pressed before RUN_STARTED names the durable run does NOT abort the
+   * in-flight admission: the intent is held on that attempt until RUN_STARTED
+   * arrives (or the admission ends), then the cancel route is called and that
+   * attempt's own stream is stopped. A new attempt gets a fresh controller, so
+   * a late RUN_STARTED from the old one cannot cancel or clobber it.
    */
   override abortRun(): void {
     this.#replayAbort?.abort();
     this.#replayAbort = null;
+    const attempt = this.#attempt;
+    if (attempt !== null && !attempt.ended) {
+      if (attempt.durableRunId === null) {
+        if (!attempt.stopIssued) {
+          attempt.pendingStop = true;
+          this.#config.onStopState?.('stopping');
+        }
+        return;
+      }
+      if (!attempt.stopIssued) {
+        attempt.stopIssued = true;
+        attempt.pendingStop = false;
+        this.#lastCancelRunId = attempt.durableRunId;
+        this.#requestDurableCancel(attempt.durableRunId, true);
+      }
+      attempt.controller.abort();
+      return;
+    }
+    // A stored-event connect replay (or no live POST attempt): its run id is
+    // already known, so stop following and cancel when it is named.
     super.abortRun();
-    if (this.#activeRunId === null) this.#pendingStop = true;
-    else this.#requestDurableCancel();
+    if (this.#activeRunId !== null) {
+      this.#lastCancelRunId = this.#activeRunId;
+      this.#requestDurableCancel(this.#activeRunId, true);
+    }
   }
 
-  #requestDurableCancel(): void {
-    const runId = this.#activeRunId;
+  #requestDurableCancel(runId: string | null, announce: boolean): void {
     if (runId === null) return;
+    if (!announce) {
+      // A superseded attempt's durable cancel is still sent; its outcome must
+      // not drive the Stop presentation of the current attempt.
+      void this.cancelRun(runId).catch(() => undefined);
+      return;
+    }
     this.#config.onStopState?.('stopping');
+    const token = ++this.#cancelRequestToken;
+    const isCurrent = (): boolean => this.#cancelRequestToken === token;
     void this.cancelRun(runId).then(
       (result) => {
-        this.#config.onStopState?.('idle');
         void result;
+        if (isCurrent()) this.#config.onStopState?.('idle');
       },
       () => {
         // Timeout/network/5xx/malformed is unconfirmed: never claim cancelled.
-        this.#config.onStopState?.('unconfirmed');
+        if (isCurrent()) this.#config.onStopState?.('unconfirmed');
       },
     );
   }
 
   /** Retry the durable cancel for the last active run (StopRequestNotice). */
   retryStop(): void {
-    this.#requestDurableCancel();
+    this.#requestDurableCancel(this.#activeRunId ?? this.#lastCancelRunId, true);
   }
 
   /**
@@ -411,6 +540,7 @@ export class AnyWearChatAgent extends HttpAgent {
         const controller = new AbortController();
         this.#replayAbort = controller;
         this.#activeRunId = runId;
+        if (runId !== null) this.#lastCancelRunId = runId;
         let stopped = false;
         void (async () => {
           try {

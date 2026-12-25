@@ -186,7 +186,9 @@ function SessionConversation({
   const pointers = useMemo(
     () => createSessionChatPointerHost(threadId, { isDraft }),
     // The host is stable for this mounted thread; `isDraft` is only its initial
-    // history-existence answer, and admission keeps the same runtime.
+    // history-existence answer. Its `hasConversation()` reads the live run
+    // pointer/selection, so a draft admitted in place becomes a persisted
+    // conversation without replacing the host (admission keeps the same runtime).
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [threadId],
   );

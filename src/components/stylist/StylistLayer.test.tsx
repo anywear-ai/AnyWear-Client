@@ -22,6 +22,7 @@ import { setTestViewportWidth } from '../../test/viewport';
 import { performBackAction } from '../../mobile/backCoordinator';
 import { resetOverlayRegistryForTests } from '../../mobile/overlayRegistry';
 import { dayGroupOf, runStatusLabel } from './chatDirectoryModel';
+import { createSessionChatPointerHost } from '../../lib/chat/chat-pointer-host';
 
 const THREAD_A = '11111111-1111-4111-8111-111111111111';
 const THREAD_B = '22222222-2222-4222-8222-222222222222';
@@ -842,6 +843,126 @@ describe('draft admission store feedback (#517 second-turn regression)', () => {
     });
     expect(useChatSessionStore.getState().pointers[draftId as string]?.durableRunId).toBe(RUN_A);
     expect(useChatLayerStore.getState().composerDrafts).toEqual({});
+  });
+});
+
+describe('New chat draft is not a missing conversation (#549 review)', () => {
+  const RUN_DRAFT = '55555555-5555-4555-8555-555555555555';
+
+  function draftReplyStream(threadId: string): Response {
+    const encoder = new TextEncoder();
+    const frames = [
+      { type: 'RUN_STARTED', threadId, runId: `${RUN_DRAFT}#1` },
+      { type: 'TEXT_MESSAGE_START', messageId: 'draft-reply', role: 'assistant' },
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'draft-reply', delta: 'First reply' },
+      { type: 'TEXT_MESSAGE_END', messageId: 'draft-reply' },
+      { type: 'RUN_FINISHED', threadId, runId: `${RUN_DRAFT}#1`, outcome: { type: 'success' } },
+    ];
+    return new Response(new ReadableStream({
+      start(controller) {
+        frames.forEach((payload, index) => {
+          controller.enqueue(encoder.encode(
+            `data: ${JSON.stringify({ ...payload, metadata: { anywear: { seq: index + 1 } } })}\n\n`,
+          ));
+        });
+        controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  }
+
+  it('turns a tree 404 for a client-minted draft into an empty composer whose first send admits the draft', async () => {
+    const state = seeded();
+    let draftId: string | null = null;
+    let admitted = false;
+    let postBody: Record<string, unknown> | null = null;
+    state.onRequest = (request) => {
+      if (request.method === 'GET' && request.path === `/chat/threads/${draftId}/tree`) {
+        return json({ error: 'not_found' }, 404);
+      }
+      if (request.method === 'GET' && request.path === `/chat/threads/${draftId}`) {
+        if (!admitted || draftId === null) return json({ error: 'not_found' }, 404);
+        return json({
+          thread: summary({
+            thread_id: draftId,
+            title: 'New draft chat',
+            latest_run: { run_id: RUN_DRAFT, status: 'succeeded', terminal: true },
+          }),
+        });
+      }
+      if (request.method === 'POST' && request.path === '/chat') {
+        admitted = true;
+        postBody = JSON.parse(request.body ?? '{}') as Record<string, unknown>;
+        return draftReplyStream(draftId as string);
+      }
+      return undefined;
+    };
+    const { calls, fetchMock } = installFetch(state);
+    const view = renderLayer();
+    await summon();
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+    draftId = useChatLayerStore.getState().draftThreadId;
+    expect(draftId).not.toBeNull();
+
+    // The draft host is stable with isDraft:true; hasConversation must be false
+    // before admission and true once the admitted run pointer exists.
+    const stableDraftHost = createSessionChatPointerHost(draftId!, { isDraft: true });
+    expect(stableDraftHost.hasConversation()).toBe(false);
+
+    const input = await screen.findByRole('textbox', { name: 'Message input' });
+    // The production tree history adapter hit the draft's tree route and got
+    // 404. It must not mark the draft missing or show the missing state.
+    await waitFor(() => expect(calls.some(
+      (call) => call.method === 'GET' && call.path === `/chat/threads/${draftId}/tree`,
+    )).toBe(true));
+    await waitFor(() => expect(useChatLayerStore.getState().draftThreadId).toBe(draftId));
+    expect(screen.queryByText('This chat is no longer available.')).toBeNull();
+    expect(screen.queryByRole('heading', { level: 3, name: 'Chat unavailable' })).toBeNull();
+    expect(useChatLayerStore.getState().missingThreadId).toBeNull();
+
+    fireEvent.change(input, { target: { value: 'My first draft message' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await screen.findByText('First reply')).toBeInTheDocument();
+    expect(postBody).not.toBeNull();
+    expect(postBody).toMatchObject({ threadId: draftId });
+    expect((postBody as unknown as { forwardedProps: { turnId?: string } }).forwardedProps.turnId).toBeTruthy();
+    const postCall = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST');
+    expect(new Headers(postCall?.[1]?.headers).get('x-anywear-client-version')).toBe('25');
+
+    // The draft became the list-backed thread; the same id is now a persisted
+    // conversation and the stable draft host answers true.
+    await waitFor(() => {
+      expect(useChatLayerStore.getState().selection).toEqual({ kind: 'thread', id: draftId });
+    });
+    expect(useChatLayerStore.getState().draftThreadId).toBeNull();
+    expect(useChatLayerStore.getState().missingThreadId).toBeNull();
+    expect(useChatSessionStore.getState().selectedThreadId).toBe(draftId);
+    expect(stableDraftHost.hasConversation()).toBe(true);
+
+    // A later persisted reload of that id uses the tree: the same 404 now
+    // reports the missing conversation instead of an empty draft.
+    view.unmount();
+    cleanup();
+    renderLayer();
+    expect(await screen.findByText('This chat is no longer available.')).toBeInTheDocument();
+    await waitFor(() => expect(useChatLayerStore.getState().missingThreadId).toBe(draftId));
+  });
+
+  it('still marks a persisted thread missing when its tree read returns 404', async () => {
+    const state = seeded();
+    useChatSessionStore.getState().selectThread(THREAD_A);
+    state.onRequest = (request) => {
+      if (request.method === 'GET' && request.path === `/chat/threads/${THREAD_A}/tree`) {
+        return json({ error: 'not_found' }, 404);
+      }
+      return undefined;
+    };
+    const { calls } = installFetch(state);
+    renderLayer();
+    await summon();
+    expect(await screen.findByText('This chat is no longer available.')).toBeInTheDocument();
+    await waitFor(() => expect(useChatLayerStore.getState().missingThreadId).toBe(THREAD_A));
+    expect(useChatSessionStore.getState().selectedThreadId).toBeNull();
+    expect(calls.some((call) => call.path === `/chat/threads/${THREAD_A}/tree`)).toBe(true);
   });
 });
 

@@ -216,6 +216,33 @@ function isTerminatorType(type: unknown): boolean {
   return type === 'RUN_FINISHED' || type === 'RUN_ERROR';
 }
 
+/**
+ * The Agent's park `MESSAGES_SNAPSHOT` is a run-scoped projection (this run's
+ * admitted users, completed wire messages, gate owners, task calls and activity
+ * only), NOT the full conversation. The pinned react-ag-ui controller handles
+ * `MESSAGES_SNAPSHOT` through `importMessagesSnapshot` →
+ * `applyExternalMessages`, which treats the list as the whole linear
+ * conversation and re-roots the thread when parent links do not match; a
+ * one-message park snapshot would hide every prior stored reply. The parented
+ * tree and the streamed events own the repository, so that one event must
+ * never reach the runtime's subscriber. Every other event — including
+ * RUN_FINISHED's interrupt outcome, which materializes the gate metadata — is
+ * still delivered. The agent-level observer subscribers still see the event
+ * through the normal apply pipeline.
+ */
+function withoutRepositorySnapshot(subscriber: AgentSubscriber | undefined): AgentSubscriber {
+  if (subscriber === undefined) return {};
+  const safe: AgentSubscriber = { ...subscriber };
+  delete safe.onMessagesSnapshotEvent;
+  const onEvent = subscriber.onEvent;
+  if (onEvent !== undefined) {
+    safe.onEvent = (params) => (
+      params.event.type === 'MESSAGES_SNAPSHOT' ? undefined : onEvent(params)
+    );
+  }
+  return safe;
+}
+
 /** A plain interop observable; rxjs accepts an object with `@@observable`. */
 interface ReplayObserver {
   next(value: BaseEvent): void;
@@ -373,21 +400,38 @@ export class AnyWearChatAgent extends HttpAgent {
   }
 
   #wrapAttemptSubscriber(attempt: ChatAttempt, subscriber: AgentSubscriber | undefined): AgentSubscriber {
+    // The per-attempt subscriber is the pinned runtime's subscriber. Strip the
+    // run-scoped park MESSAGES_SNAPSHOT from everything delivered to it (both
+    // the generic onEvent and the specific snapshot callback).
+    const filtered = withoutRepositorySnapshot(subscriber);
     return {
-      ...subscriber,
+      ...filtered,
       onEvent: async (params) => {
-        await subscriber?.onEvent?.(params);
+        await filtered.onEvent?.(params);
         this.#observeAttemptEvent(attempt, params.event);
       },
       onRunFailed: async (params) => {
         this.#endAttempt(attempt);
-        await subscriber?.onRunFailed?.(params);
+        await filtered.onRunFailed?.(params);
       },
       onRunFinalized: async (params) => {
         this.#endAttempt(attempt);
-        await subscriber?.onRunFinalized?.(params);
+        await filtered.onRunFinalized?.(params);
       },
     };
+  }
+
+  /**
+   * The stored-event resume path reaches the same runtime subscriber through
+   * `connectAgent` (built by the pinned controller). Wrap that subscriber with
+   * the same snapshot filter so a replayed run-scoped `MESSAGES_SNAPSHOT` can
+   * never replace the repository either.
+   */
+  override async connectAgent(
+    parameters?: RunAgentParameters,
+    subscriber?: AgentSubscriber,
+  ): Promise<RunAgentResult> {
+    return super.connectAgent(parameters, withoutRepositorySnapshot(subscriber));
   }
 
   #observeAttemptEvent(attempt: ChatAttempt, event: BaseEvent): void {

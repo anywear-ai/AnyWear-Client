@@ -57,20 +57,32 @@ function sse(events: readonly Record<string, unknown>[]): Response {
 interface ManualStream {
   readonly response: Response;
   send(payload: Record<string, unknown>): void;
+  comment(text?: string): void;
   close(): void;
   error(reason?: unknown): void;
+  readonly closed: boolean;
+  readonly cancelled: boolean;
 }
 
 function manualStream(): ManualStream {
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let closed = false;
+  let cancelled = false;
   const response = new Response(new ReadableStream<Uint8Array>({
     start(c) { controller = c; },
+    cancel() { cancelled = true; },
   }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   return {
     response,
     send: (payload) => controller?.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`)),
-    close: () => controller?.close(),
+    comment: (text = 'anywear-keepalive') => controller?.enqueue(encoder.encode(`: ${text}\n\n`)),
+    close: () => {
+      closed = true;
+      controller?.close();
+    },
     error: (reason) => controller?.error(reason),
+    get closed() { return closed; },
+    get cancelled() { return cancelled; },
   };
 }
 
@@ -2255,15 +2267,19 @@ describe('#529 selection revision through the native runtime', () => {
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
     };
     const originalEvents = parkedEvents(oldGate);
+    // Wire seq 6 is the audit row appended after the park (not in the SSE
+    // wire events); the revision appends STATE_SNAPSHOT + RUN_FINISHED at 7/8,
+    // so the wire-only resume bound is 8.
     const revisedEvents = [
       ...originalEvents,
-      event(6, { type: 'STATE_SNAPSHOT', snapshot: { phase: 'waiting_approval' } }),
-      event(7, {
+      event(7, { type: 'STATE_SNAPSHOT', snapshot: { phase: 'waiting_approval' } }),
+      event(8, {
         type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
         outcome: { type: 'interrupt', interrupts: [newGate] },
       }),
     ];
     let revised = false;
+    let revisedStream: ManualStream | null = null;
     current = world({
       nodes: [userNode('U1', null, '1', 'Show me a try-on')],
       headId: 'U1',
@@ -2275,18 +2291,25 @@ describe('#529 selection revision through the native runtime', () => {
       if (accept.includes('application/json')) {
         return json({
           run_id: runId, status: 'waiting_approval', terminal: false,
-          last_seq: revised ? 7 : 5, events: [],
+          last_seq: revised ? 8 : 5, events: [],
         });
       }
+      if (revised) {
+        if (revisedStream === null) throw new Error('the revised stream is not open');
+        return revisedStream.response;
+      }
       const after = afterSeq === null ? 0 : Number(afterSeq);
-      return sse((revised ? revisedEvents : originalEvents).filter((payload) => {
+      return sse(originalEvents.filter((payload) => {
         const seq = ((payload.metadata as { anywear?: { seq?: number } } | undefined)?.anywear?.seq) ?? 0;
         return seq > after;
       }));
     };
     current.onSelection = () => {
       revised = true;
-      current.resume = { run_id: RUN, status: 'waiting_approval', last_event_seq: 7 };
+      revisedStream = manualStream();
+      for (const payload of revisedEvents) revisedStream.send(payload);
+      revisedStream.comment();
+      current.resume = { run_id: RUN, status: 'waiting_approval', last_event_seq: 8 };
       return json({
         approval_id: newGate.id,
         tool_call_id: 'call-1',
@@ -2305,7 +2328,7 @@ describe('#529 selection revision through the native runtime', () => {
         },
         credit_cost: 'one daily AI credit',
         expires_at: newGate.expiresAt,
-        last_seq: 7,
+        last_seq: 8,
       });
     };
     installFetch(current);
@@ -2334,6 +2357,9 @@ describe('#529 selection revision through the native runtime', () => {
     await waitFor(() => expect(
       lastStylistRuntime()!.unstable_getPendingInterrupts().map((interrupt) => interrupt.id),
     ).toEqual([newGate.id]));
+    expect(revisedStream).not.toBeNull();
+    expect(revisedStream!.closed).toBe(false);
+    expect(revisedStream!.cancelled).toBe(true);
     expect(current.posts).toHaveLength(0);
     expect(screen.getAllByRole('button', { name: 'Allow' })).toHaveLength(1);
     const afterEntries = lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[];
@@ -2350,5 +2376,63 @@ describe('#529 selection revision through the native runtime', () => {
     }]);
     expect(allowBody.forwardedProps).not.toHaveProperty('turnId');
     expect(await screen.findByText('Reply.')).toBeInTheDocument();
+  });
+});
+
+describe('NATIVE-RESUME-01 parked approval on an open SSE tail with the wire-only resume bound', () => {
+  it('renders the gate from the on-bound terminal without waiting for the stream to close, then resumes once', async () => {
+    const gate = { ...GATE, expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const stream = manualStream();
+    for (const payload of parkedEvents(gate)) stream.send(payload);
+    stream.comment();
+    current = world({
+      nodes: [userNode('U1', null, '1', 'Show me a try-on')],
+      headId: 'U1',
+      // The wire-only bound is the interrupting terminal's seq (5); a trailing
+      // unfenced audit row (seq 6) is not in the SSE wire events.
+      resume: { run_id: RUN, status: 'waiting_approval', last_event_seq: 5 },
+    });
+    current.onEvents = (runId, afterSeq, init) => {
+      const accept = new Headers(init.headers).get('accept') ?? '';
+      if (accept.includes('application/json')) {
+        return json({
+          run_id: runId, status: 'waiting_approval', terminal: false,
+          last_seq: 5, events: [],
+        });
+      }
+      void afterSeq;
+      return stream.response;
+    };
+    current.onPost = () => sse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#2` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'A2', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'A2', delta: 'Approved reply' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'A2' }),
+      event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#2`, outcome: { type: 'success' } }),
+    ]);
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    // The server never closed this tail: only a keepalive comment followed the
+    // terminal at the wire-only bound.
+    expect(stream.closed).toBe(false);
+    expect(current.posts).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(current.posts).toHaveLength(1));
+    const body = current.posts[0]!.body as {
+      resume?: unknown;
+      forwardedProps?: Record<string, unknown>;
+      messages?: Array<{ role?: string }>;
+    };
+    expect(body.resume).toEqual([{
+      interruptId: 'approval-1', status: 'resolved', payload: { approved: true },
+    }]);
+    expect(body.forwardedProps).not.toHaveProperty('turnId');
+    expect(body.messages?.filter((message) => message.role === 'user')).toHaveLength(1);
+    expect(await screen.findByText('Approved reply')).toBeInTheDocument();
+    expect(current.posts).toHaveLength(1);
+    expect(stream.closed).toBe(false);
   });
 });

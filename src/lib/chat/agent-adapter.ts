@@ -575,10 +575,11 @@ export class AnyWearChatAgent extends HttpAgent {
    * seen; a reconnect after live events continues from the applied sequence
    * once it is at or beyond that bound. A run that is terminal without a wire
    * terminator (for example an expired approval) ends with one synthetic
-   * terminal derived from the JSON status read. A selection revision appends a
-   * new STATE_SNAPSHOT + interrupting RUN_FINISHED after the run's earlier
-   * terminal, so the replay also reads through `resume.last_event_seq` instead
-   * of stopping at the first terminal frame it encounters.
+   * terminal derived from the JSON status read. `resume.last_event_seq` is the
+   * wire-only bound (AG-UI event rows), matching the SSE wire replay. A
+   * selection revision appends STATE_SNAPSHOT + interrupting RUN_FINISHED
+   * after the run's earlier terminal, so the replay reads through that bound
+   * instead of stopping at the first terminal frame it encounters.
    */
   protected override connect(input: RunAgentInput): ReturnType<HttpAgent['run']> {
     void input;
@@ -655,16 +656,18 @@ export class AnyWearChatAgent extends HttpAgent {
    * delivered sequence reached a terminator (`RUN_FINISHED` / `RUN_ERROR`),
    * `false` when the stream ended first.
    *
-   * `stopAtSeq` is the tree read's `resume.last_event_seq`. A selection
-   * revision appends STATE_SNAPSHOT + RUN_FINISHED(waiting_approval) to the
-   * same run after its earlier interrupting RUN_FINISHED. That earlier
+   * `stopAtSeq` is the tree read's wire-only `resume.last_event_seq`. A
+   * selection revision appends STATE_SNAPSHOT + RUN_FINISHED(waiting_approval)
+   * to the same run after its earlier interrupting RUN_FINISHED. That earlier
    * terminal is superseded: the pinned validator would reject the appended
-   * frames (and it would name the old approval id), so a terminal that the
-   * known stored position shows is not the end is held until the next frame
-   * decides it: a RUN_STARTED makes it a real earlier attempt (delivered
-   * before the new run), any other frame makes it superseded (dropped).
-   * Continue until a terminal at or beyond `stopAtSeq` arrives. Zero
-   * (unknown) keeps the previous first-terminator behavior.
+   * frames (and it would name the old approval id). So a terminal that the
+   * known wire bound shows is not the end is held until the next frame: a
+   * following RUN_STARTED is another invocation after that terminal, so the
+   * held terminal is delivered before the restart; the revision-append shape
+   * (STATE_SNAPSHOT / RUN_FINISHED without a new RUN_STARTED) means the held
+   * terminal was superseded and is dropped. Continue until a terminal at or
+   * beyond `stopAtSeq` arrives. Zero (unknown) keeps the previous
+   * first-terminator behavior.
    */
   async #streamStoredEvents(
     runId: string,
@@ -714,13 +717,13 @@ export class AnyWearChatAgent extends HttpAgent {
           const event = parsed as unknown as BaseEvent;
           if (heldTerminal !== null) {
             if (parsed.type === 'RUN_STARTED') {
-              // The next attempt starts a new run: the held terminal was a
-              // real earlier invocation, so deliver it before the restart.
+              // Another invocation starts after the held terminal: deliver
+              // that terminal before this restart.
               onEvent(heldTerminal);
               terminal = true;
             } else {
-              // The journal appended revision frames without a new
-              // RUN_STARTED: the held terminal was superseded by this one.
+              // Revision frames are appended to the same run without a new
+              // RUN_STARTED: the held terminal was superseded by these.
               terminal = false;
             }
             heldTerminal = null;

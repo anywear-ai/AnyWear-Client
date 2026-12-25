@@ -567,18 +567,17 @@ describe('NATIVE-RESUME-01 parked approval resumes exactly one run from stored e
     expect(users).toHaveLength(1);
   });
 
-  it('replays from 0 when the resume position holds no self-contained terminal sequence', async () => {
+  it('replays a fresh hydrate from 0 even when resume.last_event_seq is non-zero', async () => {
     current = parkedWorld({ ...GATE, expiresAt: new Date(Date.now() + 60_000).toISOString() });
-    // The server names a suffix position; a fresh runtime cannot rebuild a park
-    // from a mid-stream suffix, so the transport replays the same run from 0.
+    // A fresh hydrated runtime has applied no events, so the suffix named by
+    // last_event_seq cannot rebuild the parked snapshot; it replays from 0.
     current.resume = { run_id: RUN, status: 'waiting_approval', last_event_seq: 5 };
     installFetch(current);
     renderConversation();
     expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
-    expect(current.eventCalls[0]).toEqual({ runId: RUN, afterSeq: '5' });
-    expect(current.eventCalls.at(-1)).toEqual({ runId: RUN, afterSeq: '0' });
     expect(current.eventCalls.every((call) => call.runId === RUN)).toBe(true);
     expect(current.eventCalls.filter((call) => call.afterSeq === '0')).toHaveLength(1);
+    expect(current.eventCalls.map((call) => call.afterSeq)).toEqual(['0']);
   });
 });
 
@@ -597,6 +596,9 @@ describe('NATIVE-APPROVAL-01 decisions stay on the native resume seam', () => {
       interruptId: 'approval-1', status: 'resolved', payload: { approved: false },
     }]);
     expect(current.posts).toHaveLength(1);
+    await waitFor(() => expect(lastStylistRuntime()!.thread.getState().isRunning).toBe(false));
+    expect(lastStylistRuntime()!.thread.export().messages.filter(({ message }) => message.role === 'user'))
+      .toHaveLength(1);
   });
 
   it('does not create a node/branch for an expiry-triggered reload; it reloads the stored terminal tree', async () => {
@@ -770,5 +772,152 @@ describe('the Client error table reloads or presents the server answer', () => {
     render(<StylistConversationHarness onMissingThread={onMissingThread} />);
     await waitFor(() => expect(onMissingThread).toHaveBeenCalled());
     expect(screen.queryByText('A SECRET')).not.toBeInTheDocument();
+  });
+});
+
+describe('NATIVE-STREAM-01 supersession and incremental reconnect', () => {
+  it('a new send supersedes the active run, cancels it durably and leaves no ghost after reload', async () => {
+    current = world();
+    const firstStream = manualStream();
+    let calls = 0;
+    current.onPost = () => {
+      calls += 1;
+      if (calls === 1) return firstStream.response;
+      return sse([
+        event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#2` }),
+        event(2, { type: 'TEXT_MESSAGE_START', messageId: 'second-reply', role: 'assistant' }),
+        event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'second-reply', delta: 'Second reply' }),
+        event(4, { type: 'TEXT_MESSAGE_END', messageId: 'second-reply' }),
+        event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#2`, outcome: { type: 'success' } }),
+      ]);
+    };
+    installFetch(current);
+    renderConversation();
+    await sendTurn('First');
+    firstStream.send(event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }));
+    firstStream.send(event(2, { type: 'TEXT_MESSAGE_START', messageId: 'ghost', role: 'assistant' }));
+    firstStream.send(event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'ghost', delta: 'Ghost partial' }));
+    await waitFor(() => expect(screen.getByText('Ghost partial')).toBeInTheDocument());
+
+    // A programmatic append supersedes the active run through the pinned
+    // controller (the composer stays disabled while generating).
+    await act(async () => {
+      await lastStylistRuntime()!.thread.append({
+        role: 'user', content: [{ type: 'text', text: 'Second' }],
+      });
+    });
+    await waitFor(() => expect(current.cancelCalls).toContain(RUN));
+    await waitFor(() => expect(screen.getByText('Second reply')).toBeInTheDocument());
+    expect(current.posts).toHaveLength(2);
+    // The superseded run was durably cancelled; after a fresh stored-tree load
+    // the ephemeral partial is gone (the server stored no node for it).
+    cleanup();
+    renderConversation();
+    await waitFor(() => expect(current.treeCalls.length).toBeGreaterThan(1));
+    expect(screen.queryByText('Ghost partial')).not.toBeInTheDocument();
+  });
+
+  it('connect emits stored SSE frames incrementally before the terminal arrives', async () => {
+    current = world({
+      nodes: [userNode('U1', null, '1', 'Resume me')],
+      headId: 'U1',
+      resume: { run_id: RUN, status: 'running', last_event_seq: 0 },
+    });
+    const liveReplay = manualStream();
+    current.onEvents = (runId, afterSeq, init) => {
+      void afterSeq;
+      const accept = new Headers(init.headers).get('accept') ?? '';
+      if (accept.includes('application/json')) {
+        return json({ run_id: runId, status: 'running', terminal: false, last_seq: 0, events: [] });
+      }
+      return liveReplay.response;
+    };
+    installFetch(current);
+    renderConversation();
+    await waitFor(() => expect(current.eventCalls).toEqual([{ runId: RUN, afterSeq: '0' }]));
+    liveReplay.send(event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }));
+    liveReplay.send(event(2, { type: 'TEXT_MESSAGE_START', messageId: 'streamed', role: 'assistant' }));
+    liveReplay.send(event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'streamed', delta: 'Live partial' }));
+    // The stream is still open: the partial must already be visible.
+    expect(await screen.findByText('Live partial')).toBeInTheDocument();
+    liveReplay.send(event(4, { type: 'TEXT_MESSAGE_END', messageId: 'streamed' }));
+    liveReplay.send(event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }));
+    liveReplay.close();
+    await waitFor(() => expect(lastStylistRuntime()!.thread.getState().isRunning).toBe(false));
+    expect(screen.getAllByText('Live partial')).toHaveLength(1);
+    expect(current.posts).toHaveLength(0);
+  });
+});
+
+describe('TREE-HEAD-02 a successful reasoning-only Reload creates no stored node', () => {
+  it('keeps the server default head A1 reachable via BranchPicker after a reasoning-only reload', async () => {
+    current = world({
+      nodes: [
+        userNode('U1', null, '1', 'What should I wear?'),
+        assistantNode('A1', 'U1', '2', 'Stored reply A1'),
+        assistantNode('A2', 'U1', '3', 'Stored reply A2'),
+      ],
+      headId: 'A1',
+    });
+    current.onPost = () => sse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#reasoning` }),
+      event(2, { type: 'REASONING_START', messageId: 'r1' }),
+      event(3, { type: 'REASONING_MESSAGE_START', messageId: 'r1', role: 'reasoning' }),
+      event(4, { type: 'REASONING_MESSAGE_CONTENT', messageId: 'r1', delta: 'Only thinking, no adopted wire id.' }),
+      event(5, { type: 'REASONING_MESSAGE_END', messageId: 'r1' }),
+      event(6, { type: 'REASONING_END', messageId: 'r1' }),
+      event(7, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#reasoning`, outcome: { type: 'success' } }),
+    ]);
+    installFetch(current);
+    const first = renderConversation();
+    expect(await screen.findByText('Stored reply A1')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await waitFor(() => expect(current.posts).toHaveLength(1));
+    await waitFor(() => expect(lastStylistRuntime()!.thread.getState().isRunning).toBe(false));
+    // The reload body carried the parent user path only.
+    expect((current.posts[0]!.body as { messages: Array<{ role: string }> }).messages.map((m) => m.role))
+      .toEqual(['user']);
+    // After a reload that adopts no wire identity the tree did not gain a node:
+    // a fresh tree read returns the server default head A1 (not U1, not A2).
+    first.unmount();
+    renderConversation();
+    expect(await screen.findByText('Stored reply A1')).toBeInTheDocument();
+    expect(screen.queryByText('Stored reply A2')).not.toBeInTheDocument();
+    const next = screen.getAllByRole('button', { name: 'Next' }).find(
+      (button) => !(button as HTMLButtonElement).disabled,
+    );
+    expect(next).toBeDefined();
+    fireEvent.click(next!);
+    await waitFor(() => expect(screen.getByText('Stored reply A2')).toBeInTheDocument());
+  });
+});
+
+describe('NATIVE-NO-ACCIDENTAL-SIBLING-01 echo snapshot and Deny do not duplicate a user', () => {
+  it('a MESSAGES_SNAPSHOT echoing the just-sent user does not create a second user sibling', async () => {
+    current = world();
+    current.onPost = (body) => {
+      const messages = body.messages as Array<Record<string, unknown>>;
+      const user = messages[messages.length - 1]!;
+      return sse([
+        event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }),
+        event(2, { type: 'MESSAGES_SNAPSHOT', messages: [user, { id: 'echo-assistant', role: 'assistant', content: 'Echo reply' }] }),
+        event(3, { type: 'TEXT_MESSAGE_START', messageId: 'echo-assistant', role: 'assistant' }),
+        event(4, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'echo-assistant', delta: 'Echo reply' }),
+        event(5, { type: 'TEXT_MESSAGE_END', messageId: 'echo-assistant' }),
+        event(6, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } }),
+      ]);
+    };
+    installFetch(current);
+    renderConversation();
+    await sendTurn('Echo me');
+    await waitFor(() => expect(current.posts).toHaveLength(1));
+    await waitFor(() => {
+      const messages = lastStylistRuntime()!.thread.getState().messages;
+      expect(JSON.stringify(messages.map((message) => message.content))).toContain('Echo reply');
+    });
+    const runtime = lastStylistRuntime()!;
+    const userNodes = runtime.thread.export().messages.filter(({ message }) => message.role === 'user');
+    expect(userNodes).toHaveLength(1);
+    expect(screen.getAllByText('Echo me')).toHaveLength(1);
   });
 });

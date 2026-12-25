@@ -401,7 +401,10 @@ function StylistConversationRuntime({
 
   // #500: a live parked snapshot that carries an uncached `anywear-image:` ref
   // imports as a non-loadable attachment; replace that presentation part with
-  // the same `anywear.user-image` placeholder the history path uses.
+  // the same `anywear.user-image` placeholder the history path uses. This is a
+  // presentation-only rewrite of the already loaded message parts: the message
+  // ids, parentage and head are unchanged, nothing is fetched and nothing is
+  // persisted. It is NOT the retired canonical repository replacement.
   useEffect(() => {
     let repairing = false;
     const repair = (): void => {

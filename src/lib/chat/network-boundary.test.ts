@@ -60,7 +60,9 @@ describe('the chat core has one network boundary', () => {
 
     expect(urls).toHaveLength(2);
     expect(urls[0]).toBe(`${chatBaseUrl()}/chat`);
-    expect(urls[1]).toBe(`${chatBaseUrl()}${eventsPath('run-1', 0)}`);
+    // The same agent applied events up to seq 2 before connecting; a reconnect
+    // continues from that applied position (meaningful resume state).
+    expect(urls[1]).toBe(`${chatBaseUrl()}${eventsPath('run-1', 2)}`);
     expect(accepts).toEqual(['text/event-stream', 'text/event-stream']);
     expect(versions).toEqual(['25', '25']);
 

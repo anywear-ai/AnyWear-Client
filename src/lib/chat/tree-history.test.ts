@@ -8,6 +8,7 @@ import {
   type TreeHistoryDependencies,
 } from './tree-history';
 import { parseThreadTreePage, threadTreePath, TreeReadError, type ThreadTreeNode } from './tree';
+import { ANYWEAR_USER_IMAGE_DATA_PART, withUnavailableUserImages } from './history';
 
 const THREAD = '11111111-1111-4111-8111-111111111111';
 const RUN = '22222222-2222-4222-8222-222222222222';
@@ -330,5 +331,33 @@ describe('the real history adapter reads the tree', () => {
       .toThrow(/identity|kind/);
     expect(() => parseThreadTreePage({ nodes: [{ node_id: 'x', parent_id: 'x', ordinal: '1', kind: 'user', run_id: RUN, payload: { version: 1, messages: [] } }] }))
       .toThrow(/own parent/);
+  });
+});
+
+describe('the #500 image-placeholder repair is presentation-only', () => {
+  it('keeps the message identity and replaces only the failed image attachment with a data part', () => {
+    const message = {
+      id: 'U1',
+      role: 'user',
+      content: 'Hi',
+      attachments: [{
+        id: 'att-1',
+        type: 'image',
+        content: [{ type: 'image', image: 'anywear-image:img-1' }],
+      }],
+    };
+    const repaired = withUnavailableUserImages([message], new Set(['img-1']));
+    expect(repaired).toHaveLength(1);
+    const repairedMessage = repaired[0] as unknown as {
+      readonly id: string; readonly role: string; readonly content: unknown; readonly attachments?: unknown;
+    };
+    expect(repairedMessage).toMatchObject({ id: 'U1', role: 'user' });
+    expect(repairedMessage.attachments).toBeUndefined();
+    expect(repairedMessage.content).toEqual([
+      { type: 'text', text: 'Hi' },
+      { type: 'data', name: ANYWEAR_USER_IMAGE_DATA_PART, data: { imageId: 'img-1' } },
+    ]);
+    // No signal/head/parent inputs or outputs: the helper only rewrites parts.
+    expect(withUnavailableUserImages([message], new Set())).toEqual([message]);
   });
 });

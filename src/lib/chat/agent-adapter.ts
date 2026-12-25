@@ -226,12 +226,6 @@ type ReplayObservable = {
   ['@@observable'](): ReplayObservable;
 };
 
-/** One read of the stored run events, plus whether it reached a terminal. */
-interface StoredReplay {
-  readonly events: readonly BaseEvent[];
-  readonly terminal: boolean;
-}
-
 /**
  * The application's chat agent.
  *
@@ -399,11 +393,15 @@ export class AnyWearChatAgent extends HttpAgent {
    * and rejoins the same run. `connectAgent` pipes these through the pinned
    * client's event validation/projection exactly like a live stream.
    *
-   * A freshly hydrated browser has applied no live events, so a suffix replay
-   * from `resume.last_event_seq` cannot rebuild the parked snapshot or partial
-   * reply. The replay therefore tries the named stored position first and, when
-   * that does not yield a self-contained terminal sequence, replays the same
-   * run from position 0. No run is created and no event is written.
+   * Frames are emitted to the observer as they arrive (the SSE read is
+   * replay-then-tail), never buffered until a terminal. A freshly hydrated
+   * runtime has applied no events, so it replays the same run from position 0 —
+   * the only position whose snapshots/interrupts rebuild the parked state.
+   * `resume.last_event_seq` is the stored lower bound this runtime has already
+   * seen; a reconnect after live events continues from the applied sequence
+   * once it is at or beyond that bound. A run that is terminal without a wire
+   * terminator (for example an expired approval) ends with one synthetic
+   * terminal derived from the JSON status read.
    */
   protected override connect(input: RunAgentInput): ReturnType<HttpAgent['run']> {
     void input;
@@ -417,15 +415,32 @@ export class AnyWearChatAgent extends HttpAgent {
         void (async () => {
           try {
             if (runId === null) throw new Error('There is no active run to resume');
-            const events = await this.#replayStoredRun(runId, controller.signal);
+            const resumeSeq = this.#resume?.runId === runId ? this.#resume.lastEventSeq : 0;
+            const startSeq = this.#appliedSeq > 0 && this.#appliedSeq >= resumeSeq
+              ? this.#appliedSeq
+              : 0;
+            let terminal = false;
+            terminal = await this.#streamStoredEvents(runId, startSeq, controller.signal, (event) => {
+              if (stopped) return;
+              observer.next(event);
+            });
             if (stopped || controller.signal.aborted) {
               observer.complete();
               return;
             }
-            for (const event of events) {
-              if (stopped) return;
-              observer.next(event);
+            if (!terminal) {
+              // No wire terminator: the JSON read is the authoritative status
+              // carrier for a run that settled without a delivered terminator.
+              const state = await this.#readRunState(runId, this.#appliedSeq);
+              if (state.terminal) {
+                const terminalEvent = syntheticTerminal(runId, state.status);
+                if (terminalEvent !== null) {
+                  terminal = true;
+                  observer.next(terminalEvent);
+                }
+              }
             }
+            if (!terminal) throw new Error('The stored run stream ended without a terminal status');
             observer.complete();
           } catch (error) {
             if (stopped || controller.signal.aborted) {
@@ -456,44 +471,18 @@ export class AnyWearChatAgent extends HttpAgent {
     return observable as unknown as ReturnType<HttpAgent['run']>;
   }
 
-  /** Chooses the usable stored-event replay (see `connect`). */
-  async #replayStoredRun(runId: string, signal: AbortSignal): Promise<readonly BaseEvent[]> {
-    const resumeSeq = this.#resume?.runId === runId ? this.#resume.lastEventSeq : 0;
-    const candidates: number[] = [];
-    if (resumeSeq > 0) candidates.push(resumeSeq);
-    candidates.push(0);
-
-    let last: StoredReplay | null = null;
-    for (const afterSeq of candidates) {
-      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-      const replay = await this.#readStoredEvents(runId, afterSeq, signal);
-      last = replay;
-      if (replay.terminal) {
-        const first = replay.events[0];
-        const selfContained = first === undefined
-          ? false
-          : first.type === 'RUN_STARTED' || isTerminatorType(first.type);
-        if (selfContained) return replay.events;
-      }
-    }
-    if (last?.terminal) {
-      // Only a suffix was available; its events cannot be validated from a
-      // mid-stream position, so the full read above is the one that counts.
-      throw new Error('The stored run replay did not produce a complete terminal sequence');
-    }
-    throw new Error('The stored run stream ended without a terminal status');
-  }
-
   /**
-   * One SSE read of the stored events from `afterSeq`. A run that is terminal
-   * without a wire terminator (for example an expired approval) ends with one
-   * synthetic terminal event derived from the JSON status read.
+   * One SSE read of the stored events from `afterSeq`, emitting every parsed
+   * event to `onEvent` as soon as its frame arrives. Resolves `true` when the
+   * delivered sequence reached a terminator (`RUN_FINISHED` / `RUN_ERROR`),
+   * `false` when the stream ended first.
    */
-  async #readStoredEvents(
+  async #streamStoredEvents(
     runId: string,
     afterSeq: number,
     signal: AbortSignal,
-  ): Promise<StoredReplay> {
+    onEvent: (event: BaseEvent) => void,
+  ): Promise<boolean> {
     const controller = new AbortController();
     const abort = (): void => controller.abort();
     signal.addEventListener('abort', abort, { once: true });
@@ -514,7 +503,6 @@ export class AnyWearChatAgent extends HttpAgent {
           payload: body,
         });
       }
-      const events: BaseEvent[] = [];
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       const frames = new SseDataBuffer();
@@ -530,11 +518,11 @@ export class AnyWearChatAgent extends HttpAgent {
             continue;
           }
           if (!isRecord(parsed) || typeof parsed.type !== 'string') continue;
-          events.push(parsed as unknown as BaseEvent);
           if (isTerminatorType(parsed.type)) {
             terminal = true;
-            break;
           }
+          onEvent(parsed as unknown as BaseEvent);
+          if (terminal) break;
         }
         if (terminal) {
           await reader.cancel().catch(() => undefined);
@@ -542,17 +530,7 @@ export class AnyWearChatAgent extends HttpAgent {
         }
         if (done) break;
       }
-      if (terminal) return { events, terminal: true };
-
-      // No wire terminator: the JSON read is the authoritative status carrier.
-      const state = await this.#readRunState(runId, lastSeqOf(events, afterSeq));
-      if (state.terminal) {
-        const terminalEvent = syntheticTerminal(runId, state.status);
-        if (terminalEvent !== null) {
-          return { events: [...events, terminalEvent], terminal: true };
-        }
-      }
-      return { events, terminal: false };
+      return terminal;
     } catch (error) {
       if (controller.signal.aborted && signal.aborted) {
         throw new DOMException('Aborted', 'AbortError');
@@ -593,15 +571,6 @@ export class AnyWearChatAgent extends HttpAgent {
   #url(path: string): string {
     return this.#config.baseUrl.replace(/\/$/, '') + path;
   }
-}
-
-function lastSeqOf(events: readonly BaseEvent[], fallback: number): number {
-  let seq = fallback;
-  for (const event of events) {
-    const next = seqOfEvent(event);
-    if (next !== undefined && next > seq) seq = next;
-  }
-  return seq;
 }
 
 /** One terminal AG-UI event for a run the JSON status read reports terminal. */

@@ -1,4 +1,4 @@
-import { fromAgUiMessages } from '@assistant-ui/react-ag-ui';
+import { fromAgUiMessages, fromAgUiSnapshotMessages } from '@assistant-ui/react-ag-ui';
 import {
   fromThreadMessageLike,
   type ExportedMessageRepository,
@@ -85,19 +85,55 @@ function nativeStatusOf(node: ThreadTreeNode): MessageStatus | undefined {
 }
 
 /**
+ * The child-run parent links the Agent stores on an owning assistant record:
+ * `metadata.custom.agui.subagentParentToolCallIds = { [subagentRunId]: parentToolCallId }`.
+ * Only non-empty string values are links; anything malformed is ignored.
+ */
+function subagentParentLinksOf(messages: readonly unknown[]): Map<string, string> {
+  const links = new Map<string, string>();
+  for (const record of messages) {
+    if (!isRecord(record) || !isRecord(record.metadata)) continue;
+    const custom = record.metadata.custom;
+    if (!isRecord(custom)) continue;
+    const agui = custom.agui;
+    if (!isRecord(agui)) continue;
+    const stored = agui.subagentParentToolCallIds;
+    if (!isRecord(stored)) continue;
+    for (const [runId, parentToolCallId] of Object.entries(stored)) {
+      if (runId === '' || typeof parentToolCallId !== 'string' || parentToolCallId === '') continue;
+      links.set(runId, parentToolCallId);
+    }
+  }
+  return links;
+}
+
+/**
  * Converts one tree node with the pinned official converter using the live
  * runtime's join/show-thinking options. One node yields exactly one native
  * message; the durable node id, real Date and explicit terminal status are
  * applied after conversion because the converter restores none of them.
+ *
+ * A delegated reply's node also carries its child-scoped AG-UI records
+ * (`subagentRunId`) and the parent links the Agent encoded on the owning
+ * record. `fromAgUiMessages` has no parent map and drops those records, so the
+ * same pinned package's `fromAgUiSnapshotMessages(messages, options, links)`
+ * is used when the payload names at least one link; that nests the child
+ * transcript under the root `task` tool-call part, which is what the official
+ * TaskCard renders. Without links the plain pinned `fromAgUiMessages` path is
+ * unchanged.
  */
 export function convertTreeNode(
   node: ThreadTreeNode,
   options: { readonly showThinking: boolean; readonly unavailable?: ReadonlySet<string> },
 ): ThreadMessage {
-  const converted = fromAgUiMessages(node.payload.messages, {
+  const conversionOptions = {
     showThinking: options.showThinking,
     joinAdjacentAssistantMessages: true,
-  });
+  };
+  const parentLinks = subagentParentLinksOf(node.payload.messages);
+  const converted = parentLinks.size === 0
+    ? fromAgUiMessages(node.payload.messages, conversionOptions)
+    : fromAgUiSnapshotMessages(node.payload.messages, conversionOptions, parentLinks);
   if (converted.length !== 1) {
     throw new Error(
       `Tree node ${node.nodeId} converted to ${converted.length} native messages instead of one`,

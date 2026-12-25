@@ -164,6 +164,156 @@ describe('TREE-PAYLOAD-01 pinned conversion of stored nodes', () => {
     expect(call).toHaveProperty('result');
   });
 
+  it('restores a delegated #509 task card with child transcript, reasoning, tool calls, images and a root tool fallback', () => {
+    const delegatedMessages: unknown[] = [
+      { id: 'root-reasoning', role: 'reasoning', content: 'I will inspect the wardrobe.' },
+      { id: 'A-delegated', role: 'assistant', content: 'Let me check your wardrobe.' },
+      {
+        id: 'task-call-record', role: 'assistant', content: '',
+        toolCalls: [{
+          id: 'call-task', type: 'function',
+          function: { name: 'task', arguments: '{"subagent_type":"wardrobe_scout"}' },
+        }],
+        metadata: { custom: { agui: { subagentParentToolCallIds: { 'child-1': 'call-task' } } } },
+      },
+      { id: 'child-reasoning', role: 'reasoning', content: 'Search the coat first.', subagentRunId: 'child-1' },
+      { id: 'child-text', role: 'assistant', content: 'Found a warm coat.', subagentRunId: 'child-1' },
+      {
+        id: 'child-tool-record', role: 'assistant', content: '', subagentRunId: 'child-1',
+        toolCalls: [{
+          id: 'child-tool', type: 'function',
+          function: { name: 'query_wardrobe', arguments: '{"query":"coat"}' },
+        }],
+      },
+      {
+        id: 'child-tool-result', role: 'tool', toolCallId: 'child-tool',
+        content: '{"items":["coat"]}', subagentRunId: 'child-1',
+      },
+      {
+        id: 'child-activity', role: 'activity', activityType: 'anywear.image',
+        content: { images: [{ imageId: 'img-child' }] }, subagentRunId: 'child-1',
+      },
+      { id: 'call-task:result', role: 'tool', toolCallId: 'call-task', content: 'null' },
+      {
+        id: 'root-images-record', role: 'assistant', content: '',
+        toolCalls: [{
+          id: 'call-images', type: 'function',
+          function: { name: 'show_wardrobe_images', arguments: '{}' },
+        }],
+      },
+      { id: 'call-images:result', role: 'tool', toolCallId: 'call-images', content: '{"images":[]}' },
+      {
+        id: 'root-activity', role: 'activity', activityType: 'anywear.image',
+        content: { images: [{ imageId: 'img-root' }] },
+      },
+    ];
+    const delegatedNode: ThreadTreeNode = {
+      nodeId: 'A-delegated', parentId: 'U1', ordinal: '2', kind: 'assistant', runId: RUN,
+      payload: {
+        version: 1,
+        messages: delegatedMessages,
+        status: { type: 'complete', reason: 'unknown' },
+      },
+      createdAt: '2026-12-25T00:00:00.000Z',
+    };
+
+    const converted = convertTreeNode(delegatedNode, { showThinking: true });
+    expect(converted.role).toBe('assistant');
+    expect(converted.id).toBe('A-delegated');
+    expect(converted.status).toEqual({ type: 'complete', reason: 'unknown' });
+    const parts = converted.content as unknown as Array<Record<string, unknown>>;
+    // Root records survive: text, reasoning, a generic tool fallback and the
+    // root image activity.
+    expect(parts.some((part) => part.type === 'text' && part.text === 'Let me check your wardrobe.')).toBe(true);
+    expect(parts.some((part) => part.type === 'reasoning')).toBe(true);
+    const fallback = parts.find((part) => part.type === 'tool-call' && part.toolName === 'show_wardrobe_images');
+    expect(fallback).toBeDefined();
+    expect(fallback).toHaveProperty('result');
+    expect(parts.some(
+      (part) => part.type === 'data' && part.name === 'agui-activity/anywear.image'
+        && JSON.stringify(part).includes('img-root'),
+    )).toBe(true);
+
+    // The task tool-call part carries the nested child transcript, so the
+    // official TaskCard (which requires part.messages) composes after reload.
+    const task = parts.find((part) => part.type === 'tool-call' && part.toolName === 'task');
+    expect(task).toBeDefined();
+    expect(task).toHaveProperty('result');
+    const children = task!.messages as Array<Record<string, unknown>> | undefined;
+    expect(Array.isArray(children)).toBe(true);
+    expect(children!.length).toBeGreaterThan(0);
+    const childAssistant = children!.find((message) => message.role === 'assistant');
+    expect(childAssistant).toBeDefined();
+    const childParts = childAssistant!.content as unknown as Array<Record<string, unknown>>;
+    expect(childParts.some((part) => part.type === 'text' && part.text === 'Found a warm coat.')).toBe(true);
+    const childTool = childParts.find((part) => part.type === 'tool-call' && part.toolName === 'query_wardrobe');
+    expect(childTool).toBeDefined();
+    expect(childTool).toHaveProperty('result');
+    expect(childParts.some((part) => part.type === 'reasoning')).toBe(true);
+    expect(childParts.some(
+      (part) => part.type === 'data' && part.name === 'agui-activity/anywear.image'
+        && JSON.stringify(part).includes('img-child'),
+    )).toBe(true);
+
+    // showThinking=false hides the reasoning records on both levels while the
+    // task card's transcript and tool calls remain.
+    const withoutThinking = convertTreeNode(delegatedNode, { showThinking: false });
+    const noThinkParts = withoutThinking.content as unknown as Array<Record<string, unknown>>;
+    expect(noThinkParts.some((part) => part.type === 'reasoning')).toBe(false);
+    const noThinkTask = noThinkParts.find((part) => part.type === 'tool-call' && part.toolName === 'task');
+    expect(JSON.stringify(noThinkTask)).not.toContain('"type":"reasoning"');
+    expect(JSON.stringify(noThinkTask)).toContain('Found a warm coat.');
+
+    // Without the stored parent-link metadata the same mixed records still
+    // convert to exactly one root message (fromAgUiMessages path), but the
+    // child-scoped records are quarantined and the task part has no transcript.
+    const withoutLinks = delegatedMessages.map((record) => {
+      const entry = record as Record<string, unknown>;
+      return entry.id === 'task-call-record' ? { ...entry, metadata: undefined } : record;
+    });
+    const plain = convertTreeNode({
+      ...delegatedNode,
+      payload: { ...delegatedNode.payload, messages: withoutLinks },
+    }, { showThinking: true });
+    const plainParts = plain.content as unknown as Array<Record<string, unknown>>;
+    const plainTask = plainParts.find((part) => part.type === 'tool-call' && part.toolName === 'task');
+    expect(plainTask).toBeDefined();
+    expect(plainTask!.messages).toBeUndefined();
+    expect(JSON.stringify(plain.content)).not.toContain('Found a warm coat.');
+  });
+
+  it('ignores malformed subagent parent-link metadata and keeps the plain pinned conversion', () => {
+    const links = {
+      'child-bad-1': 123,
+      'child-bad-2': '',
+      '': 'call-task',
+    };
+    const converted = convertTreeNode({
+      nodeId: 'A-malformed-links', parentId: 'U1', ordinal: '2', kind: 'assistant', runId: RUN,
+      payload: {
+        version: 1,
+        status: { type: 'complete', reason: 'unknown' },
+        messages: [
+          {
+            id: 'A-malformed-links', role: 'assistant', content: 'Root answer.',
+            toolCalls: [{
+              id: 'call-task', type: 'function',
+              function: { name: 'task', arguments: '{}' },
+            }],
+            metadata: { custom: { agui: { subagentParentToolCallIds: links } } },
+          },
+          { id: 'child-text', role: 'assistant', content: 'Child secret.', subagentRunId: 'child-1' },
+        ],
+      },
+      createdAt: '2026-12-25T00:00:00.000Z',
+    }, { showThinking: true });
+    const parts = converted.content as unknown as Array<Record<string, unknown>>;
+    const task = parts.find((part) => part.type === 'tool-call' && part.toolName === 'task');
+    expect(task).toBeDefined();
+    expect(task!.messages).toBeUndefined();
+    expect(JSON.stringify(converted.content)).not.toContain('Child secret.');
+  });
+
   it.each([
     [{ type: 'complete', reason: 'unknown' }, { type: 'complete', reason: 'unknown' }],
     [{ type: 'incomplete', reason: 'cancelled' }, { type: 'incomplete', reason: 'cancelled' }],

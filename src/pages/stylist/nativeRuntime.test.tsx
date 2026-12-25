@@ -20,7 +20,7 @@ vi.mock('@/api/endpoints/wardrobe/wardrobe', () => ({
 import StylistConversationHarness from './stylistConversationTestHarness';
 import { useChatStore } from '../../store/chatStore';
 import { useAuthStore } from '../../store/authStore';
-import { clearChatImageUrlCache } from '../../lib/chat/image-url-cache';
+import { chatImageUrlCache, clearChatImageUrlCache } from '../../lib/chat/image-url-cache';
 import { lastStylistRuntime } from './stylistRuntimeTestHook';
 
 const THREAD = '11111111-1111-4111-8111-111111111111';
@@ -1316,5 +1316,163 @@ describe('PARK-SNAPSHOT-01 a run-scoped park MESSAGES_SNAPSHOT never replaces th
     expect(parked?.parentId).toBe('U2');
     expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
     expect(liveUser).toBeTruthy();
+  });
+});
+
+/** A delegated reply node in the Agent's fixed payload shape (root + child records + links). */
+function delegatedReplyNode(): TreeFixtureNode {
+  return {
+    nodeId: 'A-delegated',
+    parentId: 'U1',
+    ordinal: '2',
+    kind: 'assistant',
+    messages: [
+      { id: 'root-reasoning', role: 'reasoning', content: 'I will inspect the wardrobe.' },
+      { id: 'A-delegated', role: 'assistant', content: 'Let me check your wardrobe.' },
+      {
+        id: 'task-call-record', role: 'assistant', content: '',
+        toolCalls: [{
+          id: 'call-task', type: 'function',
+          function: { name: 'task', arguments: '{"subagent_type":"wardrobe_scout"}' },
+        }],
+        metadata: { custom: { agui: { subagentParentToolCallIds: { 'child-1': 'call-task' } } } },
+      },
+      { id: 'child-reasoning', role: 'reasoning', content: 'Search the coat first.', subagentRunId: 'child-1' },
+      { id: 'child-text', role: 'assistant', content: 'Found a warm coat.', subagentRunId: 'child-1' },
+      {
+        id: 'child-tool-record', role: 'assistant', content: '', subagentRunId: 'child-1',
+        toolCalls: [{
+          id: 'child-tool', type: 'function',
+          function: { name: 'query_wardrobe', arguments: '{"query":"coat"}' },
+        }],
+      },
+      {
+        id: 'child-tool-result', role: 'tool', toolCallId: 'child-tool',
+        content: '{"items":["coat"]}', subagentRunId: 'child-1',
+      },
+      {
+        id: 'child-activity', role: 'activity', activityType: 'anywear.image',
+        content: { images: [{ imageId: 'img-child' }] }, subagentRunId: 'child-1',
+      },
+      { id: 'call-task:result', role: 'tool', toolCallId: 'call-task', content: 'null' },
+      {
+        id: 'root-images-record', role: 'assistant', content: '',
+        toolCalls: [{
+          id: 'call-images', type: 'function',
+          function: { name: 'show_wardrobe_images', arguments: '{}' },
+        }],
+      },
+      { id: 'call-images:result', role: 'tool', toolCallId: 'call-images', content: '{"images":[]}' },
+      {
+        id: 'root-activity', role: 'activity', activityType: 'anywear.image',
+        content: { images: [{ imageId: 'img-root' }] },
+      },
+    ],
+    status: { type: 'complete', reason: 'unknown' },
+  };
+}
+
+const DELEGATED_QUESTION = 'Show me my wardrobe.';
+
+function seedDelegatedImageUrls(): void {
+  chatImageUrlCache.set('img-root', 'https://img.test/root.png');
+  chatImageUrlCache.set('img-child', 'https://img.test/child.png');
+}
+
+describe('TREE-DELEGATED-RELOAD-01 a delegated #509 TaskCard survives native tree-history reload', () => {
+  it('reloads the task card with child transcript, reasoning, images and the generic tool fallback, then keeps them on the next turn', async () => {
+    seedDelegatedImageUrls();
+    current = world({
+      nodes: [
+        userNode('U1', null, '1', DELEGATED_QUESTION),
+        delegatedReplyNode(),
+      ],
+      headId: 'A-delegated',
+    });
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByText('Let me check your wardrobe.')).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('[data-slot="task-card"]')).not.toBeNull());
+
+    // The real pinned conversion nested the child transcript in the task part:
+    // the generic tool group has only the root show_wardrobe_images fallback.
+    const runtime = lastStylistRuntime()!;
+    const entries = runtime.thread.export().messages as unknown as RepoEntryShape[];
+    expect(entries.filter((entry) => entry.parentId === null).map((entry) => entry.message.id)).toEqual(['U1']);
+    expect(entryPath(entries, 'A-delegated')).toEqual(['U1', 'A-delegated']);
+    const assistant = entries.find((entry) => entry.message.id === 'A-delegated')!;
+    const rootParts = assistant.message.content as unknown as Array<Record<string, unknown>>;
+    const taskPart = rootParts.find((part) => part.type === 'tool-call' && part.toolName === 'task');
+    expect(taskPart).toBeDefined();
+    expect(taskPart).toHaveProperty('result');
+    expect(Array.isArray(taskPart!.messages)).toBe(true);
+    expect((taskPart!.messages as unknown[]).length).toBeGreaterThan(0);
+    const fallbackPart = rootParts.find((part) => part.type === 'tool-call' && part.toolName === 'show_wardrobe_images');
+    expect(fallbackPart).toBeDefined();
+    expect(fallbackPart).toHaveProperty('result');
+    expect(rootParts.some((part) => part.type === 'reasoning')).toBe(true);
+    expect(await screen.findByRole('button', { name: /1 tool call/ })).toBeInTheDocument();
+    expect(screen.queryByText('2 tool calls')).toBeNull();
+
+    // Root reasoning, root image and the generic tool fallback are visible.
+    expect(document.querySelector('[data-slot="reasoning-root"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="anywear-image-item"][data-image-id="img-root"]')).not.toBeNull();
+    expect(document.querySelectorAll('.aui-assistant-action-bar-root').length).toBeGreaterThan(0);
+    // Single branch: normal head, no branch picker.
+    expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
+
+    // Expand the task card: the nested child transcript (text, tool call,
+    // reasoning and image activity) renders inside the official TaskCard.
+    const card = document.querySelector<HTMLElement>('[data-slot="task-card"]')!;
+    const header = card.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    expect(header).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(header);
+    expect(header).toHaveAttribute('aria-expanded', 'true');
+    const transcript = card.querySelector<HTMLElement>('[data-slot="task-card-transcript"]');
+    expect(transcript).not.toBeNull();
+    expect(transcript).toHaveTextContent('Found a warm coat.');
+    expect(transcript).toHaveTextContent('query_wardrobe');
+    expect(transcript!.querySelector('[data-slot="reasoning-root"]')).not.toBeNull();
+    expect(transcript!.querySelector('[data-slot="anywear-image-item"][data-image-id="img-child"]')).not.toBeNull();
+
+    // The next turn must keep the reloaded delegated card, root text, root
+    // reasoning and both images on the same single-root path.
+    await sendTurn('What about shoes?');
+    expect(await screen.findByText('Reply.')).toBeInTheDocument();
+    expect(screen.getByText('Let me check your wardrobe.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="task-card"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="anywear-image-item"][data-image-id="img-root"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="reasoning-root"]')).not.toBeNull();
+    const after = lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[];
+    expect(after.filter((entry) => entry.parentId === null).map((entry) => entry.message.id)).toEqual(['U1']);
+    expect(entryPath(after, 'A-delegated')).toEqual(['U1', 'A-delegated']);
+    const taskAfter = (after.find((entry) => entry.message.id === 'A-delegated')!.message.content as unknown as Array<Record<string, unknown>>)
+      .find((part) => part.type === 'tool-call' && part.toolName === 'task');
+    expect((taskAfter!.messages as unknown[]).length).toBeGreaterThan(0);
+  });
+
+  it('keeps a delegated card when a later stored turn follows it in the same reloaded thread', async () => {
+    seedDelegatedImageUrls();
+    current = world({
+      nodes: [
+        userNode('U1', null, '1', DELEGATED_QUESTION),
+        delegatedReplyNode(),
+        userNode('U2', 'A-delegated', '3', 'What about shoes?'),
+        assistantNode('A2', 'U2', '4', 'Wear the boots too.'),
+      ],
+      headId: 'A2',
+    });
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByText('Wear the boots too.')).toBeInTheDocument();
+    expect(screen.getByText('Let me check your wardrobe.')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="task-card"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="anywear-image-item"][data-image-id="img-root"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="reasoning-root"]')).not.toBeNull();
+    const entries = lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[];
+    expect(entries.filter((entry) => entry.parentId === null).map((entry) => entry.message.id)).toEqual(['U1']);
+    expect(entryPath(entries, 'A2')).toEqual(['U1', 'A-delegated', 'U2', 'A2']);
+    expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
   });
 });

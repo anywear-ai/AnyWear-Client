@@ -567,14 +567,18 @@ export class AnyWearChatAgent extends HttpAgent {
    * client's event validation/projection exactly like a live stream.
    *
    * Frames are emitted to the observer as they arrive (the SSE read is
-   * replay-then-tail), never buffered until a terminal. A freshly hydrated
+   * replay-then-tail); only a terminal before the known stored bound is held
+   * briefly to classify it (see `#streamStoredEvents`). A freshly hydrated
    * runtime has applied no events, so it replays the same run from position 0 —
    * the only position whose snapshots/interrupts rebuild the parked state.
    * `resume.last_event_seq` is the stored lower bound this runtime has already
    * seen; a reconnect after live events continues from the applied sequence
    * once it is at or beyond that bound. A run that is terminal without a wire
    * terminator (for example an expired approval) ends with one synthetic
-   * terminal derived from the JSON status read.
+   * terminal derived from the JSON status read. A selection revision appends a
+   * new STATE_SNAPSHOT + interrupting RUN_FINISHED after the run's earlier
+   * terminal, so the replay also reads through `resume.last_event_seq` instead
+   * of stopping at the first terminal frame it encounters.
    */
   protected override connect(input: RunAgentInput): ReturnType<HttpAgent['run']> {
     void input;
@@ -594,7 +598,7 @@ export class AnyWearChatAgent extends HttpAgent {
               ? this.#appliedSeq
               : 0;
             let terminal = false;
-            terminal = await this.#streamStoredEvents(runId, startSeq, controller.signal, (event) => {
+            terminal = await this.#streamStoredEvents(runId, startSeq, controller.signal, resumeSeq, (event) => {
               if (stopped) return;
               observer.next(event);
             });
@@ -650,11 +654,23 @@ export class AnyWearChatAgent extends HttpAgent {
    * event to `onEvent` as soon as its frame arrives. Resolves `true` when the
    * delivered sequence reached a terminator (`RUN_FINISHED` / `RUN_ERROR`),
    * `false` when the stream ended first.
+   *
+   * `stopAtSeq` is the tree read's `resume.last_event_seq`. A selection
+   * revision appends STATE_SNAPSHOT + RUN_FINISHED(waiting_approval) to the
+   * same run after its earlier interrupting RUN_FINISHED. That earlier
+   * terminal is superseded: the pinned validator would reject the appended
+   * frames (and it would name the old approval id), so a terminal that the
+   * known stored position shows is not the end is held until the next frame
+   * decides it: a RUN_STARTED makes it a real earlier attempt (delivered
+   * before the new run), any other frame makes it superseded (dropped).
+   * Continue until a terminal at or beyond `stopAtSeq` arrives. Zero
+   * (unknown) keeps the previous first-terminator behavior.
    */
   async #streamStoredEvents(
     runId: string,
     afterSeq: number,
     signal: AbortSignal,
+    stopAtSeq: number,
     onEvent: (event: BaseEvent) => void,
   ): Promise<boolean> {
     const controller = new AbortController();
@@ -681,6 +697,8 @@ export class AnyWearChatAgent extends HttpAgent {
       const decoder = new TextDecoder();
       const frames = new SseDataBuffer();
       let terminal = false;
+      let heldTerminal: BaseEvent | null = null;
+      let finished = false;
       for (;;) {
         const { done, value } = await reader.read();
         const text = done ? decoder.decode() : decoder.decode(value, { stream: true });
@@ -692,17 +710,48 @@ export class AnyWearChatAgent extends HttpAgent {
             continue;
           }
           if (!isRecord(parsed) || typeof parsed.type !== 'string') continue;
-          if (isTerminatorType(parsed.type)) {
-            terminal = true;
+          const seq = seqOfEvent(parsed);
+          const event = parsed as unknown as BaseEvent;
+          if (heldTerminal !== null) {
+            if (parsed.type === 'RUN_STARTED') {
+              // The next attempt starts a new run: the held terminal was a
+              // real earlier invocation, so deliver it before the restart.
+              onEvent(heldTerminal);
+              terminal = true;
+            } else {
+              // The journal appended revision frames without a new
+              // RUN_STARTED: the held terminal was superseded by this one.
+              terminal = false;
+            }
+            heldTerminal = null;
           }
-          onEvent(parsed as unknown as BaseEvent);
-          if (terminal) break;
+          if (isTerminatorType(parsed.type)) {
+            if (stopAtSeq > 0 && seq !== undefined && seq < stopAtSeq) {
+              // There are known stored frames after this terminal. Hold it
+              // until the next frame says whether it was a prior attempt
+              // (RUN_STARTED) or a superseded revision terminal.
+              heldTerminal = event;
+              continue;
+            }
+            terminal = true;
+            onEvent(event);
+            finished = true;
+            break;
+          }
+          if (parsed.type === 'RUN_STARTED') terminal = false;
+          onEvent(event);
         }
-        if (terminal) {
+        if (finished) {
           await reader.cancel().catch(() => undefined);
           break;
         }
         if (done) break;
+      }
+      if (heldTerminal !== null) {
+        // The stream closed before the known stored position was reached (an
+        // older/stale resume bound): the held terminal is the latest one.
+        onEvent(heldTerminal);
+        terminal = true;
       }
       return terminal;
     } catch (error) {

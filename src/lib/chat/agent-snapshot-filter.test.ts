@@ -114,3 +114,107 @@ describe('a run-scoped park MESSAGES_SNAPSHOT never reaches the runtime subscrib
     expect(observed.some((event) => (event as { type?: string }).type === 'MESSAGES_SNAPSHOT')).toBe(true);
   });
 });
+
+describe('stored-event replay across a #529 selection revision', () => {
+  const revisionEvents = (): Record<string, unknown>[] => {
+    const events: Record<string, unknown>[] = [
+      { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` },
+      { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' },
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Before approval' },
+      { type: 'TEXT_MESSAGE_END', messageId: 'm1' },
+      {
+        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
+        outcome: {
+          type: 'interrupt',
+          interrupts: [{
+            id: 'approval-1', reason: 'tool_call', message: 'First gate', toolCallId: 'call-1',
+            expiresAt: '2030-01-01T00:00:00.000Z',
+          }],
+        },
+      },
+      { type: 'STATE_SNAPSHOT', snapshot: { phase: 'waiting_approval' } },
+      {
+        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
+        outcome: {
+          type: 'interrupt',
+          interrupts: [{
+            id: 'approval-2', reason: 'tool_call', message: 'Revised gate', toolCallId: 'call-1',
+            expiresAt: '2030-01-01T00:00:00.000Z',
+          }],
+        },
+      },
+    ];
+    return events.map((event, index) => ({
+      ...event,
+      metadata: { anywear: { seq: index + 1 } },
+    }));
+  };
+
+  it('skips the superseded terminal and delivers the appended current terminal instead of failing validation', async () => {
+    const agent = makeAgent(async () => sse(revisionEvents()));
+    agent.setResumeState({ runId: RUN, status: 'waiting_approval', lastEventSeq: 7 });
+    const observed: Array<Record<string, unknown>> = [];
+    await agent.connectAgent({}, {
+      onEvent: (params) => { observed.push(params.event as unknown as Record<string, unknown>); },
+    });
+    expect(observed.map((event) => event.type)).toEqual([
+      'RUN_STARTED', 'TEXT_MESSAGE_START', 'TEXT_MESSAGE_CONTENT', 'TEXT_MESSAGE_END',
+      'STATE_SNAPSHOT', 'RUN_FINISHED',
+    ]);
+    expect(observed.filter((event) => event.type === 'RUN_FINISHED')).toHaveLength(1);
+    expect(JSON.stringify(observed.at(-1))).toContain('approval-2');
+    expect(JSON.stringify(observed)).not.toContain('approval-1');
+  });
+
+  it('keeps the first-terminator behavior when the resume has no known last event sequence', async () => {
+    const agent = makeAgent(async () => sse(revisionEvents()));
+    agent.setResumeState({ runId: RUN, status: 'waiting_approval', lastEventSeq: 0 });
+    const observed: Array<Record<string, unknown>> = [];
+    await agent.connectAgent({}, {
+      onEvent: (params) => { observed.push(params.event as unknown as Record<string, unknown>); },
+    });
+    expect(observed.filter((event) => event.type === 'RUN_FINISHED')).toHaveLength(1);
+    expect(JSON.stringify(observed)).toContain('approval-1');
+  });
+
+  it('delivers a real earlier attempt terminal when a new RUN_STARTED follows it', async () => {
+    const bodies: Record<string, unknown>[] = [
+      { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#0` },
+      { type: 'TEXT_MESSAGE_START', messageId: 'm1', role: 'assistant' },
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'First attempt' },
+      { type: 'TEXT_MESSAGE_END', messageId: 'm1' },
+      {
+        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#0`,
+        outcome: {
+          type: 'interrupt',
+          interrupts: [{
+            id: 'approval-1', reason: 'tool_call', message: 'Gate', toolCallId: 'call-1',
+            expiresAt: '2030-01-01T00:00:00.000Z',
+          }],
+        },
+      },
+      { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` },
+      { type: 'TEXT_MESSAGE_START', messageId: 'm2', role: 'assistant' },
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'm2', delta: 'Second attempt' },
+      { type: 'TEXT_MESSAGE_END', messageId: 'm2' },
+      { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`, outcome: { type: 'success' } },
+    ];
+    const events = bodies.map((event, index) => ({
+      ...event,
+      metadata: { anywear: { seq: index + 1 } },
+    }));
+    const agent = makeAgent(async () => sse(events));
+    agent.setResumeState({ runId: RUN, status: 'running', lastEventSeq: 10 });
+    const observed: Array<Record<string, unknown>> = [];
+    await agent.connectAgent({}, {
+      onEvent: (params) => { observed.push(params.event as unknown as Record<string, unknown>); },
+    });
+    const terminal = observed.filter((event) => event.type === 'RUN_FINISHED');
+    expect(terminal).toHaveLength(2);
+    expect(JSON.stringify(terminal[0])).toContain('approval-1');
+    expect(JSON.stringify(terminal[1])).toContain('"type":"success"');
+    expect(observed.map((event) => event.type)).toContain('RUN_STARTED');
+    expect(observed.some((event) => event.type === 'TEXT_MESSAGE_CONTENT'
+      && JSON.stringify(event).includes('Second attempt'))).toBe(true);
+  });
+});

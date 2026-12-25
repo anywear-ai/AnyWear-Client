@@ -110,15 +110,17 @@ interface MockWorld {
   treeCalls: string[];
   eventCalls: Array<{ runId: string; afterSeq: string | null }>;
   cancelCalls: string[];
+  selectionCalls: Array<{ runId: string; approvalId: string; body: Record<string, unknown> }>;
   onPost?: (body: Record<string, unknown>, init: RequestInit) => Response | Promise<Response>;
   onEvents?: (runId: string, afterSeq: string | null, init: RequestInit) => Response | Promise<Response>;
   onTree?: (after: string | null, threadId: string) => Response | Promise<Response>;
+  onSelection?: (runId: string, approvalId: string, body: Record<string, unknown>) => Response | Promise<Response>;
 }
 
 function world(overrides: Partial<MockWorld> = {}): MockWorld {
   return {
     nodes: [], headId: null, resume: null, capabilities: CAPABILITIES,
-    posts: [], treeCalls: [], eventCalls: [], cancelCalls: [], ...overrides,
+    posts: [], treeCalls: [], eventCalls: [], cancelCalls: [], selectionCalls: [], ...overrides,
   };
 }
 
@@ -158,6 +160,15 @@ function installFetch(target: MockWorld = current): void {
       const runId = decodeURIComponent(cancelMatch[1]!);
       target.cancelCalls.push(runId);
       return json({ run_id: runId, status: 'cancelled', terminal: true, outcome: 'cancelled', last_seq: 2 });
+    }
+    const selectionMatch = /^\/chat\/runs\/([^/]+)\/approvals\/([^/]+)\/selection$/.exec(path);
+    if (method === 'POST' && selectionMatch !== null) {
+      const runId = decodeURIComponent(selectionMatch[1]!);
+      const approvalId = decodeURIComponent(selectionMatch[2]!);
+      const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+      target.selectionCalls.push({ runId, approvalId, body });
+      if (target.onSelection !== undefined) return target.onSelection(runId, approvalId, body);
+      return json({ error: 'not_found' }, 404);
     }
     if (path === '/chat/approvals') return json({ approvals: [] });
     if (method === 'POST' && path === '/chat') {
@@ -294,6 +305,87 @@ describe('NATIVE-BRANCH-01 native Edit creates a sibling branch', () => {
     expect(screen.getByText('First question')).toBeInTheDocument();
     expect(current.posts.length).toBe(postsBefore);
   });
+
+  it('restores the edited root branch after reload and sends only that branch on the next turn', async () => {
+    current = world({
+      nodes: [
+        userNode('U1', null, '1', 'First question'),
+        assistantNode('A1', 'U1', '2', 'First answer'),
+      ],
+      headId: 'A1',
+    });
+    current.onPost = () => sse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#edit` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'A-edit', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'A-edit', delta: 'Edited answer' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'A-edit' }),
+      event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#edit`, outcome: { type: 'success' } }),
+    ]);
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByText('First answer')).toBeInTheDocument();
+    await hoverEdit('First question');
+    const editInput = await screen.findByRole('textbox', { name: 'Edit message' });
+    fireEvent.change(editInput, { target: { value: 'Edited question' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update' }));
+    await waitFor(() => expect(screen.getByText('Edited answer')).toBeInTheDocument());
+
+    const editedRoot = (lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[])
+      .find((entry) => entry.parentId === null && entry.message.id !== 'U1');
+    expect(editedRoot).toBeDefined();
+    expect(editedRoot!.message.role).toBe('user');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Previous' }).find(
+      (button) => !(button as HTMLButtonElement).disabled,
+    )!);
+    expect(await screen.findByText('First answer')).toBeInTheDocument();
+    expect(current.posts).toHaveLength(1);
+    cleanup();
+
+    // The server stored the edited root as the highest-ordinal branch and its
+    // head. A fresh mount restores that branch, and the old root is reachable
+    // locally without any write.
+    current.nodes = [
+      userNode('U1', null, '1', 'First question'),
+      assistantNode('A1', 'U1', '2', 'First answer'),
+      userNode(editedRoot!.message.id, null, '3', 'Edited question'),
+      assistantNode('A-edit', editedRoot!.message.id, '4', 'Edited answer'),
+    ];
+    current.headId = 'A-edit';
+    current.onPost = undefined;
+    renderConversation();
+    expect(await screen.findByText('Edited answer')).toBeInTheDocument();
+    expect(screen.getByText('Edited question')).toBeInTheDocument();
+    expect(screen.queryByText('First answer')).toBeNull();
+    expect(current.posts).toHaveLength(1);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Previous' }).find(
+      (button) => !(button as HTMLButtonElement).disabled,
+    )!);
+    expect(await screen.findByText('First answer')).toBeInTheDocument();
+    expect(screen.getByText('First question')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Next' }).find(
+      (button) => !(button as HTMLButtonElement).disabled,
+    )!);
+    expect(await screen.findByText('Edited answer')).toBeInTheDocument();
+    expect(screen.queryByText('First answer')).toBeNull();
+    expect(current.posts).toHaveLength(1);
+
+    await sendTurn('Next on the edited branch');
+    expect(await screen.findByText('Reply.')).toBeInTheDocument();
+    expect(current.posts).toHaveLength(2);
+    const body = current.posts[1]!.body as {
+      messages?: Array<{ role?: string; content?: unknown }>;
+    };
+    const messages = body.messages ?? [];
+    expect(messages.filter((message) => message.role === 'user')).toHaveLength(2);
+    expect(JSON.stringify(messages)).toContain('Edited question');
+    expect(JSON.stringify(messages)).toContain('Edited answer');
+    expect(JSON.stringify(messages)).not.toContain('First question');
+    expect(JSON.stringify(messages)).not.toContain('First answer');
+    const after = lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[];
+    expect(after.filter((entry) => entry.parentId === null)).toHaveLength(2);
+    expect(after.some((entry) => entry.message.id === 'U1')).toBe(true);
+  });
 });
 
 describe('NATIVE-REGEN-01 native Reload creates an assistant sibling', () => {
@@ -365,6 +457,70 @@ describe('NATIVE-REGEN-01 native Reload creates an assistant sibling', () => {
     const siblings = runtime.thread.export().messages.filter(({ parentId }) => parentId === 'U1');
     expect(siblings.length).toBe(2);
     expect(document.querySelectorAll('.aui-branch-picker-root').length).toBeGreaterThan(0);
+  });
+
+  it('reloads an older assistant sibling without a newest-leaf guard and restores the highest-ordinal sibling after reload', async () => {
+    current = world({
+      nodes: [
+        userNode('U1', null, '1', 'What should I wear?'),
+        assistantNode('A1', 'U1', '2', 'First old reply'),
+        assistantNode('A2', 'U1', '3', 'Second newest reply'),
+      ],
+      headId: 'A2',
+    });
+    current.onPost = () => sse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#older-reload` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'A-old-regen', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'A-old-regen', delta: 'Older sibling regenerated' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'A-old-regen' }),
+      event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#older-reload`, outcome: { type: 'success' } }),
+    ]);
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByText('Second newest reply')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Previous' }).find(
+      (button) => !(button as HTMLButtonElement).disabled,
+    )!);
+    expect(await screen.findByText('First old reply')).toBeInTheDocument();
+
+    // Reload is available on an older reply, not only the newest leaf.
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await waitFor(() => expect(current.posts).toHaveLength(1));
+    const body = current.posts[0]!.body as {
+      messages?: Array<{ role?: string; id?: string }>;
+      forwardedProps?: Record<string, unknown>;
+    };
+    expect(body.messages?.map((message) => [message.role, message.id])).toEqual([['user', 'U1']]);
+    expect(body.forwardedProps).toHaveProperty('turnId');
+    expect(JSON.stringify(body)).not.toMatch(/retryTarget|reloadTarget|editTarget|expectedRevision/);
+    expect(await screen.findByText('Older sibling regenerated')).toBeInTheDocument();
+    const siblings = lastStylistRuntime()!.thread.export().messages.filter((entry) => entry.parentId === 'U1');
+    expect(siblings).toHaveLength(3);
+    expect(siblings.some((entry) => JSON.stringify(entry.message.content).includes('First old reply'))).toBe(true);
+    expect(siblings.some((entry) => JSON.stringify(entry.message.content).includes('Second newest reply'))).toBe(true);
+
+    // A reload restores the highest-ordinal stored sibling, with both older
+    // replies still selectable through BranchPicker.
+    cleanup();
+    current.nodes = [
+      userNode('U1', null, '1', 'What should I wear?'),
+      assistantNode('A1', 'U1', '2', 'First old reply'),
+      assistantNode('A2', 'U1', '3', 'Second newest reply'),
+      assistantNode('A-old-regen', 'U1', '4', 'Older sibling regenerated'),
+    ];
+    current.headId = 'A-old-regen';
+    current.onPost = undefined;
+    renderConversation();
+    expect(await screen.findByText('Older sibling regenerated')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Previous' }).find(
+      (button) => !(button as HTMLButtonElement).disabled,
+    )!);
+    expect(await screen.findByText('Second newest reply')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Previous' }).find(
+      (button) => !(button as HTMLButtonElement).disabled,
+    )!);
+    expect(await screen.findByText('First old reply')).toBeInTheDocument();
+    expect(current.posts).toHaveLength(1);
   });
 });
 
@@ -657,6 +813,112 @@ describe('NATIVE-APPROVAL-01 decisions stay on the native resume seam', () => {
     expect(await screen.findByText('Try-on selection')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Change selection' })).toBeInTheDocument();
     expect(current.posts).toHaveLength(0);
+  });
+});
+
+describe('NATIVE-APPROVAL-02 a parked native Reload restores its gate under the parent user and Deny creates a sibling', () => {
+  it('reloads the parked Reload run, denies into a retained sibling branch and restores the highest-ordinal reply', async () => {
+    const RELOAD_RUN = '99999999-9999-4999-8999-999999999999';
+    const gate = {
+      id: 'approval-reload', reason: 'tool_call', toolCallId: 'call-reload',
+      message: 'Run try-on?', expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const parked = [
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RELOAD_RUN}#0` }),
+      event(2, { type: 'TOOL_CALL_START', toolCallId: 'call-reload', toolCallName: 'start_vto' }),
+      event(3, { type: 'TOOL_CALL_ARGS', toolCallId: 'call-reload', delta: '{"outfit_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}' }),
+      event(4, { type: 'TOOL_CALL_END', toolCallId: 'call-reload' }),
+      event(5, {
+        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RELOAD_RUN}#0`,
+        outcome: { type: 'interrupt', interrupts: [gate] },
+      }),
+    ];
+    current = world({
+      nodes: [
+        userNode('U1', null, '1', 'Earlier question'),
+        assistantNode('A1', 'U1', '2', 'Stored old reply'),
+      ],
+      headId: 'U1',
+      resume: { run_id: RELOAD_RUN, status: 'waiting_approval', last_event_seq: 5 },
+    });
+    current.onEvents = (runId, afterSeq, init) => {
+      const accept = new Headers(init.headers).get('accept') ?? '';
+      if (accept.includes('application/json')) {
+        return json({
+          run_id: runId, status: 'waiting_approval', terminal: false,
+          last_seq: 5, events: [],
+        });
+      }
+      const after = afterSeq === null ? 0 : Number(afterSeq);
+      return sse(parked.filter((payload) => {
+        const seq = ((payload.metadata as { anywear?: { seq?: number } } | undefined)?.anywear?.seq) ?? 0;
+        return seq > after;
+      }));
+    };
+    current.onPost = () => sse([
+      event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RELOAD_RUN}#1` }),
+      event(2, { type: 'TEXT_MESSAGE_START', messageId: 'D-deny', role: 'assistant' }),
+      event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'D-deny', delta: 'No try-on this time.' }),
+      event(4, { type: 'TEXT_MESSAGE_END', messageId: 'D-deny' }),
+      event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${RELOAD_RUN}#1`, outcome: { type: 'success' } }),
+    ]);
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Allow' })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    expect(screen.getByText('Earlier question')).toBeInTheDocument();
+    // While the reload run has no assistant node the server head is its parent
+    // user node, so the stored old reply is not the default display.
+    expect(screen.queryByText('Stored old reply')).not.toBeInTheDocument();
+    expect(current.posts).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(current.posts).toHaveLength(1));
+    const body = current.posts[0]!.body as {
+      resume?: unknown;
+      forwardedProps?: Record<string, unknown>;
+      messages?: Array<{ role?: string; id?: string }>;
+    };
+    expect(body.resume).toEqual([{
+      interruptId: 'approval-reload', status: 'resolved', payload: { approved: false },
+    }]);
+    expect(body.forwardedProps).not.toHaveProperty('turnId');
+    expect(body.messages?.filter((message) => message.role === 'user').map((message) => message.id))
+      .toEqual(['U1']);
+    expect(await screen.findByText('No try-on this time.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByText(/The reply failed\./)).toBeNull();
+    const afterDeny = lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[];
+    const denied = afterDeny.find((entry) => (
+      entry.parentId === 'U1'
+      && entry.message.role === 'assistant'
+      && JSON.stringify(entry.message.content).includes('No try-on this time.')
+    ));
+    expect(denied).toBeDefined();
+    expect(afterDeny.some((entry) => entry.message.id === 'A1')).toBe(true);
+    // The Deny was a resume of the parked run: one POST, no new user node.
+    expect(current.posts).toHaveLength(1);
+
+    cleanup();
+    current.nodes = [
+      userNode('U1', null, '1', 'Earlier question'),
+      assistantNode('A1', 'U1', '2', 'Stored old reply'),
+      assistantNode(denied!.message.id, 'U1', '3', 'No try-on this time.'),
+    ];
+    current.headId = denied!.message.id;
+    current.resume = null;
+    current.onPost = undefined;
+    renderConversation();
+    expect(await screen.findByText('No try-on this time.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Previous' }).find(
+      (button) => !(button as HTMLButtonElement).disabled,
+    )!);
+    expect(await screen.findByText('Stored old reply')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(current.posts).toHaveLength(1);
+    expect(current.cancelCalls).toEqual([]);
   });
 });
 
@@ -1184,7 +1446,7 @@ describe('PARK-SNAPSHOT-01 a run-scoped park MESSAGES_SNAPSHOT never replaces th
         userNode('U2', 'A1', '3', TURN2_TEXT),
       ],
       headId: 'U2',
-      resume: { run_id: PARKED_RUN, status: 'waiting_approval', last_event_seq: 100 },
+      resume: { run_id: PARKED_RUN, status: 'waiting_approval', last_event_seq: 7 },
     });
     current.onEvents = (runId, afterSeq, init) => {
       const accept = new Headers(init.headers).get('accept') ?? '';
@@ -1239,7 +1501,7 @@ describe('PARK-SNAPSHOT-01 a run-scoped park MESSAGES_SNAPSHOT never replaces th
     current = world({
       nodes: [...priorThreadNodes(), userNode('U2', 'A1', '3', TURN2_TEXT)],
       headId: 'U2',
-      resume: { run_id: PARKED_RUN, status: 'waiting_approval', last_event_seq: 100 },
+      resume: { run_id: PARKED_RUN, status: 'waiting_approval', last_event_seq: 7 },
     });
     current.onEvents = (runId, afterSeq, init) => {
       const accept = new Headers(init.headers).get('accept') ?? '';
@@ -1291,7 +1553,7 @@ describe('PARK-SNAPSHOT-01 a run-scoped park MESSAGES_SNAPSHOT never replaces th
     const events = parkAttemptEvents();
     current.nodes = [...priorThreadNodes(), userNode('U2', 'A1', '3', TURN2_TEXT)];
     current.headId = 'U2';
-    current.resume = { run_id: PARKED_RUN, status: 'waiting_approval', last_event_seq: 100 };
+    current.resume = { run_id: PARKED_RUN, status: 'waiting_approval', last_event_seq: 7 };
     current.onEvents = (runId, afterSeq, init) => {
       const accept = new Headers(init.headers).get('accept') ?? '';
       if (accept.includes('application/json')) {
@@ -1856,5 +2118,237 @@ describe('TREE-PAYLOAD-ORDER-01 gate 10 keeps task → text → image → traili
     expect(precedesInDocument(afterTextA, afterImage)).toBe(true);
     expect(precedesInDocument(afterImage, afterTextB)).toBe(true);
     expect(entryPath(afterEntries, 'A-ordered')).toEqual(['U1', 'U2', 'A-ordered']);
+  });
+});
+
+describe('NATIVE-STREAM-01 Stop on a delegated reply reloads its cancelled TaskCard branch', () => {
+  it('cancels the active delegated run once and reloads its incomplete/cancelled node as a Cancelled TaskCard without a failed banner', async () => {
+    current = world({
+      nodes: [
+        userNode('U1', null, '1', 'Earlier wardrobe question'),
+        assistantNode('A1', 'U1', '2', 'Stored old wardrobe reply'),
+      ],
+      headId: 'A1',
+    });
+    const stream = manualStream();
+    current.onPost = () => stream.response;
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByText('Stored old wardrobe reply')).toBeInTheDocument();
+    await sendTurn('Try a coat for me');
+    await waitFor(() => expect(current.posts).toHaveLength(1));
+    stream.send(event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${RUN}#1` }));
+    stream.send(event(2, {
+      type: 'TOOL_CALL_START', toolCallId: 'call-task', toolCallName: 'task',
+      parentMessageId: 'A-cancelled',
+    }));
+    stream.send(event(3, { type: 'TOOL_CALL_ARGS', toolCallId: 'call-task', delta: '{"subagent_type":"wardrobe_scout"}' }));
+    stream.send(event(4, { type: 'TOOL_CALL_END', toolCallId: 'call-task' }));
+    stream.send(event(5, {
+      type: 'SUBAGENT_STARTED', subagentRunId: 'child-1', name: 'wardrobe_scout',
+      parentToolCallId: 'call-task',
+    }));
+    stream.send(event(6, { type: 'TEXT_MESSAGE_START', messageId: 'child-text', role: 'assistant', subagentRunId: 'child-1' }));
+    stream.send(event(7, {
+      type: 'TEXT_MESSAGE_CONTENT', messageId: 'child-text',
+      delta: 'Looking for a warm coat…', subagentRunId: 'child-1',
+    }));
+    stream.send(event(8, { type: 'TEXT_MESSAGE_END', messageId: 'child-text', subagentRunId: 'child-1' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="task-card"]')).not.toBeNull());
+    expect(document.querySelector('[data-slot="task-card"]')).toHaveAttribute('data-state', 'working');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop generating' }));
+    await waitFor(() => expect(current.cancelCalls).toEqual([RUN]));
+    expect(current.cancelCalls).toHaveLength(1);
+    const liveEntries = lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[];
+    const newUser = liveEntries.find((entry) => entry.message.role === 'user' && entry.message.id !== 'U1')!;
+    expect(newUser.parentId).toBe('A1');
+
+    // Reload the terminal cancelled node the Agent stored for the adopted wire
+    // message: one incomplete/cancelled assistant node with the task call, its
+    // child transcript and the parent-link metadata.
+    cleanup();
+    current.nodes = [
+      userNode('U1', null, '1', 'Earlier wardrobe question'),
+      assistantNode('A1', 'U1', '2', 'Stored old wardrobe reply'),
+      userNode(newUser.message.id, 'A1', '3', 'Try a coat for me'),
+      {
+        nodeId: 'A-cancelled',
+        parentId: newUser.message.id,
+        ordinal: '4',
+        kind: 'assistant',
+        messages: [
+          {
+            id: 'A-cancelled', role: 'assistant', content: '',
+            toolCalls: [{
+              id: 'call-task', type: 'function',
+              function: { name: 'task', arguments: '{"subagent_type":"wardrobe_scout"}' },
+            }],
+            metadata: { custom: { agui: { subagentParentToolCallIds: { 'child-1': 'call-task' } } } },
+          },
+          {
+            id: 'child-text', role: 'assistant', content: 'Looking for a warm coat…', subagentRunId: 'child-1',
+          },
+        ],
+        status: { type: 'incomplete', reason: 'cancelled' },
+      },
+    ];
+    current.headId = 'A-cancelled';
+    current.onPost = undefined;
+    renderConversation();
+    expect(await screen.findByText('Stored old wardrobe reply')).toBeInTheDocument();
+    const card = document.querySelector<HTMLElement>('[data-slot="task-card"]');
+    expect(card).not.toBeNull();
+    expect(card).toHaveAttribute('data-state', 'cancelled');
+    expect(card).toHaveTextContent('Cancelled');
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    const entries = lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[];
+    expect(entries.filter((entry) => entry.parentId === null).map((entry) => entry.message.id)).toEqual(['U1']);
+    expect(entryPath(entries, 'A-cancelled')).toEqual(['U1', 'A1', newUser.message.id, 'A-cancelled']);
+    expect(entries.filter((entry) => entry.message.role === 'assistant')).toHaveLength(2);
+    fireEvent.click(card!.querySelector<HTMLButtonElement>('button[aria-expanded]')!);
+    const transcript = card!.querySelector<HTMLElement>('[data-slot="task-card-transcript"]');
+    expect(transcript).not.toBeNull();
+    expect(transcript).toHaveTextContent('Looking for a warm coat…');
+    expect(current.cancelCalls).toHaveLength(1);
+
+    // An ordinary turn after the cancelled branch stays linear and keeps the
+    // old stored reply and the cancelled TaskCard branch intact.
+    await sendTurn('What about shoes?');
+    expect(await screen.findByText('Reply.')).toBeInTheDocument();
+    expect(screen.getByText('Stored old wardrobe reply')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="task-card"]')).toHaveAttribute('data-state', 'cancelled');
+    expect(screen.queryByText('The reply failed.')).toBeNull();
+    const after = lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[];
+    expect(after.filter((entry) => entry.parentId === null).map((entry) => entry.message.id)).toEqual(['U1']);
+    expect(entryPath(after, 'A-cancelled')).toEqual(['U1', 'A1', newUser.message.id, 'A-cancelled']);
+    expect(current.posts).toHaveLength(2);
+  });
+});
+
+describe('#529 selection revision through the native runtime', () => {
+  it('revises the parked gate by reloading the same run and leaves only the revised gate answerable', async () => {
+    const OPTION_OUTFIT = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const OPTION_TOP = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    vtoApi.outfits = [{
+      id: OPTION_OUTFIT,
+      userId: 'owner',
+      name: 'Evening Look',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      wearableItems: [{
+        id: OPTION_TOP,
+        name: 'Silk Top',
+        category: 'Top',
+        images: [{ imageId: 'img-silk', url: 'https://example.test/silk' }],
+        archivedAt: null,
+      }],
+    }];
+    vtoApi.wardrobe = [];
+    vtoApi.archived = [];
+    const oldGate = {
+      ...GATE, message: 'Try on saved Outfit "Weekend Casual".',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const newGate = {
+      ...GATE, id: 'approval-2', message: 'Try on saved Outfit "Evening Look".',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const originalEvents = parkedEvents(oldGate);
+    const revisedEvents = [
+      ...originalEvents,
+      event(6, { type: 'STATE_SNAPSHOT', snapshot: { phase: 'waiting_approval' } }),
+      event(7, {
+        type: 'RUN_FINISHED', threadId: THREAD, runId: `${RUN}#1`,
+        outcome: { type: 'interrupt', interrupts: [newGate] },
+      }),
+    ];
+    let revised = false;
+    current = world({
+      nodes: [userNode('U1', null, '1', 'Show me a try-on')],
+      headId: 'U1',
+      resume: { run_id: RUN, status: 'waiting_approval', last_event_seq: 5 },
+      capabilities: { ...CAPABILITIES, try_on_selection: { version: 1, min_client_version: 24 } },
+    });
+    current.onEvents = (runId, afterSeq, init) => {
+      const accept = new Headers(init.headers).get('accept') ?? '';
+      if (accept.includes('application/json')) {
+        return json({
+          run_id: runId, status: 'waiting_approval', terminal: false,
+          last_seq: revised ? 7 : 5, events: [],
+        });
+      }
+      const after = afterSeq === null ? 0 : Number(afterSeq);
+      return sse((revised ? revisedEvents : originalEvents).filter((payload) => {
+        const seq = ((payload.metadata as { anywear?: { seq?: number } } | undefined)?.anywear?.seq) ?? 0;
+        return seq > after;
+      }));
+    };
+    current.onSelection = () => {
+      revised = true;
+      current.resume = { run_id: RUN, status: 'waiting_approval', last_event_seq: 7 };
+      return json({
+        approval_id: newGate.id,
+        tool_call_id: 'call-1',
+        summary: {
+          kind: 'outfit',
+          outfit_name: 'Evening Look',
+          outfit_display_name: 'Evening Look',
+          items: [{
+            id: OPTION_TOP, name: 'Silk Top', display_name: 'Silk Top',
+            category: 'Top', archived: false, has_image: true,
+          }],
+          item_count: 1,
+          reuse: 'saved_outfit',
+          credit_cost: 'one daily AI credit',
+          message: 'Try on saved Outfit "Evening Look".',
+        },
+        credit_cost: 'one daily AI credit',
+        expires_at: newGate.expiresAt,
+        last_seq: 7,
+      });
+    };
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Change selection' })).toBeInTheDocument();
+    const beforeEntries = lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[];
+    const beforeAssistant = beforeEntries.filter((entry) => entry.message.role === 'assistant');
+    expect(beforeAssistant).toHaveLength(1);
+    expect(current.treeCalls).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change selection' }));
+    expect(await screen.findByRole('group', { name: 'Change try-on selection' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: /Evening Look/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Update selection' }));
+    await waitFor(() => expect(current.selectionCalls).toHaveLength(1));
+    expect(current.selectionCalls[0]).toEqual({
+      runId: RUN,
+      approvalId: oldGate.id,
+      body: { mode: 'outfit', outfit_id: OPTION_OUTFIT },
+    });
+
+    // The successful revision reloads the same run's tree (no POST /chat, no
+    // new user node); replay ends with only the revised current gate.
+    await waitFor(() => expect(current.treeCalls.length).toBeGreaterThan(1));
+    await waitFor(() => expect(
+      lastStylistRuntime()!.unstable_getPendingInterrupts().map((interrupt) => interrupt.id),
+    ).toEqual([newGate.id]));
+    expect(current.posts).toHaveLength(0);
+    expect(screen.getAllByRole('button', { name: 'Allow' })).toHaveLength(1);
+    const afterEntries = lastStylistRuntime()!.thread.export().messages as unknown as RepoEntryShape[];
+    expect(afterEntries.filter((entry) => entry.parentId === null).map((entry) => entry.message.id)).toEqual(['U1']);
+    expect(afterEntries.filter((entry) => entry.message.role === 'user')).toHaveLength(1);
+    expect(afterEntries.filter((entry) => entry.message.role === 'assistant')).toHaveLength(1);
+
+    // Only the revised gate answers; the superseded approval id is gone.
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(current.posts).toHaveLength(1));
+    const allowBody = current.posts[0]!.body as { resume?: unknown; forwardedProps?: Record<string, unknown> };
+    expect(allowBody.resume).toEqual([{
+      interruptId: newGate.id, status: 'resolved', payload: { approved: true },
+    }]);
+    expect(allowBody.forwardedProps).not.toHaveProperty('turnId');
+    expect(await screen.findByText('Reply.')).toBeInTheDocument();
   });
 });

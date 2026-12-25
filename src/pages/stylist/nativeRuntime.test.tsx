@@ -1036,3 +1036,285 @@ describe('the official follow-up suggestions are restored for non-empty threads'
     expect(document.querySelector('.aui-thread-followup-suggestions')).toBeNull();
   });
 });
+
+const PARKED_RUN = '88888888-8888-4888-8888-888888888888';
+const PARKED_MESSAGE_ID = '1b9550f3-1111-4111-8111-111111111111';
+const PARKED_OUTFIT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const PRIOR_QUESTION = 'What should I wear for the gallery?';
+const PRIOR_REPLY = 'Wear the charcoal coat.';
+const TURN2_TEXT = 'Show me a try-on of that coat.';
+
+interface RepoEntryShape {
+  readonly parentId: string | null;
+  readonly message: { readonly id: string; readonly role: string; readonly content: unknown };
+}
+
+/** The ids from the root down to the named message in one exported repository. */
+function entryPath(entries: readonly RepoEntryShape[], id: string): string[] {
+  const byId = new Map(entries.map((entry) => [entry.message.id, entry]));
+  const path: string[] = [];
+  let current = byId.get(id);
+  while (current !== undefined) {
+    path.unshift(current.message.id);
+    current = current.parentId === null ? undefined : byId.get(current.parentId);
+  }
+  return path;
+}
+
+function parkedGate(id = 'approval-1', toolCallId = 'call-1'): Record<string, unknown> {
+  return {
+    id,
+    reason: 'tool_call',
+    toolCallId,
+    message: 'Run try-on?',
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+}
+
+/** The exact one-message run-scoped park projection from the gate evidence. */
+function runScopedParkSnapshot(toolCallId = 'call-1'): Record<string, unknown> {
+  return {
+    type: 'MESSAGES_SNAPSHOT',
+    messages: [{
+      id: PARKED_MESSAGE_ID,
+      role: 'assistant',
+      content: '',
+      toolCalls: [{
+        id: toolCallId,
+        type: 'function',
+        function: { name: 'start_vto', arguments: `{"outfit_id":"${PARKED_OUTFIT}"}` },
+      }],
+    }],
+  };
+}
+
+function parkAttemptEvents(options: {
+  readonly attempt?: number;
+  readonly toolCallId?: string;
+  readonly approvalId?: string;
+  readonly seqStart?: number;
+} = {}): Record<string, unknown>[] {
+  const attempt = options.attempt ?? 0;
+  const toolCallId = options.toolCallId ?? 'call-1';
+  const approvalId = options.approvalId ?? 'approval-1';
+  let seq = options.seqStart ?? 1;
+  const at = (body: Record<string, unknown>): Record<string, unknown> => event(seq++, body);
+  return [
+    at({ type: 'RUN_STARTED', threadId: THREAD, runId: `${PARKED_RUN}#${attempt}` }),
+    at({
+      type: 'TOOL_CALL_START', toolCallId, toolCallName: 'start_vto',
+      parentMessageId: PARKED_MESSAGE_ID,
+    }),
+    at({ type: 'TOOL_CALL_ARGS', toolCallId, delta: `{"outfit_id":"${PARKED_OUTFIT}"}` }),
+    at({ type: 'TOOL_CALL_END', toolCallId }),
+    at({ type: 'STATE_SNAPSHOT', snapshot: { phase: 'awaiting_approval' } }),
+    at(runScopedParkSnapshot(toolCallId)),
+    at({
+      type: 'RUN_FINISHED', threadId: THREAD, runId: `${PARKED_RUN}#${attempt}`,
+      outcome: { type: 'interrupt', interrupts: [parkedGate(approvalId, toolCallId)] },
+    }),
+  ];
+}
+
+function eventsAfter(events: readonly Record<string, unknown>[], after: number): Record<string, unknown>[] {
+  return events.filter((payload) => {
+    const seq = ((payload.metadata as { anywear?: { seq?: number } } | undefined)?.anywear?.seq) ?? 0;
+    return seq > after;
+  });
+}
+
+function priorThreadNodes(): TreeFixtureNode[] {
+  return [
+    userNode('U1', null, '1', PRIOR_QUESTION),
+    assistantNode('A1', 'U1', '2', PRIOR_REPLY),
+  ];
+}
+
+const resumedReplyEvents = [
+  event(1, { type: 'RUN_STARTED', threadId: THREAD, runId: `${PARKED_RUN}#1` }),
+  event(2, { type: 'TEXT_MESSAGE_START', messageId: 'approved-reply', role: 'assistant' }),
+  event(3, { type: 'TEXT_MESSAGE_CONTENT', messageId: 'approved-reply', delta: 'Approved reply' }),
+  event(4, { type: 'TEXT_MESSAGE_END', messageId: 'approved-reply' }),
+  event(5, { type: 'RUN_FINISHED', threadId: THREAD, runId: `${PARKED_RUN}#1`, outcome: { type: 'success' } }),
+];
+
+describe('PARK-SNAPSHOT-01 a run-scoped park MESSAGES_SNAPSHOT never replaces the stored tree', () => {
+  it('live Turn 2 park keeps the prior stored reply, its path and one root', async () => {
+    current = world({ nodes: priorThreadNodes(), headId: 'A1' });
+    current.onPost = () => sse(parkAttemptEvents());
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByText(PRIOR_REPLY)).toBeInTheDocument();
+
+    await sendTurn(TURN2_TEXT);
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    // The prior stored assistant answer survived the run-scoped snapshot.
+    expect(screen.getByText(PRIOR_REPLY)).toBeInTheDocument();
+    expect(screen.getAllByText(TURN2_TEXT)).toHaveLength(1);
+
+    const runtime = lastStylistRuntime()!;
+    const entries = runtime.thread.export().messages as unknown as RepoEntryShape[];
+    expect(entries.filter((entry) => entry.parentId === null).map((entry) => entry.message.id)).toEqual(['U1']);
+    expect(entryPath(entries, 'A1')).toEqual(['U1', 'A1']);
+    const users = entries.filter((entry) => entry.message.role === 'user');
+    expect(users).toHaveLength(2);
+    const u2 = users.find((entry) => entry.message.id !== 'U1')!;
+    expect(u2.parentId).toBe('A1');
+    const parked = entries.find((entry) => (
+      entry.message.role === 'assistant'
+      && entry.message.id !== 'A1'
+      && JSON.stringify(entry.message.content).includes('start_vto')
+    ));
+    expect(parked).toBeDefined();
+    expect(parked!.parentId).toBe(u2.message.id);
+    expect(entryPath(entries, parked!.message.id)).toEqual(['U1', 'A1', u2.message.id, parked!.message.id]);
+    // No accidental root sibling from the snapshot, so no branch picker.
+    expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Next' })).toBeNull();
+    expect(current.posts).toHaveLength(1);
+    expect(current.treeCalls).toHaveLength(1);
+  });
+
+  it('reload resumes from stored events containing the snapshot and keeps the prior path; Allow resumes with resume[] and no turnId', async () => {
+    const events = parkAttemptEvents();
+    current = world({
+      nodes: [
+        ...priorThreadNodes(),
+        userNode('U2', 'A1', '3', TURN2_TEXT),
+      ],
+      headId: 'U2',
+      resume: { run_id: PARKED_RUN, status: 'waiting_approval', last_event_seq: 100 },
+    });
+    current.onEvents = (runId, afterSeq, init) => {
+      const accept = new Headers(init.headers).get('accept') ?? '';
+      if (accept.includes('application/json')) {
+        return json({ run_id: runId, status: 'waiting_approval', terminal: false, last_seq: 7, events: [] });
+      }
+      return sse(eventsAfter(events, Number(afterSeq ?? '0')));
+    };
+    current.onPost = () => sse(resumedReplyEvents);
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getByText(PRIOR_REPLY)).toBeInTheDocument();
+    expect(screen.getByText(TURN2_TEXT)).toBeInTheDocument();
+
+    const runtime = lastStylistRuntime()!;
+    const entries = runtime.thread.export().messages as unknown as RepoEntryShape[];
+    expect(entries.filter((entry) => entry.parentId === null).map((entry) => entry.message.id)).toEqual(['U1']);
+    expect(entryPath(entries, 'A1')).toEqual(['U1', 'A1']);
+    expect(entryPath(entries, 'U2')).toEqual(['U1', 'A1', 'U2']);
+    expect(runtime.thread.getState().messages.slice(0, 3).map((message) => message.id)).toEqual(['U1', 'A1', 'U2']);
+    const parked = entries.find((entry) => (
+      entry.message.role === 'assistant'
+      && entry.message.id !== 'A1'
+      && JSON.stringify(entry.message.content).includes('start_vto')
+    ));
+    expect(parked?.parentId).toBe('U2');
+    expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
+    expect(current.posts).toHaveLength(0);
+    expect(current.eventCalls.some((call) => call.runId === PARKED_RUN && call.afterSeq === '0')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(current.posts).toHaveLength(1));
+    const body = current.posts[0]!.body as {
+      resume?: unknown; forwardedProps?: Record<string, unknown>;
+      messages?: Array<{ role?: string }>;
+    };
+    expect(body.resume).toEqual([{
+      interruptId: 'approval-1', status: 'resolved', payload: { approved: true },
+    }]);
+    expect(body.forwardedProps).not.toHaveProperty('turnId');
+    expect(body.messages?.filter((message) => message.role === 'user')).toHaveLength(2);
+    expect(await screen.findByText('Approved reply')).toBeInTheDocument();
+    expect(screen.getByText(PRIOR_REPLY)).toBeInTheDocument();
+    const after = runtime.thread.export().messages as unknown as RepoEntryShape[];
+    expect(after.filter((entry) => entry.message.role === 'user')).toHaveLength(2);
+    expect(after.filter((entry) => entry.parentId === null)).toHaveLength(1);
+  });
+
+  it('a resumed attempt parking again with another run-scoped snapshot keeps the prior reply and path', async () => {
+    const events = parkAttemptEvents();
+    current = world({
+      nodes: [...priorThreadNodes(), userNode('U2', 'A1', '3', TURN2_TEXT)],
+      headId: 'U2',
+      resume: { run_id: PARKED_RUN, status: 'waiting_approval', last_event_seq: 100 },
+    });
+    current.onEvents = (runId, afterSeq, init) => {
+      const accept = new Headers(init.headers).get('accept') ?? '';
+      if (accept.includes('application/json')) {
+        return json({ run_id: runId, status: 'waiting_approval', terminal: false, last_seq: 7, events: [] });
+      }
+      return sse(eventsAfter(events, Number(afterSeq ?? '0')));
+    };
+    current.onPost = () => sse(parkAttemptEvents({
+      attempt: 1, toolCallId: 'call-2', approvalId: 'approval-2', seqStart: 20,
+    }));
+    installFetch(current);
+    renderConversation();
+    fireEvent.click(await screen.findByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(current.posts).toHaveLength(1));
+    await waitFor(() => expect(
+      lastStylistRuntime()!.unstable_getPendingInterrupts().map((interrupt) => interrupt.id),
+    ).toEqual(['approval-2']));
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getByText(PRIOR_REPLY)).toBeInTheDocument();
+    const runtime = lastStylistRuntime()!;
+    const entries = runtime.thread.export().messages as unknown as RepoEntryShape[];
+    expect(entries.filter((entry) => entry.parentId === null).map((entry) => entry.message.id)).toEqual(['U1']);
+    expect(entryPath(entries, 'A1')).toEqual(['U1', 'A1']);
+    const secondPark = entries.find((entry) => (
+      entry.message.role === 'assistant' && JSON.stringify(entry.message.content).includes('call-2')
+    ));
+    expect(secondPark).toBeDefined();
+    expect(entryPath(entries, secondPark!.message.id).slice(0, 3)).toEqual(['U1', 'A1', 'U2']);
+    expect(entries.filter((entry) => entry.message.role === 'user')).toHaveLength(2);
+    expect(current.posts).toHaveLength(1);
+  });
+
+  it('reconnect after a live park replays the snapshot-bearing stored events without losing the prior reply', async () => {
+    current = world({ nodes: priorThreadNodes(), headId: 'A1' });
+    current.onPost = () => sse(parkAttemptEvents());
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByText(PRIOR_REPLY)).toBeInTheDocument();
+    await sendTurn(TURN2_TEXT);
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    const liveRuntime = lastStylistRuntime()!;
+    const liveUser = liveRuntime.thread.export().messages
+      .filter((entry) => entry.message.role === 'user' && entry.message.id !== 'U1')[0]!.message.id;
+    cleanup();
+
+    // The admitted user node is now persisted; the reload names the same active
+    // parked run and its stored events replay from 0 (including the snapshot).
+    const events = parkAttemptEvents();
+    current.nodes = [...priorThreadNodes(), userNode('U2', 'A1', '3', TURN2_TEXT)];
+    current.headId = 'U2';
+    current.resume = { run_id: PARKED_RUN, status: 'waiting_approval', last_event_seq: 100 };
+    current.onEvents = (runId, afterSeq, init) => {
+      const accept = new Headers(init.headers).get('accept') ?? '';
+      if (accept.includes('application/json')) {
+        return json({ run_id: runId, status: 'waiting_approval', terminal: false, last_seq: 7, events: [] });
+      }
+      return sse(eventsAfter(events, Number(afterSeq ?? '0')));
+    };
+    installFetch(current);
+    renderConversation();
+    expect(await screen.findByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getByText(PRIOR_REPLY)).toBeInTheDocument();
+    const replayRuntime = lastStylistRuntime()!;
+    const entries = replayRuntime.thread.export().messages as unknown as RepoEntryShape[];
+    expect(entries.filter((entry) => entry.parentId === null).map((entry) => entry.message.id)).toEqual(['U1']);
+    expect(entryPath(entries, 'A1')).toEqual(['U1', 'A1']);
+    expect(entryPath(entries, 'U2')).toEqual(['U1', 'A1', 'U2']);
+    const parked = entries.find((entry) => (
+      entry.message.role === 'assistant'
+      && entry.message.id !== 'A1'
+      && JSON.stringify(entry.message.content).includes('start_vto')
+    ));
+    expect(parked?.parentId).toBe('U2');
+    expect(screen.queryByRole('button', { name: 'Previous' })).toBeNull();
+    expect(liveUser).toBeTruthy();
+  });
+});

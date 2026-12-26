@@ -1,11 +1,15 @@
 import { create } from 'zustand';
+import { useChatSessionStore } from './chatSessionStore';
 
 // The summoned Stylist layer's transient app-shell memory (ADR-0053 §1, §9).
 //
 // Open / minimized / closed, the phone history subview, the fresh unsaved
 // draft and each conversation's in-memory composer draft live for this signed-in
-// document only. They are never persisted and never placed in a URL. A reload
-// starts closed; the per-subject record restores the selection.
+// document only; no message text or composer draft is persisted. The active
+// unsaved New chat draft UUID is the one exception: it is kept in the
+// per-subject chat-session record (identity only, never in a URL), so a reload
+// can reopen the same draft and find its pending request key. A reload starts
+// closed; that per-subject record restores the thread or active draft.
 
 export type ChatLayerPhase = 'closed' | 'summoned' | 'minimized';
 
@@ -38,7 +42,7 @@ export interface ChatLayerState {
   selection: ChatLayerSelection | null;
   /** A list-backed selection whose detail read returned 404 (explicit missing state). */
   missingThreadId: string | null;
-  /** The one unsaved New chat draft UUID; memory-only until its first admitted turn. */
+  /** The one unsaved New chat draft UUID, restored/persisted through the per-subject chat session record until its first admitted turn. */
   draftThreadId: string | null;
   /** Per-thread composer text drafts (memory-only). */
   composerDrafts: Record<string, string>;
@@ -61,7 +65,8 @@ export interface ChatLayerState {
   dismiss: () => void;
   setHistoryOpen: (open: boolean) => void;
   selectThread: (id: string) => void;
-  selectDraft: () => void;
+  /** Select a draft, optionally restoring the persisted UUID instead of minting one. */
+  selectDraft: (restoredId?: string) => void;
   /** A draft's first turn was admitted: it is a list-backed conversation now. */
   admitDraft: (id: string) => void;
   markMissing: (id: string) => void;
@@ -129,11 +134,13 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
       renamingThreadId: null,
       openMenuThreadId: null,
     });
+    // A list-backed selection replaces any active draft in the persisted record.
+    useChatSessionStore.getState().selectThread(id);
   },
 
-  selectDraft: () => {
+  selectDraft: (restoredId) => {
     const existing = get().draftThreadId;
-    const id = existing ?? mintDraftId();
+    const id = restoredId ?? existing ?? mintDraftId();
     set({
       draftThreadId: id,
       selection: { kind: 'draft', id },
@@ -143,17 +150,23 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
       renamingThreadId: null,
       openMenuThreadId: null,
     });
+    // Only the conversation UUID is persisted; the composer text stays memory-only.
+    useChatSessionStore.getState().selectDraft(id);
   },
 
   admitDraft: (id) => {
     const state = get();
+    const wasSelectedDraft = state.selection?.kind === 'draft' && state.selection.id === id;
     set({
-      selection: state.selection?.kind === 'draft' && state.selection.id === id
+      selection: wasSelectedDraft
         ? { kind: 'thread', id }
         : state.selection,
       draftThreadId: state.draftThreadId === id ? null : state.draftThreadId,
       missingThreadId: state.missingThreadId === id ? null : state.missingThreadId,
     });
+    // It is a list-backed thread now: selection persists as that thread and
+    // the active-draft record is cleared.
+    if (wasSelectedDraft) useChatSessionStore.getState().selectThread(id);
   },
 
   markMissing: (id) => {

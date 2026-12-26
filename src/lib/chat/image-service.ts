@@ -6,16 +6,16 @@ import type {
   PostImagesUploadUrlBody,
 } from '../../api/model';
 import {
-  parseNativeThreadTreeCapability,
+  parseDurableMessagesCapability,
   parseTryOnSelectionCapability,
-  type NativeThreadTreeCapability,
+  type DurableMessagesCapability,
   type TryOnSelectionCapability,
 } from './capabilities';
 
 // The framework-free Service client for the four chat image routes (#500).
 //
-// Chat runs over AG-UI on the Agent origin, but chat attachments are ordinary
-// Service images: `POST /images/upload-url`, the signed S3 POST,
+// Chat messages and replies live on the Agent origin, while chat attachments
+// are ordinary Service images: `POST /images/upload-url`, the signed S3 POST,
 // `POST /images/upload`, and `POST /images/urls`. This module sends those
 // requests with the same bearer and Client-version identity the rest of the
 // chat surface uses, so the attachment adapter and the data renderer never touch
@@ -79,8 +79,8 @@ export interface ChatCapabilities {
   readonly imageOutput: { readonly maxImagesPerMessage: number };
   /** The #529 per-gate try-on selection capability, or null when not advertised. */
   readonly tryOnSelection: TryOnSelectionCapability | null;
-  /** The Phase 2 tree-transport feature declaration (not a compatibility gate). */
-  readonly nativeThreadTree: NativeThreadTreeCapability | null;
+  /** The #554 durable message surface capability, or null when not advertised. */
+  readonly durableMessages: DurableMessagesCapability | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -96,13 +96,13 @@ function finiteNumber(value: unknown, fallback: number): number {
  * the unavailable state, never a silently enabled attachment control.
  */
 export function parseChatCapabilities(body: unknown): ChatCapabilities | null {
-  if (!isRecord(body) || !isRecord(body.image_input)) return null;
+  if (!isRecord(body) || !isRecord(body.image_input) || !isRecord(body.image_output)) return null;
   const input = body.image_input;
   if (typeof input.available !== 'boolean') return null;
   const types = Array.isArray(input.types)
     ? input.types.filter((type): type is string => typeof type === 'string')
     : [];
-  const output = isRecord(body.image_output) ? body.image_output : {};
+  const output = body.image_output;
   return {
     imageInput: {
       available: input.available,
@@ -118,7 +118,7 @@ export function parseChatCapabilities(body: unknown): ChatCapabilities | null {
       maxImagesPerMessage: finiteNumber(output.max_images_per_message, 4),
     },
     tryOnSelection: parseTryOnSelectionCapability(body),
-    nativeThreadTree: parseNativeThreadTreeCapability(body),
+    durableMessages: parseDurableMessagesCapability(body),
   };
 }
 

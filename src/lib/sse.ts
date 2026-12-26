@@ -138,7 +138,7 @@ type ConsumeOutcome = 'terminal' | 'ended' | 'idle';
  * Reads one SSE response until a terminal payload, the end of the stream, or
  * the idle watchdog fires.
  */
-async function consumeEventStream<T>(
+export async function consumeEventStream<T>(
   response: Response,
   controller: AbortController,
   onEvent: SseEventCallback<T>,

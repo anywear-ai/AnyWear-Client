@@ -26,7 +26,7 @@ import { registerActiveVtoSelectionPicker } from './vto-selection-context';
 export interface StartVtoSelectionDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  /** The revision POST is in flight: every control is locked. */
+  /** The new selection message is in flight: every control is locked. */
   readonly submitting: boolean;
   /** A bounded server refusal (400) for the last submit. */
   readonly error: string | null;
@@ -224,7 +224,7 @@ export default function StartVtoSelectionDialog({
             Change try-on selection
           </h4>
           <p id={`${idPrefix}-description`} className="text-sm text-muted-foreground">
-            Choose one saved Outfit or 1–5 garments. Confirming updates the pending proposal; nothing is generated or charged until you choose Allow.
+          Choose one saved Outfit or 1–5 garments. Confirming sends a new message with your selection; a new proposal appears for you to review. Nothing is generated or charged until you choose Allow.
           </p>
         </CardHeader>
         <CardContent

@@ -5,6 +5,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
@@ -27,10 +28,9 @@ import { cn } from '@/lib/utils';
 import { useAppMode } from '@/mobile/widthPolicy';
 import { registerChatLayerBack } from '@/mobile/overlayRegistry';
 import { COARSE_TARGET } from '@/mobile/touch';
-import {
-  type ChatThreadListPage,
-} from '../../lib/chat/chat-session-api';
-import { createSessionChatPointerHost } from '../../lib/chat/chat-pointer-host';
+import { type ChatThreadListPage } from '../../lib/chat/chat-session-api';
+import type { OpenActionSummary } from '../../lib/chat/actions-api';
+import { refreshChatCapabilities, useChatCapabilityStore } from '../../store/chatCapabilityStore';
 import {
   CHAT_LAYER_MIN_WIDTH,
   chatLayerMaxWidth,
@@ -38,12 +38,9 @@ import {
   useChatLayerStore,
   type ChatLayerSelection,
 } from '../../store/chatLayerStore';
-import {
-  readLegacyChatPointer,
-  removeLegacyChatPointer,
-  useChatSessionStore,
-} from '../../store/chatSessionStore';
+import { useChatSessionStore } from '../../store/chatSessionStore';
 import { StylistConversation } from '../../pages/stylist/StylistPage';
+import { createServiceActionsClient } from '../../pages/stylist/stylistAgent';
 import ChatDirectory from './ChatDirectory';
 import { runStatusLabel } from './chatDirectoryModel';
 import {
@@ -52,7 +49,6 @@ import {
   flattenThreadPages,
   isNotFound,
   removeThreadFromCaches,
-  useChatSessionClient,
   useChatThreadDetail,
   useChatThreadList,
 } from './chatSessionQueries';
@@ -160,12 +156,7 @@ function readViewportWidth(): number {
   return window.innerWidth;
 }
 
-/**
- * One conversation identity's mounted runtime. It is keyed by the thread id by
- * the caller so a selection change tears the old runtime down and starts a
- * fresh selection-epoch runtime; changing between an unsaved draft and its
- * admitted, list-backed form keeps the same id and therefore the same runtime.
- */
+/** One conversation identity's mounted runtime, keyed by the thread id. */
 function SessionConversation({
   threadId,
   isDraft,
@@ -174,6 +165,7 @@ function SessionConversation({
   onRunningChange,
   onRunEnded,
   onMissingThread,
+  onAdmitted,
 }: {
   readonly threadId: string;
   readonly isDraft: boolean;
@@ -182,16 +174,8 @@ function SessionConversation({
   readonly onRunningChange: (running: boolean) => void;
   readonly onRunEnded: () => void;
   readonly onMissingThread: () => void;
+  readonly onAdmitted: () => void;
 }) {
-  const pointers = useMemo(
-    () => createSessionChatPointerHost(threadId, { isDraft }),
-    // The host is stable for this mounted thread; `isDraft` is only its initial
-    // history-existence answer. Its `hasConversation()` reads the live run
-    // pointer/selection, so a draft admitted in place becomes a persisted
-    // conversation without replacing the host (admission keeps the same runtime).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [threadId],
-  );
   const previousRunningRef = useRef(false);
   const onRunningChangeRef = useRef(onRunningChange);
   const onRunEndedRef = useRef(onRunEnded);
@@ -201,7 +185,8 @@ function SessionConversation({
   });
   return (
     <StylistConversation
-      pointers={pointers}
+      threadId={threadId}
+      isDraft={isDraft}
       initialComposerText={initialComposerText}
       onComposerTextChange={onComposerTextChange}
       onRunningChange={(next) => {
@@ -211,15 +196,17 @@ function SessionConversation({
         if (previous && !next) onRunEndedRef.current();
       }}
       onMissingThread={onMissingThread}
+      onAdmitted={onAdmitted}
     />
   );
 }
 
 /**
- * The #517 summoned Stylist layer host: launcher, minimized pill and the
- * summoned desktop window / phone bottom layer. It is mounted once in the
- * signed-in shell (only while the Agent advertises the conversations
- * capability) and is app-shell state, never a route, Dialog, Drawer or Sheet.
+ * The #517 summoned Stylist layer host, migrated to the #554 durable-message
+ * runtime. It is app-shell state, never a route, Dialog, Drawer or Sheet.
+ * `conversations` gates the layer mount; `durable_messages` gates the new
+ * message runtime (missing/below-minimum shows the honest unavailable/update
+ * state instead of any old transcript reader).
  */
 export default function StylistLayerHost() {
   const phase = useChatLayerStore((state) => state.phase);
@@ -229,23 +216,15 @@ export default function StylistLayerHost() {
   const missingThreadId = useChatLayerStore((state) => state.missingThreadId);
   const composerDrafts = useChatLayerStore((state) => state.composerDrafts);
   const runningByThread = useChatLayerStore((state) => state.runningByThread);
-  const pointerReadyThreadId = useChatLayerStore((state) => state.pointerReadyThreadId);
-  const legacyAdoption = useChatLayerStore((state) => state.legacyAdoption);
   const notice = useChatLayerStore((state) => state.notice);
   const renamingThreadId = useChatLayerStore((state) => state.renamingThreadId);
   const desktopWidth = useChatLayerStore((state) => state.desktopWidth);
   const desktopMaximized = useChatLayerStore((state) => state.desktopMaximized);
+  const openSummariesRevision = useChatLayerStore((state) => state.openSummariesRevision);
+  const durableMessagesGate = useChatCapabilityStore((state) => state.durableMessagesGate);
   const viewportWidth = useSyncExternalStore(subscribeViewportWidth, readViewportWidth, readViewportWidth);
-  const adoptionRunRef = useRef(0);
-  useEffect(() => () => { adoptionRunRef.current += 1; }, []);
   const subjectKey = useChatSessionStore((state) => state.subjectKey);
   const persistedSelected = useChatSessionStore((state) => state.selectedThreadId);
-  // A draft's first admitted turn writes its durable run pointer into this
-  // subject's record. Read it as a snapshot through React — never as a raw
-  // store subscription that synchronously writes back into the same store.
-  const draftDurableRunId = useChatSessionStore((state) => (
-    selection?.kind === 'draft' ? state.pointers[selection.id]?.durableRunId ?? null : null
-  ));
   const isPhone = useAppMode() === 'phone';
   const isPhoneRef = useRef(isPhone);
   useEffect(() => {
@@ -253,7 +232,7 @@ export default function StylistLayerHost() {
   }, [isPhone]);
 
   const queryClient = useQueryClient();
-  const client = useChatSessionClient();
+  const [actionsClient] = useState(() => createServiceActionsClient());
   const layerRef = useRef<HTMLElement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const launcherRef = useRef<HTMLButtonElement | null>(null);
@@ -269,63 +248,15 @@ export default function StylistLayerHost() {
 
   const detailId = selection?.kind === 'thread'
     ? selection.id
-    : selection === null && missingThreadId === null && legacyAdoption === 'done'
+    : selection === null && missingThreadId === null
       ? persistedSelected
       : null;
   const detailQuery = useChatThreadDetail(subjectKey, detailId, everOpened);
-
-  // ── Legacy unkeyed pointer adoption (server-verified, never adopts turnId) ──
-  useEffect(() => {
-    if (legacyAdoption !== 'idle') return undefined;
-    const legacy = readLegacyChatPointerSafe();
-    if (legacy === null) {
-      useChatLayerStore.getState().setLegacyAdoption('done');
-      return undefined;
-    }
-    if (legacy.threadId === null || !/^[0-9a-f-]{36}$/.test(legacy.threadId)) {
-      removeLegacyChatPointerSafe();
-      useChatLayerStore.getState().setLegacyAdoption('done');
-      return undefined;
-    }
-    if (subjectKey === null) {
-      // No resolvable issuer+subject: never guess a subject-scoped record.
-      useChatLayerStore.getState().setLegacyAdoption('failed');
-      return undefined;
-    }
-    const run = adoptionRunRef.current + 1;
-    adoptionRunRef.current = run;
-    useChatLayerStore.getState().setLegacyAdoption('pending');
-    void client.getThread(legacy.threadId).then((thread) => {
-      if (adoptionRunRef.current !== run) return;
-      if (useChatSessionStore.getState().subjectKey !== subjectKey) return;
-      const session = useChatSessionStore.getState();
-      if (session.selectedThreadId === null) session.selectThread(thread.thread_id);
-      const latest = thread.latest_run;
-      if (legacy.durableRunId !== null
-        && latest !== null
-        && latest.run_id === legacy.durableRunId
-        && !latest.terminal) {
-        session.setThreadPointer(thread.thread_id, { durableRunId: legacy.durableRunId });
-      }
-      // A legacy turnId is a client-minted idempotency key, never a run id.
-      removeLegacyChatPointerSafe();
-      useChatLayerStore.getState().setLegacyAdoption('done');
-    }, (error: unknown) => {
-      if (adoptionRunRef.current !== run) return;
-      if (isNotFound(error)) {
-        removeLegacyChatPointerSafe();
-        useChatLayerStore.getState().setLegacyAdoption('done');
-      } else {
-        useChatLayerStore.getState().setLegacyAdoption('failed');
-      }
-    });
-  }, [legacyAdoption, subjectKey, client]);
 
   // ── Selection resolution: last live selection → most recent → fresh draft ──
   useEffect(() => {
     if (!everOpened) return;
     if (selection !== null || missingThreadId !== null) return;
-    if (legacyAdoption === 'idle' || legacyAdoption === 'pending' || legacyAdoption === 'failed') return;
     if (persistedSelected !== null) {
       if (detailQuery.isError) {
         if (isNotFound(detailQuery.error)) {
@@ -353,51 +284,17 @@ export default function StylistLayerHost() {
       }
     }
   }, [
-    everOpened, selection, missingThreadId, legacyAdoption, persistedSelected,
+    everOpened, selection, missingThreadId, persistedSelected,
     detailQuery.isError, detailQuery.error, detailQuery.data, listQuery.isPending,
     listQuery.isError, listQuery.data, threads, queryClient, subjectKey,
   ]);
 
-  // A fresh selection re-reads its detail; apply the server's latest_run to the
-  // per-thread recovery pointer BEFORE the conversation runtime mounts, so its
-  // history/attach read already names the authoritative run.
   useEffect(() => {
     lastConversationFocusRef.current = null;
   }, [selectionId]);
 
-  useEffect(() => {
-    if (selection?.kind !== 'thread') return;
-    const data = detailQuery.data;
-    if (data === undefined || data.thread_id !== selection.id) return;
-    if (detailId !== selection.id) return;
-    if (pointerReadyThreadId === selection.id) return;
-    const latest = data.latest_run;
-    useChatSessionStore.getState().setThreadPointer(selection.id, {
-      durableRunId: latest === null ? null : latest.run_id,
-    });
-    useChatLayerStore.getState().setPointerReadyThreadId(selection.id);
-  }, [selection, detailQuery.data, detailId, pointerReadyThreadId]);
-
-  // A draft's first admitted turn makes it list-backed. The snapshot arrives
-  // as a React selector value; this effect then persists the selection. (A
-  // raw store subscription calling selectThread on the same store re-entered
-  // its own notification synchronously and overflowed the stack at RUN_STARTED
-  // — the production second-turn failure.) The runtime stays mounted: the same
-  // thread id keeps the same SessionConversation key and `admitDraft` marks its
-  // pointer ready, so the pane condition below does not unmount it while the
-  // detail read catches up.
-  useEffect(() => {
-    if (selection?.kind !== 'draft' || draftDurableRunId === null) return;
-    const id = selection.id;
-    useChatLayerStore.getState().admitDraft(id);
-    useChatSessionStore.getState().selectThread(id);
-    void queryClient.invalidateQueries({ queryKey: chatThreadsQueryKey(subjectKey) });
-  }, [selection, draftDurableRunId, queryClient, subjectKey]);
-
   // ── Selection handlers ──
   const handleSelectThread = useCallback((id: string) => {
-    // Selecting re-reads the conversation detail (fresh latest_run/title) and
-    // canonical history instead of trusting a cached summary or row badge.
     queryClient.removeQueries({ queryKey: chatThreadQueryKey(subjectKey, id) });
     useChatLayerStore.getState().selectThread(id);
     useChatSessionStore.getState().selectThread(id);
@@ -412,9 +309,6 @@ export default function StylistLayerHost() {
     expectedSelection?: ChatLayerSelection | null,
   ) => {
     const layer = useChatLayerStore.getState();
-    // A late 404 callback from an old runtime/selection must never clear the
-    // conversation the person has selected since. Identity, not just the id:
-    // re-selecting the same thread creates a new selection object (new runtime).
     if (expectedSelection !== undefined && layer.selection !== expectedSelection) return;
     const selectionStillRelevant = layer.selection?.id === id
       || layer.missingThreadId === id
@@ -427,9 +321,6 @@ export default function StylistLayerHost() {
     void queryClient.invalidateQueries({ queryKey: chatThreadsQueryKey(subjectKey) });
   }, [queryClient, subjectKey]);
 
-  // A list-backed row selection whose detail read returns 404 shows the
-  // explicit missing state (and clears the pointer + row); it must never sit
-  // on "Loading this chat…" forever or paint another conversation's content.
   useEffect(() => {
     if (selection?.kind !== 'thread') return;
     if (detailId !== selection.id) return;
@@ -455,10 +346,59 @@ export default function StylistLayerHost() {
     void queryClient.invalidateQueries({ queryKey: chatThreadsQueryKey(subjectKey) });
   }, [queryClient, subjectKey]);
 
+  const handleThreadAdmitted = useCallback((id: string) => {
+    const layer = useChatLayerStore.getState();
+    if (layer.selection?.kind !== 'draft' || layer.selection.id !== id) return;
+    layer.admitDraft(id);
+    useChatSessionStore.getState().selectThread(id);
+    void queryClient.invalidateQueries({ queryKey: chatThreadsQueryKey(subjectKey) });
+  }, [queryClient, subjectKey]);
+
   const handleRunEnded = useCallback((id: string) => {
     void queryClient.invalidateQueries({ queryKey: chatThreadsQueryKey(subjectKey) });
     void queryClient.invalidateQueries({ queryKey: chatThreadQueryKey(subjectKey, id) });
   }, [queryClient, subjectKey]);
+
+  // ── Conversation-list approval labels (`POST /chat/actions/open-summaries`) ──
+  const [openSummaries, setOpenSummaries] = useState<ReadonlyMap<string, OpenActionSummary>>(new Map());
+  const [openSummaryError, setOpenSummaryError] = useState(false);
+  const openSummaryGeneration = useRef(0);
+  const fetchOpenSummaries = useCallback(async (ids: readonly string[]): Promise<void> => {
+    const generation = openSummaryGeneration.current + 1;
+    openSummaryGeneration.current = generation;
+    if (ids.length === 0) {
+      setOpenSummaries(new Map());
+      setOpenSummaryError(false);
+      return;
+    }
+    try {
+      const collected: OpenActionSummary[] = [];
+      for (let index = 0; index < ids.length; index += 100) {
+        const chunk = ids.slice(index, index + 100);
+        const page = await actionsClient.openSummaries(chunk);
+        collected.push(...page);
+      }
+      if (generation !== openSummaryGeneration.current) return;
+      const next = new Map<string, OpenActionSummary>();
+      for (const summary of collected) next.set(summary.conversation_id, summary);
+      setOpenSummaries(next);
+      setOpenSummaryError(false);
+    } catch {
+      if (generation !== openSummaryGeneration.current) return;
+      // Never assert Waiting for your approval from a failed Service read.
+      setOpenSummaries(new Map());
+      setOpenSummaryError(true);
+    }
+  }, [actionsClient]);
+
+  const liveThreadIds = useMemo(() => threads.map((thread) => thread.thread_id), [threads]);
+  useEffect(() => {
+    if (!everOpened) return;
+    const timer = window.setTimeout(() => {
+      void fetchOpenSummaries(liveThreadIds);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [everOpened, fetchOpenSummaries, liveThreadIds, openSummariesRevision]);
 
   // ── Refresh triggers ──
   const previousPhaseRef = useRef(phase);
@@ -472,21 +412,22 @@ export default function StylistLayerHost() {
 
   useEffect(() => {
     if (phase !== 'summoned') return undefined;
-    const onFocus = () => { void listQuery.refetch(); };
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') void listQuery.refetch();
+    const refresh = () => {
+      void listQuery.refetch();
+      void fetchOpenSummaries(liveThreadIds);
     };
-    window.addEventListener('focus', onFocus);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [phase, listQuery]);
+  }, [phase, listQuery, fetchOpenSummaries, liveThreadIds]);
 
   useEffect(() => {
-    // The phone history view folds into the always-present desktop column and,
-    // without an open inline rename to preserve, returns to the conversation.
     if (!isPhone && historyOpen && renamingThreadId === null) {
       useChatLayerStore.getState().setHistoryOpen(false);
     }
@@ -500,8 +441,6 @@ export default function StylistLayerHost() {
       }
     } else if (phase === 'minimized') {
       if (suppressPillFocusRef.current) {
-        // A primary pointerdown on the Workbench outside the normal desktop
-        // window minimizes without taking focus from that target (AC66).
         suppressPillFocusRef.current = false;
         return;
       }
@@ -547,8 +486,6 @@ export default function StylistLayerHost() {
     if (phase !== 'summoned') return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      // #529 step 1: collapse the inline try-on selection picker and return
-      // focus to its Change selection trigger before any other transient.
       if (closeActiveVtoSelectionPicker()) {
         event.preventDefault();
         event.stopPropagation();
@@ -593,8 +530,6 @@ export default function StylistLayerHost() {
       const root = layerRef.current;
       if (root === null || root.contains(target)) return;
       if (target.closest('[data-slot="workbench-shell"]') === null) return;
-      // Stylist menus/dialogs/popovers are portalled outside the section; they
-      // keep their own pointer precedence and never trigger this minimize.
       if (target.closest(
         '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="dialog-overlay"]',
       ) !== null) return;
@@ -640,13 +575,35 @@ export default function StylistLayerHost() {
     if (selection === null) return null;
     if (running) return 'Working';
     if (selection.kind === 'thread' && detailQuery.data?.thread_id === selection.id) {
-      return runStatusLabel(detailQuery.data.latest_run?.status);
+      return runStatusLabel(detailQuery.data.latest_reply?.status);
     }
     return null;
   })();
 
   let pane: ReactNode;
-  if (missingThreadId !== null) {
+  if (durableMessagesGate === 'update-required') {
+    pane = (
+      <PaneMessage title="Update the app to keep using Stylist.">
+        <p className="text-muted-foreground text-sm">
+          This version cannot open the new Stylist chat. Install the latest update to continue.
+        </p>
+        <Button type="button" variant="outline" size="sm" className={COARSE_TARGET} onClick={() => { void refreshChatCapabilities(); }}>
+          Check again
+        </Button>
+      </PaneMessage>
+    );
+  } else if (durableMessagesGate !== 'enabled') {
+    pane = (
+      <PaneMessage title="Stylist is unavailable">
+        <p className="text-muted-foreground text-sm">
+          Stylist isn’t available right now. Refresh to check again.
+        </p>
+        <Button type="button" variant="outline" size="sm" className={COARSE_TARGET} onClick={() => { void refreshChatCapabilities(); }}>
+          Refresh
+        </Button>
+      </PaneMessage>
+    );
+  } else if (missingThreadId !== null) {
     pane = (
       <div className="flex flex-col items-start gap-3 p-4" data-slot="missing-chat">
         <p className="text-sm">This chat is no longer available.</p>
@@ -667,21 +624,7 @@ export default function StylistLayerHost() {
       </div>
     );
   } else if (selection === null) {
-    if (legacyAdoption === 'failed') {
-      pane = (
-        <PaneMessage title="We couldn't check your saved chat.">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className={COARSE_TARGET}
-            onClick={() => useChatLayerStore.getState().setLegacyAdoption('idle')}
-          >
-            Retry
-          </Button>
-        </PaneMessage>
-      );
-    } else if (persistedSelected !== null && detailQuery.isError && !isNotFound(detailQuery.error)) {
+    if (persistedSelected !== null && detailQuery.isError && !isNotFound(detailQuery.error)) {
       pane = (
         <PaneMessage title="Couldn't load this chat.">
           <Button type="button" variant="outline" size="sm" className={COARSE_TARGET} onClick={() => { void detailQuery.refetch(); }}>
@@ -719,6 +662,7 @@ export default function StylistLayerHost() {
         }}
         onRunEnded={() => handleRunEnded(selection.id)}
         onMissingThread={() => handleThreadMissing(selection.id, selection)}
+        onAdmitted={() => handleThreadAdmitted(selection.id)}
       />
     );
   } else if (detailQuery.isError && !isNotFound(detailQuery.error)) {
@@ -729,10 +673,7 @@ export default function StylistLayerHost() {
         </Button>
       </PaneMessage>
     );
-  } else if (
-    pointerReadyThreadId !== selection.id
-    || (detailQuery.isSuccess && detailQuery.data?.thread_id !== selection.id)
-  ) {
+  } else if (!detailQuery.isSuccess || detailQuery.data?.thread_id !== selection.id) {
     pane = (
       <p role="status" className="text-muted-foreground p-4 text-sm">Loading this chat…</p>
     );
@@ -749,6 +690,7 @@ export default function StylistLayerHost() {
         }}
         onRunEnded={() => handleRunEnded(selection.id)}
         onMissingThread={() => handleThreadMissing(selection.id, selection)}
+        onAdmitted={() => handleThreadAdmitted(selection.id)}
       />
     );
   }
@@ -837,8 +779,7 @@ export default function StylistLayerHost() {
                 }
               }}
               onPointerCancel={(event) => {
-                if (dragRef.current?.pointerId !== event.pointerId) return;
-                dragRef.current = null;
+                if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
               }}
               onKeyDown={(event) => {
                 let next: number | null = null;
@@ -874,7 +815,10 @@ export default function StylistLayerHost() {
                     onClick={() => {
                       const next = !useChatLayerStore.getState().historyOpen;
                       useChatLayerStore.getState().setHistoryOpen(next);
-                      if (next) void listQuery.refetch();
+                      if (next) {
+                        void listQuery.refetch();
+                        void fetchOpenSummaries(liveThreadIds);
+                      }
                     }}
                   >
                     <HistoryIcon aria-hidden="true" />
@@ -952,13 +896,18 @@ export default function StylistLayerHost() {
                 variant={isPhone ? 'view' : 'column'}
                 subjectKey={subjectKey}
                 threads={threads}
+                openSummaries={openSummaries}
+                openSummaryError={openSummaryError}
                 listLoading={listQuery.isPending}
                 listError={listQuery.isError && !listQuery.isFetchNextPageError}
                 hasNextPage={listQuery.hasNextPage === true}
                 loadingMore={listQuery.isFetchingNextPage}
                 loadMoreError={listQuery.isFetchNextPageError}
                 onRetryList={() => { void listQuery.refetch(); }}
-                onRefresh={() => { void listQuery.refetch(); }}
+                onRefresh={() => {
+                  void listQuery.refetch();
+                  void fetchOpenSummaries(liveThreadIds);
+                }}
                 onShowMore={() => { void listQuery.fetchNextPage(); }}
                 onNewChat={handleNewChat}
                 onSelectThread={handleSelectThread}
@@ -1008,20 +957,4 @@ export default function StylistLayerHost() {
       ) : null}
     </>
   );
-}
-
-function readLegacyChatPointerSafe() {
-  try {
-    return readLegacyChatPointer();
-  } catch {
-    return null;
-  }
-}
-
-function removeLegacyChatPointerSafe() {
-  try {
-    removeLegacyChatPointer();
-  } catch {
-    // Storage unavailable; nothing to remove.
-  }
 }

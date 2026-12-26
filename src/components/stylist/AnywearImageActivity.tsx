@@ -34,7 +34,7 @@ function readImages(data: unknown): readonly ImageDescriptor[] {
 }
 
 /**
- * The app-owned data renderer for `agui-activity/anywear.image` (#500).
+ * The app-owned data renderer for `anywear.image` (#500, #554).
  *
  * The activity carries stable `imageId` references only. Each image resolves a
  * fresh signed display URL through `POST /images/urls` (and the page's

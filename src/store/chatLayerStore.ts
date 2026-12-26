@@ -44,26 +44,20 @@ export interface ChatLayerState {
   composerDrafts: Record<string, string>;
   /** The selected conversation's run status reported by the mounted runtime. */
   runningByThread: Record<string, boolean>;
-  /**
-   * The selection whose per-thread pointer has been synchronised from the
-   * server's latest_run. The conversation runtime mounts only once set, so its
-   * history/attach read already sees the authoritative pointer.
-   */
-  pointerReadyThreadId: string | null;
   /** Whether the Cleanup issues panel is open in the history surface. */
   cleanupOpen: boolean;
   /** The row whose inline rename editor is open (transient, memory-only). */
   renamingThreadId: string | null;
   /** The row whose official DropdownMenu is open (transient, memory-only). */
   openMenuThreadId: string | null;
-  /** Failed legacy-pointer adoption keeps the pointer for Retry. */
-  legacyAdoption: 'idle' | 'pending' | 'done' | 'failed';
   /** Layer-level transient notice (e.g. the exact delete-success copy). */
   notice: string | null;
   /** Desktop-only chosen normal width; memory-only session state. */
   desktopWidth: number;
   /** Desktop-only Maximize/Restore flag; memory-only session state. */
   desktopMaximized: boolean;
+  /** Bumped after a Service action decision/cancel/expiry so list labels re-read. */
+  openSummariesRevision: number;
 
   summon: () => void;
   minimize: () => void;
@@ -76,14 +70,13 @@ export interface ChatLayerState {
   markMissing: (id: string) => void;
   setComposerDraft: (id: string, text: string) => void;
   setRunning: (id: string, running: boolean) => void;
-  setPointerReadyThreadId: (id: string | null) => void;
   setCleanupOpen: (open: boolean) => void;
   beginRename: (id: string | null) => void;
   setOpenMenuThreadId: (id: string | null) => void;
-  setLegacyAdoption: (state: 'idle' | 'pending' | 'done' | 'failed') => void;
   setNotice: (notice: string | null) => void;
   setDesktopWidth: (width: number) => void;
   setDesktopMaximized: (maximized: boolean) => void;
+  bumpOpenSummariesRevision: () => void;
   reset: () => void;
 }
 
@@ -96,14 +89,13 @@ const CLOSED = {
   draftThreadId: null as string | null,
   composerDrafts: {} as Record<string, string>,
     runningByThread: {} as Record<string, boolean>,
-    pointerReadyThreadId: null as string | null,
   cleanupOpen: false,
   renamingThreadId: null as string | null,
   openMenuThreadId: null as string | null,
-  legacyAdoption: 'idle' as 'idle' | 'pending' | 'done' | 'failed',
   notice: null as string | null,
   desktopWidth: CHAT_LAYER_DEFAULT_WIDTH,
   desktopMaximized: false,
+  openSummariesRevision: 0,
 };
 
 function mintDraftId(): string {
@@ -141,7 +133,6 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
       cleanupOpen: false,
       renamingThreadId: null,
       openMenuThreadId: null,
-      pointerReadyThreadId: null,
     });
   },
 
@@ -156,7 +147,6 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
       cleanupOpen: false,
       renamingThreadId: null,
       openMenuThreadId: null,
-      pointerReadyThreadId: null,
     });
   },
 
@@ -168,9 +158,6 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
         : state.selection,
       draftThreadId: state.draftThreadId === id ? null : state.draftThreadId,
       missingThreadId: state.missingThreadId === id ? null : state.missingThreadId,
-      pointerReadyThreadId: state.selection?.id === id && state.selection.kind === 'draft'
-        ? id
-        : state.pointerReadyThreadId,
     });
   },
 
@@ -180,7 +167,6 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
       selection: null,
       historyOpen: false,
       cleanupOpen: false,
-      pointerReadyThreadId: null,
     });
   },
 
@@ -200,9 +186,6 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
     set({ runningByThread: next });
   },
 
-  setPointerReadyThreadId: (id) => {
-    set({ pointerReadyThreadId: id });
-  },
 
   setCleanupOpen: (open) => {
     set({ cleanupOpen: open });
@@ -216,9 +199,6 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
     set({ openMenuThreadId: id });
   },
 
-  setLegacyAdoption: (state) => {
-    set({ legacyAdoption: state });
-  },
 
   setNotice: (notice) => {
     set({ notice });
@@ -232,6 +212,10 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
     set({ desktopMaximized: maximized });
   },
 
+  bumpOpenSummariesRevision: () => {
+    set({ openSummariesRevision: get().openSummariesRevision + 1 });
+  },
+
   reset: () => {
     set({
       ...CLOSED,
@@ -239,11 +223,10 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
       runningByThread: {},
       renamingThreadId: null,
       openMenuThreadId: null,
-      pointerReadyThreadId: null,
-      legacyAdoption: 'idle',
       notice: null,
       desktopWidth: CHAT_LAYER_DEFAULT_WIDTH,
       desktopMaximized: false,
+      openSummariesRevision: 0,
     });
   },
 }));

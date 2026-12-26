@@ -105,7 +105,6 @@ describe('the single chat-session reset boundary', () => {
     await activateChatSubjectFromSession();
     expect(useChatSessionStore.getState().subjectKey).not.toBe(firstKey);
     expect(useChatSessionStore.getState().selectedThreadId).toBeNull();
-    expect(useChatSessionStore.getState().pointers).toEqual({});
     expect(useChatLayerStore.getState().phase).toBe('closed');
     expect(useChatLayerStore.getState().everOpened).toBe(false);
     expect(useChatLayerStore.getState().composerDrafts).toEqual({});

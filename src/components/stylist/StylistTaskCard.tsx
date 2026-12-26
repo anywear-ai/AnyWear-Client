@@ -117,6 +117,9 @@ function stateOf(part: TaskPart): TaskCardState {
 /** A user-term name for the delegated work, never the raw lifecycle state. */
 function workName(part: TaskPart): string {
   const args = (part.args ?? {}) as Record<string, unknown>;
+  // The #554 durable `task_card` part carries its frozen visible title; the
+  // older subagent_type naming stays as a fallback for non-stored tool calls.
+  if (typeof args.title === 'string' && args.title.trim() !== '') return args.title;
   const scout = typeof args.subagent_type === 'string'
     ? args.subagent_type
     : typeof args.subagentType === 'string'

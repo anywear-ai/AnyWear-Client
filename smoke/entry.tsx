@@ -6,6 +6,7 @@ import '../src/lib/amplify';
 import App from '../src/App';
 import CachedImage from '../src/components/CachedImage';
 import { seedAmplifySession } from '../browser/fixture-session';
+import { runRuntimeGate, type RuntimeGateResult } from './runtimeGate';
 import './smoke.css';
 
 // Smoke-only entry, built to `dist-smoke/` and never shipped.
@@ -92,6 +93,8 @@ interface SmokeResult {
   chatMessageVisible: boolean;
   sendButtonVisible: boolean;
   stylistViolations: CapturedViolation[];
+  gate: RuntimeGateResult;
+  gateViolations: CapturedViolation[];
 }
 
 interface SmokeFailure {
@@ -316,6 +319,13 @@ async function run(): Promise<void> {
     const fetchBlocked = await probeFetchBlocked();
     // Keep the intentional blocked fetch out of the navigation measurements.
     await flushViolationEvents();
+
+    // §6.5 pre-code gate: fetch SSE, AbortController, storage and the real
+    // React 19 external-store runtime against the loopback fixture server.
+    const gateViolationStart = violations.length;
+    const gate = await runRuntimeGate();
+    await flushViolationEvents();
+    const gateViolations = violations.slice(gateViolationStart);
     const navigationViolationStart = violations.length;
 
     // Phase 2 — replace the image root with the real app tree.
@@ -412,6 +422,8 @@ async function run(): Promise<void> {
       stylistLauncherVisibleBeforeOpen: stylistLauncherVisible,
       ...stylist,
       stylistViolations: violations.slice(stylistViolationStart),
+      gate,
+      gateViolations,
     };
 
     // File channel first, so a partially written file is never published as a

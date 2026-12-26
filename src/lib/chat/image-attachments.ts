@@ -21,8 +21,8 @@ import {
 // the Service flow — `POST /images/upload-url`, the signed S3 POST,
 // `POST /images/upload` with an Idempotency-Key — then resolves a fresh signed
 // display URL and returns the complete attachment. Its one image part carries
-// `providerMetadata.agui.anywear.imageId`, which the official AG-UI conversion
-// turns into the wire ImagePart metadata the Agent trusts.
+// `providerMetadata.anywear.imageId`, from which the #554 composer maps the
+// stored image part's Service image id.
 
 interface UploadState {
   reservation?: ChatImageUploadReservation;
@@ -148,7 +148,7 @@ export class ChatImageAttachmentAdapter implements AttachmentAdapter {
           type: 'image',
           image: resolved.url,
           filename: attachment.name,
-          providerMetadata: { agui: { anywear: { imageId } } },
+          providerMetadata: { anywear: { imageId } },
         }],
       };
     } catch (error) {

@@ -14,8 +14,6 @@
 /** The only contract version this Client understands. */
 export const TRY_ON_SELECTION_VERSION = 1;
 export const DURABLE_MESSAGES_VERSION = 1;
-export const CHAT_PROTOCOL = 'durable-messages-v1';
-export const CHAT_MIN_CLIENT_VERSION = 26;
 
 export interface TryOnSelectionCapability {
   readonly version: typeof TRY_ON_SELECTION_VERSION;
@@ -86,11 +84,4 @@ export function durableMessagesGate(body: unknown, clientVersion: number): Capab
   if (capability === null) return 'unavailable';
   if (!Number.isSafeInteger(clientVersion) || clientVersion < 0) return 'unavailable';
   return clientVersion >= capability.minClientVersion ? 'enabled' : 'update-required';
-}
-
-/** The protocol and minimum-client fields the exact JSON also carries. */
-export function isDurableChatProtocol(body: unknown): boolean {
-  return isRecord(body)
-    && body.chat_protocol === CHAT_PROTOCOL
-    && body.min_client_version === CHAT_MIN_CLIENT_VERSION;
 }

@@ -223,6 +223,9 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
    * Owner-request-driven activation repair: read each referenced Service
    * action, then activate only the highest-`gate_seq` registered reference of
    * the conversation with the Client's own bearer and the message's approval id.
+   * The repair is all-or-nothing per conversation: one unreadable ActionView
+   * could hide a higher gate_seq reference, so a failed read skips every
+   * `/activate` call in this pass. A later owner history read retries the check.
    * Nothing is stored; without an owner request the registered row expires.
    */
   const repairActions = useCallback(async (messages: readonly ChatMessageView[]): Promise<void> => {
@@ -230,14 +233,15 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     if (references.length === 0) return;
     const unique = [...new Map(references.map((reference) => [reference.actionId, reference])).values()];
     const views = new Map<string, ActionView>();
+    let unresolvedRead = false;
     await Promise.all(unique.map(async (reference) => {
       try {
         views.set(reference.actionId, await clients.actions.getAction(reference.actionId));
       } catch {
-        // An unreadable action is not a repair candidate.
+        unresolvedRead = true;
       }
     }));
-    if (views.size === 0) return;
+    if (unresolvedRead || views.size === 0) return;
     const target = highestGateToRepair(unique, views);
     if (target !== null) {
       try {

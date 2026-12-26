@@ -77,6 +77,7 @@ class FakeServer {
   postError: { status: number; body: unknown } | null = null;
   stopRequestedBeforeAbort: boolean | null = null;
   actionViews = new Map<string, ActionView>();
+  actionGetFailures = new Set<string>();
   private sequence = 0;
 
   next(prefix: string): string {
@@ -231,6 +232,9 @@ class FakeServer {
     }
     if (method === 'GET' && path.startsWith('/chat/actions/')) {
       const actionId = decodeURIComponent(path.split('/')[3] ?? '');
+      if (this.actionGetFailures.has(actionId)) {
+        return json({ error: 'action_service_unavailable' }, 500);
+      }
       const actionView = this.actionViews.get(actionId);
       return actionView === undefined ? json({ error: 'not_found' }, 404) : json(actionView);
     }
@@ -592,6 +596,73 @@ describe('#554 conversation host over the real pinned runtime', () => {
     server.actionViews.set('act-high', actionBase('act-high', 'app-high', 8));
     const { conversation } = boot(server);
     await waitFor(() => expect(conversation().loaded).toBe(true));
+    await waitFor(() => expect(server.calls.some((call) => call.method === 'POST' && call.path.endsWith('/activate'))).toBe(true));
+    const activations = server.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/activate'));
+    expect(activations).toHaveLength(1);
+    expect(activations[0]?.path).toBe('/chat/actions/act-high/activate');
+    expect(activations[0]?.body).toEqual({ approval_id: 'app-high', source_message_id: 'a2' });
+    expect(server.actionViews.get('act-low')?.status).toBe('registered');
+    expect(server.actionViews.get('act-high')?.status).toBe('proposed');
+  });
+
+  it('activates nothing when ANY referenced ActionView read fails, then repairs after a later history read resolves', async () => {
+    const server = initialState();
+    const actionPart = (actionId: string, approvalId: string): ChatMessageView['parts'][number] => ({
+      type: 'action', action_id: actionId, approval_id: approvalId, kind: 'vto.start',
+    });
+    server.messages = [
+      textView('u1', 'user', 'Question'),
+      view({
+        message_id: 'a1',
+        role: 'assistant',
+        parent_id: 'u1',
+        parts: [actionPart('act-low', 'app-low')],
+        reply_id: 'r1',
+      }),
+      view({
+        message_id: 'a2',
+        role: 'assistant',
+        parent_id: 'u1',
+        parts: [actionPart('act-high', 'app-high')],
+        reply_id: 'r2',
+      }),
+    ];
+    server.defaultHeadId = 'a1';
+    const registered = (actionId: string, approvalId: string, gateSeq: number): ActionView => ({
+      action_id: actionId,
+      approval_id: approvalId,
+      kind: 'vto.start',
+      status: 'registered',
+      gate_seq: gateSeq,
+      selection: { mode: 'outfit', outfit_id: 'outfit-1', outfit_name: 'Weekend' },
+      credit_cost: 1,
+      created_at: '2026-12-22T11:00:00.000Z',
+      expires_at: '2026-12-23T11:00:00.000Z',
+      decided_at: null,
+      terminal_at: null,
+      receipt: null,
+      refund: null,
+      error_code: null,
+    });
+    server.actionViews.set('act-low', registered('act-low', 'app-low', 3));
+    server.actionViews.set('act-high', registered('act-high', 'app-high', 8));
+    // The higher registered reference is unreadable this pass; the lower read succeeds.
+    server.actionGetFailures.add('act-high');
+    const { conversation } = boot(server);
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    await waitFor(() => expect(server.calls.some((call) => call.method === 'GET' && call.path === '/chat/actions/act-high')).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(server.calls.some((call) => call.method === 'GET' && call.path === '/chat/actions/act-low')).toBe(true);
+    expect(server.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/activate'))).toHaveLength(0);
+    expect(server.actionViews.get('act-low')?.status).toBe('registered');
+    expect(server.actionViews.get('act-high')?.status).toBe('registered');
+
+    // A later owner history read retries the whole conversation check.
+    server.actionGetFailures.delete('act-high');
+    await act(async () => {
+      conversation().reconnect();
+      await Promise.resolve();
+    });
     await waitFor(() => expect(server.calls.some((call) => call.method === 'POST' && call.path.endsWith('/activate'))).toBe(true));
     const activations = server.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/activate'));
     expect(activations).toHaveLength(1);

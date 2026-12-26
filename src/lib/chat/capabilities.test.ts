@@ -3,11 +3,8 @@ import { describe, expect, it } from 'vitest';
 import clientVersion from '../../../client-version.json';
 import { CLIENT_VERSION } from '../client-version';
 import {
-  CHAT_MIN_CLIENT_VERSION,
-  CHAT_PROTOCOL,
   DURABLE_MESSAGES_VERSION,
   durableMessagesGate,
-  isDurableChatProtocol,
   parseDurableMessagesCapability,
   parseTryOnSelectionCapability,
   TRY_ON_SELECTION_VERSION,
@@ -43,8 +40,6 @@ describe('#554 capability gates', () => {
     expect(CLIENT_VERSION).toBe(26);
     expect(TRY_ON_SELECTION_VERSION).toBe(1);
     expect(DURABLE_MESSAGES_VERSION).toBe(1);
-    expect(CHAT_PROTOCOL).toBe('durable-messages-v1');
-    expect(CHAT_MIN_CLIENT_VERSION).toBe(26);
   });
 
   it('parses the exact top-level try_on_selection member', () => {
@@ -87,12 +82,6 @@ describe('#554 capability gates', () => {
     expect(durableMessagesGate({ ...CAPABILITIES, durable_messages: undefined }, 26)).toBe('unavailable');
     expect(durableMessagesGate({ ...CAPABILITIES, durable_messages: null }, 26)).toBe('unavailable');
     expect(durableMessagesGate(null, 26)).toBe('unavailable');
-  });
-
-  it('keeps the protocol and minimum fields exact', () => {
-    expect(isDurableChatProtocol(CAPABILITIES)).toBe(true);
-    expect(isDurableChatProtocol({ ...CAPABILITIES, chat_protocol: 'durable-messages-v0' })).toBe(false);
-    expect(isDurableChatProtocol({ ...CAPABILITIES, min_client_version: 25 })).toBe(false);
   });
 
   it('keeps conversations as its own layer gate', () => {

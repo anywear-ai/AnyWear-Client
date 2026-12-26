@@ -13,12 +13,11 @@ import {
   StylistComposerStatusContext,
   type StylistComposerStatusValue,
 } from '../../components/stylist/chat-image-context';
-import { StylistActionContext, type StylistActionContextValue } from '../../components/stylist/service-action-context';
+import { StylistActionContext, type StylistActionContextValue } from '../../components/stylist/stylist-action-context';
 import { CLIENT_VERSION } from '../../lib/client-version';
 import { tryOnSelectionEnabled } from '../../lib/chat/capabilities';
 import { ChatImageAttachmentAdapter } from '../../lib/chat/image-attachments';
 import type { ChatCapabilities } from '../../lib/chat/image-service';
-import { useChatLayerStore } from '../../store/chatLayerStore';
 import { createStylistConversationClients, type StylistConversationClients } from './stylistAgent';
 import { useStylistConversation } from './useStylistConversation';
 
@@ -116,21 +115,21 @@ export function StylistConversation(props: StylistConversationProps) {
     onBlockingChange: () => undefined,
   }), [capabilitiesLoaded, capabilities, issue]);
 
-  const refreshActions = conversation.refreshActions;
   const actionContext = useMemo<StylistActionContextValue>(() => ({
+    conversationId: threadId,
     actions: clients.actions,
-    refreshKey: conversation.actionsRefreshKey,
-    refresh: () => {
-      refreshActions();
-      useChatLayerStore.getState().bumpOpenSummariesRevision();
-    },
+    serviceAllow: clients.serviceAllow,
+    refreshHistory: conversation.refreshHistory,
     selectionEnabled,
     sendSelectionChoice: conversation.sendSelectionChoice,
+    actionableMessageIds: conversation.actionableMessageIds,
   }), [
+    threadId,
     clients.actions,
-    conversation.actionsRefreshKey,
+    clients.serviceAllow,
+    conversation.refreshHistory,
     conversation.sendSelectionChoice,
-    refreshActions,
+    conversation.actionableMessageIds,
     selectionEnabled,
   ]);
 

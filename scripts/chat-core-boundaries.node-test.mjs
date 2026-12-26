@@ -149,7 +149,7 @@ test('[c2] the pinned external-store seam is used with toBranchable repository, 
     'onReload: handleReload',
     'onCancel: handleCancel',
     'unstable_onBranchChange',
-    'headId: state.selectedHeadId ?? state.defaultHeadId',
+    'headId: selectedHeadId ?? undefined,',
     'isRunning,',
   ]) {
     assert.ok(text.includes(required), `the conversation hook must contain \`${required}\``);
@@ -194,30 +194,34 @@ test('[c3] the retired AG-UI adapter, replay, interrupt, pointer and store modul
   assert.ok(!hook.includes('/tree'), 'the new hook reads no thread-node tree');
 });
 
-test('[c4] durable REST/SSE routes and the capability gates exist; legacy protocol fields do not', () => {
+test('[c4] accepted-checkpoint REST/SSE routes and the capability gates exist; legacy protocol fields do not', () => {
   const api = read(join(sourceRoot, 'lib/chat/chat-session-api.ts'));
   for (const route of [
-    '/messages?',
-    '/messages/${encodeURIComponent(sourceMessageId)}/edit',
-    '/messages/${encodeURIComponent(sourceMessageId)}/reload',
+    '/history?',
+    '/messages/${encodeURIComponent(userMessageId)}/edit',
+    '/messages/${encodeURIComponent(userMessageId)}/reload',
     '/chat/replies/${encodeURIComponent(replyId)}/stream',
     '/chat/replies/${encodeURIComponent(replyId)}/stop',
   ]) {
     assert.ok(api.includes(route), `chat-session-api must implement \`${route}\``);
   }
   const actions = read(join(sourceRoot, 'lib/chat/actions-api.ts'));
-  for (const route of ['/chat/actions/${encodeURIComponent(actionId)}/decision', '/chat/actions/open-summaries', '/activate', '/cancel']) {
-    assert.ok(actions.includes(route), `actions-api must implement \`${route}\``);
+  assert.ok(actions.includes('/actions/${encodeURIComponent(actionId)}/${transition}'));
+  for (const transition of ["'deny'", "'allow'", "'unknown'", "'submitted'"]) {
+    assert.ok(actions.includes(transition), `actions-api must implement the \`${transition}\` Agent transition`);
   }
   const capabilities = read(join(sourceRoot, 'lib/chat/capabilities.ts'));
-  assert.ok(capabilities.includes('durable_messages'));
+  assert.ok(capabilities.includes('durable_checkpoint'));
+  assert.ok(capabilities.includes('checkpoint_memory'));
+  assert.ok(capabilities.includes("'durable-checkpoint-v1'"));
+  assert.ok(!capabilities.includes('parseDurableMessagesCapability'));
   assert.ok(capabilities.includes('try_on_selection'));
   const imageService = read(join(sourceRoot, 'lib/chat/image-service.ts'));
   assert.ok(imageService.includes('body.image_input'));
   assert.ok(imageService.includes('body.image_output'));
   assert.ok(!imageService.includes('native_thread_tree'));
   assert.ok(!imageService.includes('parseNativeThreadTreeCapability'));
-  assert.equal(JSON.parse(read(join(root, 'client-version.json'))).client_version, 26);
+  assert.equal(JSON.parse(read(join(root, 'client-version.json'))).client_version, 28);
 
   for (const file of liveSourceFiles) {
     const code = codeText(file);
@@ -229,6 +233,7 @@ test('[c4] durable REST/SSE routes and the capability gates exist; legacy protoc
       'expectedRevision',
       'onRespondToToolApproval',
       'canResume',
+      '/chat/actions/',
       '/threads/${',
     ]) {
       if (banned === '/threads/${') {

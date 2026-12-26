@@ -1,6 +1,7 @@
 import { ChatMessagesClient, ChatSessionClient } from '../../lib/chat/chat-session-api';
-import { ServiceActionsClient } from '../../lib/chat/actions-api';
+import { AgentActionsClient } from '../../lib/chat/actions-api';
 import { ChatImageService } from '../../lib/chat/image-service';
+import { AllowServiceExecutor } from '../../lib/chat/service-allow';
 import {
   amplifyAccessToken,
   chatBaseUrl,
@@ -44,11 +45,11 @@ export function createChatMessagesClient(
   });
 }
 
-/** The Service action client (`GET /chat/actions/{id}`, Allow/Deny, activation repair, summaries). */
-export function createServiceActionsClient(
+/** The Agent action-card transition client (deny/allow/unknown/submitted). */
+export function createAgentActionsClient(
   fetchImpl?: (url: string, init: RequestInit) => Promise<Response>,
-): ServiceActionsClient {
-  return new ServiceActionsClient({
+): AgentActionsClient {
+  return new AgentActionsClient({
     baseUrl: stylistBaseUrl(),
     clientVersion: __CLIENT_VERSION__,
     getAuthToken: amplifyAccessToken,
@@ -75,7 +76,8 @@ export function createStylistConversationClients(
 ): StylistConversationClients {
   return {
     messages: createChatMessagesClient(fetchImpl),
-    actions: createServiceActionsClient(fetchImpl),
+    actions: createAgentActionsClient(fetchImpl),
     images: createStylistImageService(fetchImpl),
+    serviceAllow: new AllowServiceExecutor(),
   };
 }

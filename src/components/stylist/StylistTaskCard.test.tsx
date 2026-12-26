@@ -16,7 +16,7 @@ import { StylistRunTruthContext } from './stylist-run-activity-context';
 import { toBranchableItems } from '../../lib/chat/messages';
 import type { ChatMessageView } from '../../lib/chat/chat-session-api';
 
-function taskMessage(state: 'done' | 'failed' | 'cancelled', childState: 'done' | 'failed' | 'cancelled'): ChatMessageView {
+function taskMessage(state: 'done' | 'failed', childState: 'done' | 'failed'): ChatMessageView {
   return {
     message_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     parent_id: null,
@@ -31,7 +31,6 @@ function taskMessage(state: 'done' | 'failed' | 'cancelled', childState: 'done' 
         state,
         children: [
           { role: 'assistant', text: 'Checked your wardrobe.', state: childState },
-          { role: 'tool', text: 'query_wardrobe', state: childState },
         ],
       },
     ],
@@ -73,13 +72,9 @@ describe('durable task_card → official task composition', () => {
     expect(screen.getByText('Here is what I found.')).toBeInTheDocument();
   });
 
-  it('renders a failed task as Couldn’t finish and a cancelled task as Cancelled', async () => {
+  it('renders a failed task as Couldn’t finish', async () => {
     render(<RuntimeMessage message={taskMessage('failed', 'failed')} />);
     expect(await screen.findByText('Wardrobe scout')).toBeInTheDocument();
     expect(screen.getByText('Couldn’t finish: Wardrobe scout')).toBeInTheDocument();
-    cleanup();
-    render(<RuntimeMessage message={taskMessage('cancelled', 'cancelled')} />);
-    expect(await screen.findByText('Wardrobe scout')).toBeInTheDocument();
-    expect(screen.getByText('Cancelled: Wardrobe scout')).toBeInTheDocument();
   });
 });

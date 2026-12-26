@@ -27,7 +27,9 @@ export type ChatFailure =
   /** `409 idempotency_conflict`: the same turn key named a different body. */
   | { readonly kind: 'idempotency_conflict' }
   /** `409 reply_active`: the current reply must finish or be stopped. */
-  | { readonly kind: 'reply_active' };
+  | { readonly kind: 'reply_active' }
+  /** The accepted snapshot pointer moved between history pages; reload from the first page. */
+  | { readonly kind: 'snapshot_changed' };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;

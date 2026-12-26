@@ -40,7 +40,7 @@ export function useChatThreadList(subjectKey: string | null, enabled: boolean) {
     queryKey: chatThreadsQueryKey(subjectKey),
     queryFn: ({ pageParam, signal }) => client.listThreads({
       limit: 50,
-      after: pageParam ?? null,
+      cursor: pageParam ?? null,
       signal,
     }),
     initialPageParam: null as string | null,

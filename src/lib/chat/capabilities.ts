@@ -1,27 +1,40 @@
-// The #554 clean-room capability gates, out of `GET /chat/capabilities`.
+// The #559 durable-checkpoint capability gates, read out of
+// `GET /chat/capabilities`.
 //
 // - `conversations: {version: 1, enabled: true}` is the app-shell layer gate;
-// - `durable_messages: {version: 1, min_client_version: N}` is the new message
-//   runtime gate. Missing/malformed/wrong-version or a compiled Client below the
-//   minimum keeps the honest unavailable/update state — never an old transcript
-//   reader;
-// - `try_on_selection: {version: 1, min_client_version: N}` gates the #529
-//   StartVtoSelectionDialog chooser.
+// - `chat_protocol: "durable-checkpoint-v1"`, its top-level
+//   `min_client_version` and the `durable_checkpoint` member advertise the
+//   message protocol;
+// - `checkpoint_memory: {version: 1, min_client_version: N}` is the durable
+//   memory capability gate.
+//
+// A missing/malformed/wrong-protocol or wrong-version member, or a compiled
+// Client below any advertised minimum, keeps the honest update/unavailable
+// state. There is no old transcript reader and no `durable_messages` fallback.
 //
 // The existing `image_input` / `image_output` members are parsed by
 // `parseChatCapabilities` in image-service.ts and remain required there.
 
-/** The only contract version this Client understands. */
+/** The only contract versions this Client understands. */
 export const TRY_ON_SELECTION_VERSION = 1;
-export const DURABLE_MESSAGES_VERSION = 1;
+export const DURABLE_CHECKPOINT_VERSION = 1;
+export const CHECKPOINT_MEMORY_VERSION = 1;
+
+/** The wire protocol name the Agent advertises for accepted-checkpoint history. */
+export const DURABLE_CHECKPOINT_PROTOCOL = 'durable-checkpoint-v1';
 
 export interface TryOnSelectionCapability {
   readonly version: typeof TRY_ON_SELECTION_VERSION;
   readonly minClientVersion: number;
 }
 
-export interface DurableMessagesCapability {
-  readonly version: typeof DURABLE_MESSAGES_VERSION;
+export interface DurableCheckpointCapability {
+  readonly version: typeof DURABLE_CHECKPOINT_VERSION;
+  readonly minClientVersion: number;
+}
+
+export interface CheckpointMemoryCapability {
+  readonly version: typeof CHECKPOINT_MEMORY_VERSION;
   readonly minClientVersion: number;
 }
 
@@ -64,24 +77,55 @@ export function tryOnSelectionEnabled(
   return clientVersion >= capability.minClientVersion;
 }
 
-/** Parses `durable_messages: {version, min_client_version}` out of the body. */
-export function parseDurableMessagesCapability(body: unknown): DurableMessagesCapability | null {
-  if (!isRecord(body)) return null;
-  const raw = body.durable_messages;
-  if (!isRecord(raw)) return null;
-  if (raw.version !== DURABLE_MESSAGES_VERSION) return null;
-  const min = minimumClientVersion(raw.min_client_version);
+function parseVersionedCapability<T extends number>(
+  member: unknown,
+  version: T,
+): { readonly version: T; readonly minClientVersion: number } | null {
+  if (!isRecord(member)) return null;
+  if (member.version !== version) return null;
+  const min = minimumClientVersion(member.min_client_version);
   if (min === null) return null;
-  return { version: DURABLE_MESSAGES_VERSION, minClientVersion: min };
+  return { version, minClientVersion: min };
+}
+
+/** Parses `durable_checkpoint: {version: 1, min_client_version}` out of the body. */
+export function parseDurableCheckpointCapability(body: unknown): DurableCheckpointCapability | null {
+  if (!isRecord(body)) return null;
+  return parseVersionedCapability(body.durable_checkpoint, DURABLE_CHECKPOINT_VERSION);
+}
+
+/** Parses `checkpoint_memory: {version: 1, min_client_version}` out of the body. */
+export function parseCheckpointMemoryCapability(body: unknown): CheckpointMemoryCapability | null {
+  if (!isRecord(body)) return null;
+  return parseVersionedCapability(body.checkpoint_memory, CHECKPOINT_MEMORY_VERSION);
+}
+
+export interface AdvertisedProtocol {
+  readonly protocol: typeof DURABLE_CHECKPOINT_PROTOCOL;
+  readonly minClientVersion: number;
+}
+
+/** Parses the top-level protocol name and its compiled-client floor. */
+export function parseDurableCheckpointProtocol(body: unknown): AdvertisedProtocol | null {
+  if (!isRecord(body)) return null;
+  if (body.chat_protocol !== DURABLE_CHECKPOINT_PROTOCOL) return null;
+  const min = minimumClientVersion(body.min_client_version);
+  if (min === null) return null;
+  return { protocol: DURABLE_CHECKPOINT_PROTOCOL, minClientVersion: min };
 }
 
 /**
- * The honest tri-state for the new message runtime: enabled, update-required
- * (the compiled Client is below the advertised minimum) or unavailable.
+ * The honest tri-state for the durable-checkpoint message runtime: enabled,
+ * update-required (the compiled Client is below an advertised minimum) or
+ * unavailable (protocol or capability missing / malformed / wrong version).
  */
-export function durableMessagesGate(body: unknown, clientVersion: number): CapabilityGate {
-  const capability = parseDurableMessagesCapability(body);
-  if (capability === null) return 'unavailable';
+export function checkpointMemoryGate(body: unknown, clientVersion: number): CapabilityGate {
+  const protocol = parseDurableCheckpointProtocol(body);
+  if (protocol === null) return 'unavailable';
+  const durable = parseDurableCheckpointCapability(body);
+  const memory = parseCheckpointMemoryCapability(body);
+  if (durable === null || memory === null) return 'unavailable';
   if (!Number.isSafeInteger(clientVersion) || clientVersion < 0) return 'unavailable';
-  return clientVersion >= capability.minClientVersion ? 'enabled' : 'update-required';
+  const required = Math.max(protocol.minClientVersion, durable.minClientVersion, memory.minClientVersion);
+  return clientVersion >= required ? 'enabled' : 'update-required';
 }

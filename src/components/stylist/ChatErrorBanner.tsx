@@ -101,6 +101,13 @@ function bannerFor(failure: ChatFailure): BannerContent | null {
         message: 'A reply is still in progress. Stop it or wait for it to finish, then send again.',
         action: null,
       };
+    case 'snapshot_changed':
+      return {
+        variant: 'destructive',
+        role: 'alert',
+        message: 'The conversation changed while it was loading. Reconnect to see the latest accepted messages.',
+        action: 'Reconnect',
+      };
     default:
       return assertNever(failure);
   }

@@ -2,14 +2,15 @@ import { expect, type Page } from '@playwright/test';
 
 import { CHAT_CAPABILITIES } from './mock-boundaries';
 
-/** The exact #554 capability JSON, with the layer and message runtime enabled. */
+/** The exact #559 capability JSON, with the layer and checkpoint runtime enabled. */
 export const LAYER_CAPABILITIES = {
   ...CHAT_CAPABILITIES,
-  chat_protocol: 'durable-messages-v1',
-  min_client_version: 26,
-  durable_messages: { version: 1, min_client_version: 26 },
+  chat_protocol: 'durable-checkpoint-v1',
+  min_client_version: 28,
+  durable_checkpoint: { version: 1, min_client_version: 28 },
+  checkpoint_memory: { version: 1, min_client_version: 28 },
   conversations: { version: 1, enabled: true },
-  try_on_selection: { version: 1, min_client_version: 26 },
+  try_on_selection: { version: 1, min_client_version: 28 },
 };
 
 export interface LayerThreadSeed {
@@ -31,7 +32,7 @@ function threadSummary(seed: LayerThreadSeed): Record<string, unknown> {
 }
 
 /**
- * Installs the #554 conversation, message and Service action reads for a test
+ * Installs the #559 conversation directory and accepted-history reads for a test
  * that only needs the summoned layer to open on one empty conversation.
  * Admission/reply/action flows are covered by the real-runtime unit tests and
  * the packaged Tauri gate.
@@ -43,22 +44,17 @@ export async function installLayerRoutes(page: Page, seed: LayerThreadSeed): Pro
     contentType: 'application/json',
     body: JSON.stringify(LAYER_CAPABILITIES),
   }));
-  await page.route('**/chat/actions/open-summaries', (route) => route.fulfill({
-    status: 200,
-    contentType: 'application/json',
-    body: JSON.stringify({ open: [] }),
-  }));
   await page.route('**/chat/deletions?*', (route) => route.fulfill({
     status: 200,
     contentType: 'application/json',
     body: JSON.stringify({ deletions: [], next_cursor: null }),
   }));
-  await page.route('**/chat/threads/*/messages?*', (route) => route.fulfill({
+  await page.route('**/chat/threads/*/history?*', (route) => route.fulfill({
     status: 200,
     contentType: 'application/json',
     body: JSON.stringify({
-      thread_id: seed.threadId,
-      snapshot_seq: '0',
+      conversation_id: seed.threadId,
+      view_checkpoint_id: 'checkpoint-empty',
       default_head_id: null,
       messages: [],
       next_cursor: null,

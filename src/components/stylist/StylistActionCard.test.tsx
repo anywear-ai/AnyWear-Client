@@ -1,0 +1,217 @@
+// @vitest-environment jsdom
+//
+// #559 immutable action card: Agent-owned transitions, direct Service Allow
+// with the frozen body/ordinary key, honest unknown state, explicit-only retry
+// and the 7-day warning. No post-Allow cancel control exists.
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+
+import StylistActionCard from './StylistActionCard';
+import { StylistActionContext, type StylistActionContextValue } from './stylist-action-context';
+import { ActionApiError, type AgentActionsClient, type AllowActionResult } from '../../lib/chat/actions-api';
+import type { AllowServiceExecutor, AllowServiceOutcome } from '../../lib/chat/service-allow';
+import type { ChatActionState } from '../../lib/chat/chat-session-api';
+
+const THREAD = '11111111-1111-4111-8111-111111111111';
+const ASSISTANT = '22222222-2222-4222-8222-222222222222';
+const ACTION = '55555555-5555-4555-8555-555555555555';
+const FROZEN = {
+  method: 'POST' as const,
+  path: '/vto/generations' as const,
+  idempotency_key: 'ordinary-service-key',
+  body: { outfit_id: '66666666-6666-4666-8666-666666666666' },
+};
+const COST = { credits: 1, label: 'one daily AI credit' };
+
+function allowed(state: AllowActionResult['state'] = 'allow_intent', request = FROZEN): AllowActionResult {
+  return {
+    action_id: ACTION,
+    conversation_id: THREAD,
+    state,
+    view_checkpoint_id: 'cp-12',
+    service_request: request,
+    disclosed_cost: COST,
+  };
+}
+
+function transition(state: ChatActionState) {
+  return { action_id: ACTION, conversation_id: THREAD, state, view_checkpoint_id: 'cp-13' };
+}
+
+function setup(overrides: {
+  state?: ChatActionState;
+  actionable?: ReadonlySet<string>;
+} = {}) {
+  const actions = {
+    allow: vi.fn(),
+    deny: vi.fn(),
+    reportUnknown: vi.fn(),
+    recordSubmitted: vi.fn(),
+  };
+  const serviceAllow = { execute: vi.fn() };
+  const refreshHistory = vi.fn();
+  const context: StylistActionContextValue = {
+    conversationId: THREAD,
+    actions: actions as unknown as AgentActionsClient,
+    serviceAllow: serviceAllow as unknown as AllowServiceExecutor,
+    refreshHistory,
+    selectionEnabled: true,
+    sendSelectionChoice: async () => undefined,
+    actionableMessageIds: overrides.actionable ?? new Set([ASSISTANT]),
+  };
+  const rendered = render(
+    <StylistActionContext.Provider value={context}>
+      <StylistActionCard
+        actionId={ACTION}
+        kind="vto.start"
+        state={overrides.state ?? 'open'}
+        summary="Try on Weekend Casual."
+        disclosedCost={COST}
+        sourceMessageId={ASSISTANT}
+      />
+    </StylistActionContext.Provider>,
+  );
+  return { rendered, actions, serviceAllow, refreshHistory };
+}
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe('#559 immutable action card', () => {
+  it('open shows the server disclosure, the explicit 7-day warning and Allow/Deny only — never a cancel control', () => {
+    setup();
+    expect(screen.getByText('Try on Weekend Casual.')).toBeInTheDocument();
+    expect(screen.getByText('one daily AI credit')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /cancel/i })).toBeNull();
+    const warning = document.querySelector('[data-slot="stylist-action-idempotency-warning"]');
+    expect(warning?.textContent).toContain('7-day');
+    expect(warning?.textContent).toContain('charged again');
+    expect(document.querySelector('[data-slot="stylist-action-stop-note"]')?.textContent)
+      .toContain('Stopping the chat reply does not cancel');
+  });
+
+  it('Allow records allow_intent first, calls Service directly with the frozen request, then records the submitted effect id', async () => {
+    const { actions, serviceAllow, refreshHistory } = setup();
+    actions.allow.mockResolvedValue(allowed());
+    serviceAllow.execute.mockResolvedValue({ kind: 'accepted', effectId: 'generation-9' } satisfies AllowServiceOutcome);
+    actions.recordSubmitted.mockResolvedValue({ ...transition('submitted'), effect_id: 'generation-9' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+
+    await waitFor(() => expect(screen.getByText(/generation-9/)).toBeInTheDocument());
+    expect(actions.allow).toHaveBeenCalledWith(THREAD, ACTION);
+    expect(serviceAllow.execute).toHaveBeenCalledTimes(1);
+    expect(serviceAllow.execute).toHaveBeenCalledWith(FROZEN);
+    expect(actions.recordSubmitted).toHaveBeenCalledWith(THREAD, ACTION, 'generation-9');
+    expect(refreshHistory).toHaveBeenCalled();
+    const card = document.querySelector('[data-slot="stylist-action-card"]');
+    expect(card?.getAttribute('data-action-state')).toBe('submitted');
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /cancel/i })).toBeNull();
+    expect(screen.getByText(/Stopping the chat reply does not cancel/)).toBeInTheDocument();
+  });
+
+  it('Deny calls only the Agent deny transition and sends nothing to Service', async () => {
+    const { actions, serviceAllow } = setup();
+    actions.deny.mockResolvedValue(transition('declined'));
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(screen.getByText('You declined this request. Nothing was sent.')).toBeInTheDocument());
+    expect(actions.deny).toHaveBeenCalledWith(THREAD, ACTION);
+    expect(actions.allow).not.toHaveBeenCalled();
+    expect(serviceAllow.execute).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+  });
+
+  it('a lost/conflict Service outcome stays unresolved, records unknown and offers only an explicit identical retry', async () => {
+    const { actions, serviceAllow, refreshHistory } = setup();
+    actions.allow.mockResolvedValueOnce(allowed());
+    serviceAllow.execute.mockResolvedValueOnce({ kind: 'unresolved', reason: 'service_conflict', status: 409 } satisfies AllowServiceOutcome);
+    actions.reportUnknown.mockResolvedValueOnce(transition('unknown'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Retry the same request/ })).toBeInTheDocument());
+    expect(actions.reportUnknown).toHaveBeenCalledWith(THREAD, ACTION, 'service_conflict');
+    expect(serviceAllow.execute).toHaveBeenCalledTimes(1);
+    const card = document.querySelector('[data-slot="stylist-action-card"]');
+    expect(card?.getAttribute('data-action-state')).toBe('unknown');
+    expect(document.querySelector('[data-slot="stylist-action-idempotency-warning"]')).not.toBeNull();
+    expect(document.querySelector('[data-slot="stylist-action-error"]')?.textContent).toMatch(/conflict/i);
+
+    // No reload/rerender auto-resends: only the explicit retry click does.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(serviceAllow.execute).toHaveBeenCalledTimes(1);
+    expect(actions.allow).toHaveBeenCalledTimes(1);
+
+    // The retry asks the Agent for the same frozen request and resends it identically.
+    actions.allow.mockResolvedValueOnce(allowed('unknown'));
+    serviceAllow.execute.mockResolvedValueOnce({ kind: 'accepted', effectId: 'generation-9' } satisfies AllowServiceOutcome);
+    actions.recordSubmitted.mockResolvedValueOnce({ ...transition('submitted'), effect_id: 'generation-9' });
+    fireEvent.click(screen.getByRole('button', { name: /Retry the same request/ }));
+    await waitFor(() => expect(screen.getByText(/generation-9/)).toBeInTheDocument());
+    expect(actions.allow).toHaveBeenCalledTimes(2);
+    expect(serviceAllow.execute).toHaveBeenCalledTimes(2);
+    expect(serviceAllow.execute.mock.calls[0]?.[0]).toEqual(serviceAllow.execute.mock.calls[1]?.[0]);
+    expect(serviceAllow.execute.mock.calls[1]?.[0]).toEqual(FROZEN);
+    expect(refreshHistory).toHaveBeenCalled();
+  });
+
+  it('a failed allow-intent POST sends nothing to Service and reloads to discover any durable state', async () => {
+    const { actions, serviceAllow, refreshHistory } = setup();
+    actions.allow.mockRejectedValue(new TypeError('network lost'));
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(refreshHistory).toHaveBeenCalled());
+    expect(serviceAllow.execute).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/couldn’t confirm whether Allow was recorded/);
+  });
+
+  it('an allow_intent card re-rendered after reload offers explicit retry and never auto-sends on mount', async () => {
+    const { actions, serviceAllow } = setup({ state: 'allow_intent' });
+    expect(await screen.findByRole('button', { name: /Retry the same request/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(actions.allow).not.toHaveBeenCalled();
+    expect(serviceAllow.execute).not.toHaveBeenCalled();
+    expect(screen.getByText(/Allow was recorded/)).toBeInTheDocument();
+    expect(screen.getByText(/Stopping the chat reply does not cancel/)).toBeInTheDocument();
+  });
+
+  it('a Service acceptance whose Agent record fails remains unconfirmed and offers explicit retry', async () => {
+    const { actions, serviceAllow } = setup();
+    actions.allow.mockResolvedValue(allowed());
+    serviceAllow.execute.mockResolvedValue({ kind: 'accepted', effectId: 'generation-9' } satisfies AllowServiceOutcome);
+    actions.recordSubmitted.mockRejectedValue(new TypeError('network lost'));
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/couldn’t record that yet/));
+    expect(screen.getByRole('button', { name: /Retry the same request/ })).toBeInTheDocument();
+    expect(serviceAllow.execute).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/generation-9/)).toBeInTheDocument();
+  });
+
+  it('a 409 action_conflict adopts the durable state the Agent reports and stops offering the incompatible action', async () => {
+    const { actions, serviceAllow } = setup();
+    actions.deny.mockRejectedValue(new ActionApiError(409, 'action_conflict', { error: 'action_conflict', state: 'submitted' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(document.querySelector('[data-slot="stylist-action-card"]')?.getAttribute('data-action-state'))
+      .toBe('submitted'));
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    expect(serviceAllow.execute).not.toHaveBeenCalled();
+  });
+
+  it('a historical-branch card is read-only and inert: no Allow, Deny or Retry control', async () => {
+    setup({ state: 'open', actionable: new Set(['other-message']) });
+    expect(await screen.findByText('Try on Weekend Casual.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
+    expect(document.querySelector('[data-slot="stylist-action-readonly"]')?.textContent)
+      .toContain('historical branch');
+  });
+});

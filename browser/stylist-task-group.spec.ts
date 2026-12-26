@@ -20,7 +20,8 @@ test('root tool-call group and the titled subagent task card both render without
   const taskCard = page.locator('[data-slot="task-card"]');
   await expect(taskCard).toHaveCount(1);
   const taskButton = taskCard.locator('button');
-  await expect(taskButton).toContainText('Check the wardrobe');
+  await expect(taskButton).toContainText('Wardrobe scout');
+  await expect(taskButton).not.toContainText('Find wardrobe facts');
   await expect(taskButton).toHaveAttribute('aria-expanded', 'false');
   await expect(page.getByText('Wardrobe has three jackets.')).toHaveCount(0);
 

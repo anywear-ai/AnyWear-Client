@@ -29,7 +29,7 @@ const ALL_PARTS: ChatMessageView = {
     { type: 'text', text: 'Here is what I found.' },
     { type: 'image', image_id: IMAGE, mime_type: 'image/png', width: 512, height: 512, alt: 'Blue coat' },
     { type: 'selection_choice', kind: 'vto.start', payload: { outfit_id: 'outfit-1' } },
-    { type: 'task_card', task_id: 'task-1', title: 'Wardrobe scout', state: 'done', children: [{ role: 'assistant', text: 'One match.', state: 'done' }] },
+    { type: 'task_card', task_id: 'task-1', title: 'Wardrobe scout', subagent_type: null, state: 'done', children: [{ role: 'assistant', text: 'One match.', state: 'done' }] },
     {
       type: 'action',
       action_id: ACTION,

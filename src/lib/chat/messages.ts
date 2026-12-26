@@ -99,7 +99,11 @@ function taskCardPart(part: ChatTaskCardPart): ThreadMessageLikePart {
       }, id, INCOMPLETE_ERROR));
     }
   }
-  const args = { title: part.title, task_id: part.task_id };
+  const args = {
+    title: part.title,
+    task_id: part.task_id,
+    ...(part.subagent_type === null ? {} : { subagent_type: part.subagent_type }),
+  };
   return {
     type: 'tool-call',
     toolCallId: part.task_id,

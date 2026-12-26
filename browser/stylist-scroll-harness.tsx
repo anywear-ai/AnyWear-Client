@@ -92,7 +92,7 @@ for (let turn = 1; turn <= 6; turn += 1) {
               { type: 'text' as const, text: `Answer 6: ${answerSentence.repeat(3)}` },
               { type: 'tool_call' as const, tool_call_id: 'call-weather', name: 'get_weather', args: { city: 'Shanghai' }, args_truncated: false as const },
               { type: 'tool_result' as const, tool_call_id: 'call-weather', name: 'get_weather', text: '18 degrees', state: 'done' as const },
-              { type: 'task_card' as const, task_id: 'call-task', title: 'Check the wardrobe', state: 'done' as const, children: [{ role: 'assistant' as const, text: 'Wardrobe has three jackets.', state: 'done' as const }] },
+              { type: 'task_card' as const, task_id: 'call-task', title: 'Find wardrobe facts', subagent_type: 'wardrobe_scout', state: 'done' as const, children: [{ role: 'assistant' as const, text: 'Wardrobe has three jackets.', state: 'done' as const }] },
             ],
           }
         : {}),

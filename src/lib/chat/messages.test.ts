@@ -96,6 +96,7 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
         type: 'task_card',
         task_id: 'task-1',
         title: 'Wardrobe scout',
+        subagent_type: null,
         state: 'done',
         children: [{ role: 'assistant', text: 'Checked your wardrobe.', state: 'done' }],
       }],
@@ -114,9 +115,28 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
     });
   });
 
+  it('passes the optional bounded subagent_type into the task tool-call args', () => {
+    const like = toThreadMessageLike(base({
+      parts: [{
+        type: 'task_card',
+        task_id: 'task-2',
+        title: 'Find wardrobe facts',
+        subagent_type: 'wardrobe_scout',
+        state: 'done',
+        children: [],
+      }],
+    }));
+    const part = (like.content as readonly Record<string, unknown>[])[0]!;
+    expect(part.args).toEqual({
+      title: 'Find wardrobe facts',
+      task_id: 'task-2',
+      subagent_type: 'wardrobe_scout',
+    });
+  });
+
   it('maps a failed empty task to a nested incomplete state the TaskCard understands', () => {
     const failed = toThreadMessageLike(base({
-      parts: [{ type: 'task_card', task_id: 't2', title: 'Lookup', state: 'failed', children: [] }],
+      parts: [{ type: 'task_card', task_id: 't2', title: 'Lookup', subagent_type: null, state: 'failed', children: [] }],
     }));
     const failedPart = (failed.content as readonly Record<string, unknown>[])[0]!;
     const failedMessages = failedPart.messages as readonly { status: { type: string; reason?: string } }[];

@@ -46,7 +46,8 @@ function acceptedMessage(): ChatMessageView {
       {
         type: 'task_card',
         task_id: 'call-task',
-        title: 'Check the wardrobe',
+        title: 'Find wardrobe facts',
+        subagent_type: 'wardrobe_scout',
         state: 'done',
         children: [{ role: 'assistant', text: 'Wardrobe has three jackets.', state: 'done' }],
       },
@@ -123,7 +124,8 @@ describe('#559 tool-call group and subagent task card', () => {
     expect(taskCard).not.toBeNull();
     expect(taskCard?.closest('[data-slot="tool-group-root"]')).toBeNull();
     const taskButton = taskCard?.querySelector('button');
-    expect(taskButton?.textContent).toContain('Check the wardrobe');
+    expect(taskButton?.textContent).toContain('Wardrobe scout');
+    expect(taskButton?.textContent).not.toContain('Find wardrobe facts');
     expect(taskButton?.getAttribute('aria-expanded')).toBe('false');
     // The task's transcript stays collapsed until the reader opens the card.
     expect(screen.queryByText('Wardrobe has three jackets.')).toBeNull();

@@ -37,7 +37,7 @@ const MESSAGE_VIEW = {
     { type: 'text', text: 'Hello' },
     { type: 'image', image_id: '44444444-4444-4444-8444-444444444444', mime_type: 'image/webp', width: 1024, height: 1024, alt: null },
     { type: 'selection_choice', kind: 'vto.start', payload: { wearable_item_ids: ['44444444-4444-4444-8444-444444444444'] } },
-    { type: 'task_card', task_id: 'task-1', title: 'Wardrobe scout', state: 'done', children: [{ role: 'assistant', text: 'One match', state: 'done' }] },
+    { type: 'task_card', task_id: 'task-1', title: 'Wardrobe scout', subagent_type: 'wardrobe_scout', state: 'done', children: [{ role: 'assistant', text: 'One match', state: 'done' }] },
     { type: 'action', action_id: '55555555-5555-4555-8555-555555555555', kind: 'vto.start', state: 'open', disclosed_cost: { credits: 1, label: 'one daily AI credit' }, summary: 'Try on the weekend outfit.' },
     { type: 'tool_call', tool_call_id: 'call-1', name: 'query_wardrobe', args: { tag: 'rain' } },
     { type: 'tool_result', tool_call_id: 'call-1', name: 'query_wardrobe', text: 'Two coats', state: 'done' },
@@ -108,8 +108,32 @@ describe('#559 checkpoint DTO parsing', () => {
     // A bounded task card has at most one assistant-only child.
     const taskCard = view?.parts[3] as { children?: unknown[] } | undefined;
     expect(taskCard?.children).toHaveLength(1);
+    expect(view?.parts[3]).toMatchObject({ type: 'task_card', subagent_type: 'wardrobe_scout' });
     expect(parseMessageView({ ...MESSAGE_VIEW, role: 'system' })).toBeNull();
     expect(parseMessageView({ ...MESSAGE_VIEW, version: undefined })).toBeNull();
+    // The optional bounded subagent type is preserved when valid and absent
+    // fields never make a task card.
+    const withoutSubagent = parseMessageView({
+      ...MESSAGE_VIEW,
+      parts: [{
+        type: 'task_card', task_id: 't', title: 'Check', state: 'done', children: [],
+      }],
+    });
+    expect(withoutSubagent?.parts[0]).toMatchObject({ type: 'task_card', subagent_type: null });
+    const overlongSubagent = parseMessageView({
+      ...MESSAGE_VIEW,
+      parts: [{
+        type: 'task_card', task_id: 't', title: 'Check', subagent_type: `a${'x'.repeat(64)}`, state: 'done', children: [],
+      }],
+    });
+    expect(overlongSubagent?.parts[0]).toMatchObject({ type: 'task_card', subagent_type: null });
+    const freeTextSubagent = parseMessageView({
+      ...MESSAGE_VIEW,
+      parts: [{
+        type: 'task_card', task_id: 't', title: 'Check', subagent_type: 'Wardrobe Scout', state: 'done', children: [],
+      }],
+    });
+    expect(freeTextSubagent?.parts[0]).toMatchObject({ type: 'task_card', subagent_type: null });
     // Old Service-owned action fields no longer make a card.
     const legacy = parseMessageView({
       ...MESSAGE_VIEW,

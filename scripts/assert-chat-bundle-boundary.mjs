@@ -50,17 +50,23 @@ const MIN_LITERAL_BYTES = 40;
 const MAX_LITERALS_PER_PACKAGE = 200;
 
 /** The chat packages whose presence in the bundle this gate governs. */
-const FORBIDDEN_PACKAGES = ['ai', 'assistant-cloud'];
+const FORBIDDEN_PACKAGES = [
+  'ai',
+  'assistant-cloud',
+  '@ag-ui/client',
+  '@ag-ui/core',
+  '@assistant-ui/react-ag-ui',
+];
 
 /**
  * The assistant-ui packages this Client declares. Each one's own tree is a
  * resolution anchor beside the project root, so a package a declared package
  * depends on is reached through that declared edge.
  */
-const ASSISTANT_UI_PACKAGES = ['@assistant-ui/react', '@assistant-ui/react-ag-ui'];
+const ASSISTANT_UI_PACKAGES = ['@assistant-ui/react'];
 
 /** A package that must reach the bundle, so the scan reads a real chat build. */
-const REQUIRED_PACKAGE = '@assistant-ui/react-ag-ui';
+const REQUIRED_PACKAGE = '@assistant-ui/react';
 
 /** `pnpm-lock.yaml`, read once: which packages the install actually resolved. */
 const LOCKFILE = readFileSync(join(root, 'pnpm-lock.yaml'), 'utf8');

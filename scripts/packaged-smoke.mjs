@@ -183,6 +183,139 @@ function createFixturePng(width = 64, height = 64) {
 async function startFixtureServer() {
   const png = createFixturePng();
   let requests = 0;
+  // §6.5 pre-code gate fixture state: the SSE body, abort/continue and Stop.
+  const gate = {
+    stream: {
+      authorization: null,
+      clientVersion: null,
+      jsonBody: null,
+      ackBeforeEnd: false,
+      ended: true,
+      finish: null,
+    },
+    abort: {
+      ticks: 0,
+      opened: false,
+      closed: false,
+      closedTicks: null,
+      stopState: 'running',
+      stopPosts: 0,
+    },
+  };
+
+  async function readRequestBody(request) {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    return Buffer.concat(chunks).toString('utf8');
+  }
+
+  async function handleGate(request, response, pathname, headers) {
+    const json = { ...headers, 'content-type': 'application/json' };
+    if (pathname === '/gate/stream' && request.method === 'POST') {
+      gate.stream.authorization = request.headers.authorization ?? null;
+      gate.stream.clientVersion = request.headers['x-anywear-client-version'] ?? null;
+      gate.stream.jsonBody = await readRequestBody(request);
+      gate.stream.ackBeforeEnd = false;
+      gate.stream.ended = false;
+      response.writeHead(200, {
+        ...headers,
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-accel-buffering': 'no',
+      });
+      response.write('event: snapshot\ndata: {"seq":1}\n\n');
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        gate.stream.ended = true;
+        try {
+          response.write('event: update\ndata: {"seq":2}\n\n');
+          response.write('event: done\ndata: {"seq":3}\n\n');
+          response.end();
+        } catch {
+          // The client may already have closed the connection.
+        }
+      };
+      gate.stream.finish = finish;
+      // If the webview buffers until EOF this fallback ends the response, so the
+      // acknowledgement arrives too late and ackBeforeEnd stays false.
+      setTimeout(finish, 8_000).unref();
+      return;
+    }
+    if (pathname === '/gate/stream-ack' && request.method === 'POST') {
+      await readRequestBody(request);
+      let beforeEnd = false;
+      if (!gate.stream.ended && typeof gate.stream.finish === 'function') {
+        beforeEnd = true;
+        gate.stream.ackBeforeEnd = true;
+        gate.stream.finish();
+      }
+      response.writeHead(200, json);
+      response.end(JSON.stringify({ ok: true, beforeEnd }));
+      return;
+    }
+    if (pathname === '/gate/abort-stream' && request.method === 'GET') {
+      gate.abort.opened = true;
+      gate.abort.closed = false;
+      gate.abort.closedTicks = null;
+      gate.abort.ticks = 0;
+      response.writeHead(200, {
+        ...headers,
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+      response.write('event: snapshot\ndata: {"partial":"first"}\n\n');
+      // The server-side reply keeps counting after the client aborts; the
+      // connection closing only stops the writes, not the continuation.
+      const interval = setInterval(() => {
+        gate.abort.ticks += 1;
+        if (!gate.abort.closed) {
+          try {
+            response.write(`: keepalive ${gate.abort.ticks}\n\n`);
+          } catch {
+            gate.abort.closed = true;
+          }
+        }
+        if (gate.abort.ticks >= 200) clearInterval(interval);
+      }, 25);
+      response.on('close', () => {
+        gate.abort.closed = true;
+        gate.abort.closedTicks = gate.abort.ticks;
+      });
+      return;
+    }
+    if (pathname === '/gate/stop' && request.method === 'POST') {
+      await readRequestBody(request);
+      gate.abort.stopPosts += 1;
+      gate.abort.stopState = 'stopped';
+      response.writeHead(200, json);
+      response.end(JSON.stringify({ state: gate.abort.stopState, stopPosts: gate.abort.stopPosts }));
+      return;
+    }
+    if (pathname === '/gate/state' && request.method === 'GET') {
+      response.writeHead(200, json);
+      response.end(JSON.stringify({
+        stream: {
+          authorization: gate.stream.authorization,
+          clientVersion: gate.stream.clientVersion,
+          jsonBody: gate.stream.jsonBody,
+          ackBeforeEnd: gate.stream.ackBeforeEnd,
+        },
+        abort: {
+          ticks: gate.abort.ticks,
+          opened: gate.abort.opened,
+          closed: gate.abort.closed,
+          stopState: gate.abort.stopState,
+          stopPosts: gate.abort.stopPosts,
+        },
+      }));
+      return;
+    }
+    response.writeHead(404, { ...headers, 'content-type': 'text/plain' });
+    response.end('not found');
+  }
+
   const server = createServer((request, response) => {
     // The packaged webview origin is `http://tauri.localhost`, so the fixture is a
     // cross-origin request for `CachedImage` and for the app's Axios reads; without
@@ -202,6 +335,17 @@ async function startFixtureServer() {
       return;
     }
     const pathname = new URL(request.url ?? '/', `http://${FIXTURE_HOST}`).pathname;
+    if (pathname.startsWith('/gate/')) {
+      void handleGate(request, response, pathname, headers).catch(() => {
+        try {
+          response.writeHead(500, { ...headers, 'content-type': 'text/plain' });
+          response.end('gate fixture failure');
+        } catch {
+          // The connection may already be gone.
+        }
+      });
+      return;
+    }
     if (pathname === '/fixture.png') {
       requests += 1;
       response.writeHead(200, {
@@ -219,11 +363,16 @@ async function startFixtureServer() {
       '/outfits': { outfits: [] },
       '/weather/current': fixtureWeather(),
       '/chat/capabilities': {
+        chat_protocol: 'durable-messages-v1',
+        min_client_version: 26,
+        durable_messages: { version: 1, min_client_version: 26 },
         image_input: { available: false, types: [], max_bytes: 10485760, min_side_px: 64, max_side_px: 8192, max_pixels: 50000000, max_images_per_message: 4, vision_model_configured: false },
         image_output: { max_images_per_message: 4 },
         conversations: { version: 1, enabled: true },
+        try_on_selection: { version: 1, min_client_version: 26 },
       },
       '/chat/threads': { threads: [], next_cursor: null },
+      '/chat/actions/open-summaries': { open: [] },
       '/chat/approvals': { approvals: [] },
     };
     if (pathname in jsonResponses) {
@@ -605,6 +754,65 @@ function assertSmoke(result) {
   if (!Array.isArray(result.stylistViolations) || result.stylistViolations.length !== 0) {
     problems.push(`the page captured CSP violations during the Stylist phase: ${JSON.stringify(result.stylistViolations)}`);
   }
+  const gate = result.gate;
+  if (gate === null || typeof gate !== 'object') {
+    problems.push('the §6.5 packaged-webview runtime gate result is missing');
+  } else {
+    if (gate.passed !== true) {
+      problems.push(`the §6.5 packaged-webview runtime gate did not pass: ${JSON.stringify(gate.problems ?? [])}`);
+    }
+    const api = gate.api ?? {};
+    for (const capability of ['readableStream', 'responseBody', 'textDecoder', 'abortController', 'cryptoRandomUUID']) {
+      if (api[capability] !== true) problems.push(`the packaged webview lacks ${capability}`);
+    }
+    const fetchFacts = gate.fetch ?? {};
+    if (fetchFacts.headerAuthorization !== 'Bearer smoke-gate-token') {
+      problems.push('the stream fetch did not carry the bearer token to the fixture');
+    }
+    if (fetchFacts.headerClientVersion !== '26') {
+      problems.push('the stream fetch did not carry X-AnyWear-Client-Version: 26');
+    }
+    if (fetchFacts.jsonBody !== JSON.stringify({ gate: 'stream', sequence: 1, nested: { ok: true } })) {
+      problems.push('the JSON POST body did not reach the SSE fixture intact');
+    }
+    if (typeof fetchFacts.contentType !== 'string' || !fetchFacts.contentType.includes('text/event-stream')) {
+      problems.push(`the SSE fixture answered with the wrong content type: ${String(fetchFacts.contentType)}`);
+    }
+    if (fetchFacts.firstFrameBeforeEof !== true) {
+      problems.push('the first SSE frame was not delivered before the response ended');
+    }
+    if (JSON.stringify(fetchFacts.frames) !== JSON.stringify(['snapshot', 'update', 'done'])) {
+      problems.push(`the SSE stream did not deliver snapshot/update/done in order: ${JSON.stringify(fetchFacts.frames)}`);
+    }
+    const abort = gate.abort ?? {};
+    if (abort.abortedPromptly !== true) problems.push('AbortController.abort() did not settle the pending read promptly');
+    if (abort.serverContinued !== true) problems.push('the fixture server reply did not continue after the client abort');
+    if (abort.stopStateChanged !== true) problems.push('the separate Stop POST did not change the server state');
+    const storage = gate.storage ?? {};
+    if (storage.serviceWorkerRegistrations !== 0 || storage.serviceWorkerController !== false) {
+      problems.push('a service worker is registered or controlling the packaged webview');
+    }
+    if (!Array.isArray(storage.cacheKeys) || storage.cacheKeys.length !== 0) {
+      problems.push(`CacheStorage is not empty in the packaged webview: ${JSON.stringify(storage.cacheKeys)}`);
+    }
+    const runtime = gate.runtime ?? {};
+    if (runtime.pinnedHook !== true) problems.push('the real useExternalStoreRuntime hook did not mount');
+    if (runtime.branchSwitch?.headId !== 'm3') problems.push('BranchPicker did not switch to the m3 branch');
+    if (runtime.branchSwitch?.withoutServerRefresh !== true) problems.push('BranchPicker triggered a server refresh instead of a local switch');
+    if (runtime.editRejection?.priorRepositoryIntact !== true) problems.push('a rejected edit changed the prior repository');
+    if (runtime.edit?.oldBranchRetained !== true) problems.push('Edit did not retain the old branch');
+    if (runtime.reloadRejection?.priorRepositoryIntact !== true) problems.push('a rejected reload changed the prior repository');
+    if (runtime.reload?.oldReplyRetained !== true) problems.push('Reload did not retain the old reply branch');
+    if (runtime.optimistic?.afterTextCount !== 1 || runtime.optimistic?.tempGone !== true) {
+      problems.push('the optimistic echo was not replaced without duplication');
+    }
+    if (runtime.stop?.runningAfterStop !== false || runtime.stop?.stateIsRunningAfterStop !== false) {
+      problems.push('isRunning/Stop did not follow the server state');
+    }
+    if (!Array.isArray(result.gateViolations) || result.gateViolations.length !== 0) {
+      problems.push(`the page captured CSP violations during the §6.5 runtime gate: ${JSON.stringify(result.gateViolations)}`);
+    }
+  }
   if (problems.length > 0) {
     throw new SmokeError(`packaged smoke assertions failed:\n- ${problems.join('\n- ')}`);
   }
@@ -734,6 +942,8 @@ try {
     chatMessageVisible: smoke.chatMessageVisible,
     sendButtonVisible: smoke.sendButtonVisible,
     stylistViolations: smoke.stylistViolations,
+    gate: smoke.gate,
+    gateViolations: smoke.gateViolations,
   });
   result.fixture.requests = fixture.requestCount();
   result.duration_ms = Date.now() - startedAt;

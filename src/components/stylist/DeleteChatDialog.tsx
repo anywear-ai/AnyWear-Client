@@ -6,7 +6,7 @@ import type { ChatThreadSummary } from '@/lib/chat/chat-session-api';
 
 /** Whether a confirmation for this chat must warn about stopping a reply. */
 function hasActiveOrParkedReply(thread: ChatThreadSummary | null): boolean {
-  return thread !== null && thread.latest_run !== null && !thread.latest_run.terminal;
+  return thread !== null && thread.latest_reply !== null && !thread.latest_reply.terminal;
 }
 
 export interface DeleteChatDialogProps {

@@ -9,7 +9,6 @@ import {
 import { useChatCapabilityStore, resetChatCapabilityRead } from '../../store/chatCapabilityStore';
 import { useChatLayerStore } from '../../store/chatLayerStore';
 import { clearChatSessionStorage, useChatSessionStore } from '../../store/chatSessionStore';
-import { useChatStore } from '../../store/chatStore';
 
 /** The root of every TanStack Query key the conversation UI owns. */
 export const CHAT_QUERY_ROOT = 'chat-session';
@@ -28,15 +27,6 @@ function isChatQuery(query: { readonly queryKey: readonly unknown[] }): boolean 
  * cache. It never sends a durable Stop and never cancels a server run.
  */
 export function resetChatSessionState(): void {
-  // The delivered single-thread surface reads its pointer from this store; the
-  // reset boundary clears it too so a new account never resumes the old thread.
-  // It runs BEFORE the storage removal because the persist middleware writes
-  // the cleared record back to `anywear-chat`, which the removal then deletes.
-  try {
-    useChatStore.setState({ threadId: null, durableRunId: null, turnId: null });
-  } catch {
-    // The legacy store is always available; this is defensive only.
-  }
   clearChatSessionStorage();
   useChatSessionStore.getState().resetInMemory();
   useChatLayerStore.getState().reset();

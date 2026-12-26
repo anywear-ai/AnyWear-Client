@@ -1,21 +1,41 @@
-// The #529 explicit try-on selection capability.
+// The #554 clean-room capability gates, out of `GET /chat/capabilities`.
 //
-// `GET /chat/capabilities` advertises the top-level member
-// `try_on_selection: {version: 1, min_client_version: N}`. The app-owned
-// summary/picker is additive UI beside the official approval: a missing,
-// malformed, wrong-version or below-minimum advertisement fails closed and
-// leaves the official ToolFallback Allow/Deny and legacy history untouched.
+// - `conversations: {version: 1, enabled: true}` is the app-shell layer gate;
+// - `durable_messages: {version: 1, min_client_version: N}` is the new message
+//   runtime gate. Missing/malformed/wrong-version or a compiled Client below the
+//   minimum keeps the honest unavailable/update state — never an old transcript
+//   reader;
+// - `try_on_selection: {version: 1, min_client_version: N}` gates the #529
+//   StartVtoSelectionDialog chooser.
+//
+// The existing `image_input` / `image_output` members are parsed by
+// `parseChatCapabilities` in image-service.ts and remain required there.
 
 /** The only contract version this Client understands. */
 export const TRY_ON_SELECTION_VERSION = 1;
+export const DURABLE_MESSAGES_VERSION = 1;
+export const CHAT_PROTOCOL = 'durable-messages-v1';
+export const CHAT_MIN_CLIENT_VERSION = 26;
 
 export interface TryOnSelectionCapability {
   readonly version: typeof TRY_ON_SELECTION_VERSION;
   readonly minClientVersion: number;
 }
 
+export interface DurableMessagesCapability {
+  readonly version: typeof DURABLE_MESSAGES_VERSION;
+  readonly minClientVersion: number;
+}
+
+export type CapabilityGate = 'enabled' | 'update-required' | 'unavailable';
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function minimumClientVersion(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return null;
+  return value;
 }
 
 /**
@@ -27,8 +47,8 @@ export function parseTryOnSelectionCapability(body: unknown): TryOnSelectionCapa
   const raw = body.try_on_selection;
   if (!isRecord(raw)) return null;
   if (raw.version !== TRY_ON_SELECTION_VERSION) return null;
-  const min = raw.min_client_version;
-  if (typeof min !== 'number' || !Number.isSafeInteger(min) || min < 0) return null;
+  const min = minimumClientVersion(raw.min_client_version);
+  if (min === null) return null;
   return { version: TRY_ON_SELECTION_VERSION, minClientVersion: min };
 }
 
@@ -46,27 +66,31 @@ export function tryOnSelectionEnabled(
   return clientVersion >= capability.minClientVersion;
 }
 
-/**
- * The Phase 2 tree-transport feature declaration:
- * `native_thread_tree: { version: 1, min_client_version: N }`.
- *
- * It is a feature declaration, not a compatibility gate: the compiled
- * Client-version floor refuses old builds at the Agent boundary, and a missing
- * or malformed member never selects an old transcript reader.
- */
-export const NATIVE_THREAD_TREE_VERSION = 1;
-
-export interface NativeThreadTreeCapability {
-  readonly version: typeof NATIVE_THREAD_TREE_VERSION;
-  readonly minClientVersion: number;
+/** Parses `durable_messages: {version, min_client_version}` out of the body. */
+export function parseDurableMessagesCapability(body: unknown): DurableMessagesCapability | null {
+  if (!isRecord(body)) return null;
+  const raw = body.durable_messages;
+  if (!isRecord(raw)) return null;
+  if (raw.version !== DURABLE_MESSAGES_VERSION) return null;
+  const min = minimumClientVersion(raw.min_client_version);
+  if (min === null) return null;
+  return { version: DURABLE_MESSAGES_VERSION, minClientVersion: min };
 }
 
-export function parseNativeThreadTreeCapability(body: unknown): NativeThreadTreeCapability | null {
-  if (!isRecord(body)) return null;
-  const raw = body.native_thread_tree;
-  if (!isRecord(raw)) return null;
-  if (raw.version !== NATIVE_THREAD_TREE_VERSION) return null;
-  const min = raw.min_client_version;
-  if (typeof min !== 'number' || !Number.isSafeInteger(min) || min < 0) return null;
-  return { version: NATIVE_THREAD_TREE_VERSION, minClientVersion: min };
+/**
+ * The honest tri-state for the new message runtime: enabled, update-required
+ * (the compiled Client is below the advertised minimum) or unavailable.
+ */
+export function durableMessagesGate(body: unknown, clientVersion: number): CapabilityGate {
+  const capability = parseDurableMessagesCapability(body);
+  if (capability === null) return 'unavailable';
+  if (!Number.isSafeInteger(clientVersion) || clientVersion < 0) return 'unavailable';
+  return clientVersion >= capability.minClientVersion ? 'enabled' : 'update-required';
+}
+
+/** The protocol and minimum-client fields the exact JSON also carries. */
+export function isDurableChatProtocol(body: unknown): boolean {
+  return isRecord(body)
+    && body.chat_protocol === CHAT_PROTOCOL
+    && body.min_client_version === CHAT_MIN_CLIENT_VERSION;
 }

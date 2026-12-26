@@ -1,23 +1,81 @@
-// The framework-free client for the owner-scoped conversation-session routes
-// (ADR-0053 §5, api_specification.md §5.5).
+// The framework-free client for the #554 conversation, message and reply routes.
 //
-// Reads carry the bearer token (and the build's Client version, as every chat
-// call does); PATCH/DELETE/retry additionally sit behind the Agent's
-// Client-version mutation floor. Every path is owner-scoped on the server; this
-// module never invents a title, a cleanup state or a run status.
+// Reads carry the bearer token and the build's Client version. Every path is
+// owner-scoped on the server; this module never invents a title, a reply status,
+// a message view or a cleanup state.
 
-export type ChatRunStatus =
-  | 'running'
-  | 'waiting_children'
-  | 'waiting_approval'
-  | 'awaiting_grant'
-  | 'succeeded'
-  | 'succeeded_with_tool_errors'
-  | 'failed'
-  | 'cancelled';
+import { parseClientVersionRefusal } from '../client-version-refusal';
+import { useClientVersionRefusalStore } from '../../store/clientVersionRefusalStore';
+import { consumeEventStream } from '../sse';
 
-export interface ChatLatestRun {
-  readonly run_id: string;
+export type ChatAssistantStatus = 'pending' | 'running' | 'complete' | 'failed' | 'cancelled' | 'expired';
+
+export interface ChatTextPart {
+  readonly type: 'text';
+  readonly text: string;
+}
+export interface ChatImagePart {
+  readonly type: 'image';
+  readonly image_id: string;
+  readonly mime_type: string;
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly alt: string | null;
+}
+export interface ChatSelectionChoicePart {
+  readonly type: 'selection_choice';
+  readonly kind: 'vto.start';
+  readonly payload:
+    | { readonly outfit_id: string }
+    | { readonly wearable_item_ids: readonly string[] };
+}
+export interface ChatTaskCardChild {
+  readonly role: 'assistant' | 'tool';
+  readonly text: string;
+  readonly state: 'done' | 'failed' | 'cancelled';
+}
+export interface ChatTaskCardPart {
+  readonly type: 'task_card';
+  readonly task_id: string;
+  readonly title: string;
+  readonly state: 'done' | 'failed' | 'cancelled';
+  readonly children: readonly ChatTaskCardChild[];
+}
+export interface ChatActionPart {
+  readonly type: 'action';
+  readonly action_id: string;
+  readonly approval_id: string;
+  readonly kind: 'vto.start' | 'wardrobe.add_item';
+}
+export type ChatMessagePart =
+  | ChatTextPart
+  | ChatImagePart
+  | ChatSelectionChoicePart
+  | ChatTaskCardPart
+  | ChatActionPart;
+
+export interface ChatMessageView {
+  readonly message_id: string;
+  readonly parent_id: string | null;
+  readonly role: 'user' | 'assistant';
+  readonly status: ChatAssistantStatus | 'complete';
+  readonly parts: readonly ChatMessagePart[];
+  readonly version: number;
+  readonly reply_id: string | null;
+  readonly created_at: string;
+  readonly terminal_at: string | null;
+  readonly error_code: string | null;
+}
+
+export interface ChatReplyView {
+  readonly reply_id: string;
+  readonly conversation_id: string;
+  readonly message: ChatMessageView;
+}
+
+export interface ChatLatestReply {
+  readonly reply_id: string;
+  readonly assistant_message_id: string;
   readonly status: string;
   readonly terminal: boolean;
 }
@@ -25,11 +83,12 @@ export interface ChatLatestRun {
 export interface ChatThreadSummary {
   readonly thread_id: string;
   readonly title: string;
-  readonly title_source: string;
+  readonly title_source: 'auto' | 'fallback' | 'manual';
   readonly title_version: number;
   readonly created_at: string;
   readonly last_activity_at: string;
-  readonly latest_run: ChatLatestRun | null;
+  readonly default_head_id: string | null;
+  readonly latest_reply: ChatLatestReply | null;
 }
 
 export interface ChatThreadListPage {
@@ -37,7 +96,23 @@ export interface ChatThreadListPage {
   readonly next_cursor: string | null;
 }
 
-export type ChatCleanupState = 'pending_cleanup' | 'waiting_retention' | 'failed' | 'complete';
+export interface ChatMessagePage {
+  readonly thread_id: string;
+  readonly snapshot_seq: string;
+  readonly default_head_id: string | null;
+  readonly messages: readonly ChatMessageView[];
+  readonly next_cursor: string | null;
+}
+
+export interface ChatAdmissionReceipt {
+  readonly conversation_id: string;
+  readonly user_message_id: string | null;
+  readonly reply_id: string;
+  readonly assistant_message_id: string;
+  readonly duplicate: boolean;
+}
+
+export type ChatCleanupState = 'pending_cleanup' | 'failed' | 'complete';
 
 export interface ChatDeletionCleanup {
   readonly state: string;
@@ -79,6 +154,12 @@ export class ChatSessionError extends Error {
   }
 }
 
+const TERMINAL_ASSISTANT_STATUSES: ReadonlySet<string> = new Set(['complete', 'failed', 'cancelled', 'expired']);
+
+export function isTerminalAssistantStatus(status: string): boolean {
+  return TERMINAL_ASSISTANT_STATUSES.has(status);
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -95,40 +176,39 @@ function finiteNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+function parseLatestReply(value: unknown): ChatLatestReply | null {
+  if (!isRecord(value)) return null;
+  const replyId = nonEmptyString(value.reply_id);
+  const assistantMessageId = nonEmptyString(value.assistant_message_id);
+  const status = nonEmptyString(value.status);
+  if (replyId === null || assistantMessageId === null || status === null) return null;
+  return {
+    reply_id: replyId,
+    assistant_message_id: assistantMessageId,
+    status,
+    terminal: value.terminal === true || isTerminalAssistantStatus(status),
+  };
+}
+
 /** Parses one `ThreadSummary`, or `null` when the body is not one. */
 export function parseThreadSummary(value: unknown): ChatThreadSummary | null {
   if (!isRecord(value)) return null;
   const threadId = nonEmptyString(value.thread_id);
-  const title = typeof value.title === 'string' ? value.title : null;
   const titleVersion = finiteNumber(value.title_version);
   const createdAt = nonEmptyString(value.created_at);
   const lastActivityAt = nonEmptyString(value.last_activity_at);
-  if (threadId === null || title === null || titleVersion === null
-    || createdAt === null || lastActivityAt === null) return null;
+  if (threadId === null || titleVersion === null || createdAt === null || lastActivityAt === null) return null;
   const source = value.title_source;
-  const titleSource = source === 'auto' || source === 'fallback' || source === 'manual'
-    ? source
-    : 'auto';
-  let latestRun: ChatLatestRun | null = null;
-  if (isRecord(value.latest_run)) {
-    const runId = nonEmptyString(value.latest_run.run_id);
-    const status = nonEmptyString(value.latest_run.status);
-    if (runId !== null && status !== null) {
-      latestRun = {
-        run_id: runId,
-        status,
-        terminal: value.latest_run.terminal === true,
-      };
-    }
-  }
+  const titleSource = source === 'auto' || source === 'fallback' || source === 'manual' ? source : 'auto';
   return {
     thread_id: threadId,
-    title,
+    title: typeof value.title === 'string' ? value.title : 'New chat',
     title_source: titleSource,
     title_version: titleVersion,
     created_at: createdAt,
     last_activity_at: lastActivityAt,
-    latest_run: latestRun,
+    default_head_id: nullableString(value.default_head_id),
+    latest_reply: parseLatestReply(value.latest_reply),
   };
 }
 
@@ -194,6 +274,165 @@ export function parseDeleteThreadResponse(body: unknown): ChatDeleteThreadRespon
   };
 }
 
+// --- #554 message parts / views -------------------------------------------
+
+function parseImagePart(raw: Record<string, unknown>): ChatImagePart | null {
+  const imageId = nonEmptyString(raw.image_id);
+  if (imageId === null) return null;
+  const mimeType = typeof raw.mime_type === 'string' && raw.mime_type !== '' ? raw.mime_type : 'image/jpeg';
+  const dimension = (value: unknown): number | null => (
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 ? value : null
+  );
+  return {
+    type: 'image',
+    image_id: imageId,
+    mime_type: mimeType,
+    width: dimension(raw.width),
+    height: dimension(raw.height),
+    alt: typeof raw.alt === 'string' ? raw.alt : null,
+  };
+}
+
+function parseSelectionPart(raw: Record<string, unknown>): ChatSelectionChoicePart | null {
+  if (raw.kind !== 'vto.start' || !isRecord(raw.payload)) return null;
+  const payload = raw.payload;
+  if (typeof payload.outfit_id === 'string') {
+    return { type: 'selection_choice', kind: 'vto.start', payload: { outfit_id: payload.outfit_id } };
+  }
+  if (Array.isArray(payload.wearable_item_ids) && payload.wearable_item_ids.every((id) => typeof id === 'string')) {
+    return {
+      type: 'selection_choice',
+      kind: 'vto.start',
+      payload: { wearable_item_ids: payload.wearable_item_ids as string[] },
+    };
+  }
+  return null;
+}
+
+function parseTaskCardPart(raw: Record<string, unknown>): ChatTaskCardPart | null {
+  const taskId = nonEmptyString(raw.task_id);
+  if (taskId === null || typeof raw.title !== 'string') return null;
+  const state = raw.state;
+  if (state !== 'done' && state !== 'failed' && state !== 'cancelled') return null;
+  const children: ChatTaskCardChild[] = [];
+  if (Array.isArray(raw.children)) {
+    for (const entry of raw.children) {
+      if (!isRecord(entry)) continue;
+      if (entry.role !== 'assistant' && entry.role !== 'tool') continue;
+      if (typeof entry.text !== 'string') continue;
+      const childState = entry.state;
+      if (childState !== 'done' && childState !== 'failed' && childState !== 'cancelled') continue;
+      children.push({ role: entry.role, text: entry.text, state: childState });
+    }
+  }
+  return { type: 'task_card', task_id: taskId, title: raw.title, state, children };
+}
+
+function parseActionPart(raw: Record<string, unknown>): ChatActionPart | null {
+  const actionId = nonEmptyString(raw.action_id);
+  const approvalId = nonEmptyString(raw.approval_id);
+  if (actionId === null || approvalId === null) return null;
+  if (raw.kind !== 'vto.start' && raw.kind !== 'wardrobe.add_item') return null;
+  return { type: 'action', action_id: actionId, approval_id: approvalId, kind: raw.kind };
+}
+
+/** Parses one stored part; unknown part types are ignored (a later version may have stored them). */
+export function parseMessagePart(value: unknown): ChatMessagePart | null {
+  if (!isRecord(value)) return null;
+  switch (value.type) {
+    case 'text':
+      return typeof value.text === 'string' ? { type: 'text', text: value.text } : null;
+    case 'image':
+      return parseImagePart(value);
+    case 'selection_choice':
+      return parseSelectionPart(value);
+    case 'task_card':
+      return parseTaskCardPart(value);
+    case 'action':
+      return parseActionPart(value);
+    default:
+      return null;
+  }
+}
+
+export function parseMessageView(value: unknown): ChatMessageView | null {
+  if (!isRecord(value)) return null;
+  const messageId = nonEmptyString(value.message_id);
+  if (messageId === null) return null;
+  if (value.role !== 'user' && value.role !== 'assistant') return null;
+  const status = typeof value.status === 'string' ? value.status : 'complete';
+  const version = finiteNumber(value.version);
+  const createdAt = nonEmptyString(value.created_at);
+  if (version === null || createdAt === null) return null;
+  const parts: ChatMessagePart[] = [];
+  if (Array.isArray(value.parts)) {
+    for (const entry of value.parts) {
+      const parsed = parseMessagePart(entry);
+      if (parsed !== null) parts.push(parsed);
+    }
+  }
+  return {
+    message_id: messageId,
+    parent_id: nullableString(value.parent_id),
+    role: value.role,
+    status: status as ChatMessageView['status'],
+    parts,
+    version,
+    reply_id: nullableString(value.reply_id),
+    created_at: createdAt,
+    terminal_at: nullableString(value.terminal_at),
+    error_code: nullableString(value.error_code),
+  };
+}
+
+export function parseMessagePage(body: unknown): ChatMessagePage {
+  if (!isRecord(body) || !Array.isArray(body.messages)) {
+    throw new Error('The message history response is not a message page');
+  }
+  const threadId = nonEmptyString(body.thread_id);
+  if (threadId === null) throw new Error('The message history response names no thread');
+  const messages: ChatMessageView[] = [];
+  for (const entry of body.messages) {
+    const parsed = parseMessageView(entry);
+    if (parsed !== null) messages.push(parsed);
+  }
+  const rawSeq = body.snapshot_seq;
+  const snapshotSeq = typeof rawSeq === 'number' ? String(rawSeq) : nullableString(rawSeq) ?? '0';
+  return {
+    thread_id: threadId,
+    snapshot_seq: snapshotSeq,
+    default_head_id: nullableString(body.default_head_id),
+    messages,
+    next_cursor: nullableString(body.next_cursor),
+  };
+}
+
+export function parseReplyView(value: unknown): ChatReplyView | null {
+  if (!isRecord(value)) return null;
+  const replyId = nonEmptyString(value.reply_id);
+  const conversationId = nonEmptyString(value.conversation_id);
+  const message = parseMessageView(value.message);
+  if (replyId === null || conversationId === null || message === null) return null;
+  return { reply_id: replyId, conversation_id: conversationId, message };
+}
+
+export function parseAdmissionReceipt(body: unknown): ChatAdmissionReceipt {
+  if (!isRecord(body)) throw new Error('The admission response is not an object');
+  const conversationId = nonEmptyString(body.conversation_id);
+  const replyId = nonEmptyString(body.reply_id);
+  const assistantMessageId = nonEmptyString(body.assistant_message_id);
+  if (conversationId === null || replyId === null || assistantMessageId === null) {
+    throw new Error('The admission receipt is incomplete');
+  }
+  return {
+    conversation_id: conversationId,
+    user_message_id: nullableString(body.user_message_id),
+    reply_id: replyId,
+    assistant_message_id: assistantMessageId,
+    duplicate: body.duplicate === true,
+  };
+}
+
 /** The one endpoint a capability read is made against. */
 export const CHAT_CAPABILITIES_PATH = '/chat/capabilities';
 
@@ -204,10 +443,22 @@ export interface ChatSessionClientConfig {
   readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
   /**
    * Runs on a confirmed 401/403 session-route answer, before the error is
-   * raised. The app wires this to the one auth-session-end handoff (sign-out →
-   * single chat reset boundary → /login); reads stay pure and testable here.
+   * raised. The app wires this to the one auth-session-end handoff.
    */
   readonly onUnauthorized?: () => void | Promise<void>;
+}
+
+function recordRefusal(status: number, body: unknown): void {
+  const refusal = parseClientVersionRefusal(status, body);
+  if (refusal !== null) useClientVersionRefusalStore.getState().recordRefusal(refusal);
+}
+
+async function errorBody(response: Response): Promise<unknown> {
+  try {
+    return await response.clone().json();
+  } catch {
+    return undefined;
+  }
 }
 
 export class ChatSessionClient {
@@ -234,13 +485,9 @@ export class ChatSessionClient {
   }
 
   async #failure(response: Response): Promise<ChatSessionError> {
-    let body: unknown;
-    try {
-      body = await response.clone().json();
-    } catch {
-      body = undefined;
-    }
+    const body = await errorBody(response);
     const code = isRecord(body) ? nonEmptyString(body.error) : null;
+    recordRefusal(response.status, body);
     if (response.status === 401 || response.status === 403) {
       try {
         await this.#config.onUnauthorized?.();
@@ -353,7 +600,7 @@ export class ChatSessionClient {
     return deletion;
   }
 
-  /** The raw capability document; the caller reads the additive conversations member. */
+  /** The raw capability document; callers read the additive members they gate on. */
   async capabilities(options: { readonly signal?: AbortSignal } = {}): Promise<unknown> {
     const response = await this.#fetch(this.#url(CHAT_CAPABILITIES_PATH), {
       method: 'GET',
@@ -367,9 +614,201 @@ export class ChatSessionClient {
 
 /**
  * `conversations.version === 1 && conversations.enabled === true`.
- * Absent, malformed or false keeps the delivered single-thread surface.
+ * Absent, malformed or false keeps the app-shell layer unmounted.
  */
 export function conversationsEnabledFromCapabilities(body: unknown): boolean {
   if (!isRecord(body) || !isRecord(body.conversations)) return false;
   return body.conversations.version === 1 && body.conversations.enabled === true;
+}
+
+/** The #554 message/reply client: REST reads + admission + one fetch SSE stream. */
+export class ChatMessagesClient {
+  readonly #config: ChatSessionClientConfig;
+  readonly #fetch: (url: string, init: RequestInit) => Promise<Response>;
+
+  constructor(config: ChatSessionClientConfig) {
+    this.#config = { ...config, baseUrl: config.baseUrl.replace(/\/$/, '') };
+    this.#fetch = config.fetch ?? ((url, init) => fetch(url, init));
+  }
+
+  async #headers(extra: Record<string, string> = {}): Promise<Headers> {
+    const token = await this.#config.getAuthToken();
+    return new Headers({
+      Authorization: `Bearer ${token}`,
+      'X-AnyWear-Client-Version': String(this.#config.clientVersion),
+      Accept: 'application/json',
+      ...extra,
+    });
+  }
+
+  #url(path: string): string {
+    return `${this.#config.baseUrl}${path}`;
+  }
+
+  async #failure(response: Response): Promise<ChatSessionError> {
+    const body = await errorBody(response);
+    const code = isRecord(body) ? nonEmptyString(body.error) : null;
+    recordRefusal(response.status, body);
+    if (response.status === 401 || response.status === 403) {
+      try {
+        await this.#config.onUnauthorized?.();
+      } catch {
+        // The session-end handoff must not hide the refused response itself.
+      }
+    }
+    return new ChatSessionError(response.status, code, body);
+  }
+
+  async listMessagePage(
+    threadId: string,
+    options: { readonly after?: string | null; readonly limit?: number; readonly signal?: AbortSignal } = {},
+  ): Promise<ChatMessagePage> {
+    const query = new URLSearchParams();
+    query.set('limit', String(options.limit ?? 100));
+    if (options.after !== null && options.after !== undefined && options.after !== '') {
+      query.set('after', options.after);
+    }
+    const response = await this.#fetch(
+      this.#url(`/chat/threads/${encodeURIComponent(threadId)}/messages?${query.toString()}`),
+      { method: 'GET', headers: await this.#headers(), signal: options.signal },
+    );
+    if (!response.ok) throw await this.#failure(response);
+    return parseMessagePage(await response.json());
+  }
+
+  async postMessage(
+    threadId: string,
+    input: { readonly parentId: string | null; readonly parts: readonly ChatMessagePart[] },
+    idempotencyKey: string,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<ChatAdmissionReceipt> {
+    const response = await this.#fetch(this.#url(`/chat/threads/${encodeURIComponent(threadId)}/messages`), {
+      method: 'POST',
+      headers: await this.#headers({
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey,
+      }),
+      body: JSON.stringify({ parent_id: input.parentId, parts: input.parts }),
+      signal: options.signal,
+    });
+    if (!response.ok) throw await this.#failure(response);
+    return parseAdmissionReceipt(await response.json());
+  }
+
+  async editMessage(
+    threadId: string,
+    sourceMessageId: string,
+    parts: readonly ChatMessagePart[],
+    idempotencyKey: string,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<ChatAdmissionReceipt> {
+    const response = await this.#fetch(
+      this.#url(`/chat/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(sourceMessageId)}/edit`),
+      {
+        method: 'POST',
+        headers: await this.#headers({
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
+        }),
+        body: JSON.stringify({ parts }),
+        signal: options.signal,
+      },
+    );
+    if (!response.ok) throw await this.#failure(response);
+    return parseAdmissionReceipt(await response.json());
+  }
+
+  async reloadMessage(
+    threadId: string,
+    sourceMessageId: string,
+    idempotencyKey: string,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<ChatAdmissionReceipt> {
+    const response = await this.#fetch(
+      this.#url(`/chat/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(sourceMessageId)}/reload`),
+      {
+        method: 'POST',
+        headers: await this.#headers({
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
+        }),
+        body: JSON.stringify({}),
+        signal: options.signal,
+      },
+    );
+    if (!response.ok) throw await this.#failure(response);
+    return parseAdmissionReceipt(await response.json());
+  }
+
+  async getReply(replyId: string, options: { readonly signal?: AbortSignal } = {}): Promise<ChatReplyView> {
+    const response = await this.#fetch(this.#url(`/chat/replies/${encodeURIComponent(replyId)}`), {
+      method: 'GET',
+      headers: await this.#headers(),
+      signal: options.signal,
+    });
+    if (!response.ok) throw await this.#failure(response);
+    const view = parseReplyView(await response.json());
+    if (view === null) throw new Error('The reply view is incomplete');
+    return view;
+  }
+
+  async stopReply(replyId: string, options: { readonly signal?: AbortSignal } = {}): Promise<ChatReplyView> {
+    const response = await this.#fetch(this.#url(`/chat/replies/${encodeURIComponent(replyId)}/stop`), {
+      method: 'POST',
+      headers: await this.#headers(),
+      signal: options.signal,
+    });
+    if (!response.ok) throw await this.#failure(response);
+    const view = parseReplyView(await response.json());
+    if (view === null) throw new Error('The stop response is not a reply view');
+    return view;
+  }
+
+  /**
+   * Reads one `GET /chat/replies/{replyId}/stream` response until a terminal
+   * view or the stream ends. A caller reconnects with a fresh GET (the first
+   * event is a full snapshot; there is no Last-Event-ID and no replay).
+   */
+  async streamReply(
+    replyId: string,
+    options: {
+      readonly signal?: AbortSignal;
+      readonly onView: (view: ChatReplyView) => void;
+    },
+  ): Promise<'terminal' | 'ended'> {
+    const controller = new AbortController();
+    const abort = (): void => controller.abort();
+    if (options.signal?.aborted === true) controller.abort();
+    else options.signal?.addEventListener('abort', abort, { once: true });
+    try {
+      const response = await this.#fetch(this.#url(`/chat/replies/${encodeURIComponent(replyId)}/stream`), {
+        method: 'GET',
+        headers: await this.#headers({ Accept: 'text/event-stream' }),
+        signal: controller.signal,
+      });
+      if (!response.ok) throw await this.#failure(response);
+      if (response.body === null) throw new Error('The reply stream response has no body');
+      let terminal = false;
+      const outcome = await consumeEventStream<unknown>(
+        response,
+        controller,
+        (data) => {
+          const view = parseReplyView(data);
+          if (view === null) return;
+          options.onView(view);
+          if (isTerminalAssistantStatus(view.message.status)) terminal = true;
+        },
+        {
+          isTerminal: (data) => {
+            const view = parseReplyView(data);
+            return view !== null && isTerminalAssistantStatus(view.message.status);
+          },
+          idleTimeoutMs: 30_000,
+        },
+      );
+      return terminal || outcome === 'terminal' ? 'terminal' : 'ended';
+    } finally {
+      options.signal?.removeEventListener('abort', abort);
+    }
+  }
 }

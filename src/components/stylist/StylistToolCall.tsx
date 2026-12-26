@@ -1,60 +1,44 @@
 "use client";
 
-import type {
-  ToolCallMessagePartComponent,
-  ToolCallMessagePartProps,
-} from '@assistant-ui/react';
+import type { ToolCallMessagePartComponent } from '@assistant-ui/react';
 
 import { ToolFallback } from '@/components/assistant-ui/elements/tool-fallback.aui';
-import { isExplicitSelectionArgs } from '../../lib/chat/vto-selection';
-import StartVtoApprovalSummary from './StartVtoApprovalSummary';
-import { useVtoSelection } from './vto-selection-context';
+import { ANYWEAR_ACTION_TOOL_NAME } from '../../lib/chat/messages';
+import ServiceActionCard from './ServiceActionCard';
 
-interface CurrentExplicitGate {
-  readonly approvalId: string;
-  readonly message: string;
+function textArg(args: Record<string, unknown>, key: string): string | null {
+  const value = args[key];
+  return typeof value === 'string' && value !== '' ? value : null;
 }
 
 /**
- * The Client-side explicit-selection gate predicate.
+ * Tool-call-shaped parts from the stored message:
  *
- * A gate is a current pending approval whose original wire `start_vto` call
- * carries exactly `{outfit_id}` or `{wearable_item_ids}` — the ordinary body
- * the Agent froze into the current receipt. Legacy `{}` gates, settled gates
- * and gates without the Agent's server-derived message are not this gate.
- */
-function currentExplicitGateOf(props: ToolCallMessagePartProps): CurrentExplicitGate | null {
-  if (props.toolName !== 'start_vto') return null;
-  const approval = props.approval;
-  if (approval === undefined) return null;
-  if (approval.approved !== undefined || approval.resolution !== undefined) return null;
-  if (!isExplicitSelectionArgs(props.args)) return null;
-  if (typeof approval.prompt !== 'string' || approval.prompt === '') return null;
-  return { approvalId: approval.id, message: approval.prompt };
-}
-
-/**
- * The unmodified official `ToolFallback` with the app-owned #529 summary
- * composed beside it for the current explicit-selection gate only. When the
- * capability, Compiled Client version or current-gate projection does not
- * establish this gate, the exact previous `ToolFallback` output is returned.
+ * - `anywear.action` carries an immutable Service action reference keyed by
+ *   `approval_id`. It is rendered by the app-owned ServiceActionCard with NO
+ *   runtime approval object; Allow/Deny are Service REST calls.
+ * - every other tool call (an unknown or legacy part) keeps the official
+ *   `ToolFallback` output.
  */
 const StylistToolCall: ToolCallMessagePartComponent = (props) => {
-  const vto = useVtoSelection();
-  const gate = currentExplicitGateOf(props);
-  if (gate === null || !vto.enabled || !vto.currentGates.has(gate.approvalId)) {
-    return <ToolFallback {...props} />;
+  if (props.toolName === ANYWEAR_ACTION_TOOL_NAME) {
+    const args = props.args as Record<string, unknown>;
+    const actionId = textArg(args, 'action_id');
+    const approvalId = textArg(args, 'approval_id');
+    const sourceMessageId = textArg(args, 'source_message_id');
+    const kind = textArg(args, 'kind') ?? '';
+    if (actionId !== null && approvalId !== null && sourceMessageId !== null) {
+      return (
+        <ServiceActionCard
+          actionId={actionId}
+          approvalId={approvalId}
+          kind={kind}
+          sourceMessageId={sourceMessageId}
+        />
+      );
+    }
   }
-  return (
-    <div data-slot="stylist-vto-gate" className="flex min-w-0 flex-col gap-2">
-      <ToolFallback {...props} />
-      <StartVtoApprovalSummary
-        key={gate.approvalId}
-        approvalId={gate.approvalId}
-        message={gate.message}
-      />
-    </div>
-  );
+  return <ToolFallback {...props} />;
 };
 
 export default StylistToolCall;

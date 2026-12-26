@@ -23,15 +23,17 @@ import {
   type ChatDeletionReceipt,
   type ChatThreadSummary,
 } from '../../lib/chat/chat-session-api';
+import type { OpenActionSummary } from '../../lib/chat/actions-api';
 import { useChatLayerStore } from '../../store/chatLayerStore';
 import { registerTransientSurface } from '../../mobile/overlayRegistry';
 import { COARSE_TARGET } from '@/mobile/touch';
 import DeleteChatDialog from './DeleteChatDialog';
 import {
+  cleanupStateLabel,
+  conversationRowLabel,
   dayGroupOf,
   hasControlCharacters,
   scalarCount,
-  threadStatusLabel,
   type ChatDayGroup,
 } from './chatDirectoryModel';
 import {
@@ -59,6 +61,8 @@ export interface ChatDirectoryProps {
   readonly variant: 'column' | 'view';
   readonly subjectKey: string | null;
   readonly threads: readonly ChatThreadSummary[];
+  readonly openSummaries: ReadonlyMap<string, OpenActionSummary>;
+  readonly openSummaryError: boolean;
   readonly listLoading: boolean;
   readonly listError: boolean;
   readonly hasNextPage: boolean;
@@ -84,6 +88,8 @@ export default function ChatDirectory({
   variant,
   subjectKey,
   threads,
+  openSummaries,
+  openSummaryError,
   listLoading,
   listError,
   hasNextPage,
@@ -301,6 +307,18 @@ export default function ChatDirectory({
                   </Button>
                 </div>
               ) : null}
+              {openSummaryError ? (
+                <div
+                  role="alert"
+                  data-slot="chat-open-summary-error"
+                  className="flex items-center gap-2 p-2 text-xs"
+                >
+                  <span className="min-w-0 flex-1">Couldn’t refresh approval status.</span>
+                  <Button type="button" variant="outline" size="sm" className={COARSE_TARGET} onClick={onRefresh}>
+                    Retry
+                  </Button>
+                </div>
+              ) : null}
               <ul className="flex flex-col gap-1" aria-label="Chats">
                 {groups.map((group) => (
                   <li key={group.label}>
@@ -308,7 +326,7 @@ export default function ChatDirectory({
                     <ul className="flex flex-col gap-0.5">
                       {group.rows.map((thread) => {
                         const selected = selectedThreadId === thread.thread_id;
-                        const status = threadStatusLabel(thread);
+                        const status = conversationRowLabel(thread, openSummaries.get(thread.thread_id));
                         const renaming = renamingThreadId === thread.thread_id;
                         const menuOpen = menuForId === thread.thread_id;
                         return (
@@ -484,12 +502,6 @@ export default function ChatDirectory({
   );
 }
 
-function cleanupStateLabel(state: string): string {
-  if (state === 'failed') return 'Cleanup failed';
-  if (state === 'waiting_retention') return 'Cleanup scheduled';
-  return 'Cleanup pending';
-}
-
 function flattenReceipts(pages: readonly { deletions: readonly ChatDeletionReceipt[] }[] | undefined): ChatDeletionReceipt[] {
   if (pages === undefined) return [];
   const seen = new Set<string>();
@@ -566,7 +578,7 @@ function CleanupIssues({ subjectKey }: { readonly subjectKey: string | null }) {
           ) : null}
           <ul className="flex flex-col gap-1">
             {receipts.map((receipt) => {
-              const state = cleanupStateLabel(receipt.cleanup.state);
+              const state = cleanupStateLabel(receipt.cleanup.state, receipt.cleanup.next_retry_at);
               const canRetry = receipt.cleanup.state === 'failed' && receipt.cleanup.retryable;
               return (
                 <li key={receipt.thread_id} data-slot="cleanup-receipt" className="flex flex-col gap-1 rounded-md border px-2 py-1.5">

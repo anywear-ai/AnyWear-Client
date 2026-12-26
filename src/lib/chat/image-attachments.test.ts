@@ -163,7 +163,7 @@ describe('the official chat image AttachmentAdapter', () => {
       type: 'image',
       image: DISPLAY_URL,
       filename: 'coat.jpg',
-      providerMetadata: { agui: { anywear: { imageId: IMAGE_ID } } },
+      providerMetadata: { anywear: { imageId: IMAGE_ID } },
     }]);
     expect(api.uploadToSignedPost).toHaveBeenCalledWith(RESERVATION.upload, picked.file, expect.objectContaining({}));
     const confirmCall = vi.mocked(api.confirmUpload).mock.calls[0];

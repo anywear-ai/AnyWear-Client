@@ -26,9 +26,7 @@
     "vendor:ui:check": "node scripts/vendor-official-ui.mjs --check"
   },
   "dependencies": {
-    "@ag-ui/client": "1.0.5",
     "@assistant-ui/react": "0.15.40",
-    "@assistant-ui/react-ag-ui": "0.1.15",
     "@assistant-ui/react-markdown": "0.14.27",
     "@base-ui/react": "1.9.0",
     "@fontsource-variable/geist": "5.3.1",

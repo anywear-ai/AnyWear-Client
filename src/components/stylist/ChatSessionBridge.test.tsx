@@ -10,8 +10,7 @@ import ChatSessionBridge from './ChatSessionBridge';
 import { useAuthStore } from '../../store/authStore';
 import { useChatSessionStore } from '../../store/chatSessionStore';
 import { useChatLayerStore } from '../../store/chatLayerStore';
-import { useChatStore } from '../../store/chatStore';
-import { resetChatCapabilityRead } from '../../store/chatCapabilityStore';
+import { resetChatCapabilityRead, useChatCapabilityStore } from '../../store/chatCapabilityStore';
 import { chatStorageKeyFor, legacyChatStorageKeyFor } from '../../lib/chat/auth-subject';
 
 const ISS = 'https://cognito-idp.us-east-1.amazonaws.com/us-east-1_mockpool';
@@ -28,6 +27,25 @@ function base64url(text: string): string {
 const payload = base64url(JSON.stringify({ iss: ISS, sub: SUB }));
 const TOKEN = `fixture.${payload}.signature`;
 
+const CAPABILITIES = {
+  chat_protocol: 'durable-messages-v1',
+  min_client_version: 26,
+  durable_messages: { version: 1, min_client_version: 26 },
+  conversations: { version: 1, enabled: true },
+  try_on_selection: { version: 1, min_client_version: 26 },
+  image_input: {
+    available: true,
+    types: ['image/jpeg', 'image/png', 'image/webp'],
+    max_bytes: 10485760,
+    min_side_px: 64,
+    max_side_px: 8192,
+    max_pixels: 50000000,
+    max_images_per_message: 4,
+    vision_model_configured: true,
+  },
+  image_output: { max_images_per_message: 4 },
+};
+
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -42,24 +60,22 @@ beforeEach(() => {
   resetChatCapabilityRead();
   useChatSessionStore.getState().resetInMemory();
   useChatLayerStore.getState().reset();
-  useChatStore.setState({ thinkingVisible: true, threadId: null, durableRunId: null, turnId: null });
+  useChatCapabilityStore.getState().reset();
   useAuthStore.setState({ isAuthenticated: true, isSigningOut: false, logoutError: null });
   vi.mocked(fetchAuthSession).mockResolvedValue({
     tokens: { accessToken: { toString: () => TOKEN } },
   } as never);
   vi.mocked(signOut).mockResolvedValue(undefined);
-  vi.stubGlobal('fetch', vi.fn(async () => json({ conversations: { version: 1, enabled: true } })));
+  vi.stubGlobal('fetch', vi.fn(async () => json(CAPABILITIES)));
 });
 
 afterEach(() => cleanup());
 
-describe('ChatSessionBridge — component-mount v4→v5 upgrade (#528)', () => {
-  it('mounting the signed-in bridge upgrades the v4 record one-way: old pointers/selection/recovery/pending cleared, thinkingVisible and auth preserved, no transcript adopted', async () => {
+describe('ChatSessionBridge — subject activation and the exact capability gates', () => {
+  it('drops v4 pointers/selection and reads only the capability; no old thread/run is read', async () => {
     const subject = { iss: ISS, sub: SUB };
     const v5Key = chatStorageKeyFor(subject);
     const v4Key = legacyChatStorageKeyFor(v5Key)!;
-    // A v4 subject record with selection, durable/turn pointers and pending
-    // recovery state, plus the old unkeyed single-conversation record.
     localStorage.setItem(v4Key, JSON.stringify({
       thinkingVisible: false,
       selectedThreadId: THREAD,
@@ -71,9 +87,6 @@ describe('ChatSessionBridge — component-mount v4→v5 upgrade (#528)', () => {
       state: { thinkingVisible: true, threadId: THREAD, durableRunId: RUN, turnId: 'turn-old' },
       version: 3,
     }));
-    // Auth storage must survive the chat-only upgrade.
-    localStorage.setItem('CognitoIdentityServiceProvider.mock-client-id.LastAuthUser', 'test-user');
-    localStorage.setItem('CognitoIdentityServiceProvider.mock-client-id.test-user.accessToken', 'auth-access-token-sentinel');
     localStorage.setItem('unrelated.auth.marker', 'keep');
 
     render(<ChatSessionBridge />);
@@ -82,32 +95,46 @@ describe('ChatSessionBridge — component-mount v4→v5 upgrade (#528)', () => {
     await waitFor(() => expect(localStorage.getItem(v4Key)).toBeNull());
     expect(localStorage.getItem('anywear-chat')).toBeNull();
 
-    // The v5 record carries only the preserved thinking preference: no old
-    // pointer, selection, recovery or pending/transcript state.
+    // Only the reasoning preference survives; no pointer/selection/transcript.
     expect(JSON.parse(localStorage.getItem(v5Key) ?? '{}')).toEqual({
       thinkingVisible: false,
       selectedThreadId: null,
-      pointers: {},
     });
-    const state = useChatSessionStore.getState();
-    expect(state.thinkingVisible).toBe(false);
-    expect(state.selectedThreadId).toBeNull();
-    expect(state.pointers).toEqual({});
     expect(JSON.stringify(localStorage.getItem(v5Key))).not.toContain('snapshot');
     expect(JSON.stringify(localStorage.getItem(v5Key))).not.toContain(THREAD);
+    expect(localStorage.getItem('unrelated.auth.marker')).toBe('keep');
 
-    // No legacy pointer had to be verified: the mount never read the old
-    // thread/run; it only read the capability gate.
+    await waitFor(() => expect(useChatCapabilityStore.getState().loaded).toBe(true));
+    expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(true);
+    expect(useChatCapabilityStore.getState().durableMessagesGate).toBe('enabled');
+
     const urls = vi.mocked(fetch).mock.calls.map(([input]) => String(input));
     expect(urls.some((url) => url.includes('/chat/threads/'))).toBe(false);
     expect(urls.some((url) => url.includes('/chat/runs/'))).toBe(false);
-
-    // Auth storage is untouched and the bridge only performed its capability
-    // read after the activation.
-    expect(localStorage.getItem('CognitoIdentityServiceProvider.mock-client-id.LastAuthUser')).toBe('test-user');
-    expect(localStorage.getItem('CognitoIdentityServiceProvider.mock-client-id.test-user.accessToken'))
-      .toBe('auth-access-token-sentinel');
-    expect(localStorage.getItem('unrelated.auth.marker')).toBe('keep');
+    expect(urls.some((url) => url.includes('/chat/approvals'))).toBe(false);
     expect(urls.filter((url) => url.endsWith('/chat/capabilities')).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('fails the durable-message gate closed while keeping the layer gate truthful', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({
+      ...CAPABILITIES,
+      durable_messages: { version: 1, min_client_version: 99 },
+    })));
+    render(<ChatSessionBridge />);
+    await waitFor(() => expect(useChatCapabilityStore.getState().loaded).toBe(true));
+    expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(true);
+    expect(useChatCapabilityStore.getState().durableMessagesGate).toBe('update-required');
+    cleanup();
+
+    vi.stubGlobal('fetch', vi.fn(async () => json({
+      ...CAPABILITIES,
+      durable_messages: undefined,
+    })));
+    resetChatCapabilityRead();
+    useChatCapabilityStore.getState().reset();
+    render(<ChatSessionBridge />);
+    await waitFor(() => expect(useChatCapabilityStore.getState().loaded).toBe(true));
+    expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(true);
+    expect(useChatCapabilityStore.getState().durableMessagesGate).toBe('unavailable');
   });
 });

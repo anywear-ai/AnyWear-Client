@@ -1,22 +1,15 @@
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/mobile/TouchButton';
-import {
-  STOPPING_COPY,
-  STOP_RETRY_LABEL,
-  STOP_UNCONFIRMED_COPY,
-  type StopRequestState,
-} from '../../lib/chat/durable-stop';
 
 export interface StopRequestNoticeProps {
-  readonly state: StopRequestState;
+  readonly state: 'idle' | 'stopping' | 'failed';
   readonly onRetryStop: () => void;
 }
 
 /**
- * The app-owned durable Stop state. It is deliberately not part of
- * `ChatFailure`: a confirmed cancellation is not a run failure and an
- * unconfirmed cancel POST is a non-destructive retry state, not an error
- * banner.
+ * The transient Stop presentation: a Stop POST in flight, or a Stop that could
+ * not be confirmed (the reply may still be running — the server row is the
+ * authority until its terminal answer arrives).
  */
 export default function StopRequestNotice({ state, onRetryStop }: StopRequestNoticeProps) {
   if (state === 'idle') return null;
@@ -28,16 +21,16 @@ export default function StopRequestNotice({ state, onRetryStop }: StopRequestNot
         data-stop-state="stopping"
         className="text-muted-foreground px-2 text-sm"
       >
-        {STOPPING_COPY}
+        Stopping the reply…
       </p>
     );
   }
   return (
-    <Alert role="status" data-slot="aui_stop-request" data-stop-state="unconfirmed">
-      <AlertTitle>{STOP_UNCONFIRMED_COPY}</AlertTitle>
+    <Alert role="status" data-slot="aui_stop-request" data-stop-state="failed">
+      <AlertTitle>We couldn’t confirm the stop. The reply may still be running.</AlertTitle>
       <AlertDescription>
         <Button type="button" variant="outline" size="sm" onClick={onRetryStop}>
-          {STOP_RETRY_LABEL}
+          Retry Stop
         </Button>
       </AlertDescription>
     </Alert>

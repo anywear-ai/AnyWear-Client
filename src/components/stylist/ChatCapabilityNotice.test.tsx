@@ -62,7 +62,7 @@ describe('BETA-CUTOVER-01 Client evidence', () => {
     });
     expect(calls).toHaveLength(1);
     expect(calls[0]!.url).toBe('http://localhost:3000/chat/capabilities');
-    expect(calls[0]!.headers.get('x-anywear-client-version')).toBe('25');
+    expect(calls[0]!.headers.get('x-anywear-client-version')).toBe('26');
     expect(calls[0]!.headers.get('authorization')).toBe('Bearer token');
     expect(calls[0]!.url).not.toContain('/messages');
 

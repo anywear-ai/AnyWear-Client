@@ -11,8 +11,6 @@ allowBuilds:
 # react, react-dom, zod and the assistant-ui packages -- is a dependency here.
 autoInstallPeers: false
 
-patchedDependencies:
-  '@assistant-ui/react-ag-ui@0.1.15': patches/@assistant-ui__react-ag-ui@0.1.15.patch
 
 peerDependencyRules:
   allowedVersions:

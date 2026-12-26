@@ -1,22 +1,21 @@
 import { useAssistantDataUI } from '@assistant-ui/react';
 import AnywearImageActivity from './AnywearImageActivity';
-import AnywearUserImagePlaceholder from './AnywearUserImagePlaceholder';
-
-/** The app-owned data-part name the pinned AG-UI runtime derives from an `anywear.image` activity. */
-export const ANYWEAR_IMAGE_DATA_PART = 'agui-activity/anywear.image';
-/** The app-owned data-part name for a user-message image the Service could not sign. */
-export const ANYWEAR_USER_IMAGE_PART = 'anywear.user-image';
+import AnywearSelectionChoice from './AnywearSelectionChoice';
+import {
+  ANYWEAR_IMAGE_DATA_PART,
+  ANYWEAR_SELECTION_DATA_PART,
+} from '../../lib/chat/messages';
 
 /**
  * Registers the two app-owned data renderers through the official
  * `useAssistantDataUI` seam:
  *
- *   * `agui-activity/anywear.image` — the Assistant's returned wardrobe images;
- *   * `anywear.user-image` — an explicit "Image unavailable" + Retry state for
- *     a user-message image ref that history hydration could not sign.
+ *   * `anywear.image` — a stored image image_id, resolved to a signed display
+ *     URL through the owner-scoped Service `POST /images/urls` only at paint time;
+ *   * `anywear.selection-choice` — the visible selector the #529 chooser sent
+ *     as a new user message's `selection_choice` part.
  *
- * It renders nothing itself, and tells the official data-part seam to draw the
- * returned `MessageImage` parts.
+ * It renders nothing itself.
  */
 export default function StylistImageDataRenderer() {
   useAssistantDataUI({
@@ -24,8 +23,8 @@ export default function StylistImageDataRenderer() {
     render: AnywearImageActivity,
   });
   useAssistantDataUI({
-    name: ANYWEAR_USER_IMAGE_PART,
-    render: AnywearUserImagePlaceholder,
+    name: ANYWEAR_SELECTION_DATA_PART,
+    render: AnywearSelectionChoice,
   });
   return null;
 }

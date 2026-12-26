@@ -147,7 +147,7 @@ describe('#529 StartVtoSelectionDialog', () => {
     expect(screen.getByRole('tab', { name: 'Saved Outfits' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('tab', { name: 'Garments' })).toBeInTheDocument();
     expect(dialog).toHaveTextContent(
-      'Choose one saved Outfit or 1–5 garments. Confirming updates the pending proposal; nothing is generated or charged until you choose Allow.',
+      'Choose one saved Outfit or 1–5 garments. Confirming sends a new message with your selection; a new proposal appears for you to review. Nothing is generated or charged until you choose Allow.',
     );
 
     // Saved Outfits: real names, their actual order and an invalid row visible but disabled.

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 
 import { CLIENT_VERSION, CLIENT_VERSION_HEADER } from '../lib/client-version';
 import { conversationsEnabledFromCapabilities } from '../lib/chat/chat-session-api';
+import { durableMessagesGate, type CapabilityGate } from '../lib/chat/capabilities';
 
 const DEFAULT_BASE_URL = 'http://localhost:3000';
 
@@ -18,17 +19,16 @@ async function capabilityToken(): Promise<string> {
   return token;
 }
 
-// `GET /chat/capabilities` is the required enablement gate for the app-shell
-// launcher and summoned layer. Those exist only when `conversations: {version:
-// 1, enabled: true}` is actually served; an absent, false, unsupported or
-// failed read shows the non-chat unavailable notice on Workbench routes (there
-// is no legacy single-thread page or top-row entry). The result is in-memory
-// session state and is cleared by the chat reset boundary.
+// `GET /chat/capabilities` is the enablement gate for the app-shell layer
+// (`conversations: {version:1, enabled:true}`) and, separately, for the new
+// message runtime (`durable_messages: {version, min_client_version}`). A
+// missing/malformed/wrong-version member never selects an old transcript UI.
 
 export interface ChatCapabilityState {
   loaded: boolean;
   loading: boolean;
   conversationsEnabled: boolean;
+  durableMessagesGate: CapabilityGate;
   reset: () => void;
 }
 
@@ -36,24 +36,36 @@ export const useChatCapabilityStore = create<ChatCapabilityState>(() => ({
   loaded: false,
   loading: false,
   conversationsEnabled: false,
-  reset: () => setCapability({ loaded: false, loading: false, conversationsEnabled: false }),
+  durableMessagesGate: 'unavailable',
+  reset: () => setCapability({
+    loaded: false,
+    loading: false,
+    conversationsEnabled: false,
+    durableMessagesGate: 'unavailable',
+  }),
 }));
 
 function setCapability(patch: Partial<ChatCapabilityState>): void {
   useChatCapabilityStore.setState(patch);
 }
 
+export interface ChatCapabilityRead {
+  readonly conversationsEnabled: boolean;
+  readonly durableMessagesGate: CapabilityGate;
+}
+
+const UNAVAILABLE: ChatCapabilityRead = {
+  conversationsEnabled: false,
+  durableMessagesGate: 'unavailable',
+};
+
 let inFlight: Promise<boolean> | null = null;
 /** Bumped by every reset/account change; a stale read never repopulates state. */
 let capabilityGeneration = 0;
 
-/**
- * A bearer-only capability read. Any failure is the honest unavailable state,
- * never an enabled empty conversation list or a legacy chat surface.
- */
-export async function readConversationsCapability(
+async function readChatCapability(
   fetchImpl: (url: string, init: RequestInit) => Promise<Response> = (url, init) => fetch(url, init),
-): Promise<boolean> {
+): Promise<ChatCapabilityRead> {
   try {
     const token = await capabilityToken();
     const response = await fetchImpl(`${capabilityBaseUrl()}/chat/capabilities`, {
@@ -64,11 +76,25 @@ export async function readConversationsCapability(
         Accept: 'application/json',
       },
     });
-    if (!response.ok) return false;
-    return conversationsEnabledFromCapabilities(await response.json());
+    if (!response.ok) return UNAVAILABLE;
+    const body: unknown = await response.json();
+    return {
+      conversationsEnabled: conversationsEnabledFromCapabilities(body),
+      durableMessagesGate: durableMessagesGate(body, CLIENT_VERSION),
+    };
   } catch {
-    return false;
+    return UNAVAILABLE;
   }
+}
+
+/**
+ * A bearer-only capability read. Any failure is the honest unavailable state,
+ * never an enabled empty conversation list or a legacy chat surface.
+ */
+export async function readConversationsCapability(
+  fetchImpl?: (url: string, init: RequestInit) => Promise<Response>,
+): Promise<boolean> {
+  return (await readChatCapability(fetchImpl)).conversationsEnabled;
 }
 
 /** Loads the capability once; concurrent callers share the one request. */
@@ -78,11 +104,16 @@ export function refreshChatCapabilities(
   if (inFlight !== null) return inFlight;
   const generation = capabilityGeneration;
   setCapability({ loading: true });
-  inFlight = readConversationsCapability(fetchImpl).then((enabled) => {
+  inFlight = readChatCapability(fetchImpl).then((read) => {
     if (generation !== capabilityGeneration) return false;
     inFlight = null;
-    setCapability({ loaded: true, loading: false, conversationsEnabled: enabled });
-    return enabled;
+    setCapability({
+      loaded: true,
+      loading: false,
+      conversationsEnabled: read.conversationsEnabled,
+      durableMessagesGate: read.durableMessagesGate,
+    });
+    return read.conversationsEnabled;
   });
   return inFlight;
 }

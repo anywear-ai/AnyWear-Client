@@ -44,6 +44,8 @@ function setup(overrides: {
   state?: ChatActionState;
   actionable?: ReadonlySet<string>;
   legacy?: boolean;
+  kind?: string;
+  effectId?: string | null;
 } = {}) {
   const actions = {
     allow: vi.fn(),
@@ -66,12 +68,13 @@ function setup(overrides: {
     <StylistActionContext.Provider value={context}>
       <StylistActionCard
         actionId={ACTION}
-        kind="vto.start"
+        kind={overrides.kind ?? 'vto.start'}
         state={overrides.state ?? 'open'}
         summary="Try on Weekend Casual."
         disclosedCost={COST}
         sourceMessageId={ASSISTANT}
         legacy={overrides.legacy ?? false}
+        effectId={overrides.effectId ?? null}
       />
     </StylistActionContext.Provider>,
   );
@@ -185,16 +188,32 @@ describe('#559 immutable action card', () => {
     expect(screen.getByText(/Stopping the chat reply does not cancel/)).toBeInTheDocument();
   });
 
-  it('a Service acceptance whose Agent record fails remains unconfirmed and offers explicit retry', async () => {
-    const { actions, serviceAllow } = setup();
+  it('a Service acceptance whose Agent record fails offers a repair-only retry that never re-Allows or re-POSTs Service', async () => {
+    const { actions, serviceAllow, refreshHistory } = setup();
     actions.allow.mockResolvedValue(allowed());
     serviceAllow.execute.mockResolvedValue({ kind: 'accepted', effectId: 'generation-9' } satisfies AllowServiceOutcome);
-    actions.recordSubmitted.mockRejectedValue(new TypeError('network lost'));
+    actions.recordSubmitted.mockRejectedValueOnce(new TypeError('network lost'));
     fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/couldn’t record that yet/));
-    expect(screen.getByRole('button', { name: /Retry the same request/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Record the accepted request/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Retry the same request/ })).toBeNull();
+    expect(document.querySelector('[data-slot="stylist-action-idempotency-warning"]')).toBeNull();
     expect(serviceAllow.execute).toHaveBeenCalledTimes(1);
+    expect(actions.allow).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/generation-9/)).toBeInTheDocument();
+
+    // The accepted Service reference already exists. Retry only repairs the
+    // Agent /submitted record with the same effect id; it does not ask for
+    // Allow again or send another Service request.
+    actions.recordSubmitted.mockResolvedValueOnce({ ...transition('submitted'), effect_id: 'generation-9' });
+    fireEvent.click(screen.getByRole('button', { name: /Record the accepted request/ }));
+    await waitFor(() => expect(document.querySelector('[data-slot="stylist-action-card"]')
+      ?.getAttribute('data-action-state')).toBe('submitted'));
+    expect(actions.recordSubmitted).toHaveBeenCalledTimes(2);
+    expect(actions.recordSubmitted).toHaveBeenLastCalledWith(THREAD, ACTION, 'generation-9');
+    expect(actions.allow).toHaveBeenCalledTimes(1);
+    expect(serviceAllow.execute).toHaveBeenCalledTimes(1);
+    expect(refreshHistory).toHaveBeenCalled();
   });
 
   it('a 409 action_conflict adopts the durable state the Agent reports and stops offering the incompatible action', async () => {

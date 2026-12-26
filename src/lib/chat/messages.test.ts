@@ -153,6 +153,7 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
         disclosed_cost: { credits: 1, label: 'one daily AI credit' },
         summary: 'Try the saved outfit.',
         legacy: false,
+        effect_id: null,
       }],
     }));
     const part = (like.content as readonly Record<string, unknown>[])[0]!;
@@ -164,6 +165,7 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
       disclosed_cost: { credits: 1, label: 'one daily AI credit' },
       source_message_id: MESSAGE,
       legacy: false,
+      effect_id: null,
     };
     expect(part).toEqual({
       type: 'tool-call',
@@ -187,6 +189,7 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
         disclosed_cost: null,
         summary: 'History only; no decision was recorded.',
         legacy: true,
+        effect_id: null,
       }],
     }));
     const part = (like.content as readonly Record<string, unknown>[])[0]!;
@@ -311,6 +314,7 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
         disclosed_cost: null,
         summary: 'Add the photo.',
         legacy: false,
+        effect_id: null,
       }],
     });
     expect(actionReferences([user, active, withAction])).toEqual([{

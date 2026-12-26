@@ -99,19 +99,17 @@ export class AllowServiceExecutor {
       if (request.path === '/wardrobe/upload') {
         const body = wardrobeAddBody(request.body);
         if (body === null) return { kind: 'unresolved', reason: 'invalid_frozen_body' };
-        // The Service owner's additive `source_image_id` branch is published
-        // through the shared `api` submodule; once its pointer and generated
-        // types land, this call uses the generated union body directly. The
-        // runtime request is exactly the frozen `{ source_image_id }` body and
-        // the generated response is read for the `add_id` effect id.
-        const response: unknown = await postWardrobeUpload(
-          body as unknown as Parameters<typeof postWardrobeUpload>[0],
-          { headers },
-          options.signal,
-        );
-        const effectId = isRecord(response) ? nonEmptyString(response.add_id) : null;
-        if (effectId === null) return { kind: 'unresolved', reason: 'unexpected_service_response' };
-        return { kind: 'accepted', effectId };
+        // The merged Service contract publishes POST /wardrobe/upload as the
+        // union `{reservationId}` | `{source_image_id}` with the 202 union
+        // `{itemId, taggingStatus}` | `{add_id}`. The generated function now
+        // types the exact frozen `{ source_image_id }` branch and its `add_id`
+        // acceptance; anything else is an unexpected response.
+        const response = await postWardrobeUpload(body, { headers }, options.signal);
+        if ('add_id' in response) {
+          const effectId = nonEmptyString(response.add_id);
+          if (effectId !== null) return { kind: 'accepted', effectId };
+        }
+        return { kind: 'unresolved', reason: 'unexpected_service_response' };
       }
       return { kind: 'unresolved', reason: 'unsupported_service_path' };
     } catch (error) {

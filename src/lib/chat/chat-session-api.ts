@@ -43,6 +43,8 @@ export interface ChatTaskCardPart {
   readonly type: 'task_card';
   readonly task_id: string;
   readonly title: string;
+  /** Optional bounded lowercase subagent identifier (≤64, `^[a-z][a-z0-9_-]*$`); null when absent. */
+  readonly subagent_type: string | null;
   readonly state: 'done' | 'failed';
   readonly children: readonly ChatTaskCardChild[];
 }
@@ -365,6 +367,14 @@ function parseTaskCardPart(raw: Record<string, unknown>): ChatTaskCardPart | nul
   if (taskId === null || typeof raw.title !== 'string') return null;
   const state = raw.state;
   if (state !== 'done' && state !== 'failed') return null;
+  const rawSubagent = raw.subagent_type;
+  // Agent v1.1 sends an optional bounded lowercase identifier; any other
+  // shape (free text, whitespace, overlong) is treated as absent.
+  const subagentType = typeof rawSubagent === 'string'
+    && rawSubagent.length <= 64
+    && /^[a-z][a-z0-9_-]*$/.test(rawSubagent)
+    ? rawSubagent
+    : null;
   const children: ChatTaskCardChild[] = [];
   if (Array.isArray(raw.children)) {
     for (const entry of raw.children) {
@@ -377,7 +387,14 @@ function parseTaskCardPart(raw: Record<string, unknown>): ChatTaskCardPart | nul
       if (children.length === 1) break;
     }
   }
-  return { type: 'task_card', task_id: taskId, title: raw.title, state, children };
+  return {
+    type: 'task_card',
+    task_id: taskId,
+    title: raw.title,
+    subagent_type: subagentType,
+    state,
+    children,
+  };
 }
 
 function parseActionCost(value: unknown): ChatActionCost | null {

@@ -117,18 +117,19 @@ function stateOf(part: TaskPart): TaskCardState {
 /** A user-term name for the delegated work, never the raw lifecycle state. */
 function workName(part: TaskPart): string {
   const args = (part.args ?? {}) as Record<string, unknown>;
-  // The #554 durable `task_card` part carries its frozen visible title; the
-  // older subagent_type naming stays as a fallback for non-stored tool calls.
-  if (typeof args.title === 'string' && args.title.trim() !== '') return args.title;
+  // The root task call's optional bounded subagent role/name is the old visible
+  // title ("Wardrobe scout"); the task description (`title`) is the fallback.
   const scout = typeof args.subagent_type === 'string'
     ? args.subagent_type
     : typeof args.subagentType === 'string'
       ? args.subagentType
       : undefined;
-  if (scout === 'wardrobe_scout') return 'Wardrobe scout';
   if (scout !== undefined && scout !== '') {
+    if (scout === 'wardrobe_scout') return 'Wardrobe scout';
     return scout.replace(/[_-]+/g, ' ').replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
   }
+  // The durable task_card part's frozen visible description.
+  if (typeof args.title === 'string' && args.title.trim() !== '') return args.title;
   if (part.toolName === 'task') return 'Delegated task';
   return part.toolName;
 }

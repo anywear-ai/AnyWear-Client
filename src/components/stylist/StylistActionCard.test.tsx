@@ -214,4 +214,19 @@ describe('#559 immutable action card', () => {
     expect(document.querySelector('[data-slot="stylist-action-readonly"]')?.textContent)
       .toContain('historical branch');
   });
+
+  it('a submitted or declined card remounted from accepted history stays terminal and sends nothing', async () => {
+    for (const state of ['submitted', 'declined'] as const) {
+      const { actions, serviceAllow, refreshHistory } = setup({ state });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(screen.queryByRole('button', { name: /Allow|Deny|Retry|cancel/i })).toBeNull();
+      expect(actions.allow).not.toHaveBeenCalled();
+      expect(actions.deny).not.toHaveBeenCalled();
+      expect(serviceAllow.execute).not.toHaveBeenCalled();
+      expect(refreshHistory).not.toHaveBeenCalled();
+      if (state === 'submitted') expect(screen.getByText(/AnyWear accepted this request/)).toBeInTheDocument();
+      if (state === 'declined') expect(screen.getByText('You declined this request. Nothing was sent.')).toBeInTheDocument();
+      cleanup();
+    }
+  });
 });

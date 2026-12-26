@@ -11,7 +11,7 @@ implementations of `check.yml`. They are not entries and have no dispatch surfac
 
 | Entry | Trigger | Manual | Purpose |
 | --- | --- | --- | --- |
-| `check.yml` | push / pull request to `main` | no | Build, unit tests, mocked browser integration |
+| `check.yml` | `pull_request` / `merge_group` for `main` | no | Build, unit tests, mocked browser integration |
 | `release.yml` | push to `main`; `workflow_dispatch` (three required interface values) | yes | Build, verify and hand the Beta web bundle to `AnyWear-Infra`, which publishes it |
 
 ## What a green Client run means

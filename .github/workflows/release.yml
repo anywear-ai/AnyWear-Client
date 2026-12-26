@@ -203,9 +203,9 @@ jobs:
       - name: Run unit tests
         run: pnpm run test:run
 
-      # The browser suite also runs in check.yml on every push to main. It is
-      # repeated here so the chain verifies the exact revision it is about to hand
-      # over instead of relying on an earlier run.
+      # The browser suite also runs in check.yml on `pull_request` and `merge_group`.
+      # It is repeated here so the chain verifies the exact revision it is about to
+      # hand over instead of relying on an earlier run.
       - name: Install Chromium
         run: pnpm exec playwright install chromium --with-deps
 

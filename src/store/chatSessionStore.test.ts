@@ -40,34 +40,37 @@ describe('per-subject chat-session record', () => {
     expect(key).not.toContain('example.com');
   });
 
-  it('keeps only the reasoning preference and the last selection', () => {
+  it('keeps only the reasoning preference, last selection and active draft UUID', () => {
     const clean = sanitizeChatSessionPersisted({
       thinkingVisible: false,
       selectedThreadId: THREAD_A,
+      draftThreadId: THREAD_B,
       pointers: { [THREAD_A]: { durableRunId: 'run-a', turnId: 'turn-a' } },
       transcript: ['secret'],
       signedUrl: 'https://signed.example/secret',
       draft: 'unsent text',
       replacement: { id: 'x' },
     });
-    expect(clean).toEqual({ thinkingVisible: false, selectedThreadId: THREAD_A });
+    expect(clean).toEqual({ thinkingVisible: false, selectedThreadId: THREAD_A, draftThreadId: THREAD_B });
     expect(sanitizeChatSessionPersisted({ selectedThreadId: 'not-a-thread' })).toEqual({
       thinkingVisible: true,
       selectedThreadId: null,
+      draftThreadId: null,
     });
+    expect(sanitizeChatSessionPersisted({ draftThreadId: 'not-a-thread' }).draftThreadId).toBeNull();
   });
 
   it('persists only the selection and reasoning preference, and removes one thread', () => {
     const key = 'anywear-chat:v5:issuer:subject';
     useChatSessionStore.getState().activateSubject(key);
     useChatSessionStore.getState().selectThread(THREAD_A);
-    expect(stored(key)).toEqual({ thinkingVisible: true, selectedThreadId: THREAD_A });
+    expect(stored(key)).toEqual({ thinkingVisible: true, selectedThreadId: THREAD_A, draftThreadId: null });
     useChatSessionStore.getState().toggleThinking();
-    expect(stored(key)).toEqual({ thinkingVisible: false, selectedThreadId: THREAD_A });
+    expect(stored(key)).toEqual({ thinkingVisible: false, selectedThreadId: THREAD_A, draftThreadId: null });
     useChatSessionStore.getState().selectThread(THREAD_B);
     useChatSessionStore.getState().removeThread(THREAD_B);
     expect(useChatSessionStore.getState().selectedThreadId).toBeNull();
-    expect(stored(key)).toEqual({ thinkingVisible: false, selectedThreadId: null });
+    expect(stored(key)).toEqual({ thinkingVisible: false, selectedThreadId: null, draftThreadId: null });
     expect(JSON.stringify(stored(key))).not.toMatch(/durableRunId|turnId|transcript|pointer/);
   });
 
@@ -87,9 +90,53 @@ describe('per-subject chat-session record', () => {
     useChatSessionStore.getState().activateSubject(subjectKey);
     expect(localStorage.getItem(v4Key)).toBeNull();
     expect(localStorage.getItem(CHAT_LEGACY_STORAGE_KEY)).toBeNull();
-    expect(stored(subjectKey)).toEqual({ thinkingVisible: false, selectedThreadId: null });
+    expect(stored(subjectKey)).toEqual({ thinkingVisible: false, selectedThreadId: null, draftThreadId: null });
     expect(useChatSessionStore.getState().thinkingVisible).toBe(false);
     expect(useChatSessionStore.getState().selectedThreadId).toBeNull();
+  });
+
+  it('persists the active draft UUID per subject and rehydrates it without touching another subject', () => {
+    const key = 'anywear-chat:v5:issuer:subject';
+    const other = 'anywear-chat:v5:issuer:other';
+    useChatSessionStore.getState().activateSubject(key);
+    useChatSessionStore.getState().selectThread(THREAD_A);
+    useChatSessionStore.getState().selectDraft(THREAD_B);
+    expect(useChatSessionStore.getState().draftThreadId).toBe(THREAD_B);
+    expect(stored(key)).toEqual({
+      thinkingVisible: true,
+      selectedThreadId: THREAD_A,
+      draftThreadId: THREAD_B,
+    });
+    // No message text, key material or credentials enter this record.
+    expect(JSON.stringify(stored(key))).not.toMatch(/hello|transcript|credential|request_key/i);
+
+    useChatSessionStore.getState().resetInMemory();
+    expect(useChatSessionStore.getState().draftThreadId).toBeNull();
+    useChatSessionStore.getState().activateSubject(key);
+    expect(useChatSessionStore.getState()).toMatchObject({
+      selectedThreadId: THREAD_A,
+      draftThreadId: THREAD_B,
+    });
+    // A different signed-in subject does not inherit the first subject's draft.
+    useChatSessionStore.getState().activateSubject(other);
+    expect(useChatSessionStore.getState().draftThreadId).toBeNull();
+    expect(useChatSessionStore.getState().selectedThreadId).toBeNull();
+    useChatSessionStore.getState().activateSubject(key);
+    expect(useChatSessionStore.getState().draftThreadId).toBe(THREAD_B);
+  });
+
+  it('clears the active draft identity when a list-backed thread becomes the selection', () => {
+    const key = 'anywear-chat:v5:issuer:subject';
+    useChatSessionStore.getState().activateSubject(key);
+    useChatSessionStore.getState().selectDraft(THREAD_B);
+    expect(stored(key)).toMatchObject({ draftThreadId: THREAD_B });
+    useChatSessionStore.getState().selectThread(THREAD_A);
+    expect(useChatSessionStore.getState().draftThreadId).toBeNull();
+    expect(stored(key)).toEqual({
+      thinkingVisible: true,
+      selectedThreadId: THREAD_A,
+      draftThreadId: null,
+    });
   });
 
   it('clears every per-subject record and leaves unrelated storage alone', () => {

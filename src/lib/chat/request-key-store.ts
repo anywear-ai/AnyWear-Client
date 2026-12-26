@@ -10,6 +10,10 @@
 //
 // It is scoped to the signed-in subject's storage key and removed by the one
 // chat reset boundary, so another owner can never inherit a pending key.
+// A brand-new chat's `conversation_id` is its draft UUID; the same per-subject
+// chat-session record persists that active draft UUID (`draftThreadId`) so a
+// reload can reopen the draft and find this key again instead of minting a
+// fresh conversation id.
 
 import type { ChatMessagePart } from './chat-session-api';
 

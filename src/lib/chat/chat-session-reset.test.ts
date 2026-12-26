@@ -32,6 +32,7 @@ describe('the single chat-session reset boundary', () => {
     localStorage.setItem('other', 'keep');
     useChatSessionStore.getState().activateSubject('anywear-chat:v5:issuer:subject');
     useChatSessionStore.getState().selectThread('11111111-1111-4111-8111-111111111111');
+    useChatSessionStore.getState().selectDraft('33333333-3333-4333-8333-333333333333');
     useChatLayerStore.setState({
       phase: 'summoned',
       everOpened: true,
@@ -53,6 +54,7 @@ describe('the single chat-session reset boundary', () => {
     expect(localStorage.getItem('anywear-chat')).toBeNull();
     expect(localStorage.getItem('other')).toBe('keep');
     expect(useChatSessionStore.getState().selectedThreadId).toBeNull();
+    expect(useChatSessionStore.getState().draftThreadId).toBeNull();
     expect(useChatSessionStore.getState().subjectKey).toBeNull();
     expect(useChatLayerStore.getState().phase).toBe('closed');
     expect(useChatLayerStore.getState().everOpened).toBe(false);

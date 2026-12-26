@@ -180,6 +180,10 @@ const SessionThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
   isEmpty,
   autoFocus,
 }) => (
+  // Accepted-checkpoint history is re-read after every admission and stream
+  // settlement. Bottom anchoring keeps the reader's place there: the official
+  // top-anchor turn reserve would pin only the newest user message to the top
+  // and hide the prior conversation on each accepted re-read.
   <ThreadPrimitive.Root
     className="aui-root aui-thread-root bg-background @container flex h-full flex-col"
     style={{
@@ -191,7 +195,7 @@ const SessionThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
     }}
   >
     <ThreadPrimitive.Viewport
-      turnAnchor="top"
+      turnAnchor="bottom"
       data-slot="aui_thread-viewport"
       className="relative flex flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth"
     >

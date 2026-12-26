@@ -232,6 +232,34 @@ function ephemeralParts(activity: EphemeralStreamActivity | null | undefined, vi
   if (view.message_id !== activity.replyId && view.reply_id !== activity.replyId) return [];
   const parts: ThreadMessageLikePart[] = [];
   for (const tool of activity.tools) {
+    if (tool.name === ANYWEAR_TASK_TOOL_NAME) {
+      // A streamed `task` tool event is the subagent starting/finishing. Keep it
+      // in its own titled task card instead of showing a transient generic
+      // "1 tool call" group that the accepted task_card would later replace.
+      // The ephemeral event has no description; the card uses the same stable
+      // fallback name as any other task without a visible title.
+      const key = `stream:${tool.tool_call_id}`;
+      const childId = `${key}:child`;
+      const childStatus = tool.done ? (tool.ok === false ? INCOMPLETE_ERROR : COMPLETE) : RUNNING;
+      const child = fromThreadMessageLike({
+        id: childId,
+        role: 'assistant',
+        content: [],
+        status: childStatus,
+        createdAt: MESSAGE_EPOCH,
+        metadata: { custom: {} },
+      }, childId, childStatus);
+      const args = { title: 'Delegated task', task_id: tool.tool_call_id };
+      parts.push({
+        type: 'tool-call',
+        toolCallId: key,
+        toolName: ANYWEAR_TASK_TOOL_NAME,
+        args,
+        argsText: JSON.stringify(args),
+        messages: [child],
+      } as unknown as ThreadMessageLikePart);
+      continue;
+    }
     parts.push({
       type: 'tool-call',
       toolCallId: `stream:${tool.tool_call_id}`,

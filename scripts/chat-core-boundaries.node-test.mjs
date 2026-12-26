@@ -99,6 +99,8 @@ const RETIRED_MODULES = [
   'src/lib/chat/history.ts',
   'src/lib/chat/chat-pointer-host.ts',
   'src/store/chatStore.ts',
+  'src/components/stylist/delegated-approval-context.ts',
+  'src/components/stylist/stylist-run-activity-context.ts',
 ];
 
 test('[c1] the pinned official external-store runtime is the chat stack; AG-UI packages and the patch are gone', () => {
@@ -164,6 +166,7 @@ test('[c2] the pinned external-store seam is used with toBranchable repository, 
       'unstable_messageRepositoryInstance',
       'onRespondToToolApproval',
       'canResume',
+      'ThreadPrimitive.Resume',
       'useAgUiRuntime',
       'AnyWearChatAgent',
       'ReplyRefreshOrchestrator',
@@ -172,6 +175,14 @@ test('[c2] the pinned external-store seam is used with toBranchable repository, 
       'unstable_getPendingInterrupts',
       'unstable_respondToToolApproval',
       'unstable_submitInterruptResponses',
+      'ChildGateApprovalContext',
+      'ChildGateResponder',
+      'useChildGateApproval',
+      'ChildGateAction',
+      'StylistRunTruth',
+      'useStylistRunTruth',
+      'StylistChildErrorContext',
+      'useStylistAuthoritativeChildErrors',
     ]) {
       assert.ok(!code.includes(banned), `${relative(file)} must not use retired runtime symbol \`${banned}\``);
     }
@@ -184,7 +195,15 @@ test('[c3] the retired AG-UI adapter, replay, interrupt, pointer and store modul
   }
   for (const file of liveSourceFiles) {
     const code = codeText(file);
-    for (const banned of ['agent-adapter', 'tree-history', 'durable-stop', 'chat-pointer-host', 'store/chatStore']) {
+    for (const banned of [
+      'agent-adapter',
+      'tree-history',
+      'durable-stop',
+      'chat-pointer-host',
+      'store/chatStore',
+      'delegated-approval-context',
+      'stylist-run-activity-context',
+    ]) {
       assert.ok(!code.includes(banned), `${relative(file)} must not reference retired module \`${banned}\``);
     }
   }
@@ -229,6 +248,9 @@ test('[c4] durable REST/SSE routes and the capability gates exist; legacy protoc
       'expectedRevision',
       'onRespondToToolApproval',
       'canResume',
+      'SUBAGENT_ERROR',
+      'agui.interrupts',
+      'agui-activity/anywear.image',
       '/threads/${',
     ]) {
       if (banned === '/threads/${') {
@@ -249,4 +271,28 @@ test('[c5] the boundary predicates are not vacuous', () => {
   assert.deepEqual(found.map((ref) => ref.specifier), ['@ag-ui/client', '@assistant-ui/react']);
   assert.ok(codeText(join(sourceRoot, 'lib/chat/failure.ts')).includes('ChatFailure'));
   assert.ok(!existsSync(join(root, 'src/lib/chat/agent-adapter.ts')));
+});
+
+test('[c6] DESIGN.md describes the durable external-store runtime, not the removed chat contract', () => {
+  const design = read(join(root, 'DESIGN.md'));
+  for (const retired of [
+    '/stylist',
+    'metadata.custom.agui.interrupts',
+    'GET /chat/approvals',
+    'journal/snapshot',
+    'Continue this conversation',
+    'StylistThread',
+  ]) {
+    assert.ok(!design.includes(retired), `DESIGN.md must not describe the retired \`${retired}\` contract`);
+  }
+  for (const current of [
+    'useExternalStoreRuntime',
+    'ExportedMessageRepository.fromBranchableArray',
+    'ServiceActionCard',
+    'POST /chat/actions/{actionId}/decision',
+    'task_card',
+    'anywear.image',
+  ]) {
+    assert.ok(design.includes(current), `DESIGN.md must describe the current \`${current}\` contract`);
+  }
 });

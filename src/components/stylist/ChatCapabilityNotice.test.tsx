@@ -22,10 +22,13 @@ function json(body: unknown, status = 200): Response {
 }
 
 const ENABLED = {
+  chat_protocol: 'durable-messages-v1',
+  min_client_version: 26,
+  durable_messages: { version: 1, min_client_version: 26 },
+  try_on_selection: { version: 1, min_client_version: 26 },
   image_input: { available: false },
   image_output: { max_images_per_message: 4 },
   conversations: { version: 1, enabled: true },
-  native_thread_tree: { version: 1, min_client_version: 25 },
 };
 
 beforeEach(() => {

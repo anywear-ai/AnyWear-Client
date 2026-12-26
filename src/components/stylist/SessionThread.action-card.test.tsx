@@ -22,7 +22,6 @@ import {
 import { SessionAssistantMessage, SessionThread } from './SessionThread';
 import StylistTaskGroup from './StylistTaskCard';
 import { StylistActionContext, type StylistActionContextValue } from './service-action-context';
-import { StylistRunTruthContext } from './stylist-run-activity-context';
 import { ServiceActionsClient, type ActionView } from '../../lib/chat/actions-api';
 import { toBranchableItems, type ChatBranchableItem } from '../../lib/chat/messages';
 import type { ChatMessageView } from '../../lib/chat/chat-session-api';
@@ -153,12 +152,10 @@ function RuntimeConversation({
     <QueryClientProvider client={queryClient}>
       <AssistantRuntimeProvider runtime={runtime}>
         <StylistActionContext.Provider value={context}>
-          <StylistRunTruthContext.Provider value="live">
-            <SessionThread
-              autoFocus={false}
-              components={{ AssistantMessage: SessionAssistantMessage, TaskGroup: StylistTaskGroup }}
-            />
-          </StylistRunTruthContext.Provider>
+          <SessionThread
+            autoFocus={false}
+            components={{ AssistantMessage: SessionAssistantMessage, TaskGroup: StylistTaskGroup }}
+          />
         </StylistActionContext.Provider>
       </AssistantRuntimeProvider>
     </QueryClientProvider>

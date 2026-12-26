@@ -2,8 +2,8 @@ import { parseClientVersionRefusal } from '../client-version-refusal';
 import { imageAdmissionCodeFrom, type ImageRefusalCode } from './image-admission';
 
 // What the surface tells a person when a request or stream failed. This is
-// presentation, not execution state: the server rows own history and statuses,
-// the runtime owns the live view and Service owns every action outcome.
+// presentation, not execution state: Agent message rows own history, reply
+// status and chat-local card state; Service records own accepted effects.
 
 /** The one failure the surface is showing, or `none`. */
 export type ChatFailure =

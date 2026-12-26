@@ -1,19 +1,23 @@
-// The #554 clean-room capability gates, out of `GET /chat/capabilities`.
+// The #554 v27 / durable-messages-v2 capability gates, out of
+// `GET /chat/capabilities`.
 //
-// - `conversations: {version: 1, enabled: true}` is the app-shell layer gate;
-// - `durable_messages: {version: 1, min_client_version: N}` is the new message
-//   runtime gate. Missing/malformed/wrong-version or a compiled Client below the
-//   minimum keeps the honest unavailable/update state — never an old transcript
-//   reader;
-// - `try_on_selection: {version: 1, min_client_version: N}` gates the #529
+// - `conversations: {version: 2, enabled: true}` is the app-shell layer gate;
+// - the exact v2 chat contract (`chat_protocol: 'durable-messages-v2'`,
+//   `min_client_version: 27`, durable_messages/try_on_selection v2 and
+//   conversations v2 enabled) gates the external-store message runtime.
+//   Missing/malformed/v1/wrong-version or a compiled Client below 27 keeps the
+//   honest unavailable/update state — never an old protocol reader;
+// - `try_on_selection: {version: 2, min_client_version: 27}` gates the #529
 //   StartVtoSelectionDialog chooser.
 //
-// The existing `image_input` / `image_output` members are parsed by
+// The existing `image_input` / `image_output` members are parsed unchanged by
 // `parseChatCapabilities` in image-service.ts and remain required there.
 
 /** The only contract version this Client understands. */
-export const TRY_ON_SELECTION_VERSION = 1;
-export const DURABLE_MESSAGES_VERSION = 1;
+export const TRY_ON_SELECTION_VERSION = 2;
+export const DURABLE_MESSAGES_VERSION = 2;
+export const CHAT_PROTOCOL = 'durable-messages-v2';
+export const MINIMUM_CHAT_CLIENT_VERSION = 27;
 
 export interface TryOnSelectionCapability {
   readonly version: typeof TRY_ON_SELECTION_VERSION;
@@ -31,23 +35,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function minimumClientVersion(value: unknown): number | null {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return null;
-  return value;
+function isExactTryOnSelection(value: unknown): boolean {
+  return isRecord(value)
+    && value.version === TRY_ON_SELECTION_VERSION
+    && value.min_client_version === MINIMUM_CHAT_CLIENT_VERSION;
 }
 
 /**
- * Parses the `try_on_selection` member out of the whole capabilities body.
- * Unknown extra members are ignored; the two contract fields must be exact.
+ * Parses the exact v2 `try_on_selection` member out of the whole capabilities
+ * body. Unknown extra members are ignored; the two contract fields are exact.
  */
 export function parseTryOnSelectionCapability(body: unknown): TryOnSelectionCapability | null {
-  if (!isRecord(body)) return null;
-  const raw = body.try_on_selection;
-  if (!isRecord(raw)) return null;
-  if (raw.version !== TRY_ON_SELECTION_VERSION) return null;
-  const min = minimumClientVersion(raw.min_client_version);
-  if (min === null) return null;
-  return { version: TRY_ON_SELECTION_VERSION, minClientVersion: min };
+  if (!isRecord(body) || !isExactTryOnSelection(body.try_on_selection)) return null;
+  return { version: TRY_ON_SELECTION_VERSION, minClientVersion: MINIMUM_CHAT_CLIENT_VERSION };
 }
 
 /**
@@ -64,20 +64,27 @@ export function tryOnSelectionEnabled(
   return clientVersion >= capability.minClientVersion;
 }
 
-/** Parses `durable_messages: {version, min_client_version}` out of the body. */
+/**
+ * Parses the exact v27 / durable-messages-v2 chat contract. All protocol gates
+ * are required together: a v1 body, a partial body, a missing member or any
+ * wrong version is unavailable (never the retired v1 protocol).
+ */
 export function parseDurableMessagesCapability(body: unknown): DurableMessagesCapability | null {
   if (!isRecord(body)) return null;
-  const raw = body.durable_messages;
-  if (!isRecord(raw)) return null;
-  if (raw.version !== DURABLE_MESSAGES_VERSION) return null;
-  const min = minimumClientVersion(raw.min_client_version);
-  if (min === null) return null;
-  return { version: DURABLE_MESSAGES_VERSION, minClientVersion: min };
+  if (body.chat_protocol !== CHAT_PROTOCOL) return null;
+  if (body.min_client_version !== MINIMUM_CHAT_CLIENT_VERSION) return null;
+  if (!isRecord(body.durable_messages)) return null;
+  if (body.durable_messages.version !== DURABLE_MESSAGES_VERSION) return null;
+  if (body.durable_messages.min_client_version !== MINIMUM_CHAT_CLIENT_VERSION) return null;
+  if (!isRecord(body.conversations)) return null;
+  if (body.conversations.version !== DURABLE_MESSAGES_VERSION || body.conversations.enabled !== true) return null;
+  if (!isExactTryOnSelection(body.try_on_selection)) return null;
+  return { version: DURABLE_MESSAGES_VERSION, minClientVersion: MINIMUM_CHAT_CLIENT_VERSION };
 }
 
 /**
- * The honest tri-state for the new message runtime: enabled, update-required
- * (the compiled Client is below the advertised minimum) or unavailable.
+ * The honest tri-state for the external-store message runtime: enabled,
+ * update-required (the compiled Client is below the v2 minimum) or unavailable.
  */
 export function durableMessagesGate(body: unknown, clientVersion: number): CapabilityGate {
   const capability = parseDurableMessagesCapability(body);

@@ -3,8 +3,9 @@ import type { GetWardrobe200Item } from '../../api/model/getWardrobe200Item';
 import { addFromOutfitInfo } from '../addFromOutfit';
 
 // The #529 chooser's selection vocabulary. A submitted selection is sent as a
-// NEW user message's `selection_choice` part; the Client never revises a
-// Service action in place. Service owns the frozen names/cost of the new card.
+// NEW user message's `selection_choice` part; the Client never revises an
+// Agent action part in place. The Agent-owned new message carries the frozen
+// selection/cost; Service only validates and executes an accepted Allow.
 
 export const START_VTO_MAX_GARMENTS = 5;
 export const VTO_CREDIT_COST = 'one daily AI credit' as const;

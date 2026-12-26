@@ -8,9 +8,9 @@ import { useStylistComposerStatus } from './chat-image-context';
  * The app-owned content of the official `Thread` `ComposerExtra` slot (#500).
  *
  * It states the image capability and the named attachment failure beside the
- * official composer controls. It never draws a replacement composer or an
- * approval card: `ComposerExtra` is a documented slot of the vendored official
- * `Thread`, and the attachment tile, its remove control and Send stay official.
+ * official composer controls. It never draws a replacement composer: this is a
+ * documented slot of the vendored official `Thread`, and the attachment tile,
+ * its remove control and Send stay official.
  */
 const StylistComposerStatus: FC = () => {
   const status = useStylistComposerStatus();

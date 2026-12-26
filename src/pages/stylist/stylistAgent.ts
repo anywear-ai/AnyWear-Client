@@ -1,5 +1,5 @@
 import { ChatMessagesClient, ChatSessionClient } from '../../lib/chat/chat-session-api';
-import { ServiceActionsClient } from '../../lib/chat/actions-api';
+import { ActionEffectsClient } from '../../lib/chat/action-effects-api';
 import { ChatImageService } from '../../lib/chat/image-service';
 import {
   amplifyAccessToken,
@@ -44,11 +44,11 @@ export function createChatMessagesClient(
   });
 }
 
-/** The Service action client (`GET /chat/actions/{id}`, Allow/Deny, activation repair, summaries). */
-export function createServiceActionsClient(
+/** Direct confirmation/status/cancel calls to existing Service effect endpoints. */
+export function createActionEffectsClient(
   fetchImpl?: (url: string, init: RequestInit) => Promise<Response>,
-): ServiceActionsClient {
-  return new ServiceActionsClient({
+): ActionEffectsClient {
+  return new ActionEffectsClient({
     baseUrl: stylistBaseUrl(),
     clientVersion: __CLIENT_VERSION__,
     getAuthToken: amplifyAccessToken,
@@ -75,7 +75,7 @@ export function createStylistConversationClients(
 ): StylistConversationClients {
   return {
     messages: createChatMessagesClient(fetchImpl),
-    actions: createServiceActionsClient(fetchImpl),
+    effects: createActionEffectsClient(fetchImpl),
     images: createStylistImageService(fetchImpl),
   };
 }

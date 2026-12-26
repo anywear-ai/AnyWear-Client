@@ -14,8 +14,8 @@ interface BannerContent {
 
 /**
  * The sentence and action for one failure, composed from the official shadcn
- * `Alert` and `Button`. Service action outcomes live on their cards; this
- * banner only states the reply/request failure the conversation surface owns.
+ * `Alert` and `Button`. Agent card and Service effect outcomes live on their
+ * cards; this banner only states the reply/request failure the surface owns.
  */
 function bannerFor(failure: ChatFailure): BannerContent | null {
   switch (failure.kind) {

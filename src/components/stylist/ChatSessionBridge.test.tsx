@@ -28,11 +28,11 @@ const payload = base64url(JSON.stringify({ iss: ISS, sub: SUB }));
 const TOKEN = `fixture.${payload}.signature`;
 
 const CAPABILITIES = {
-  chat_protocol: 'durable-messages-v1',
-  min_client_version: 26,
-  durable_messages: { version: 1, min_client_version: 26 },
-  conversations: { version: 1, enabled: true },
-  try_on_selection: { version: 1, min_client_version: 26 },
+  chat_protocol: 'durable-messages-v2',
+  min_client_version: 27,
+  durable_messages: { version: 2, min_client_version: 27 },
+  conversations: { version: 2, enabled: true },
+  try_on_selection: { version: 2, min_client_version: 27 },
   image_input: {
     available: true,
     types: ['image/jpeg', 'image/png', 'image/webp'],
@@ -112,18 +112,19 @@ describe('ChatSessionBridge — subject activation and the exact capability gate
     expect(urls.some((url) => url.includes('/chat/threads/'))).toBe(false);
     expect(urls.some((url) => url.includes('/chat/runs/'))).toBe(false);
     expect(urls.some((url) => url.includes('/chat/approvals'))).toBe(false);
+    expect(urls.some((url) => url.includes('/chat/actions') || url.includes('open-summaries'))).toBe(false);
     expect(urls.filter((url) => url.endsWith('/chat/capabilities')).length).toBeGreaterThanOrEqual(1);
   });
 
-  it('fails the durable-message gate closed while keeping the layer gate truthful', async () => {
+  it('fails the durable-messages-v2 gate closed while keeping the v2 layer gate truthful', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => json({
       ...CAPABILITIES,
-      durable_messages: { version: 1, min_client_version: 99 },
+      chat_protocol: 'durable-messages-v1',
     })));
     render(<ChatSessionBridge />);
     await waitFor(() => expect(useChatCapabilityStore.getState().loaded).toBe(true));
     expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(true);
-    expect(useChatCapabilityStore.getState().durableMessagesGate).toBe('update-required');
+    expect(useChatCapabilityStore.getState().durableMessagesGate).toBe('unavailable');
     cleanup();
 
     vi.stubGlobal('fetch', vi.fn(async () => json({

@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ChatMessageView } from './chat-session-api';
+import type { ChatActionPart, ChatMessageView } from './chat-session-api';
 import {
   ANYWEAR_ACTION_TOOL_NAME,
   ANYWEAR_IMAGE_DATA_PART,
+  ANYWEAR_LEGACY_ACTION_TOOL_NAME,
   ANYWEAR_SELECTION_DATA_PART,
-  actionReferences,
+  applyMessageView,
   applyReplyView,
   chatMessageStatus,
   findActiveReply,
@@ -13,8 +14,10 @@ import {
   toThreadMessageLike,
 } from './messages';
 
+const THREAD = '22222222-2222-4222-8222-222222222222';
 const MESSAGE = '11111111-1111-4111-8111-111111111111';
-const REPLY = '22222222-2222-4222-8222-222222222222';
+const ACTION = '55555555-5555-4555-8555-555555555555';
+const OUTFIT = '77777777-7777-4777-8777-777777777777';
 
 function base(overrides: Partial<ChatMessageView> = {}): ChatMessageView {
   return {
@@ -24,10 +27,23 @@ function base(overrides: Partial<ChatMessageView> = {}): ChatMessageView {
     status: 'complete',
     parts: [],
     version: 1,
-    reply_id: REPLY,
     created_at: '2026-12-22T11:00:00.000Z',
     terminal_at: null,
     error_code: null,
+    ...overrides,
+  };
+}
+
+function action(overrides: Partial<Extract<ChatActionPart, { kind: 'vto.start' }>> = {}): ChatActionPart {
+  return {
+    type: 'action',
+    version: 1,
+    action_id: ACTION,
+    kind: 'vto.start',
+    request: { outfit_id: OUTFIT },
+    selection: { mode: 'outfit', outfit_id: OUTFIT, outfit_name: 'Weekend Casual' },
+    credit_cost: 1,
+    created_at: '2026-12-22T10:00:00.000Z',
     ...overrides,
   };
 }
@@ -84,9 +100,10 @@ describe('#554 message → ThreadMessageLike pure conversion', () => {
         payload: { wearable_item_ids: ['44444444-4444-4444-8444-444444444444'] },
       },
     });
+    expect(like.metadata).toEqual({ custom: { anywear: { status: 'complete', errorCode: null } } });
   });
 
-  it('maps task_card to the official task tool-call composition with nested child states', () => {
+  it('maps task_card to the official task tool-call composition with its frozen neutral state and children', () => {
     const like = toThreadMessageLike(base({
       parts: [{
         type: 'task_card',
@@ -103,7 +120,7 @@ describe('#554 message → ThreadMessageLike pure conversion', () => {
     expect(part.type).toBe('tool-call');
     expect(part.toolName).toBe('task');
     expect(part.toolCallId).toBe('task-1');
-    expect(part.args).toEqual({ title: 'Wardrobe scout', task_id: 'task-1' });
+    expect(part.args).toEqual({ title: 'Wardrobe scout', task_id: 'task-1', state: 'done' });
     const messages = part.messages as readonly { role: string; content: unknown; status: { type: string; reason?: string } }[];
     expect(messages).toHaveLength(2);
     expect(messages[0]).toMatchObject({
@@ -124,49 +141,71 @@ describe('#554 message → ThreadMessageLike pure conversion', () => {
     }));
     const failedPart = (failed.content as readonly Record<string, unknown>[])[0]!;
     const failedMessages = failedPart.messages as readonly { status: { type: string; reason?: string } }[];
+    expect(failedPart.args).toMatchObject({ state: 'failed' });
     expect(failedMessages.some((child) => child.status.type === 'incomplete' && child.status.reason === 'error')).toBe(true);
     const cancelled = toThreadMessageLike(base({
       parts: [{ type: 'task_card', task_id: 't3', title: 'Lookup', state: 'cancelled', children: [] }],
     }));
     const cancelledPart = (cancelled.content as readonly Record<string, unknown>[])[0]!;
     const cancelledMessages = cancelledPart.messages as readonly { status: { type: string; reason?: string } }[];
+    expect(cancelledPart.args).toMatchObject({ state: 'cancelled' });
     expect(cancelledMessages.some((child) => child.status.type === 'incomplete' && child.status.reason === 'cancelled')).toBe(true);
   });
 
-  it('maps an action reference to a tool-call keyed by approval_id with NO runtime approval object', () => {
-    const like = toThreadMessageLike(base({
-      parts: [{
-        type: 'action',
-        action_id: '55555555-5555-4555-8555-555555555555',
-        approval_id: '66666666-6666-4666-8666-666666666666',
-        kind: 'vto.start',
-      }],
-    }));
+  it('maps a v1 Agent action part to a tool-call renderer with frozen action/state/current and NO runtime approval object', () => {
+    const messages = [base({
+      parts: [
+        action(),
+        { type: 'action_state', version: 1, action_id: ACTION, state: 'declined', effect_id: null },
+      ],
+    })];
+    const items = toBranchableItems(messages, THREAD);
+    const like = items[0]!.message;
     const part = (like.content as readonly Record<string, unknown>[])[0]!;
     expect(part).toEqual({
       type: 'tool-call',
-      toolCallId: '66666666-6666-4666-8666-666666666666',
+      toolCallId: ACTION,
       toolName: ANYWEAR_ACTION_TOOL_NAME,
       args: {
-        action_id: '55555555-5555-4555-8555-555555555555',
-        approval_id: '66666666-6666-4666-8666-666666666666',
-        kind: 'vto.start',
-        source_message_id: MESSAGE,
+        conversation_id: THREAD,
+        assistant_message_id: MESSAGE,
+        action: action(),
+        action_state: { type: 'action_state', version: 1, action_id: ACTION, state: 'declined', effect_id: null },
+        is_current: false,
       },
       argsText: JSON.stringify({
-        action_id: '55555555-5555-4555-8555-555555555555',
-        approval_id: '66666666-6666-4666-8666-666666666666',
-        kind: 'vto.start',
-        source_message_id: MESSAGE,
+        conversation_id: THREAD,
+        assistant_message_id: MESSAGE,
+        action: action(),
+        action_state: { type: 'action_state', version: 1, action_id: ACTION, state: 'declined', effect_id: null },
+        is_current: false,
       }),
     });
     expect('approval' in part).toBe(false);
     expect('respondToApproval' in part).toBe(false);
+    expect(JSON.stringify(part)).not.toMatch(/approval_id|expires_at|expiry/);
+  });
+
+  it('renders an old v7 action without version only as inert legacy content, never as a v1 action tool', () => {
+    const old = {
+      ...base({ parts: [{ type: 'legacy_action', action_id: ACTION, kind: 'vto.start' }] }),
+    };
+    const like = toThreadMessageLike(old);
+    const part = (like.content as readonly Record<string, unknown>[])[0]!;
+    expect(part).toEqual({
+      type: 'tool-call',
+      toolCallId: `legacy-action:${MESSAGE}:0`,
+      toolName: ANYWEAR_LEGACY_ACTION_TOOL_NAME,
+      args: { action_id: ACTION, kind: 'vto.start', version_available: false },
+      argsText: JSON.stringify({ action_id: ACTION, kind: 'vto.start', version_available: false }),
+    });
+    expect(part.toolName).not.toBe(ANYWEAR_ACTION_TOOL_NAME);
+    expect('approval' in part).toBe(false);
   });
 
   it('maps parentage for the branchable repository and preserves server ids', () => {
     const items = toBranchableItems([
-      base({ message_id: 'm1', role: 'user', reply_id: null, parts: [{ type: 'text', text: 'q' }] }),
+      base({ message_id: 'm1', role: 'user', parts: [{ type: 'text', text: 'q' }] }),
       base({ message_id: 'm2', parent_id: 'm1', parts: [{ type: 'text', text: 'a' }] }),
       base({ message_id: 'm3', parent_id: 'm1', parts: [{ type: 'text', text: 'b' }] }),
     ]);
@@ -177,56 +216,52 @@ describe('#554 message → ThreadMessageLike pure conversion', () => {
     ]);
   });
 
-  it('applies a streamed ReplyView only when its version is strictly newer', () => {
+  it('applies a streamed MessageView only when its version is strictly newer', () => {
     const messages = [base({ message_id: 'm1', version: 4, status: 'running' })];
-    const stale = applyReplyView(messages, {
-      reply_id: REPLY,
-      conversation_id: MESSAGE,
-      message: base({ message_id: 'm1', version: 4, status: 'complete' }),
-    });
+    const stale = applyMessageView(messages, base({ message_id: 'm1', version: 4, status: 'complete' }));
     expect(stale.applied).toBe(false);
     expect(stale.messages).toBe(messages);
-    const older = applyReplyView(messages, {
-      reply_id: REPLY,
-      conversation_id: MESSAGE,
-      message: base({ message_id: 'm1', version: 3, status: 'complete' }),
-    });
+    const older = applyMessageView(messages, base({ message_id: 'm1', version: 3, status: 'complete' }));
     expect(older.applied).toBe(false);
-    const newer = applyReplyView(messages, {
-      reply_id: REPLY,
-      conversation_id: MESSAGE,
-      message: base({ message_id: 'm1', version: 5, status: 'complete' }),
-    });
+    const newer = applyMessageView(messages, base({ message_id: 'm1', version: 5, status: 'complete' }));
     expect(newer.applied).toBe(true);
     expect((newer.messages[0] as ChatMessageView).version).toBe(5);
     expect((newer.messages[0] as ChatMessageView).status).toBe('complete');
-    // A message not in the loaded tree is not appended by a stale/foreign view.
-    expect(applyReplyView(messages, {
-      reply_id: REPLY,
-      conversation_id: MESSAGE,
-      message: base({ message_id: 'other', version: 9 }),
-    }).applied).toBe(false);
+    expect(applyMessageView(messages, base({ message_id: 'other', version: 9 })).applied).toBe(false);
   });
 
-  it('finds the one active reply row and collects action references across branches', () => {
-    const user = base({ message_id: 'u1', role: 'user', reply_id: null, status: 'complete' });
-    const active = base({ message_id: 'a1', status: 'pending', reply_id: REPLY });
-    expect(findActiveReply([user, active])).toEqual({ replyId: REPLY, messageId: 'a1' });
-    expect(findActiveReply([user, base({ message_id: 'a2', status: 'complete' })])).toBeNull();
-    const withAction = base({
-      message_id: 'a3',
-      parts: [{
-        type: 'action',
-        action_id: '55555555-5555-4555-8555-555555555555',
-        approval_id: '66666666-6666-4666-8666-666666666666',
-        kind: 'vto.start',
-      }],
+  it('applies a GET/stop ReplyView through its message and never carries a duplicate reply id', () => {
+    const messages = [base({ message_id: 'm1', version: 4, status: 'running' })];
+    const newer = applyReplyView(messages, {
+      conversation_id: THREAD,
+      message: base({ message_id: 'm1', version: 5, status: 'cancelled' }),
     });
-    expect(actionReferences([user, active, withAction])).toEqual([{
-      actionId: '55555555-5555-4555-8555-555555555555',
-      approvalId: '66666666-6666-4666-8666-666666666666',
-      kind: 'vto.start',
-      messageId: 'a3',
-    }]);
+    expect(newer.applied).toBe(true);
+    expect(newer.messages[0]?.version).toBe(5);
+    expect(newer.messages[0]?.status).toBe('cancelled');
+    expect(applyReplyView(messages, {
+      conversation_id: THREAD,
+      message: base({ message_id: 'm1', version: 4, status: 'cancelled' }),
+    }).applied).toBe(false);
+    expect(JSON.stringify(newer.messages)).not.toContain('reply_id');
+  });
+
+  it('finds the one active reply by assistant message_id, with no duplicate reply identity', () => {
+    const user = base({ message_id: 'u1', role: 'user', status: 'complete' });
+    const active = base({ message_id: 'a1', status: 'pending' });
+    expect(findActiveReply([user, active])).toEqual({ messageId: 'a1' });
+    expect(findActiveReply([user, base({ message_id: 'a2', status: 'complete' })])).toBeNull();
+    expect(findActiveReply([user, base({ message_id: 'a3', status: 'running' })])).toEqual({ messageId: 'a3' });
+  });
+
+  it('does not expose a v1 action for a running assistant message even when its parts contain one', () => {
+    const messages = [base({
+      message_id: 'running',
+      status: 'running',
+      parts: [action()],
+    })];
+    const items = toBranchableItems(messages, THREAD);
+    const content = items[0]?.message.content as readonly Record<string, unknown>[];
+    expect(content).toEqual([]);
   });
 });

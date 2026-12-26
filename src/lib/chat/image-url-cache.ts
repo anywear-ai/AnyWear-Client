@@ -1,7 +1,7 @@
 // Memory-only signed URL cache for chat images (issue #500).
 //
 // Signed read/display URLs are 3,600-second bearer capabilities. They must
-// never reach localStorage, the chat journal or any durable Agent record, so
+// never reach localStorage, the Agent message history or any durable record, so
 // this cache lives only in the running page's memory. A reload therefore starts
 // empty and re-signs through `POST /images/urls`.
 

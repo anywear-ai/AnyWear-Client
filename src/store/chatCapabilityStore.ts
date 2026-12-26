@@ -20,9 +20,9 @@ async function capabilityToken(): Promise<string> {
 }
 
 // `GET /chat/capabilities` is the enablement gate for the app-shell layer
-// (`conversations: {version:1, enabled:true}`) and, separately, for the new
-// message runtime (`durable_messages: {version, min_client_version}`). A
-// missing/malformed/wrong-version member never selects an old transcript UI.
+// (`conversations: {version:2, enabled:true}`) and, separately, for the v2
+// message runtime (the exact v27 durable-messages-v2 contract). A
+// missing/malformed/v1/wrong-version body never selects an old transcript UI.
 
 export interface ChatCapabilityState {
   loaded: boolean;

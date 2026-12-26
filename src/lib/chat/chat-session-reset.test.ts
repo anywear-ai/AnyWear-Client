@@ -125,7 +125,7 @@ describe('the single chat-session reset boundary', () => {
     const pending = refreshChatCapabilities(async () => gate);
     resetChatCapabilityRead();
     resolveFetch(new Response(JSON.stringify({
-      conversations: { version: 1, enabled: true },
+      conversations: { version: 2, enabled: true },
     }), { status: 200, headers: { 'content-type': 'application/json' } }));
     await expect(pending).resolves.toBe(false);
     expect(useChatCapabilityStore.getState().loaded).toBe(false);
@@ -133,7 +133,7 @@ describe('the single chat-session reset boundary', () => {
 
     // A fresh read for the next subject still works.
     await expect(refreshChatCapabilities(async () => new Response(JSON.stringify({
-      conversations: { version: 1, enabled: true },
+      conversations: { version: 2, enabled: true },
     }), { status: 200 }))).resolves.toBe(true);
     expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(true);
   });

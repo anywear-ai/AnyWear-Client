@@ -8,9 +8,10 @@ import AnywearImageActivity from './AnywearImageActivity';
 import { ChatImageServiceContext } from './chat-image-context';
 import { clearChatImageUrlCache, chatImageUrlCache } from '../../lib/chat/image-url-cache';
 import type { ChatImageUrlLookup, ChatImageUrlResolver } from '../../lib/chat/image-service';
+import { ANYWEAR_IMAGE_DATA_PART } from '../../lib/chat/messages';
 
 function part(data: unknown): DataMessagePartProps<unknown> {
-  return { type: 'data', name: 'agui-activity/anywear.image', data, status: { type: 'complete' } } as unknown as DataMessagePartProps<unknown>;
+  return { type: 'data', name: ANYWEAR_IMAGE_DATA_PART, data, status: { type: 'complete' } } as unknown as DataMessagePartProps<unknown>;
 }
 
 function wrap(resolver: ChatImageUrlResolver, children: ReactNode) {
@@ -29,7 +30,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('the app-owned agui-activity/anywear.image data renderer', () => {
+describe('the app-owned anywear.image data renderer', () => {
   it('resolves the activity refs through /images/urls and paints MessageImage with the item caption', async () => {
     const resolveUrls = vi.fn(async (ids: readonly string[]) => ok(ids));
     render(wrap({ resolveUrls }, <AnywearImageActivity {...part({

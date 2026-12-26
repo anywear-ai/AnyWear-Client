@@ -5,11 +5,11 @@ import { CHAT_CAPABILITIES } from './mock-boundaries';
 /** The exact #554 capability JSON, with the layer and message runtime enabled. */
 export const LAYER_CAPABILITIES = {
   ...CHAT_CAPABILITIES,
-  chat_protocol: 'durable-messages-v1',
-  min_client_version: 26,
-  durable_messages: { version: 1, min_client_version: 26 },
-  conversations: { version: 1, enabled: true },
-  try_on_selection: { version: 1, min_client_version: 26 },
+  chat_protocol: 'durable-messages-v2',
+  min_client_version: 27,
+  durable_messages: { version: 2, min_client_version: 27 },
+  conversations: { version: 2, enabled: true },
+  try_on_selection: { version: 2, min_client_version: 27 },
 };
 
 export interface LayerThreadSeed {
@@ -31,7 +31,7 @@ function threadSummary(seed: LayerThreadSeed): Record<string, unknown> {
 }
 
 /**
- * Installs the #554 conversation, message and Service action reads for a test
+ * Installs the #554 v8 conversation and message reads for a test
  * that only needs the summoned layer to open on one empty conversation.
  * Admission/reply/action flows are covered by the real-runtime unit tests and
  * the packaged Tauri gate.
@@ -42,11 +42,6 @@ export async function installLayerRoutes(page: Page, seed: LayerThreadSeed): Pro
     status: 200,
     contentType: 'application/json',
     body: JSON.stringify(LAYER_CAPABILITIES),
-  }));
-  await page.route('**/chat/actions/open-summaries', (route) => route.fulfill({
-    status: 200,
-    contentType: 'application/json',
-    body: JSON.stringify({ open: [] }),
   }));
   await page.route('**/chat/deletions?*', (route) => route.fulfill({
     status: 200,

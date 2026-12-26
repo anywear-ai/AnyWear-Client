@@ -36,7 +36,6 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
     const url = String(input);
     if (url.includes('/chat/threads')) return json({ threads: [], next_cursor: null });
-    if (url.includes('/chat/actions/open-summaries')) return json({ open: [] });
     return json({});
   }));
 });
@@ -78,5 +77,20 @@ describe('StylistLayerHost — durable_messages capability gate', () => {
       useChatLayerStore.getState().dismiss();
     });
     expect(await screen.findByRole('button', { name: /Ask Stylist/ })).toBeInTheDocument();
+  });
+
+  it('opens the durable layer without any Service open-summary or /chat/actions read', async () => {
+    useChatCapabilityStore.setState({ loaded: true, loading: false, conversationsEnabled: true, durableMessagesGate: 'enabled' });
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/chat/threads')) return json({ threads: [], next_cursor: null });
+      return json({});
+    });
+    vi.stubGlobal('fetch', fetchImpl);
+    renderHost();
+    fireEvent.click(screen.getByRole('button', { name: /Ask Stylist/ }));
+    expect(await screen.findByText('No chats yet')).toBeInTheDocument();
+    const urls = fetchImpl.mock.calls.map(([input]) => String(input));
+    expect(urls.some((url) => url.includes('/chat/actions') || url.includes('open-summaries'))).toBe(false);
   });
 });

@@ -7,6 +7,7 @@
 import { parseClientVersionRefusal } from '../client-version-refusal';
 import { useClientVersionRefusalStore } from '../../store/clientVersionRefusalStore';
 import { consumeEventStream } from '../sse';
+import { isCanonicalUuid, isOrderedWearableIds } from './vto-selection';
 
 export type ChatAssistantStatus = 'pending' | 'running' | 'complete' | 'failed' | 'cancelled' | 'expired';
 
@@ -41,18 +42,104 @@ export interface ChatTaskCardPart {
   readonly state: 'done' | 'failed' | 'cancelled';
   readonly children: readonly ChatTaskCardChild[];
 }
-export interface ChatActionPart {
-  readonly type: 'action';
-  readonly action_id: string;
-  readonly approval_id: string;
-  readonly kind: 'vto.start' | 'wardrobe.add_item';
+export interface ChatVtoOutfitActionRequest {
+  readonly outfit_id: string;
 }
+export interface ChatVtoItemsActionRequest {
+  readonly wearable_item_ids: readonly string[];
+}
+export type ChatVtoActionRequest = ChatVtoOutfitActionRequest | ChatVtoItemsActionRequest;
+export interface ChatVtoOutfitSelection {
+  readonly mode: 'outfit';
+  readonly outfit_id: string;
+  readonly outfit_name: string;
+}
+export interface ChatVtoSelectionItem {
+  readonly wearable_item_id: string;
+  readonly name: string;
+  readonly image_id: string | null;
+}
+export interface ChatVtoItemsSelection {
+  readonly mode: 'items';
+  readonly items: readonly ChatVtoSelectionItem[];
+  readonly count: number;
+}
+export type ChatVtoActionSelection = ChatVtoOutfitSelection | ChatVtoItemsSelection;
+export interface ChatWardrobeActionRequest {
+  readonly source_image_id: string;
+}
+export interface ChatWardrobeActionSelection {
+  readonly source_image_id: string;
+  readonly content_type: 'image/jpeg' | 'image/png' | 'image/webp';
+  readonly byte_size: number;
+}
+
+/** The immutable Agent-owned action part written by the trusted reply domain. */
+export type ChatActionPart =
+  | {
+      readonly type: 'action';
+      readonly version: 1;
+      readonly action_id: string;
+      readonly kind: 'vto.start';
+      readonly request: ChatVtoActionRequest;
+      readonly selection: ChatVtoActionSelection;
+      readonly credit_cost: 1;
+      readonly created_at: string;
+    }
+  | {
+      readonly type: 'action';
+      readonly version: 1;
+      readonly action_id: string;
+      readonly kind: 'wardrobe.add_item';
+      readonly request: ChatWardrobeActionRequest;
+      readonly selection: ChatWardrobeActionSelection;
+      readonly credit_cost: 0;
+      readonly created_at: string;
+    };
+
+/** Chat-local state persisted as a separate part in the same assistant message. */
+export type ChatActionStatePart =
+  | {
+      readonly type: 'action_state';
+      readonly version: 1;
+      readonly action_id: string;
+      readonly state: 'declined';
+      readonly effect_id: null;
+    }
+  | {
+      readonly type: 'action_state';
+      readonly version: 1;
+      readonly action_id: string;
+      readonly state: 'submitted';
+      readonly effect_id: string;
+    };
+
+/** A v7 action without `version` is historical content, never a v1 card. */
+export interface ChatLegacyActionPart {
+  readonly type: 'legacy_action';
+  readonly action_id: string | null;
+  readonly kind: string | null;
+}
+
+export type ChatActionStateInput =
+  | {
+      readonly actionId: string;
+      readonly state: 'declined';
+      readonly effectId: null;
+    }
+  | {
+      readonly actionId: string;
+      readonly state: 'submitted';
+      readonly effectId: string;
+    };
 export type ChatMessagePart =
   | ChatTextPart
   | ChatImagePart
   | ChatSelectionChoicePart
   | ChatTaskCardPart
-  | ChatActionPart;
+  | ChatActionPart
+  | ChatActionStatePart
+  | ChatLegacyActionPart;
 
 export interface ChatMessageView {
   readonly message_id: string;
@@ -61,20 +148,17 @@ export interface ChatMessageView {
   readonly status: ChatAssistantStatus | 'complete';
   readonly parts: readonly ChatMessagePart[];
   readonly version: number;
-  readonly reply_id: string | null;
   readonly created_at: string;
   readonly terminal_at: string | null;
   readonly error_code: string | null;
 }
 
 export interface ChatReplyView {
-  readonly reply_id: string;
   readonly conversation_id: string;
   readonly message: ChatMessageView;
 }
 
 export interface ChatLatestReply {
-  readonly reply_id: string;
   readonly assistant_message_id: string;
   readonly status: string;
   readonly terminal: boolean;
@@ -107,7 +191,6 @@ export interface ChatMessagePage {
 export interface ChatAdmissionReceipt {
   readonly conversation_id: string;
   readonly user_message_id: string | null;
-  readonly reply_id: string;
   readonly assistant_message_id: string;
   readonly duplicate: boolean;
 }
@@ -178,15 +261,13 @@ function finiteNumber(value: unknown): number | null {
 
 function parseLatestReply(value: unknown): ChatLatestReply | null {
   if (!isRecord(value)) return null;
-  const replyId = nonEmptyString(value.reply_id);
   const assistantMessageId = nonEmptyString(value.assistant_message_id);
   const status = nonEmptyString(value.status);
-  if (replyId === null || assistantMessageId === null || status === null) return null;
+  if (assistantMessageId === null || status === null || typeof value.terminal !== 'boolean') return null;
   return {
-    reply_id: replyId,
     assistant_message_id: assistantMessageId,
     status,
-    terminal: value.terminal === true || isTerminalAssistantStatus(status),
+    terminal: value.terminal,
   };
 }
 
@@ -309,6 +390,15 @@ function parseSelectionPart(raw: Record<string, unknown>): ChatSelectionChoicePa
   return null;
 }
 
+const TASK_CARD_TITLE_MAX = 200;
+const TASK_CARD_CHILD_TEXT_MAX = 2_000;
+const TASK_CARD_CHILDREN_MAX = 8;
+
+function boundText(value: string, maxCodePoints: number): string {
+  const points = Array.from(value);
+  return points.length <= maxCodePoints ? value : points.slice(0, maxCodePoints).join('');
+}
+
 function parseTaskCardPart(raw: Record<string, unknown>): ChatTaskCardPart | null {
   const taskId = nonEmptyString(raw.task_id);
   if (taskId === null || typeof raw.title !== 'string') return null;
@@ -316,24 +406,176 @@ function parseTaskCardPart(raw: Record<string, unknown>): ChatTaskCardPart | nul
   if (state !== 'done' && state !== 'failed' && state !== 'cancelled') return null;
   const children: ChatTaskCardChild[] = [];
   if (Array.isArray(raw.children)) {
-    for (const entry of raw.children) {
+    for (const entry of raw.children.slice(0, TASK_CARD_CHILDREN_MAX)) {
       if (!isRecord(entry)) continue;
       if (entry.role !== 'assistant' && entry.role !== 'tool') continue;
       if (typeof entry.text !== 'string') continue;
       const childState = entry.state;
       if (childState !== 'done' && childState !== 'failed' && childState !== 'cancelled') continue;
-      children.push({ role: entry.role, text: entry.text, state: childState });
+      children.push({
+        role: entry.role,
+        text: boundText(entry.text, TASK_CARD_CHILD_TEXT_MAX),
+        state: childState,
+      });
     }
   }
-  return { type: 'task_card', task_id: taskId, title: raw.title, state, children };
+  return {
+    type: 'task_card',
+    task_id: taskId,
+    title: boundText(raw.title, TASK_CARD_TITLE_MAX),
+    state,
+    children,
+  };
+}
+
+function hasExactKeys(raw: Record<string, unknown>, keys: readonly string[]): boolean {
+  const own = Object.keys(raw);
+  return own.length === keys.length && keys.every((key) => Object.prototype.hasOwnProperty.call(raw, key));
+}
+
+function parseVtoActionRequest(raw: unknown): ChatVtoActionRequest | null {
+  if (!isRecord(raw)) return null;
+  const keys = Object.keys(raw);
+  if (keys.length !== 1) return null;
+  if (keys[0] === 'outfit_id' && isCanonicalUuid(raw.outfit_id)) {
+    return { outfit_id: raw.outfit_id };
+  }
+  if (keys[0] === 'wearable_item_ids' && isOrderedWearableIds(raw.wearable_item_ids)) {
+    return { wearable_item_ids: [...raw.wearable_item_ids] };
+  }
+  return null;
+}
+
+function parseVtoActionSelection(
+  raw: unknown,
+  request: ChatVtoActionRequest,
+): ChatVtoActionSelection | null {
+  if (!isRecord(raw)) return null;
+  if ('outfit_id' in request) {
+    if (!hasExactKeys(raw, ['mode', 'outfit_id', 'outfit_name'])) return null;
+    if (raw.mode !== 'outfit' || raw.outfit_id !== request.outfit_id || typeof raw.outfit_name !== 'string') {
+      return null;
+    }
+    return { mode: 'outfit', outfit_id: raw.outfit_id, outfit_name: raw.outfit_name };
+  }
+  if (!hasExactKeys(raw, ['mode', 'items', 'count']) || raw.mode !== 'items' || !Array.isArray(raw.items)) {
+    return null;
+  }
+  if (raw.items.length < 1 || raw.items.length > 5 || raw.count !== raw.items.length) return null;
+  if (raw.count !== request.wearable_item_ids.length) return null;
+  const items: ChatVtoSelectionItem[] = [];
+  for (let index = 0; index < raw.items.length; index += 1) {
+    const item = raw.items[index];
+    if (!isRecord(item) || !hasExactKeys(item, ['wearable_item_id', 'name', 'image_id'])) return null;
+    if (!isCanonicalUuid(item.wearable_item_id) || item.wearable_item_id !== request.wearable_item_ids[index]) {
+      return null;
+    }
+    if (typeof item.name !== 'string') return null;
+    if (item.image_id !== null && !isCanonicalUuid(item.image_id)) return null;
+    items.push({ wearable_item_id: item.wearable_item_id, name: item.name, image_id: item.image_id });
+  }
+  return { mode: 'items', items, count: raw.count };
+}
+
+function parseWardrobeActionSelection(
+  raw: unknown,
+  request: ChatWardrobeActionRequest,
+): ChatWardrobeActionSelection | null {
+  if (!isRecord(raw) || !hasExactKeys(raw, ['source_image_id', 'content_type', 'byte_size'])) return null;
+  if (raw.source_image_id !== request.source_image_id) return null;
+  if (raw.content_type !== 'image/jpeg' && raw.content_type !== 'image/png' && raw.content_type !== 'image/webp') {
+    return null;
+  }
+  if (typeof raw.byte_size !== 'number' || !Number.isSafeInteger(raw.byte_size) || raw.byte_size <= 0) return null;
+  return {
+    source_image_id: raw.source_image_id,
+    content_type: raw.content_type,
+    byte_size: raw.byte_size,
+  };
 }
 
 function parseActionPart(raw: Record<string, unknown>): ChatActionPart | null {
-  const actionId = nonEmptyString(raw.action_id);
-  const approvalId = nonEmptyString(raw.approval_id);
-  if (actionId === null || approvalId === null) return null;
-  if (raw.kind !== 'vto.start' && raw.kind !== 'wardrobe.add_item') return null;
-  return { type: 'action', action_id: actionId, approval_id: approvalId, kind: raw.kind };
+  if (!hasExactKeys(raw, [
+    'type',
+    'version',
+    'action_id',
+    'kind',
+    'request',
+    'selection',
+    'credit_cost',
+    'created_at',
+  ])) return null;
+  if (raw.version !== 1 || !isCanonicalUuid(raw.action_id)) return null;
+  if (typeof raw.created_at !== 'string' || !Number.isFinite(Date.parse(raw.created_at))) return null;
+  if (raw.kind === 'vto.start') {
+    if (raw.credit_cost !== 1) return null;
+    const request = parseVtoActionRequest(raw.request);
+    if (request === null) return null;
+    const selection = parseVtoActionSelection(raw.selection, request);
+    if (selection === null) return null;
+    return {
+      type: 'action',
+      version: 1,
+      action_id: raw.action_id,
+      kind: 'vto.start',
+      request,
+      selection,
+      credit_cost: 1,
+      created_at: raw.created_at,
+    };
+  }
+  if (raw.kind === 'wardrobe.add_item') {
+    if (raw.credit_cost !== 0) return null;
+    if (!isRecord(raw.request) || !hasExactKeys(raw.request, ['source_image_id'])
+      || !isCanonicalUuid(raw.request.source_image_id)) return null;
+    const request = { source_image_id: raw.request.source_image_id };
+    const selection = parseWardrobeActionSelection(raw.selection, request);
+    if (selection === null) return null;
+    return {
+      type: 'action',
+      version: 1,
+      action_id: raw.action_id,
+      kind: 'wardrobe.add_item',
+      request,
+      selection,
+      credit_cost: 0,
+      created_at: raw.created_at,
+    };
+  }
+  return null;
+}
+
+function parseActionStatePart(raw: Record<string, unknown>): ChatActionStatePart | null {
+  if (!hasExactKeys(raw, ['type', 'version', 'action_id', 'state', 'effect_id'])) return null;
+  if (raw.version !== 1 || !isCanonicalUuid(raw.action_id)) return null;
+  if (raw.state === 'declined') {
+    if (raw.effect_id !== null) return null;
+    return {
+      type: 'action_state',
+      version: 1,
+      action_id: raw.action_id,
+      state: 'declined',
+      effect_id: null,
+    };
+  }
+  if (raw.state === 'submitted' && isCanonicalUuid(raw.effect_id)) {
+    return {
+      type: 'action_state',
+      version: 1,
+      action_id: raw.action_id,
+      state: 'submitted',
+      effect_id: raw.effect_id,
+    };
+  }
+  return null;
+}
+
+function parseLegacyActionPart(raw: Record<string, unknown>): ChatLegacyActionPart {
+  return {
+    type: 'legacy_action',
+    action_id: nonEmptyString(raw.action_id),
+    kind: nonEmptyString(raw.kind),
+  };
 }
 
 /** Parses one stored part; unknown part types are ignored (a later version may have stored them). */
@@ -349,7 +591,10 @@ export function parseMessagePart(value: unknown): ChatMessagePart | null {
     case 'task_card':
       return parseTaskCardPart(value);
     case 'action':
+      if (!Object.prototype.hasOwnProperty.call(value, 'version')) return parseLegacyActionPart(value);
       return parseActionPart(value);
+    case 'action_state':
+      return parseActionStatePart(value);
     default:
       return null;
   }
@@ -378,7 +623,6 @@ export function parseMessageView(value: unknown): ChatMessageView | null {
     status: status as ChatMessageView['status'],
     parts,
     version,
-    reply_id: nullableString(value.reply_id),
     created_at: createdAt,
     terminal_at: nullableString(value.terminal_at),
     error_code: nullableString(value.error_code),
@@ -409,25 +653,22 @@ export function parseMessagePage(body: unknown): ChatMessagePage {
 
 export function parseReplyView(value: unknown): ChatReplyView | null {
   if (!isRecord(value)) return null;
-  const replyId = nonEmptyString(value.reply_id);
   const conversationId = nonEmptyString(value.conversation_id);
   const message = parseMessageView(value.message);
-  if (replyId === null || conversationId === null || message === null) return null;
-  return { reply_id: replyId, conversation_id: conversationId, message };
+  if (conversationId === null || message === null) return null;
+  return { conversation_id: conversationId, message };
 }
 
 export function parseAdmissionReceipt(body: unknown): ChatAdmissionReceipt {
   if (!isRecord(body)) throw new Error('The admission response is not an object');
   const conversationId = nonEmptyString(body.conversation_id);
-  const replyId = nonEmptyString(body.reply_id);
   const assistantMessageId = nonEmptyString(body.assistant_message_id);
-  if (conversationId === null || replyId === null || assistantMessageId === null) {
+  if (conversationId === null || assistantMessageId === null) {
     throw new Error('The admission receipt is incomplete');
   }
   return {
     conversation_id: conversationId,
     user_message_id: nullableString(body.user_message_id),
-    reply_id: replyId,
     assistant_message_id: assistantMessageId,
     duplicate: body.duplicate === true,
   };
@@ -613,12 +854,12 @@ export class ChatSessionClient {
 }
 
 /**
- * `conversations.version === 1 && conversations.enabled === true`.
+ * `conversations.version === 2 && conversations.enabled === true`.
  * Absent, malformed or false keeps the app-shell layer unmounted.
  */
 export function conversationsEnabledFromCapabilities(body: unknown): boolean {
   if (!isRecord(body) || !isRecord(body.conversations)) return false;
-  return body.conversations.version === 1 && body.conversations.enabled === true;
+  return body.conversations.version === 2 && body.conversations.enabled === true;
 }
 
 /** The #554 message/reply client: REST reads + admission + one fetch SSE stream. */
@@ -740,6 +981,38 @@ export class ChatMessagesClient {
     return parseAdmissionReceipt(await response.json());
   }
 
+  /**
+   * Persists chat-local `declined` or `submitted` state on the same Agent
+   * assistant message. This is not a Service decision endpoint: it starts no
+   * model reply, token or tool and is idempotent/conflict-checked by the Agent.
+   */
+  async postActionState(
+    threadId: string,
+    assistantMessageId: string,
+    input: ChatActionStateInput,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<ChatMessageView> {
+    const response = await this.#fetch(
+      this.#url(
+        `/chat/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(assistantMessageId)}/action-state`,
+      ),
+      {
+        method: 'POST',
+        headers: await this.#headers({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          action_id: input.actionId,
+          state: input.state,
+          effect_id: input.effectId,
+        }),
+        signal: options.signal,
+      },
+    );
+    if (!response.ok) throw await this.#failure(response);
+    const view = parseMessageView(await response.json());
+    if (view === null) throw new Error('The action-state response is not a MessageView');
+    return view;
+  }
+
   async getReply(replyId: string, options: { readonly signal?: AbortSignal } = {}): Promise<ChatReplyView> {
     const response = await this.#fetch(this.#url(`/chat/replies/${encodeURIComponent(replyId)}`), {
       method: 'GET',
@@ -773,7 +1046,7 @@ export class ChatMessagesClient {
     replyId: string,
     options: {
       readonly signal?: AbortSignal;
-      readonly onView: (view: ChatReplyView) => void;
+      readonly onView: (view: ChatMessageView) => void;
     },
   ): Promise<'terminal' | 'ended'> {
     const controller = new AbortController();
@@ -793,15 +1066,15 @@ export class ChatMessagesClient {
         response,
         controller,
         (data) => {
-          const view = parseReplyView(data);
+          const view = parseMessageView(data);
           if (view === null) return;
           options.onView(view);
-          if (isTerminalAssistantStatus(view.message.status)) terminal = true;
+          if (isTerminalAssistantStatus(view.status)) terminal = true;
         },
         {
           isTerminal: (data) => {
-            const view = parseReplyView(data);
-            return view !== null && isTerminalAssistantStatus(view.message.status);
+            const view = parseMessageView(data);
+            return view !== null && isTerminalAssistantStatus(view.status);
           },
           idleTimeoutMs: 30_000,
         },

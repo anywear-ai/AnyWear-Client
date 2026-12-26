@@ -56,8 +56,6 @@ export interface ChatLayerState {
   desktopWidth: number;
   /** Desktop-only Maximize/Restore flag; memory-only session state. */
   desktopMaximized: boolean;
-  /** Bumped after a Service action decision/cancel/expiry so list labels re-read. */
-  openSummariesRevision: number;
 
   summon: () => void;
   minimize: () => void;
@@ -76,7 +74,6 @@ export interface ChatLayerState {
   setNotice: (notice: string | null) => void;
   setDesktopWidth: (width: number) => void;
   setDesktopMaximized: (maximized: boolean) => void;
-  bumpOpenSummariesRevision: () => void;
   reset: () => void;
 }
 
@@ -95,7 +92,6 @@ const CLOSED = {
   notice: null as string | null,
   desktopWidth: CHAT_LAYER_DEFAULT_WIDTH,
   desktopMaximized: false,
-  openSummariesRevision: 0,
 };
 
 function mintDraftId(): string {
@@ -212,10 +208,6 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
     set({ desktopMaximized: maximized });
   },
 
-  bumpOpenSummariesRevision: () => {
-    set({ openSummariesRevision: get().openSummariesRevision + 1 });
-  },
-
   reset: () => {
     set({
       ...CLOSED,
@@ -226,7 +218,6 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
       notice: null,
       desktopWidth: CHAT_LAYER_DEFAULT_WIDTH,
       desktopMaximized: false,
-      openSummariesRevision: 0,
     });
   },
 }));

@@ -1,43 +1,49 @@
-// The owner-scoped Service action reads and commands (#554 §5.2).
+// The #559 Agent-owned immutable action-card transitions.
 //
-// Service owns `service_actions`: this Client only reads the frozen ActionView
-// and calls the documented Service routes with the owner bearer. Allow/Deny are
-// Service decisions, not agent-model callbacks or runtime tool approvals.
+// The graph is read-only: cards come from accepted history as allowlisted
+// `action` parts, and the Agent owns their durable lifecycle
+// open -> declined | open -> allow_intent -> unknown -> submitted. Service owns
+// every effect and its usual idempotency record; Service carries no card state.
+// The Client calls these Agent transitions with its owner bearer and no
+// credential is stored anywhere.
 
-export interface ActionRefund {
-  readonly amount: number;
-  readonly refunded_at: string;
-}
+import type { ChatActionCost, ChatActionState } from './chat-session-api';
 
-export interface ActionView {
+export type AgentActionTerminalState = 'declined' | 'submitted';
+export type AllowableActionState = 'allow_intent' | 'unknown';
+
+export interface ActionTransitionReceipt {
   readonly action_id: string;
-  readonly approval_id: string;
-  readonly kind: string;
-  readonly status: string;
-  readonly gate_seq: number;
-  readonly selection: unknown;
-  readonly credit_cost: number;
-  readonly created_at: string;
-  readonly expires_at: string;
-  readonly decided_at: string | null;
-  readonly terminal_at: string | null;
-  readonly receipt: Record<string, unknown> | null;
-  readonly refund: ActionRefund | null;
-  readonly error_code: string | null;
-}
-
-export interface OpenActionSummary {
   readonly conversation_id: string;
-  readonly action_id: string;
-  readonly approval_id: string;
-  readonly kind: string;
-  readonly expires_at: string;
+  readonly state: ChatActionState;
+  readonly view_checkpoint_id: string;
+  readonly effect_id?: string;
+}
+
+/**
+ * The frozen ordinary Service request returned by the allow-intent response.
+ * The Client calls this path directly with the current in-memory bearer. The
+ * idempotency key is a normal Service key minted once and frozen by the Agent.
+ */
+export interface FrozenServiceRequest {
+  readonly method: 'POST';
+  readonly path: '/vto/generations' | '/wardrobe/upload';
+  readonly idempotency_key: string;
+  readonly body: unknown;
+}
+
+export interface AllowActionResult extends ActionTransitionReceipt {
+  readonly state: AllowableActionState;
+  readonly service_request: FrozenServiceRequest;
+  readonly disclosed_cost: ChatActionCost | null;
 }
 
 export class ActionApiError extends Error {
   readonly status: number;
   readonly code: string | null;
   readonly body: unknown;
+  /** The current durable card state a 409 `action_conflict` reports, if any. */
+  readonly state: ChatActionState | null;
 
   constructor(status: number, code: string | null, body: unknown, message?: string) {
     super(message ?? `Action request failed (${status}${code === null ? '' : ` ${code}`})`);
@@ -45,6 +51,7 @@ export class ActionApiError extends Error {
     this.status = status;
     this.code = code;
     this.body = body;
+    this.state = isRecord(body) && isActionState(body.state) ? body.state : null;
   }
 }
 
@@ -52,97 +59,76 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function nullableString(value: unknown): string | null {
-  return typeof value === 'string' ? value : null;
-}
-
-function requiredString(value: unknown): string | null {
+function nonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
 
-function gateSequence(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value;
-  if (typeof value === 'string' && /^[0-9]+$/.test(value)) {
-    const parsed = Number(value);
-    return Number.isSafeInteger(parsed) ? parsed : null;
-  }
-  return null;
+export function isActionState(value: unknown): value is ChatActionState {
+  return value === 'open' || value === 'declined' || value === 'allow_intent'
+    || value === 'unknown' || value === 'submitted';
 }
 
-export function parseActionView(value: unknown): ActionView | null {
+function parseCost(value: unknown): ChatActionCost | null {
   if (!isRecord(value)) return null;
-  const actionId = requiredString(value.action_id);
-  const approvalId = requiredString(value.approval_id);
-  const kind = requiredString(value.kind);
-  const status = requiredString(value.status);
-  const gateSeq = gateSequence(value.gate_seq);
-  const createdAt = requiredString(value.created_at);
-  const expiresAt = requiredString(value.expires_at);
-  if (actionId === null || approvalId === null || kind === null || status === null
-    || gateSeq === null || createdAt === null || expiresAt === null) return null;
-  const creditCost = typeof value.credit_cost === 'number' && Number.isFinite(value.credit_cost)
-    ? value.credit_cost
-    : 0;
-  const refund = isRecord(value.refund) && typeof value.refund.amount === 'number'
-    && typeof value.refund.refunded_at === 'string'
-    ? { amount: value.refund.amount, refunded_at: value.refund.refunded_at }
-    : null;
+  if (typeof value.credits !== 'number' || !Number.isFinite(value.credits) || value.credits < 0) return null;
+  if (typeof value.label !== 'string') return null;
+  return { credits: value.credits, label: value.label };
+}
+
+export function parseActionTransition(value: unknown): ActionTransitionReceipt | null {
+  if (!isRecord(value)) return null;
+  const actionId = nonEmptyString(value.action_id);
+  const conversationId = nonEmptyString(value.conversation_id);
+  const viewCheckpointId = nonEmptyString(value.view_checkpoint_id);
+  if (actionId === null || conversationId === null || viewCheckpointId === null) return null;
+  if (!isActionState(value.state)) return null;
   return {
     action_id: actionId,
-    approval_id: approvalId,
-    kind,
-    status,
-    gate_seq: gateSeq,
-    selection: value.selection,
-    credit_cost: creditCost,
-    created_at: createdAt,
-    expires_at: expiresAt,
-    decided_at: nullableString(value.decided_at),
-    terminal_at: nullableString(value.terminal_at),
-    receipt: isRecord(value.receipt) ? value.receipt : null,
-    refund,
-    error_code: nullableString(value.error_code),
+    conversation_id: conversationId,
+    state: value.state,
+    view_checkpoint_id: viewCheckpointId,
+    ...(typeof value.effect_id === 'string' && value.effect_id !== '' ? { effect_id: value.effect_id } : {}),
   };
 }
 
-/** The current view a 409 (`action_closed` / `action_expired` / `action_terminal`) carries. */
-export function actionViewFromErrorBody(body: unknown): ActionView | null {
-  const direct = parseActionView(body);
-  if (direct !== null) return direct;
-  if (!isRecord(body)) return null;
-  for (const key of ['action', 'action_view', 'view', 'current']) {
-    const candidate = parseActionView(body[key]);
-    if (candidate !== null) return candidate;
+function parseFrozenServiceRequest(value: unknown): FrozenServiceRequest | null {
+  if (!isRecord(value)) return null;
+  if (value.method !== 'POST') return null;
+  if (value.path !== '/vto/generations' && value.path !== '/wardrobe/upload') return null;
+  if (!isRecord(value.headers)) return null;
+  let idempotencyKey: string | null = null;
+  for (const [name, headerValue] of Object.entries(value.headers)) {
+    if (name.toLowerCase() !== 'idempotency-key') continue;
+    if (typeof headerValue === 'string' && headerValue !== '' && headerValue.length <= 128) {
+      idempotencyKey = headerValue;
+    }
   }
-  return null;
+  if (idempotencyKey === null) return null;
+  if (!isRecord(value.body)) return null;
+  return {
+    method: 'POST',
+    path: value.path,
+    idempotency_key: idempotencyKey,
+    body: value.body,
+  };
 }
 
-export function parseOpenSummaries(body: unknown): OpenActionSummary[] {
-  if (!isRecord(body) || !Array.isArray(body.open)) {
-    throw new Error('The open action summaries response is not an open list');
-  }
-  const open: OpenActionSummary[] = [];
-  for (const entry of body.open) {
-    if (!isRecord(entry)) continue;
-    const conversationId = requiredString(entry.conversation_id);
-    const actionId = requiredString(entry.action_id);
-    const approvalId = requiredString(entry.approval_id);
-    const kind = requiredString(entry.kind);
-    const expiresAt = requiredString(entry.expires_at);
-    if (conversationId === null || actionId === null || approvalId === null
-      || kind === null || expiresAt === null) continue;
-    open.push({
-      conversation_id: conversationId,
-      action_id: actionId,
-      approval_id: approvalId,
-      kind,
-      expires_at: expiresAt,
-    });
-  }
-  return open;
+export function parseAllowActionResult(value: unknown): AllowActionResult | null {
+  if (!isRecord(value)) return null;
+  const base = parseActionTransition(value);
+  if (base === null) return null;
+  if (base.state !== 'allow_intent' && base.state !== 'unknown') return null;
+  const serviceRequest = parseFrozenServiceRequest(value.service_request);
+  if (serviceRequest === null) return null;
+  return {
+    ...base,
+    state: base.state,
+    service_request: serviceRequest,
+    disclosed_cost: parseCost(value.disclosed_cost),
+  };
 }
 
-export interface ServiceActionsClientConfig {
+export interface AgentActionsClientConfig {
   readonly baseUrl: string;
   readonly clientVersion: number;
   readonly getAuthToken: () => Promise<string>;
@@ -150,11 +136,12 @@ export interface ServiceActionsClientConfig {
   readonly onUnauthorized?: () => void | Promise<void>;
 }
 
-export class ServiceActionsClient {
-  readonly #config: ServiceActionsClientConfig;
+/** Agent action transitions: deny, allow-intent, record unknown, record submitted. */
+export class AgentActionsClient {
+  readonly #config: AgentActionsClientConfig;
   readonly #fetch: (url: string, init: RequestInit) => Promise<Response>;
 
-  constructor(config: ServiceActionsClientConfig) {
+  constructor(config: AgentActionsClientConfig) {
     this.#config = { ...config, baseUrl: config.baseUrl.replace(/\/$/, '') };
     this.#fetch = config.fetch ?? ((url, init) => fetch(url, init));
   }
@@ -169,8 +156,9 @@ export class ServiceActionsClient {
     });
   }
 
-  #url(path: string): string {
-    return `${this.#config.baseUrl}${path}`;
+  #url(conversationId: string, actionId: string, transition: string): string {
+    return `${this.#config.baseUrl}/chat/threads/${encodeURIComponent(conversationId)}`
+      + `/actions/${encodeURIComponent(actionId)}/${transition}`;
   }
 
   async #failure(response: Response): Promise<ActionApiError> {
@@ -180,127 +168,103 @@ export class ServiceActionsClient {
     } catch {
       body = undefined;
     }
-    const code = isRecord(body) ? requiredString(body.error) : null;
+    const code = isRecord(body) ? nonEmptyString(body.error) : null;
     if (response.status === 401 || response.status === 403) {
       try {
         await this.#config.onUnauthorized?.();
       } catch {
-        // Never hide the refused response behind the session-end handoff.
+        // The session-end handoff must not hide the refused response itself.
       }
     }
     return new ActionApiError(response.status, code, body);
   }
 
-  async getAction(actionId: string, options: { readonly signal?: AbortSignal } = {}): Promise<ActionView> {
-    const response = await this.#fetch(this.#url(`/chat/actions/${encodeURIComponent(actionId)}`), {
-      method: 'GET',
-      headers: await this.#headers(),
-      signal: options.signal,
-    });
-    if (!response.ok) throw await this.#failure(response);
-    const view = parseActionView(await response.json());
-    if (view === null) throw new Error('The action view is incomplete');
-    return view;
-  }
-
-  async decide(
+  async #send(
+    conversationId: string,
     actionId: string,
-    approvalId: string,
-    decision: 'allow' | 'deny',
+    transition: string,
+    body: unknown | undefined,
     options: { readonly signal?: AbortSignal } = {},
-  ): Promise<ActionView> {
-    const response = await this.#fetch(this.#url(`/chat/actions/${encodeURIComponent(actionId)}/decision`), {
+  ): Promise<unknown> {
+    const headers = await this.#headers(body === undefined ? {} : { 'Content-Type': 'application/json' });
+    const response = await this.#fetch(this.#url(conversationId, actionId, transition), {
       method: 'POST',
-      headers: await this.#headers({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ approval_id: approvalId, decision }),
+      headers,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: options.signal,
     });
     if (!response.ok) throw await this.#failure(response);
-    const view = parseActionView(await response.json());
-    if (view === null) throw new Error('The decision response is not an action view');
-    return view;
+    return response.json();
   }
 
-  async cancel(actionId: string, options: { readonly signal?: AbortSignal } = {}): Promise<ActionView> {
-    const response = await this.#fetch(this.#url(`/chat/actions/${encodeURIComponent(actionId)}/cancel`), {
-      method: 'POST',
-      headers: await this.#headers(),
-      signal: options.signal,
-    });
-    if (!response.ok) throw await this.#failure(response);
-    const view = parseActionView(await response.json());
-    if (view === null) throw new Error('The cancel response is not an action view');
-    return view;
-  }
-
-  /** Owner-request-driven activation repair: the Client's own bearer is used and dropped. */
-  async activate(
+  /** `open` -> terminal `declined`; calls no model or Service endpoint. */
+  async deny(
+    conversationId: string,
     actionId: string,
-    approvalId: string,
-    sourceMessageId: string,
     options: { readonly signal?: AbortSignal } = {},
-  ): Promise<ActionView> {
-    const response = await this.#fetch(this.#url(`/chat/actions/${encodeURIComponent(actionId)}/activate`), {
-      method: 'POST',
-      headers: await this.#headers({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ approval_id: approvalId, source_message_id: sourceMessageId }),
-      signal: options.signal,
-    });
-    if (!response.ok) throw await this.#failure(response);
-    const view = parseActionView(await response.json());
-    if (view === null) throw new Error('The activation response is not an action view');
-    return view;
-  }
-
-  async openSummaries(
-    conversationIds: readonly string[],
-    options: { readonly signal?: AbortSignal } = {},
-  ): Promise<OpenActionSummary[]> {
-    const response = await this.#fetch(this.#url('/chat/actions/open-summaries'), {
-      method: 'POST',
-      headers: await this.#headers({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ conversation_ids: conversationIds }),
-      signal: options.signal,
-    });
-    if (!response.ok) throw await this.#failure(response);
-    return parseOpenSummaries(await response.json());
-  }
-}
-
-/**
- * The Client's activation-repair rule: consider only the highest-`gate_seq`
- * reference per conversation whose action still claims a gate, and only when
- * that reference is `registered`. A lower sequence is never attempted while a
- * higher one is registered, proposed or activated.
- */
-export function highestGateToRepair(
-  references: readonly { readonly actionId: string; readonly approvalId: string; readonly messageId: string }[],
-  views: ReadonlyMap<string, ActionView>,
-): { readonly actionId: string; readonly approvalId: string; readonly sourceMessageId: string } | null {
-  const byAction = new Map<string, { approvalId: string; messageId: string; view: ActionView }>();
-  for (const reference of references) {
-    const view = views.get(reference.actionId);
-    if (view === undefined) continue;
-    if (!byAction.has(reference.actionId)) {
-      byAction.set(reference.actionId, {
-        approvalId: reference.approvalId,
-        messageId: reference.messageId,
-        view,
-      });
+  ): Promise<ActionTransitionReceipt> {
+    const receipt = parseActionTransition(
+      await this.#send(conversationId, actionId, 'deny', undefined, options),
+    );
+    if (receipt === null || receipt.state !== 'declined') {
+      throw new Error('The deny response is not a declined transition receipt');
     }
+    return receipt;
   }
-  let highest: { approvalId: string; messageId: string; view: ActionView } | null = null;
-  for (const entry of byAction.values()) {
-    if (highest === null || entry.view.gate_seq > highest.view.gate_seq) highest = entry;
+
+  /**
+   * Records `allow_intent` before returning the frozen Service request. From
+   * `allow_intent` or `unknown` this is an idempotent frozen-request read: the
+   * same body and ordinary key are returned without changing state. Calling it
+   * is always an explicit owner action; nothing here auto-sends on load.
+   */
+  async allow(
+    conversationId: string,
+    actionId: string,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<AllowActionResult> {
+    const result = parseAllowActionResult(
+      await this.#send(conversationId, actionId, 'allow', undefined, options),
+    );
+    if (result === null) throw new Error('The allow response has no frozen service request');
+    return result;
   }
-  if (highest === null) return null;
-  // Only the highest-gate_seq reference is ever considered. When it is not
-  // registered (proposed / activated / terminal) no lower reference is tried;
-  // Service's activated-row monotonicity is the independent backstop.
-  if (highest.view.status !== 'registered') return null;
-  return {
-    actionId: highest.view.action_id,
-    approvalId: highest.approvalId,
-    sourceMessageId: highest.messageId,
-  };
+
+  /** Records an unresolved Allow outcome after an ambiguous Service result. */
+  async reportUnknown(
+    conversationId: string,
+    actionId: string,
+    reason?: string,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<ActionTransitionReceipt> {
+    const receipt = parseActionTransition(
+      await this.#send(
+        conversationId,
+        actionId,
+        'unknown',
+        reason === undefined ? {} : { reason },
+        options,
+      ),
+    );
+    if (receipt === null || receipt.state !== 'unknown') {
+      throw new Error('The unknown response is not an unknown transition receipt');
+    }
+    return receipt;
+  }
+
+  /** Records a verified owner-bound Service acceptance and its effect id. */
+  async recordSubmitted(
+    conversationId: string,
+    actionId: string,
+    effectId: string,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<ActionTransitionReceipt> {
+    const receipt = parseActionTransition(
+      await this.#send(conversationId, actionId, 'submitted', { effect_id: effectId }, options),
+    );
+    if (receipt === null || receipt.state !== 'submitted') {
+      throw new Error('The submitted response is not a submitted transition receipt');
+    }
+    return receipt;
+  }
 }

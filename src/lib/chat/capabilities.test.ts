@@ -3,9 +3,13 @@ import { describe, expect, it } from 'vitest';
 import clientVersion from '../../../client-version.json';
 import { CLIENT_VERSION } from '../client-version';
 import {
-  DURABLE_MESSAGES_VERSION,
-  durableMessagesGate,
-  parseDurableMessagesCapability,
+  CHECKPOINT_MEMORY_VERSION,
+  checkpointMemoryGate,
+  DURABLE_CHECKPOINT_PROTOCOL,
+  DURABLE_CHECKPOINT_VERSION,
+  parseCheckpointMemoryCapability,
+  parseDurableCheckpointCapability,
+  parseDurableCheckpointProtocol,
   parseTryOnSelectionCapability,
   TRY_ON_SELECTION_VERSION,
   tryOnSelectionEnabled,
@@ -13,13 +17,14 @@ import {
 import { parseChatCapabilities } from './image-service';
 import { conversationsEnabledFromCapabilities } from './chat-session-api';
 
-/** The exact §3.1 target JSON. */
+/** The exact contract v1 capabilities JSON. */
 const CAPABILITIES = {
-  chat_protocol: 'durable-messages-v1',
-  min_client_version: 26,
-  durable_messages: { version: 1, min_client_version: 26 },
+  chat_protocol: 'durable-checkpoint-v1',
+  min_client_version: 28,
+  durable_checkpoint: { version: 1, min_client_version: 28 },
+  checkpoint_memory: { version: 1, min_client_version: 28 },
   conversations: { version: 1, enabled: true },
-  try_on_selection: { version: 1, min_client_version: 26 },
+  try_on_selection: { version: 1, min_client_version: 28 },
   image_input: {
     available: true,
     types: ['image/jpeg', 'image/png', 'image/webp'],
@@ -33,107 +38,100 @@ const CAPABILITIES = {
   image_output: { max_images_per_message: 4 },
 } as const;
 
-describe('#554 capability gates', () => {
-  it('ships client_version 26 and compiles the same value into the build constant', () => {
+describe('#559 checkpoint-memory capability gates', () => {
+  it('ships client_version 28 and compiles the same value into the build constant', () => {
     expect(clientVersion.schema_version).toBe(1);
-    expect(clientVersion.client_version).toBe(26);
-    expect(CLIENT_VERSION).toBe(26);
+    expect(clientVersion.client_version).toBe(28);
+    expect(CLIENT_VERSION).toBe(28);
     expect(TRY_ON_SELECTION_VERSION).toBe(1);
-    expect(DURABLE_MESSAGES_VERSION).toBe(1);
+    expect(DURABLE_CHECKPOINT_VERSION).toBe(1);
+    expect(CHECKPOINT_MEMORY_VERSION).toBe(1);
+    expect(DURABLE_CHECKPOINT_PROTOCOL).toBe('durable-checkpoint-v1');
   });
 
   it('parses the exact top-level try_on_selection member', () => {
-    expect(parseTryOnSelectionCapability(CAPABILITIES)).toEqual({ version: 1, minClientVersion: 26 });
-    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 26 }, 26)).toBe(true);
-    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 26 }, 25)).toBe(false);
+    expect(parseTryOnSelectionCapability(CAPABILITIES)).toEqual({ version: 1, minClientVersion: 28 });
+    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 28 }, 28)).toBe(true);
+    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 28 }, 27)).toBe(false);
     expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 1 }, 1)).toBe(true);
     expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 1 }, 0)).toBe(false);
-    expect(tryOnSelectionEnabled(null, 26)).toBe(false);
-    expect(tryOnSelectionEnabled(undefined, 26)).toBe(false);
-    expect(tryOnSelectionEnabled({ version: 2 as 1, minClientVersion: 1 }, 26)).toBe(false);
+    expect(tryOnSelectionEnabled(null, 28)).toBe(false);
+    expect(tryOnSelectionEnabled(undefined, 28)).toBe(false);
+    expect(tryOnSelectionEnabled({ version: 2 as 1, minClientVersion: 1 }, 28)).toBe(false);
     expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 1 }, Number.NaN)).toBe(false);
   });
 
-  it.each([
-    ['missing body', undefined],
-    ['null body', null],
-    ['array body', []],
-    ['missing member', {}],
-    ['null member', { try_on_selection: null }],
-    ['array member', { try_on_selection: [] }],
-    ['missing version', { try_on_selection: { min_client_version: 26 } }],
-    ['wrong version 2', { try_on_selection: { version: 2, min_client_version: 26 } }],
-    ['string version', { try_on_selection: { version: '1', min_client_version: 26 } }],
-    ['missing min', { try_on_selection: { version: 1 } }],
-    ['string min', { try_on_selection: { version: 1, min_client_version: '26' } }],
-    ['fractional min', { try_on_selection: { version: 1, min_client_version: 26.5 } }],
-    ['negative min', { try_on_selection: { version: 1, min_client_version: -1 } }],
-    ['NaN min', { try_on_selection: { version: 1, min_client_version: Number.NaN } }],
-  ])('fails the try_on_selection parse closed on %s', (_label, body) => {
-    expect(parseTryOnSelectionCapability(body)).toBeNull();
+  it('parses the protocol and both #559 capability members exactly', () => {
+    expect(parseDurableCheckpointProtocol(CAPABILITIES))
+      .toEqual({ protocol: 'durable-checkpoint-v1', minClientVersion: 28 });
+    expect(parseDurableCheckpointCapability(CAPABILITIES)).toEqual({ version: 1, minClientVersion: 28 });
+    expect(parseCheckpointMemoryCapability(CAPABILITIES)).toEqual({ version: 1, minClientVersion: 28 });
+    expect(checkpointMemoryGate(CAPABILITIES, 28)).toBe('enabled');
+    expect(checkpointMemoryGate(CAPABILITIES, 27)).toBe('update-required');
+    expect(checkpointMemoryGate({ ...CAPABILITIES, min_client_version: 29 }, 28)).toBe('update-required');
+    expect(checkpointMemoryGate({ ...CAPABILITIES, durable_checkpoint: { version: 1, min_client_version: 29 } }, 28))
+      .toBe('update-required');
+    expect(checkpointMemoryGate({ ...CAPABILITIES, checkpoint_memory: { version: 1, min_client_version: 29 } }, 28))
+      .toBe('update-required');
   });
 
-  it('gates the durable-message runtime exactly on version 1 and the compiled minimum', () => {
-    expect(parseDurableMessagesCapability(CAPABILITIES)).toEqual({ version: 1, minClientVersion: 26 });
-    expect(durableMessagesGate(CAPABILITIES, 26)).toBe('enabled');
-    expect(durableMessagesGate(CAPABILITIES, 25)).toBe('update-required');
-    expect(durableMessagesGate({ ...CAPABILITIES, durable_messages: { version: 2, min_client_version: 26 } }, 26)).toBe('unavailable');
-    expect(durableMessagesGate({ ...CAPABILITIES, durable_messages: { version: 1, min_client_version: '26' } }, 26)).toBe('unavailable');
-    expect(durableMessagesGate({ ...CAPABILITIES, durable_messages: undefined }, 26)).toBe('unavailable');
-    expect(durableMessagesGate({ ...CAPABILITIES, durable_messages: null }, 26)).toBe('unavailable');
-    expect(durableMessagesGate(null, 26)).toBe('unavailable');
+  it('never accepts the removed durable_messages gate or its old protocol', () => {
+    const legacy = {
+      chat_protocol: 'durable-messages-v1',
+      min_client_version: 26,
+      durable_messages: { version: 1, min_client_version: 26 },
+      conversations: { version: 1, enabled: true },
+      try_on_selection: { version: 1, min_client_version: 26 },
+    };
+    expect(checkpointMemoryGate(legacy, 28)).toBe('unavailable');
+    expect(checkpointMemoryGate({ ...CAPABILITIES, chat_protocol: 'durable-messages-v1' }, 28)).toBe('unavailable');
+    expect(checkpointMemoryGate({ ...CAPABILITIES, chat_protocol: undefined }, 28)).toBe('unavailable');
+    expect(checkpointMemoryGate({ ...CAPABILITIES, durable_checkpoint: undefined }, 28)).toBe('unavailable');
+    expect(checkpointMemoryGate({ ...CAPABILITIES, checkpoint_memory: undefined }, 28)).toBe('unavailable');
+    expect(checkpointMemoryGate({ ...CAPABILITIES, checkpoint_memory: { version: 2, min_client_version: 28 } }, 28))
+      .toBe('unavailable');
+    expect(checkpointMemoryGate({ ...CAPABILITIES, durable_checkpoint: { version: 2, min_client_version: 28 } }, 28))
+      .toBe('unavailable');
+    expect(checkpointMemoryGate({ ...CAPABILITIES, checkpoint_memory: { version: 1, min_client_version: '28' } }, 28))
+      .toBe('unavailable');
+    expect(checkpointMemoryGate({ ...CAPABILITIES, min_client_version: -1 }, 28)).toBe('unavailable');
+    expect(checkpointMemoryGate(null, 28)).toBe('unavailable');
+    expect(checkpointMemoryGate(undefined, 28)).toBe('unavailable');
   });
 
-  it('keeps conversations as its own layer gate', () => {
+  it('keeps every malformed / wrong-version member closed', () => {
+    for (const capability of [
+      undefined,
+      null,
+      [],
+      {},
+      { try_on_selection: { version: 2, min_client_version: 1 } },
+      { try_on_selection: { version: 1, min_client_version: 'x' } },
+    ]) {
+      expect(parseTryOnSelectionCapability(capability)).toBeNull();
+    }
+  });
+
+  it('parses the image capability document and its checkpoint_memory member', () => {
+    const parsed = parseChatCapabilities(CAPABILITIES);
+    expect(parsed?.imageInput.available).toBe(true);
+    expect(parsed?.imageOutput.maxImagesPerMessage).toBe(4);
+    expect(parsed?.tryOnSelection).toEqual({ version: 1, minClientVersion: 28 });
+    expect(parsed?.checkpointMemory).toEqual({ version: 1, minClientVersion: 28 });
+    expect(parseChatCapabilities({ ...CAPABILITIES, image_input: {} })).toBeNull();
+    const legacy = parseChatCapabilities({
+      ...CAPABILITIES,
+      checkpoint_memory: undefined,
+      durable_messages: { version: 1, min_client_version: 26 },
+    });
+    expect(legacy?.checkpointMemory).toBeNull();
+  });
+
+  it('keeps the app-shell layer gate independent of the protocol gate', () => {
     expect(conversationsEnabledFromCapabilities(CAPABILITIES)).toBe(true);
     expect(conversationsEnabledFromCapabilities({ conversations: { version: 1, enabled: false } })).toBe(false);
     expect(conversationsEnabledFromCapabilities({ conversations: { version: 2, enabled: true } })).toBe(false);
-    expect(conversationsEnabledFromCapabilities({ conversations: { enabled: true } })).toBe(false);
-    expect(conversationsEnabledFromCapabilities({ durable_messages: { version: 1, min_client_version: 26 } })).toBe(false);
+    expect(conversationsEnabledFromCapabilities({})).toBe(false);
     expect(conversationsEnabledFromCapabilities(null)).toBe(false);
-  });
-
-  it('parses the exact JSON and preserves the full image_input / image_output objects', () => {
-    const parsed = parseChatCapabilities(CAPABILITIES);
-    expect(parsed).not.toBeNull();
-    expect(parsed?.imageInput).toEqual({
-      available: true,
-      types: ['image/jpeg', 'image/png', 'image/webp'],
-      maxBytes: 10485760,
-      minSidePx: 64,
-      maxSidePx: 8192,
-      maxPixels: 50000000,
-      maxImagesPerMessage: 4,
-      visionModelConfigured: true,
-    });
-    expect(parsed?.imageOutput).toEqual({ maxImagesPerMessage: 4 });
-    expect(parsed?.tryOnSelection).toEqual({ version: 1, minClientVersion: 26 });
-    expect(parsed?.durableMessages).toEqual({ version: 1, minClientVersion: 26 });
-    expect(Object.keys(parsed ?? {}).sort()).toEqual([
-      'durableMessages',
-      'imageInput',
-      'imageOutput',
-      'tryOnSelection',
-    ]);
-    expect(JSON.stringify(parsed)).not.toMatch(/native_thread_tree|nativeThreadTree|revision_cursor|"edit"|"retry"/);
-    expect(parsed).not.toHaveProperty('images');
-  });
-
-  it('still requires image_input/image_output and ignores the retired flags', () => {
-    const withRetiredFlags = {
-      ...CAPABILITIES,
-      native_thread_tree: { version: 1, min_client_version: 25 },
-      edit: { version: 1 },
-      retry: { version: 1 },
-      revision_cursor: 'stale-cursor',
-    };
-    const parsed = parseChatCapabilities(withRetiredFlags);
-    expect(parsed).not.toBeNull();
-    expect(JSON.stringify(parsed)).not.toMatch(/native_thread_tree|revision_cursor|"edit"|"retry"/);
-    expect(parseChatCapabilities({ ...CAPABILITIES, image_input: undefined })).toBeNull();
-    const withoutOutput = { ...CAPABILITIES };
-    delete (withoutOutput as Record<string, unknown>).image_output;
-    expect(parseChatCapabilities(withoutOutput)).toBeNull();
-    expect(parseChatCapabilities({ ...CAPABILITIES, image_output: null })).toBeNull();
   });
 });

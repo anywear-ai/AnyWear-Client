@@ -8,6 +8,20 @@ import { isClientVersionRefused, useClientVersionRefusalStore } from '../store/c
 
 export const AXIOS_INSTANCE = Axios.create({ baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000' });
 
+declare module 'axios' {
+  interface AxiosRequestConfig {
+    /**
+     * Explicit opt-out of the shared one-shot no-response retry below.
+     *
+     * The Allow path has exactly one Service attempt per explicit owner
+     * action: a lost response must stay unresolved (`allow_intent`/`unknown`)
+     * until the owner retries, so it must never get a hidden second POST from
+     * this interceptor.
+     */
+    anywearNoNetworkRetry?: boolean;
+  }
+}
+
 interface RetriableRequestConfig extends InternalAxiosRequestConfig {
   anywearNetworkRetry?: boolean;
 }
@@ -80,6 +94,7 @@ AXIOS_INSTANCE.interceptors.response.use(
       && config
       && hasIdempotencyKey(config)
       && !config.anywearNetworkRetry
+      && config.anywearNoNetworkRetry !== true
       && !Axios.isCancel(error)
     ) {
       config.anywearNetworkRetry = true;

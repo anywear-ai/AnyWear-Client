@@ -1,8 +1,13 @@
-// Pure presentation conversion for the #554 durable message protocol.
+// Pure presentation conversion for the #559 accepted-checkpoint protocol.
 //
 // A stored `MessageView` becomes one `ThreadMessageLike`; nothing here
-// reconstructs a transcript, reasoning, tool event or AG-UI payload, and no
-// message is ever written back to the server from a converted value.
+// reconstructs a transcript, reasoning or internal file. The allowlisted
+// Agent DTO parts are mapped in their given order: text, image, selection,
+// root tool calls/results, task cards and action cards. No message is ever
+// written back to the server from a converted value.
+//
+// `view_checkpoint_id` is the snapshot revision and `message_id` is identity.
+// `version` is informational only and never selects an order or a page.
 
 import {
   fromThreadMessageLike,
@@ -18,6 +23,7 @@ import type {
   ChatTaskCardChild,
   ChatTaskCardPart,
   ChatActionPart,
+  ChatToolCallPart,
 } from './chat-session-api';
 
 export const ANYWEAR_IMAGE_DATA_PART = 'anywear.image';
@@ -58,8 +64,7 @@ export function chatMessageStatus(view: ChatMessageView): MessageStatus {
 }
 
 function childStatus(child: ChatTaskCardChild): MessageStatus {
-  if (child.state === 'done') return COMPLETE;
-  return child.state === 'cancelled' ? INCOMPLETE_CANCELLED : INCOMPLETE_ERROR;
+  return child.state === 'done' ? COMPLETE : INCOMPLETE_ERROR;
 }
 
 function childMessage(taskId: string, index: number, child: ChatTaskCardChild): ThreadMessage {
@@ -78,23 +83,20 @@ function childMessage(taskId: string, index: number, child: ChatTaskCardChild): 
 function taskCardPart(part: ChatTaskCardPart): ThreadMessageLikePart {
   const messages = part.children.map((child, index) => childMessage(part.task_id, index, child));
   if (part.state !== 'done') {
-    const desired = part.state === 'cancelled' ? 'cancelled' : 'error';
-    const holdsState = messages.some((message) => message.role === 'assistant'
-      && message.status.type === 'incomplete'
-      && (desired === 'cancelled' ? message.status.reason === 'cancelled' : message.status.reason !== 'cancelled'));
-    if (!holdsState) {
-      // The official task composition reads failure/cancellation from its
-      // nested message status; an empty failed task still states its outcome.
-      const status = part.state === 'cancelled' ? INCOMPLETE_CANCELLED : INCOMPLETE_ERROR;
+    const holdsFailure = messages.some((message) => message.role === 'assistant'
+      && message.status.type === 'incomplete');
+    if (!holdsFailure) {
+      // The official task composition reads failure from its nested message
+      // status; an empty failed task still states its outcome.
       const id = `${part.task_id}:state`;
       messages.push(fromThreadMessageLike({
         id,
         role: 'assistant',
         content: [],
-        status,
+        status: INCOMPLETE_ERROR,
         createdAt: MESSAGE_EPOCH,
         metadata: { custom: {} },
-      }, id, status));
+      }, id, INCOMPLETE_ERROR));
     }
   }
   const args = { title: part.title, task_id: part.task_id };
@@ -109,26 +111,46 @@ function taskCardPart(part: ChatTaskCardPart): ThreadMessageLikePart {
 }
 
 function actionPart(part: ChatActionPart, messageId: string): ThreadMessageLikePart {
-  // A tool-call-shaped app renderer keyed by approval_id, with no runtime
-  // approval object: Allow/Deny are Service REST calls in ServiceActionCard.
+  // A tool-call-shaped app renderer keyed by the immutable action_id, with no
+  // runtime approval object. Allow/Deny are Agent card transitions and, only
+  // after a durable allow_intent, a direct Service endpoint call.
   const args = {
     action_id: part.action_id,
-    approval_id: part.approval_id,
     kind: part.kind,
+    state: part.state,
+    summary: part.summary,
+    disclosed_cost: part.disclosed_cost === null
+      ? null
+      : { credits: part.disclosed_cost.credits, label: part.disclosed_cost.label },
     source_message_id: messageId,
+    legacy: part.legacy,
   };
   return {
     type: 'tool-call',
-    toolCallId: part.approval_id,
+    toolCallId: part.action_id,
     toolName: ANYWEAR_ACTION_TOOL_NAME,
     args,
     argsText: JSON.stringify(args),
-  };
+  } as unknown as ThreadMessageLikePart;
 }
 
 type ThreadMessageLikePart = Extract<ThreadMessageLike['content'], readonly unknown[]>[number];
 
-function contentPart(part: ChatMessagePart, messageId: string): ThreadMessageLikePart | null {
+function toolCallPart(part: ChatToolCallPart): ThreadMessageLikePart {
+  const args = part.args !== null && typeof part.args === 'object' && !Array.isArray(part.args)
+    ? part.args as Record<string, unknown>
+    : {};
+  return {
+    type: 'tool-call',
+    toolCallId: part.tool_call_id,
+    toolName: part.name,
+    args,
+    argsText: part.args_truncated ? '' : JSON.stringify(args),
+    ...(part.args_truncated ? { isPreliminary: false } : {}),
+  } as unknown as ThreadMessageLikePart;
+}
+
+function singlePart(part: ChatMessagePart, messageId: string): ThreadMessageLikePart | null {
   switch (part.type) {
     case 'text':
       return { type: 'text', text: part.text };
@@ -154,17 +176,81 @@ function contentPart(part: ChatMessagePart, messageId: string): ThreadMessageLik
       return taskCardPart(part);
     case 'action':
       return actionPart(part, messageId);
+    case 'tool_call':
+      return toolCallPart(part);
+    case 'tool_result':
+      return null;
     default:
       return null;
   }
 }
 
-export function toThreadMessageLike(view: ChatMessageView): ThreadMessageLike {
+/** Maps the ordered allowlisted parts; tool results attach to their root call by id. */
+function contentFromParts(parts: readonly ChatMessagePart[], messageId: string): ThreadMessageLikePart[] {
   const content: ThreadMessageLikePart[] = [];
-  for (const part of view.parts) {
-    const converted = contentPart(part, view.message_id);
-    if (converted !== null) content.push(converted);
+  const byToolCallId = new Map<string, number>();
+  for (const part of parts) {
+    if (part.type === 'tool_result') {
+      const index = byToolCallId.get(part.tool_call_id);
+      if (index === undefined) continue;
+      const call = content[index] as unknown as Record<string, unknown>;
+      // Results may arrive in a following native message; attaching the
+      // bounded text here lets the official ToolFallback render call+result.
+      content[index] = {
+        ...call,
+        result: part.text,
+        isError: part.state === 'failed',
+      } as unknown as ThreadMessageLikePart;
+      continue;
+    }
+    const mapped = singlePart(part, messageId);
+    if (mapped === null) continue;
+    content.push(mapped);
+    if (part.type === 'tool_call') {
+      byToolCallId.set(part.tool_call_id, content.length - 1);
+    }
   }
+  return content;
+}
+
+/** Ephemeral stream overlay: never durable, never part of accepted history. */
+export interface EphemeralToolActivity {
+  readonly tool_call_id: string;
+  readonly name: string;
+  readonly done: boolean;
+  readonly ok: boolean | null;
+}
+
+export interface EphemeralStreamActivity {
+  readonly replyId: string;
+  readonly text: string;
+  readonly tools: readonly EphemeralToolActivity[];
+}
+
+function ephemeralParts(activity: EphemeralStreamActivity | null | undefined, view: ChatMessageView): ThreadMessageLikePart[] {
+  if (activity === null || activity === undefined) return [];
+  if (view.message_id !== activity.replyId && view.reply_id !== activity.replyId) return [];
+  const parts: ThreadMessageLikePart[] = [];
+  for (const tool of activity.tools) {
+    parts.push({
+      type: 'tool-call',
+      toolCallId: `stream:${tool.tool_call_id}`,
+      toolName: tool.name,
+      args: {},
+      argsText: '{}',
+      ...(tool.done ? { result: tool.ok === false ? 'failed' : 'done', isError: tool.ok === false } : {}),
+    });
+  }
+  if (activity.text !== '') parts.push({ type: 'text', text: activity.text });
+  return parts;
+}
+
+export function toThreadMessageLike(
+  view: ChatMessageView,
+  ephemeral?: EphemeralStreamActivity | null,
+): ThreadMessageLike {
+  const content: ThreadMessageLikePart[] = contentFromParts(view.parts, view.message_id);
+  for (const part of ephemeralParts(ephemeral, view)) content.push(part);
   const status = chatMessageStatus(view);
   return {
     id: view.message_id,
@@ -189,10 +275,13 @@ export interface ChatBranchableItem {
   readonly parentId: string | null;
 }
 
-/** Every stored message as a branchable item; parentage is the server's. */
-export function toBranchableItems(messages: readonly ChatMessageView[]): ChatBranchableItem[] {
+/** Every accepted message as a branchable item; parentage is the server's. */
+export function toBranchableItems(
+  messages: readonly ChatMessageView[],
+  ephemeral?: EphemeralStreamActivity | null,
+): ChatBranchableItem[] {
   return messages.map((message) => ({
-    message: toThreadMessageLike(message),
+    message: toThreadMessageLike(message, ephemeral),
     parentId: message.parent_id,
   }));
 }
@@ -202,7 +291,7 @@ export interface ActiveReply {
   readonly messageId: string;
 }
 
-/** The one active reply row (pending/running) in the loaded conversation. */
+/** The one active reply (pending/running) in the loaded accepted history. */
 export function findActiveReply(messages: readonly ChatMessageView[]): ActiveReply | null {
   for (const message of messages) {
     if (message.role !== 'assistant') continue;
@@ -214,8 +303,9 @@ export function findActiveReply(messages: readonly ChatMessageView[]): ActiveRep
 }
 
 /**
- * Replaces one message with a streamed `ReplyView.message` only when its
- * version is strictly newer; a stale snapshot is ignored.
+ * Replaces one message with a streamed `ReplyView.message` from committed
+ * state. `version` is informational: it only avoids a stale stream snapshot
+ * overwriting a newer accepted read.
  */
 export function applyReplyView(
   messages: readonly ChatMessageView[],
@@ -224,7 +314,7 @@ export function applyReplyView(
   const index = messages.findIndex((message) => message.message_id === view.message.message_id);
   if (index < 0) return { messages, applied: false };
   const current = messages[index];
-  if (current === undefined || view.message.version <= current.version) {
+  if (current === undefined || view.message.version < current.version) {
     return { messages, applied: false };
   }
   const next = [...messages];
@@ -232,23 +322,77 @@ export function applyReplyView(
   return { messages: next, applied: true };
 }
 
+/**
+ * The accepted `parent_id` a new send must use: only an accepted assistant
+ * message whose accepted status is `complete` is a completed-memory checkpoint.
+ * Starting from the selected local head (or runtime parent), walk verified
+ * `parent_id` links to the nearest complete assistant; no such ancestor means
+ * an explicit root send from the empty baseline.
+ */
+export function completedAssistantParent(
+  messages: readonly ChatMessageView[],
+  startId: string | null | undefined,
+): string | null {
+  if (startId === null || startId === undefined || startId === '') return null;
+  const byId = new Map(messages.map((message) => [message.message_id, message]));
+  let current = byId.get(startId);
+  const visited = new Set<string>();
+  while (current !== undefined && !visited.has(current.message_id)) {
+    visited.add(current.message_id);
+    if (current.role === 'assistant' && current.status === 'complete') return current.message_id;
+    current = current.parent_id === null ? undefined : byId.get(current.parent_id);
+  }
+  return null;
+}
+
+/** Edit targets the accepted user_message_id (assistant-ui sourceId may be either role). */
+export function userMessageTargetForEdit(
+  messages: readonly ChatMessageView[],
+  sourceId: string | null | undefined,
+): string | null {
+  if (sourceId === null || sourceId === undefined) return null;
+  const byId = new Map(messages.map((message) => [message.message_id, message]));
+  const source = byId.get(sourceId);
+  if (source === undefined) return null;
+  if (source.role === 'user') return source.message_id;
+  if (source.parent_id === null) return null;
+  const parent = byId.get(source.parent_id);
+  return parent !== undefined && parent.role === 'user' ? parent.message_id : null;
+}
+
+/** Reload targets the accepted user message of the assistant-ui Reload source's turn. */
+export function userMessageTargetForReload(
+  messages: readonly ChatMessageView[],
+  sourceId: string | null | undefined,
+): string | null {
+  if (sourceId === null || sourceId === undefined) return null;
+  const byId = new Map(messages.map((message) => [message.message_id, message]));
+  const source = byId.get(sourceId);
+  if (source === undefined) return null;
+  if (source.role === 'user') return source.message_id;
+  if (source.parent_id === null) return null;
+  const parent = byId.get(source.parent_id);
+  return parent !== undefined && parent.role === 'user' ? parent.message_id : null;
+}
+
 export interface ChatActionReference {
   readonly actionId: string;
-  readonly approvalId: string;
   readonly kind: string;
+  readonly state: string;
   readonly messageId: string;
 }
 
-/** Every action reference in the loaded tree, in message order. */
+/** Every accepted action reference in the loaded tree, in message order. */
 export function actionReferences(messages: readonly ChatMessageView[]): ChatActionReference[] {
   const references: ChatActionReference[] = [];
   for (const message of messages) {
+    if (message.role !== 'assistant') continue;
     for (const part of message.parts) {
       if (part.type !== 'action') continue;
       references.push({
         actionId: part.action_id,
-        approvalId: part.approval_id,
         kind: part.kind,
+        state: part.state,
         messageId: message.message_id,
       });
     }

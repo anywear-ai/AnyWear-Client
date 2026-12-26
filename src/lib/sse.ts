@@ -35,6 +35,13 @@ interface SseConnectionOptions<T = unknown> {
    * stream that produced it.
    */
   isTerminal?: (data: T) => boolean;
+  /**
+   * Every parsed JSON frame, with its SSE `event` name, before the optional
+   * `eventName` filter. Callers that multiplex named events (for example the
+   * ephemeral reply stream: snapshot/status/delta/tool/done) read the name
+   * here; the single-event callback keeps its existing semantics.
+   */
+  onNamedEvent?: (event: string, data: T) => void;
   onError?: (error: unknown) => void;
   onStateChange?: (state: SseConnectionState) => void;
 }
@@ -114,10 +121,10 @@ function dispatchFrame<T>(
   onEvent: SseEventCallback<T>,
   eventName: string | undefined,
   isTerminal: ((data: T) => boolean) | undefined,
+  onNamedEvent?: (event: string, data: T) => void,
 ): boolean {
   const parsed = parseEventFrame(frame);
   if (!parsed) return false;
-  if (eventName !== undefined && parsed.event !== eventName) return false;
 
   let data: T;
   try {
@@ -126,6 +133,9 @@ function dispatchFrame<T>(
     // Malformed events are ignored; the stream remains usable.
     return false;
   }
+
+  onNamedEvent?.(parsed.event, data);
+  if (eventName !== undefined && parsed.event !== eventName) return false;
 
   onEvent(data);
   return isTerminal?.(data) === true;
@@ -198,7 +208,9 @@ export async function consumeEventStream<T>(
         const frame = buffer.slice(0, boundary);
         buffer = buffer.slice(boundary + 2);
         noteAnyFrame();
-        if (dispatchFrame(frame, onEvent, options.eventName, options.isTerminal)) return 'terminal';
+        if (dispatchFrame(frame, onEvent, options.eventName, options.isTerminal, options.onNamedEvent)) {
+          return 'terminal';
+        }
         boundary = buffer.indexOf('\n\n');
       }
       if (done) return 'ended';

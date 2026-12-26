@@ -5,9 +5,10 @@ import {
   ChatSessionClient,
   ChatSessionError,
   parseAdmissionReceipt,
-  parseMessagePage,
+  parseHistoryPage,
   parseMessageView,
   parseReplyView,
+  parseStopReceipt,
   parseThreadSummary,
   isTerminalAssistantStatus,
   conversationsEnabledFromCapabilities,
@@ -35,8 +36,12 @@ const MESSAGE_VIEW = {
   parts: [
     { type: 'text', text: 'Hello' },
     { type: 'image', image_id: '44444444-4444-4444-8444-444444444444', mime_type: 'image/webp', width: 1024, height: 1024, alt: null },
-    { type: 'task_card', task_id: 'task-1', title: 'Wardrobe scout', state: 'done', children: [] },
-    { type: 'action', action_id: '55555555-5555-4555-8555-555555555555', approval_id: '66666666-6666-4666-8666-666666666666', kind: 'vto.start' },
+    { type: 'selection_choice', kind: 'vto.start', payload: { wearable_item_ids: ['44444444-4444-4444-8444-444444444444'] } },
+    { type: 'task_card', task_id: 'task-1', title: 'Wardrobe scout', state: 'done', children: [{ role: 'assistant', text: 'One match', state: 'done' }] },
+    { type: 'action', action_id: '55555555-5555-4555-8555-555555555555', kind: 'vto.start', state: 'open', disclosed_cost: { credits: 1, label: 'one daily AI credit' }, summary: 'Try on the weekend outfit.' },
+    { type: 'tool_call', tool_call_id: 'call-1', name: 'query_wardrobe', args: { tag: 'rain' } },
+    { type: 'tool_result', tool_call_id: 'call-1', name: 'query_wardrobe', text: 'Two coats', state: 'done' },
+    { type: 'tool_call', tool_call_id: 'call-2', name: 'get_weather', args: null, args_truncated: true },
     { type: 'unknown-from-a-later-version', whatever: true },
   ],
   version: 4,
@@ -56,14 +61,14 @@ function jsonResponse(body: unknown, status = 200): Response {
 function messagesClient(fetchImpl: (url: string, init: RequestInit) => Promise<Response>) {
   return new ChatMessagesClient({
     baseUrl: 'http://agent.test/',
-    clientVersion: 26,
+    clientVersion: 28,
     getAuthToken: async () => 'token',
     fetch: fetchImpl,
   });
 }
 
-describe('#554 message DTO parsing', () => {
-  it('parses the durable ThreadSummary and rejects an incomplete one', () => {
+describe('#559 checkpoint DTO parsing', () => {
+  it('parses the ThreadSummary and rejects an incomplete one', () => {
     expect(parseThreadSummary(SUMMARY)).toMatchObject({
       thread_id: THREAD,
       title: 'A rainy weekend outfit',
@@ -77,43 +82,116 @@ describe('#554 message DTO parsing', () => {
     expect(parseThreadSummary({ ...SUMMARY, title: null })?.title).toBe('New chat');
   });
 
-  it('parses a MessageView, ignores a later-version part type and keeps the server version', () => {
+  it('parses every allowlisted part, drops unknown parts and keeps the server version', () => {
     const view = parseMessageView(MESSAGE_VIEW);
     expect(view).not.toBeNull();
     expect(view?.version).toBe(4);
     expect(view?.reply_id).toBe(REPLY);
-    expect(view?.parts.map((part) => part.type)).toEqual(['text', 'image', 'task_card', 'action']);
+    expect(view?.parts.map((part) => part.type)).toEqual([
+      'text', 'image', 'selection_choice', 'task_card', 'action', 'tool_call', 'tool_result', 'tool_call',
+    ]);
+    expect(view?.parts[4]).toEqual({
+      type: 'action',
+      action_id: '55555555-5555-4555-8555-555555555555',
+      kind: 'vto.start',
+      state: 'open',
+      disclosed_cost: { credits: 1, label: 'one daily AI credit' },
+      summary: 'Try on the weekend outfit.',
+      legacy: false,
+    });
+    expect(view?.parts[5]).toEqual({
+      type: 'tool_call', tool_call_id: 'call-1', name: 'query_wardrobe', args: { tag: 'rain' }, args_truncated: false,
+    });
+    expect(view?.parts[6]).toEqual({
+      type: 'tool_result', tool_call_id: 'call-1', name: 'query_wardrobe', text: 'Two coats', state: 'done',
+    });
+    // A bounded task card has at most one assistant-only child.
+    const taskCard = view?.parts[3] as { children?: unknown[] } | undefined;
+    expect(taskCard?.children).toHaveLength(1);
     expect(parseMessageView({ ...MESSAGE_VIEW, role: 'system' })).toBeNull();
     expect(parseMessageView({ ...MESSAGE_VIEW, version: undefined })).toBeNull();
+    // Old Service-owned action fields no longer make a card.
+    const legacy = parseMessageView({
+      ...MESSAGE_VIEW,
+      parts: [{ type: 'action', action_id: 'x', approval_id: 'y', kind: 'vto.start' }],
+    });
+    expect(legacy?.parts).toEqual([]);
+    // A migrated v7 card keeps its optional `legacy:true` marker through the DTO.
+    const migrated = parseMessageView({
+      ...MESSAGE_VIEW,
+      parts: [{
+        type: 'action',
+        action_id: 'x',
+        kind: 'wardrobe.add_item',
+        state: 'declined',
+        disclosed_cost: null,
+        summary: 'History only; no decision was recorded.',
+        legacy: true,
+      }],
+    });
+    expect(migrated?.parts).toEqual([{
+      type: 'action',
+      action_id: 'x',
+      kind: 'wardrobe.add_item',
+      state: 'declined',
+      disclosed_cost: null,
+      summary: 'History only; no decision was recorded.',
+      legacy: true,
+    }]);
+    // A union-valid selection shape is parsed; an invalid payload is dropped.
+    const selection = parseMessageView({
+      ...MESSAGE_VIEW,
+      parts: [
+        { type: 'selection_choice', kind: 'vto.start', payload: { outfit_id: 'outfit-1' } },
+        { type: 'selection_choice', kind: 'other', payload: { outfit_id: 'outfit-2' } },
+      ],
+    });
+    expect(selection?.parts).toEqual([
+      { type: 'selection_choice', kind: 'vto.start', payload: { outfit_id: 'outfit-1' } },
+    ]);
   });
 
-  it('parses a full message page with its snapshot cursor', () => {
-    const page = parseMessagePage({
-      thread_id: THREAD,
-      snapshot_seq: '9',
+  it('parses a history page only with the accepted snapshot revision', () => {
+    const page = parseHistoryPage({
+      conversation_id: THREAD,
+      view_checkpoint_id: 'checkpoint-accepted-9',
       default_head_id: MESSAGE,
       messages: [MESSAGE_VIEW, { nope: true }],
       next_cursor: 'cursor-2',
     });
-    expect(page.thread_id).toBe(THREAD);
-    expect(page.snapshot_seq).toBe('9');
+    expect(page.conversation_id).toBe(THREAD);
+    expect(page.view_checkpoint_id).toBe('checkpoint-accepted-9');
     expect(page.default_head_id).toBe(MESSAGE);
     expect(page.messages).toHaveLength(1);
     expect(page.next_cursor).toBe('cursor-2');
-    expect(() => parseMessagePage({})).toThrow();
+    // No fallback to the removed v7 snapshot_seq/thread_id shapes.
+    expect(() => parseHistoryPage({ thread_id: THREAD, snapshot_seq: '9', messages: [] })).toThrow();
+    expect(() => parseHistoryPage({ conversation_id: THREAD, messages: [] })).toThrow();
+    expect(() => parseHistoryPage({})).toThrow();
   });
 
-  it('parses a ReplyView and an AdmissionReceipt', () => {
+  it('parses a ReplyView, a StopReceipt and an AdmissionReceipt', () => {
     expect(parseReplyView({ reply_id: REPLY, conversation_id: THREAD, message: MESSAGE_VIEW })?.message.message_id).toBe(MESSAGE);
     expect(parseReplyView({ reply_id: REPLY, message: MESSAGE_VIEW })).toBeNull();
+    expect(parseStopReceipt({
+      reply_id: REPLY,
+      conversation_id: THREAD,
+      status: 'cancelled',
+      terminal: true,
+      cancelled: true,
+      message: { ...MESSAGE_VIEW, status: 'cancelled' },
+    })).toMatchObject({ status: 'cancelled', terminal: true, cancelled: true });
+    expect(parseStopReceipt({ reply_id: REPLY, status: 'cancelled' })).toBeNull();
     expect(parseAdmissionReceipt({
       conversation_id: THREAD,
+      turn_id: 'turn-1',
       user_message_id: MESSAGE,
       reply_id: REPLY,
       assistant_message_id: MESSAGE,
       duplicate: false,
     })).toEqual({
       conversation_id: THREAD,
+      turn_id: 'turn-1',
       user_message_id: MESSAGE,
       reply_id: REPLY,
       assistant_message_id: MESSAGE,
@@ -128,31 +206,34 @@ describe('#554 message DTO parsing', () => {
   });
 });
 
-describe('#554 message and reply REST requests', () => {
-  it('pages messages with bearer + client version and the cursor', async () => {
+describe('#559 checkpoint REST requests', () => {
+  it('pages accepted history with bearer + client version and the snapshot-bound cursor', async () => {
     const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
-      expect(url).toContain(`/chat/threads/${THREAD}/messages?limit=100&after=cursor-1`);
+      expect(url).toBe(`http://agent.test/chat/threads/${THREAD}/history?limit=100&cursor=cursor-1`);
       const headers = new Headers(init.headers);
       expect(headers.get('Authorization')).toBe('Bearer token');
-      expect(headers.get('X-AnyWear-Client-Version')).toBe('26');
-      return jsonResponse({ thread_id: THREAD, snapshot_seq: '9', default_head_id: null, messages: [], next_cursor: null });
+      expect(headers.get('X-AnyWear-Client-Version')).toBe('28');
+      return jsonResponse({ conversation_id: THREAD, view_checkpoint_id: 'cp-9', default_head_id: null, messages: [], next_cursor: null });
     });
-    const page = await messagesClient(fetchImpl).listMessagePage(THREAD, { after: 'cursor-1' });
-    expect(page.snapshot_seq).toBe('9');
+    const page = await messagesClient(fetchImpl).listHistoryPage(THREAD, { cursor: 'cursor-1' });
+    expect(page.view_checkpoint_id).toBe('cp-9');
   });
 
-  it('sends POST messages with the explicit parent, parts and Idempotency-Key', async () => {
+  it('sends an admission with the owner-wide key only in the Idempotency-Key header and the accepted parent', async () => {
     const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
       expect(url).toBe(`http://agent.test/chat/threads/${THREAD}/messages`);
       expect(init.method).toBe('POST');
       const headers = new Headers(init.headers);
       expect(headers.get('Idempotency-Key')).toBe('key-1');
-      expect(JSON.parse(String(init.body))).toEqual({
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      expect(body).toEqual({
         parent_id: MESSAGE,
         parts: [{ type: 'text', text: 'hello' }],
       });
+      expect(body.request_key).toBeUndefined();
       return jsonResponse({
         conversation_id: THREAD,
+        turn_id: 'turn-1',
         user_message_id: MESSAGE,
         reply_id: REPLY,
         assistant_message_id: MESSAGE,
@@ -165,18 +246,20 @@ describe('#554 message and reply REST requests', () => {
       'key-1',
     );
     expect(receipt.reply_id).toBe(REPLY);
+    expect(receipt.turn_id).toBe('turn-1');
   });
 
-  it('routes edit by sourceId with parts and reload with an empty body, both with a new key', async () => {
+  it('routes edit by accepted user message and reload with no body, both carrying their own request key', async () => {
     const calls: Array<{ url: string; body: unknown; key: string | null }> = [];
     const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
       calls.push({
         url,
-        body: JSON.parse(String(init.body)),
+        body: init.body === undefined ? undefined : JSON.parse(String(init.body)),
         key: new Headers(init.headers).get('Idempotency-Key'),
       });
       return jsonResponse({
         conversation_id: THREAD,
+        turn_id: 'turn-2',
         user_message_id: MESSAGE,
         reply_id: REPLY,
         assistant_message_id: MESSAGE,
@@ -193,46 +276,83 @@ describe('#554 message and reply REST requests', () => {
     });
     expect(calls[1]).toEqual({
       url: `http://agent.test/chat/threads/${THREAD}/messages/${MESSAGE}/reload`,
-      body: {},
+      body: undefined,
       key: 'key-reload',
     });
   });
 
-  it('posts Stop and reads the reply view', async () => {
+  it('posts Stop and reads the terminal stop receipt with its committed message', async () => {
     const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
       expect(url).toBe(`http://agent.test/chat/replies/${REPLY}/stop`);
       expect(init.method).toBe('POST');
-      return jsonResponse({ reply_id: REPLY, conversation_id: THREAD, message: { ...MESSAGE_VIEW, status: 'cancelled' } });
+      expect(init.body).toBeUndefined();
+      return jsonResponse({
+        reply_id: REPLY,
+        conversation_id: THREAD,
+        status: 'cancelled',
+        terminal: true,
+        cancelled: true,
+        message: { ...MESSAGE_VIEW, status: 'cancelled', version: 5 },
+      });
     });
     const view = await messagesClient(fetchImpl).stopReply(REPLY);
+    expect(view.status).toBe('cancelled');
+    expect(view.cancelled).toBe(true);
     expect(view.message.status).toBe('cancelled');
   });
 
-  it('reads the reply SSE frames through fetch and reports terminal', async () => {
+  it('reads the multiplexed ephemeral SSE frames and completes only on done', async () => {
     const encoder = new TextEncoder();
     const snapshot = { reply_id: REPLY, conversation_id: THREAD, message: { ...MESSAGE_VIEW, version: 5 } };
-    const done = { reply_id: REPLY, conversation_id: THREAD, message: { ...MESSAGE_VIEW, version: 6, status: 'complete' } };
+    const done = { reply_id: REPLY, conversation_id: THREAD, status: 'complete', terminal: true, view_checkpoint_id: 'cp-10' };
     const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
       expect(url).toBe(`http://agent.test/chat/replies/${REPLY}/stream`);
       expect(new Headers(init.headers).get('Accept')).toBe('text/event-stream');
       return new Response(new ReadableStream({
         start(controller) {
           controller.enqueue(encoder.encode(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`));
+          controller.enqueue(encoder.encode(`event: status\ndata: ${JSON.stringify({ reply_id: REPLY, status: 'running', terminal: false })}\n\n`));
+          controller.enqueue(encoder.encode(`event: delta\ndata: ${JSON.stringify({ reply_id: REPLY, text: 'Hel' })}\n\n`));
+          controller.enqueue(encoder.encode(`event: tool\ndata: ${JSON.stringify({ reply_id: REPLY, phase: 'start', tool_call_id: 'call-1', name: 'query_wardrobe', ok: null })}\n\n`));
           controller.enqueue(encoder.encode(`: keepalive\n\nevent: done\ndata: ${JSON.stringify(done)}\n\n`));
           controller.close();
         },
       }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
     });
-    const seen: number[] = [];
+    const seen: string[] = [];
     const outcome = await messagesClient(fetchImpl).streamReply(REPLY, {
-      onView: (view) => seen.push(view.message.version),
+      onSnapshot: (view) => seen.push(`snapshot:${view.message.version}`),
+      onStatus: (event) => seen.push(`status:${event.status}`),
+      onDelta: (event) => seen.push(`delta:${event.text}`),
+      onTool: (event) => seen.push(`tool:${event.name}:${event.phase}`),
+      onDone: (event) => seen.push(`done:${event.view_checkpoint_id}`),
     });
-    expect(outcome).toBe('terminal');
-    expect(seen).toEqual([5, 6]);
+    expect(outcome).toBe('done');
+    expect(seen).toEqual(['snapshot:5', 'status:running', 'delta:Hel', 'tool:query_wardrobe:start', 'done:cp-10']);
+  });
+
+  it('reports an SSE stream that ends without done as ended (no durable terminal)', async () => {
+    const encoder = new TextEncoder();
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(`event: status\ndata: ${JSON.stringify({ reply_id: REPLY, status: 'running', terminal: false })}\n\n`));
+        controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    let done = false;
+    const outcome = await messagesClient(fetchImpl).streamReply(REPLY, {
+      onSnapshot: () => undefined,
+      onStatus: () => undefined,
+      onDelta: () => undefined,
+      onTool: () => undefined,
+      onDone: () => { done = true; },
+    });
+    expect(outcome).toBe('ended');
+    expect(done).toBe(false);
   });
 
   it('surfaces a typed ChatSessionError with status, error code and body', async () => {
-    const fetchImpl = vi.fn(async () => jsonResponse({ error: 'reply_active', reply_id: REPLY, status: 'running' }, 409));
+    const fetchImpl = vi.fn(async () => jsonResponse({ error: 'idempotency_conflict' }, 409));
     await expect(messagesClient(fetchImpl).postMessage(
       THREAD,
       { parentId: null, parts: [{ type: 'text', text: 'x' }] },
@@ -240,13 +360,21 @@ describe('#554 message and reply REST requests', () => {
     )).rejects.toMatchObject({
       name: 'ChatSessionError',
       status: 409,
-      code: 'reply_active',
+      code: 'idempotency_conflict',
     });
     await expect(messagesClient(fetchImpl).postMessage(
       THREAD,
       { parentId: null, parts: [{ type: 'text', text: 'x' }] },
       'key',
     )).rejects.toBeInstanceOf(ChatSessionError);
+  });
+
+  it('surfaces snapshot_changed 409 with its error code for the caller to reload page 1', async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({ error: 'snapshot_changed' }, 409));
+    await expect(messagesClient(fetchImpl).listHistoryPage(THREAD, { cursor: 'cursor-2' })).rejects.toMatchObject({
+      status: 409,
+      code: 'snapshot_changed',
+    });
   });
 });
 
@@ -262,30 +390,30 @@ describe('the conversations capability gate', () => {
 });
 
 describe('ChatSessionClient thread requests', () => {
-  it('reads the keyset list with bearer + client version and the after cursor', async () => {
+  it('reads the keyset list with bearer + client version and the cursor parameter', async () => {
     const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
       void init;
-      expect(url).toContain('/chat/threads?limit=50&after=cursor-1');
+      expect(url).toContain('/chat/threads?limit=50&cursor=cursor-1');
       return jsonResponse({ threads: [SUMMARY], next_cursor: null });
     });
     const client = new ChatSessionClient({
       baseUrl: 'http://agent.test',
-      clientVersion: 26,
+      clientVersion: 28,
       getAuthToken: async () => 'token',
       fetch: fetchImpl,
     });
-    const page = await client.listThreads({ after: 'cursor-1' });
+    const page = await client.listThreads({ cursor: 'cursor-1' });
     expect(page.threads[0]?.thread_id).toBe(THREAD);
     const headers = new Headers(fetchImpl.mock.calls[0]?.[1].headers);
     expect(headers.get('Authorization')).toBe('Bearer token');
-    expect(headers.get('X-AnyWear-Client-Version')).toBe('26');
+    expect(headers.get('X-AnyWear-Client-Version')).toBe('28');
   });
 
   it('calls onUnauthorized before raising a 401', async () => {
     const onUnauthorized = vi.fn(async () => undefined);
     const client = new ChatSessionClient({
       baseUrl: 'http://agent.test',
-      clientVersion: 26,
+      clientVersion: 28,
       getAuthToken: async () => 'token',
       fetch: async () => jsonResponse({ error: 'unauthorized' }, 401),
       onUnauthorized,

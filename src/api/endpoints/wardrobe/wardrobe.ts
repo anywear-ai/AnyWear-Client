@@ -43,11 +43,12 @@ import type {
   PostWardrobeItemsItemIdArchive200,
   PostWardrobeItemsItemIdRestore200,
   PostWardrobeItemsItemIdRetag202,
-  PostWardrobeUpload202,
   PostWardrobeUploadBody,
   PostWardrobeUploadUrl200,
   PostWardrobeUploadUrlBody,
-  TaggingStatusResponse
+  TaggingStatusResponse,
+  WardrobeAddAccepted,
+  WardrobeUploadConfirmed
 } from '../../model';
 
 import { customInstance } from '../../custom-instance';
@@ -120,7 +121,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 ) => {
 
 
-      return customInstance<PostWardrobeUpload202>(
+      return customInstance<WardrobeUploadConfirmed | WardrobeAddAccepted>(
       {url: `/wardrobe/upload`, method: 'POST',
       headers: {'Content-Type': 'application/json', },
       data: postWardrobeUploadBody, signal

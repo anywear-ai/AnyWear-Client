@@ -47,9 +47,9 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe('StylistLayerHost — durable_messages capability gate', () => {
-  it('opens the layer with the honest unavailable state and no composer when durable_messages is missing', async () => {
-    useChatCapabilityStore.setState({ loaded: true, loading: false, conversationsEnabled: true, durableMessagesGate: 'unavailable' });
+describe('StylistLayerHost — checkpoint_memory capability gate', () => {
+  it('opens the layer with the honest unavailable state and no composer when checkpoint_memory is missing', async () => {
+    useChatCapabilityStore.setState({ loaded: true, loading: false, conversationsEnabled: true, checkpointMemoryGate: 'unavailable' });
     renderHost();
     fireEvent.click(screen.getByRole('button', { name: /Ask Stylist/ }));
     expect(await screen.findByText('Stylist is unavailable')).toBeInTheDocument();
@@ -57,8 +57,8 @@ describe('StylistLayerHost — durable_messages capability gate', () => {
     expect(screen.queryByRole('textbox')).toBeNull();
   });
 
-  it('shows the update-required state when the compiled Client is below the durable_messages minimum', async () => {
-    useChatCapabilityStore.setState({ loaded: true, loading: false, conversationsEnabled: true, durableMessagesGate: 'update-required' });
+  it('shows the update-required state when the compiled Client is below the checkpoint_memory minimum', async () => {
+    useChatCapabilityStore.setState({ loaded: true, loading: false, conversationsEnabled: true, checkpointMemoryGate: 'update-required' });
     renderHost();
     fireEvent.click(screen.getByRole('button', { name: /Ask Stylist/ }));
     expect(await screen.findByText('Update the app to keep using Stylist.')).toBeInTheDocument();
@@ -66,7 +66,7 @@ describe('StylistLayerHost — durable_messages capability gate', () => {
   });
 
   it('restores the launcher after dismiss and renders a list error affordance with Retry', async () => {
-    useChatCapabilityStore.setState({ loaded: true, loading: false, conversationsEnabled: true, durableMessagesGate: 'enabled' });
+    useChatCapabilityStore.setState({ loaded: true, loading: false, conversationsEnabled: true, checkpointMemoryGate: 'enabled' });
     vi.stubGlobal('fetch', vi.fn(async () => new Response('nope', { status: 500 })));
     renderHost();
     fireEvent.click(screen.getByRole('button', { name: /Ask Stylist/ }));

@@ -8,4 +8,7 @@
 export type PostWardrobeUploadBody = {
   /** The reservation this confirmation completes. Confirming the same reservation again replays the first result — including the same imageId — instead of creating a second record. */
   reservationId: string;
+} | {
+  /** An owned image to copy into a new wardrobe item. Accepts an execution-only `wardrobe_add` task through the ordinary seven-day Idempotency-Key record and answers the add_id. */
+  source_image_id: string;
 };

@@ -1,10 +1,13 @@
-// The #554 conversation host: one REST history/paging load, the admission
-// callbacks, one fetch SSE reply subscription and the real pinned
-// `useExternalStoreRuntime` adapter.
+// The #559 conversation host: accepted-checkpoint history paging, persisted
+// admission request keys, one ephemeral SSE reply subscription and the real
+// pinned `useExternalStoreRuntime` adapter.
 //
-// The server owns history, status, reply IDs and branch parentage; Service owns
-// action state. This hook owns only the live view repository, the locally
-// selected head and the optimistic user echo that lives until the 201 receipt.
+// The server owns accepted history, branch parentage, status and reply
+// identity; the durable action-card state is Agent-owned and a direct Service
+// call is only made from an explicit card action. This hook owns only the live
+// view repository, the locally selected branch head, the optimistic user echo
+// while an admission is in flight and the ephemeral stream overlay that is
+// always dropped on reload.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -21,73 +24,80 @@ import {
 
 import {
   ChatSessionError,
+  isTerminalAssistantStatus,
   type ChatMessagePage,
   type ChatMessagePart,
   type ChatMessageView,
   type ChatThreadSummary,
 } from '../../lib/chat/chat-session-api';
-import type { ChatMessagesClient } from '../../lib/chat/chat-session-api';
-import {
-  ActionApiError,
-  actionViewFromErrorBody,
-  highestGateToRepair,
-  type ActionView,
-  type OpenActionSummary,
-  type ServiceActionsClient,
-} from '../../lib/chat/actions-api';
+import type { ChatMessagesClient, ChatStreamOutcome } from '../../lib/chat/chat-session-api';
+import type { AgentActionsClient } from '../../lib/chat/actions-api';
 import type { ChatImageService } from '../../lib/chat/image-service';
+import type { AllowServiceExecutor } from '../../lib/chat/service-allow';
 import { failureFor, type ChatFailure } from '../../lib/chat/failure';
 import {
-  actionReferences,
   applyReplyView,
+  completedAssistantParent,
   findActiveReply,
   toBranchableItems,
+  userMessageTargetForEdit,
+  userMessageTargetForReload,
+  type EphemeralStreamActivity,
 } from '../../lib/chat/messages';
+import {
+  requestKeyForIntent,
+  settleIntent,
+  type ChatIntentKind,
+} from '../../lib/chat/request-key-store';
+import { useChatSessionStore } from '../../store/chatSessionStore';
 import type { VtoSelectionRequest } from '../../lib/chat/vto-selection';
 
 export interface StylistConversationClients {
   readonly messages: ChatMessagesClient;
-  readonly actions: ServiceActionsClient;
+  readonly actions: AgentActionsClient;
   readonly images: ChatImageService;
+  readonly serviceAllow: AllowServiceExecutor;
 }
 
 export type StopState = 'idle' | 'stopping' | 'failed';
 
 export interface StylistConversationState {
   readonly messages: readonly ChatMessageView[];
-  readonly snapshotSeq: string;
+  readonly viewCheckpointId: string;
   readonly defaultHeadId: string | null;
   readonly selectedHeadId: string | null;
   readonly loaded: boolean;
   readonly loading: boolean;
   readonly failure: ChatFailure;
   readonly stopState: StopState;
-  readonly actionsRefreshKey: number;
   readonly pendingAdmission: boolean;
+  readonly ephemeral: EphemeralStreamActivity | null;
+  /** Bumped on every accepted-snapshot read so reconnect opens a fresh stream. */
+  readonly streamNonce: number;
 }
 
 const INITIAL_STATE: StylistConversationState = {
   messages: [],
-  snapshotSeq: '0',
+  viewCheckpointId: '',
   defaultHeadId: null,
   selectedHeadId: null,
   loaded: false,
   loading: true,
   failure: { kind: 'none' },
   stopState: 'idle',
-  actionsRefreshKey: 0,
   pendingAdmission: false,
+  ephemeral: null,
+  streamNonce: 0,
 };
+
+/** A snapshot reload is retried a bounded number of times before surfacing the honest failure. */
+const MAX_SNAPSHOT_RELOADS = 3;
 
 function sleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
 }
 
-function newIdempotencyKey(): string {
-  return crypto.randomUUID().toLowerCase();
-}
-
-/** A transport retry reuses the exact same Idempotency-Key and body. */
+/** A transport retry reuses the exact same request key and body. */
 function isRetryableTransport(error: unknown): boolean {
   if (error instanceof ChatSessionError) {
     return error.status === 408 || error.status === 502 || error.status === 503 || error.status === 504;
@@ -108,6 +118,16 @@ async function withTransportRetry<T>(operation: () => Promise<T>): Promise<T> {
     }
   }
   throw lastError;
+}
+
+/** A definite server answer that makes the persisted key unusable for this intent. */
+function settlesRequestKey(error: unknown): boolean {
+  if (!(error instanceof ChatSessionError)) return false;
+  if (error.status === 404) return true;
+  if (error.status === 409) return error.code === 'idempotency_conflict' || error.code === 'invalid_request';
+  if (error.status === 422) return true;
+  if (error.status === 400) return true;
+  return false;
 }
 
 function asNotSent(error: unknown): MessageNotSentError {
@@ -157,6 +177,27 @@ export function partsFromAppend(message: AppendMessage): ChatMessagePart[] {
   return parts;
 }
 
+/**
+ * Replaces one accepted message's committed status from a `status` stream
+ * event (which states a committed reply-control transition, not stream text).
+ */
+function applyCommittedStatus(
+  messages: readonly ChatMessageView[],
+  replyId: string,
+  status: string,
+): readonly ChatMessageView[] {
+  if (status !== 'pending' && status !== 'running' && status !== 'complete'
+    && status !== 'failed' && status !== 'cancelled' && status !== 'expired') return messages;
+  const index = messages.findIndex((message) => message.role === 'assistant'
+    && (message.message_id === replyId || message.reply_id === replyId));
+  if (index < 0) return messages;
+  const current = messages[index];
+  if (current === undefined || current.status === status) return messages;
+  const next = [...messages];
+  next[index] = { ...current, status };
+  return next;
+}
+
 export interface UseStylistConversationOptions {
   readonly threadId: string;
   readonly isDraft: boolean;
@@ -177,11 +218,15 @@ export interface UseStylistConversationResult {
   readonly isRunning: boolean;
   readonly failure: ChatFailure;
   readonly stopState: StopState;
-  readonly actionsRefreshKey: number;
   readonly loaded: boolean;
+  /**
+   * The accepted default branch's message ids. Action cards on any other
+   * (historical sibling) branch are read-only and inert.
+   */
+  readonly actionableMessageIds: ReadonlySet<string>;
   readonly clearFailure: () => void;
   readonly reconnect: () => void;
-  readonly refreshActions: () => void;
+  readonly refreshHistory: () => void;
   readonly sendSelectionChoice: (selection: VtoSelectionRequest, parentMessageId: string) => Promise<void>;
 }
 
@@ -210,110 +255,135 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
   const onAdmittedRef = useRef(options.onAdmitted);
   const onRunningChangeRef = useRef(options.onRunningChange);
   const onRuntimeRef = useRef(options.onRuntime);
-  const onComposerTextChangeRef = useRef(options.onComposerTextChange);
   useEffect(() => {
     onMissingThreadRef.current = options.onMissingThread;
     onAdmittedRef.current = options.onAdmitted;
     onRunningChangeRef.current = options.onRunningChange;
     onRuntimeRef.current = options.onRuntime;
-    onComposerTextChangeRef.current = options.onComposerTextChange;
   });
 
-  /**
-   * Owner-request-driven activation repair: read each referenced Service
-   * action, then activate only the highest-`gate_seq` registered reference of
-   * the conversation with the Client's own bearer and the message's approval id.
-   * The repair is all-or-nothing per conversation: one unreadable ActionView
-   * could hide a higher gate_seq reference, so a failed read skips every
-   * `/activate` call in this pass. A later owner history read retries the check.
-   * Nothing is stored; without an owner request the registered row expires.
-   */
-  const repairActions = useCallback(async (messages: readonly ChatMessageView[]): Promise<void> => {
-    const references = actionReferences(messages);
-    if (references.length === 0) return;
-    const unique = [...new Map(references.map((reference) => [reference.actionId, reference])).values()];
-    const views = new Map<string, ActionView>();
-    let unresolvedRead = false;
-    await Promise.all(unique.map(async (reference) => {
-      try {
-        views.set(reference.actionId, await clients.actions.getAction(reference.actionId));
-      } catch {
-        unresolvedRead = true;
-      }
-    }));
-    if (unresolvedRead || views.size === 0) return;
-    const target = highestGateToRepair(unique, views);
-    if (target !== null) {
-      try {
-        await clients.actions.activate(target.actionId, target.approvalId, target.sourceMessageId);
-      } catch (error) {
-        if (error instanceof ActionApiError) {
-          const current = actionViewFromErrorBody(error.body);
-          if (current !== null) views.set(target.actionId, current);
-        }
-      }
-    }
-    applyState((previous) => ({ ...previous, actionsRefreshKey: previous.actionsRefreshKey + 1 }));
-  }, [applyState, clients]);
+  const intentIdentity = useCallback((
+    kind: ChatIntentKind,
+    targetId: string | null,
+    parts: readonly ChatMessagePart[],
+  ) => ({
+    subjectKey: useChatSessionStore.getState().subjectKey,
+    kind,
+    conversationId: threadId,
+    targetId,
+    parts,
+  }), [threadId]);
 
-  /** Reads every page of the conversation before one branchable repository is built. */
+  /**
+   * Reads every page of one accepted snapshot. `view_checkpoint_id` is the
+   * snapshot revision: a different revision (or any `409 snapshot_changed`)
+   * discards every collected page and reloads page 1, so two snapshots are
+   * never rendered together. `default_head_id` is the accepted default leaf.
+   */
   const loadHistory = useCallback(async (loadOptions: { readonly resetSelection: boolean }): Promise<boolean> => {
     const generation = loadGeneration.current + 1;
     loadGeneration.current = generation;
-    const collected: ChatMessageView[] = [];
-    let after: string | null = null;
-    let first: ChatMessagePage | null = null;
-    try {
-      for (;;) {
-        const page = await clients.messages.listMessagePage(threadId, { after, limit: 100 });
+    for (let attempt = 0; attempt <= MAX_SNAPSHOT_RELOADS; attempt += 1) {
+      const collected: ChatMessageView[] = [];
+      let cursor: string | null = null;
+      let conversationId: string | null = null;
+      let viewCheckpointId: string | null = null;
+      let defaultHeadId: string | null = null;
+      let reload = false;
+      try {
+        for (;;) {
+          const page: ChatMessagePage = await clients.messages.listHistoryPage(threadId, { cursor, limit: 100 });
+          if (generation !== loadGeneration.current) return false;
+          if (conversationId === null) {
+            conversationId = page.conversation_id;
+            viewCheckpointId = page.view_checkpoint_id;
+            defaultHeadId = page.default_head_id;
+          } else if (page.conversation_id !== conversationId
+            || page.view_checkpoint_id !== viewCheckpointId
+            || page.default_head_id !== defaultHeadId) {
+            // Defensive: even if a server omitted the 409, a changed snapshot
+            // between pages is never stitched together.
+            reload = true;
+            break;
+          }
+          collected.push(...page.messages);
+          if (page.next_cursor === null || page.next_cursor === cursor) break;
+          cursor = page.next_cursor;
+        }
+      } catch (error) {
         if (generation !== loadGeneration.current) return false;
-        if (first === null) first = page;
-        collected.push(...page.messages);
-        if (page.next_cursor === null || page.next_cursor === after) break;
-        after = page.next_cursor;
-      }
-    } catch (error) {
-      if (generation !== loadGeneration.current) return false;
-      if (error instanceof ChatSessionError && error.status === 404) {
-        if (!hasConversationRef.current) {
+        if (error instanceof ChatSessionError && error.status === 409 && error.code === 'snapshot_changed') {
+          reload = true;
+        } else if (error instanceof ChatSessionError && error.status === 404) {
+          if (!hasConversationRef.current) {
+            applyState((previous) => ({
+              ...previous,
+              messages: [],
+              viewCheckpointId: '',
+              defaultHeadId: null,
+              selectedHeadId: null,
+              ephemeral: null,
+              loaded: true,
+              loading: false,
+            }));
+            return false;
+          }
+          onMissingThreadRef.current?.();
+          applyState((previous) => ({ ...previous, loading: false, ephemeral: null }));
+          return false;
+        } else {
           applyState((previous) => ({
             ...previous,
-            messages: [],
-            defaultHeadId: null,
-            selectedHeadId: null,
-            loaded: true,
             loading: false,
+            ephemeral: null,
+            failure: failureFor(error),
           }));
           return false;
         }
-        onMissingThreadRef.current?.();
-        applyState((previous) => ({ ...previous, loading: false }));
+      }
+      if (reload) {
+        if (attempt === MAX_SNAPSHOT_RELOADS) {
+          applyState((previous) => ({
+            ...previous,
+            loading: false,
+            ephemeral: null,
+            failure: { kind: 'snapshot_changed' },
+          }));
+          return false;
+        }
+        continue;
+      }
+      if (viewCheckpointId === null) {
+        applyState((previous) => ({
+          ...previous,
+          loading: false,
+          ephemeral: null,
+          failure: { kind: 'failed' },
+        }));
         return false;
       }
-      applyState((previous) => ({
-        ...previous,
-        loading: false,
-        failure: failureFor(error),
-      }));
-      return false;
+      applyState((previous) => {
+        const stillExists = loadOptions.resetSelection
+          ? false
+          : previous.selectedHeadId !== null
+            && collected.some((message) => message.message_id === previous.selectedHeadId);
+        return {
+          ...previous,
+          messages: collected,
+          viewCheckpointId,
+          defaultHeadId,
+          selectedHeadId: stillExists ? previous.selectedHeadId : defaultHeadId,
+          loaded: true,
+          loading: false,
+          ephemeral: null,
+          streamNonce: previous.streamNonce + 1,
+        };
+      });
+      hasConversationRef.current = true;
+      return true;
     }
-    const defaultHeadId = first?.default_head_id ?? null;
-    applyState((previous) => ({
-      ...previous,
-      messages: collected,
-      snapshotSeq: first?.snapshot_seq ?? '0',
-      defaultHeadId,
-      selectedHeadId: loadOptions.resetSelection || previous.selectedHeadId === null
-        ? defaultHeadId
-        : previous.selectedHeadId,
-      loaded: true,
-      loading: false,
-      actionsRefreshKey: previous.actionsRefreshKey + 1,
-    }));
-    hasConversationRef.current = true;
-    void repairActions(collected);
-    return true;
-  }, [applyState, clients, repairActions, threadId]);
+    return false;
+  }, [applyState, clients, threadId]);
 
   // Initial history load (a brand-new draft has no server conversation yet).
   useEffect(() => {
@@ -326,9 +396,12 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
 
   const handleNew = useCallback(async (message: AppendMessage): Promise<void> => {
     const parts = partsFromAppend(message);
-    const key = newIdempotencyKey();
-    const parentId = message.parentId;
     const previousSelected = stateRef.current.selectedHeadId;
+    // Only an accepted complete assistant message is a completed-memory
+    // checkpoint; anything else is an explicit root send from the baseline.
+    const parentId = completedAssistantParent(stateRef.current.messages, message.parentId);
+    const identity = intentIdentity('send', parentId, parts);
+    const key = requestKeyForIntent(identity);
     const optimisticId = `optimistic:${key}`;
     const optimistic: ChatMessageView = {
       message_id: optimisticId,
@@ -351,10 +424,12 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
       pendingAdmission: true,
       failure: { kind: 'none' },
       stopState: 'idle',
+      ephemeral: null,
     }));
     try {
       await withTransportRetry(() => clients.messages.postMessage(threadId, { parentId, parts }, key));
     } catch (error) {
+      if (settlesRequestKey(error)) settleIntent(identity);
       applyState((previous) => ({
         ...previous,
         messages: previous.messages.filter((entry) => entry.message_id !== optimisticId),
@@ -364,53 +439,69 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
       }));
       throw asNotSent(error);
     }
+    settleIntent(identity);
     const wasDraft = !hasConversationRef.current;
     hasConversationRef.current = true;
-    // The 201 receipt: drop the temporary echo and rebuild from the server tree.
+    // The receipt: drop the temporary echo and rebuild from the accepted snapshot.
     applyState((previous) => ({
       ...previous,
       messages: previous.messages.filter((entry) => entry.message_id !== optimisticId),
-      selectedHeadId: previous.defaultHeadId,
+      selectedHeadId: null,
       pendingAdmission: false,
     }));
     if (wasDraft) onAdmittedRef.current?.();
     await loadHistory({ resetSelection: true });
-  }, [applyState, clients, loadHistory, threadId]);
+  }, [applyState, clients, intentIdentity, loadHistory, threadId]);
 
   const handleEdit = useCallback(async (message: AppendMessage): Promise<void> => {
     const sourceId = message.sourceId;
     if (typeof sourceId !== 'string' || sourceId === '') throw new Error('Edit is missing its source message');
-    const key = newIdempotencyKey();
+    const target = userMessageTargetForEdit(stateRef.current.messages, sourceId);
+    if (target === null) {
+      applyState((previous) => ({ ...previous, failure: { kind: 'failed' } }));
+      throw new Error('Edit target is not an accepted user message');
+    }
+    const parts = partsFromAppend(message);
+    const identity = intentIdentity('edit', target, parts);
+    const key = requestKeyForIntent(identity);
     try {
-      await withTransportRetry(() => clients.messages.editMessage(threadId, sourceId, partsFromAppend(message), key));
+      await withTransportRetry(() => clients.messages.editMessage(threadId, target, parts, key));
     } catch (error) {
+      if (settlesRequestKey(error)) settleIntent(identity);
       applyState((previous) => ({ ...previous, failure: failureFor(error) }));
       throw asNotSent(error);
     }
+    settleIntent(identity);
     applyState((previous) => ({ ...previous, failure: { kind: 'none' }, stopState: 'idle' }));
     await loadHistory({ resetSelection: true });
-  }, [applyState, clients, loadHistory, threadId]);
+  }, [applyState, clients, intentIdentity, loadHistory, threadId]);
 
   const handleReload = useCallback(async (
     parentId: string | null,
     config: { readonly sourceId?: string | null },
   ): Promise<void> => {
     void parentId;
-    const sourceId = config.sourceId;
-    if (typeof sourceId !== 'string' || sourceId === '') throw new Error('Reload is missing config.sourceId');
-    const key = newIdempotencyKey();
+    const target = userMessageTargetForReload(stateRef.current.messages, config.sourceId);
+    if (target === null) {
+      applyState((previous) => ({ ...previous, failure: { kind: 'failed' } }));
+      return;
+    }
+    const identity = intentIdentity('reload', target, []);
+    const key = requestKeyForIntent(identity);
     try {
-      await withTransportRetry(() => clients.messages.reloadMessage(threadId, sourceId, key));
+      await withTransportRetry(() => clients.messages.reloadMessage(threadId, target, key));
     } catch (error) {
+      if (settlesRequestKey(error)) settleIntent(identity);
       // The runtime's Reload button invokes startRun without a catch; surface
       // the typed failure here and keep the prior repository intact rather than
       // leaving an unhandled rejection on the page.
       applyState((previous) => ({ ...previous, failure: failureFor(error) }));
       return;
     }
+    settleIntent(identity);
     applyState((previous) => ({ ...previous, failure: { kind: 'none' }, stopState: 'idle' }));
     await loadHistory({ resetSelection: true });
-  }, [applyState, clients, loadHistory, threadId]);
+  }, [applyState, clients, intentIdentity, loadHistory, threadId]);
 
   const handleCancel = useCallback(async (): Promise<void> => {
     const active = findActiveReply(stateRef.current.messages);
@@ -418,9 +509,14 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     applyState((previous) => ({ ...previous, stopState: 'stopping' }));
     try {
       // Stop POST first; only the server's terminal answer ends the local read.
-      const view = await clients.messages.stopReply(active.replyId);
+      // Stop never cancels an accepted Service effect.
+      const receipt = await clients.messages.stopReply(active.replyId);
       applyState((previous) => {
-        const merged = applyReplyView(previous.messages, view);
+        const merged = applyReplyView(previous.messages, {
+          reply_id: receipt.reply_id,
+          conversation_id: receipt.conversation_id,
+          message: receipt.message,
+        });
         return {
           ...previous,
           messages: merged.applied ? merged.messages : previous.messages,
@@ -428,7 +524,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
           failure: { kind: 'none' },
         };
       });
-      await loadHistory({ resetSelection: true });
+      await loadHistory({ resetSelection: false });
     } catch (error) {
       applyState((previous) => ({ ...previous, stopState: 'failed', failure: failureFor(error) }));
     }
@@ -442,43 +538,113 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
       ? { outfit_id: selection.outfit_id }
       : { wearable_item_ids: [...selection.wearable_item_ids] };
     const parts: ChatMessagePart[] = [{ type: 'selection_choice', kind: 'vto.start', payload }];
-    const key = newIdempotencyKey();
+    const parentId = completedAssistantParent(stateRef.current.messages, parentMessageId);
+    const identity = intentIdentity('send', parentId, parts);
+    const key = requestKeyForIntent(identity);
     try {
       await withTransportRetry(() => clients.messages.postMessage(
         threadId,
-        { parentId: parentMessageId, parts },
+        { parentId, parts },
         key,
       ));
     } catch (error) {
+      if (settlesRequestKey(error)) settleIntent(identity);
       applyState((previous) => ({ ...previous, failure: failureFor(error) }));
       throw error;
     }
+    settleIntent(identity);
     applyState((previous) => ({ ...previous, failure: { kind: 'none' }, stopState: 'idle' }));
     await loadHistory({ resetSelection: true });
-  }, [applyState, clients, loadHistory, threadId]);
+  }, [applyState, clients, intentIdentity, loadHistory, threadId]);
 
   const activeReply = useMemo(() => findActiveReply(state.messages), [state.messages]);
   const activeReplyId = state.loaded ? activeReply?.replyId ?? null : null;
   const isRunning = activeReply !== null || state.pendingAdmission;
+  const actionableMessageIds = useMemo<ReadonlySet<string>>(() => {
+    const ids = new Set<string>();
+    if (state.defaultHeadId === null) return ids;
+    const byId = new Map(state.messages.map((message) => [message.message_id, message]));
+    let current = byId.get(state.defaultHeadId);
+    while (current !== undefined && !ids.has(current.message_id)) {
+      ids.add(current.message_id);
+      current = current.parent_id === null ? undefined : byId.get(current.parent_id);
+    }
+    return ids;
+  }, [state.messages, state.defaultHeadId]);
 
-  // One fetch SSE subscription per active reply. A reconnect is a new GET
-  // (its first event is a full snapshot); there is no Last-Event-ID or replay.
+  // One ephemeral fetch SSE subscription per active reply. It is never the
+  // durable authority: deltas/tools live only in `state.ephemeral`, every
+  // reconnect first re-reads accepted history, and `done` (sent only after the
+  // terminal visible pointer commit) triggers that accepted re-read as well.
   useEffect(() => {
     if (activeReplyId === null) return undefined;
     let cancelled = false;
     const controller = new AbortController();
+    const activeId = activeReplyId;
     const run = async (): Promise<void> => {
       let attempt = 0;
+      let statusRequestedReload = false;
       while (!cancelled) {
-        let outcome: 'terminal' | 'ended' | null = null;
+        let outcome: ChatStreamOutcome | null = null;
         try {
-          outcome = await clients.messages.streamReply(activeReplyId, {
+          outcome = await clients.messages.streamReply(activeId, {
             signal: controller.signal,
-            onView: (view) => {
+            onSnapshot: (view) => {
+              if (cancelled) return;
               applyState((previous) => {
                 const merged = applyReplyView(previous.messages, view);
-                return merged.applied ? { ...previous, messages: merged.messages } : previous;
+                return {
+                  ...previous,
+                  messages: merged.applied ? merged.messages : previous.messages,
+                  ephemeral: null,
+                };
               });
+            },
+            onStatus: (event) => {
+              if (cancelled) return;
+              applyState((previous) => ({
+                ...previous,
+                messages: applyCommittedStatus(previous.messages, event.reply_id, event.status),
+              }));
+              if (isTerminalAssistantStatus(event.status) && !statusRequestedReload) {
+                statusRequestedReload = true;
+                void loadHistory({ resetSelection: false });
+              }
+            },
+            onDelta: (event) => {
+              if (cancelled) return;
+              applyState((previous) => {
+                const base = previous.ephemeral?.replyId === event.reply_id
+                  ? previous.ephemeral
+                  : { replyId: event.reply_id, text: '', tools: [] };
+                return {
+                  ...previous,
+                  ephemeral: { ...base, text: base.text + event.text },
+                };
+              });
+            },
+            onTool: (event) => {
+              if (cancelled) return;
+              applyState((previous) => {
+                const base = previous.ephemeral?.replyId === event.reply_id
+                  ? previous.ephemeral
+                  : { replyId: event.reply_id, text: '', tools: [] };
+                const tools = [...base.tools];
+                const index = tools.findIndex((tool) => tool.tool_call_id === event.tool_call_id);
+                const nextTool = {
+                  tool_call_id: event.tool_call_id,
+                  name: event.name,
+                  done: event.phase === 'end',
+                  ok: event.phase === 'end' ? event.ok : null,
+                };
+                if (index >= 0) tools[index] = nextTool;
+                else tools.push(nextTool);
+                return { ...previous, ephemeral: { ...base, tools } };
+              });
+            },
+            onDone: () => {
+              // `done` is only sent after the accepted visible pointer commit;
+              // the accepted re-read after the stream ends is what is rendered.
             },
           });
         } catch (error) {
@@ -488,15 +654,20 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
             return;
           }
           if (error instanceof ChatSessionError && error.status === 404) {
-            await loadHistory({ resetSelection: true });
+            await loadHistory({ resetSelection: false });
             return;
           }
         }
         if (cancelled) return;
-        if (outcome === 'terminal') {
-          await loadHistory({ resetSelection: true });
+        if (outcome === 'done') {
+          applyState((previous) => ({ ...previous, ephemeral: null }));
+          await loadHistory({ resetSelection: false });
           return;
         }
+        // The stream ended or dropped without `done`: re-read the accepted
+        // snapshot (dropping all ephemeral text/tools) and then reconnect.
+        await loadHistory({ resetSelection: false });
+        if (cancelled) return;
         attempt += 1;
         await sleep(Math.min(500 * (2 ** Math.min(attempt, 4)), 8_000));
       }
@@ -506,21 +677,25 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
       cancelled = true;
       controller.abort();
     };
-  }, [activeReplyId, applyState, clients, loadHistory]);
+  }, [activeReplyId, applyState, clients, loadHistory, state.streamNonce]);
 
   useEffect(() => {
     onRunningChangeRef.current?.(isRunning);
   }, [isRunning]);
 
   const items = useMemo<readonly { message: ThreadMessageLike; parentId: string | null }[]>(
-    () => toBranchableItems(state.messages),
-    [state.messages],
+    () => toBranchableItems(state.messages, state.ephemeral),
+    [state.messages, state.ephemeral],
   );
+  const selectedHeadId = state.selectedHeadId !== null
+    && items.some((item) => item.message.id === state.selectedHeadId)
+    ? state.selectedHeadId
+    : state.defaultHeadId;
   const messageRepository = useMemo(
     () => ExportedMessageRepository.fromBranchableArray(items, {
-      headId: state.selectedHeadId ?? state.defaultHeadId,
+      headId: selectedHeadId ?? undefined,
     }),
-    [items, state.selectedHeadId, state.defaultHeadId],
+    [items, selectedHeadId],
   );
   const setMessages = useCallback((): void => {
     // View state only: branch switching is local and never a persisted write.
@@ -579,8 +754,9 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
   }, [options.initialComposerText, runtime]);
   useEffect(() => {
     if (options.onComposerTextChange === undefined) return undefined;
+    const onChange = options.onComposerTextChange;
     return runtime.thread.composer.subscribe(() => {
-      onComposerTextChangeRef.current?.(runtime.thread.composer.getState().text);
+      onChange(runtime.thread.composer.getState().text);
     });
   }, [options.onComposerTextChange, runtime]);
 
@@ -590,25 +766,25 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
       : { ...previous, failure: { kind: 'none' } }));
   }, [applyState]);
   const reconnect = useCallback((): void => {
-    applyState((previous) => ({ ...previous, failure: { kind: 'none' } }));
-    void loadHistory({ resetSelection: true });
+    applyState((previous) => ({ ...previous, failure: { kind: 'none' }, loading: true }));
+    void loadHistory({ resetSelection: false });
   }, [applyState, loadHistory]);
-  const refreshActions = useCallback((): void => {
-    applyState((previous) => ({ ...previous, actionsRefreshKey: previous.actionsRefreshKey + 1 }));
-  }, [applyState]);
+  const refreshHistory = useCallback((): void => {
+    void loadHistory({ resetSelection: false });
+  }, [loadHistory]);
 
   return {
     runtime,
     isRunning,
     failure: state.failure,
     stopState: state.stopState,
-    actionsRefreshKey: state.actionsRefreshKey,
     loaded: state.loaded,
+    actionableMessageIds,
     clearFailure,
     reconnect,
-    refreshActions,
+    refreshHistory,
     sendSelectionChoice,
   };
 }
 
-export type { ChatThreadSummary, OpenActionSummary };
+export type { ChatThreadSummary };

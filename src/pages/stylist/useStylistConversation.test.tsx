@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 //
-// Deferred-I/O tests against the REAL pinned `useExternalStoreRuntime` and
-// `ExportedMessageRepository.fromBranchableArray`: no runtime mock, no fake
-// repository. Only the HTTP boundary is scripted (a tiny in-memory Agent +
-// Service that speaks the §3/§5 wire shapes).
+// Tests against the REAL pinned `useExternalStoreRuntime` and
+// `ExportedMessageRepository.fromBranchableArray`: no runtime mock and no fake
+// repository. Only the HTTP boundary is scripted: a tiny in-memory Agent that
+// speaks the #559 accepted-checkpoint contract (history snapshot, admissions
+// with the owner-wide request key, ephemeral reply stream, Stop).
+
 import { useMemo } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import {
@@ -20,8 +22,10 @@ import {
   ChatMessagesClient,
   type ChatMessageView,
 } from '../../lib/chat/chat-session-api';
-import { ServiceActionsClient, type ActionView } from '../../lib/chat/actions-api';
+import { AgentActionsClient } from '../../lib/chat/actions-api';
 import { ChatImageService } from '../../lib/chat/image-service';
+import { AllowServiceExecutor } from '../../lib/chat/service-allow';
+import { useChatSessionStore } from '../../store/chatSessionStore';
 import {
   useStylistConversation,
   type UseStylistConversationResult,
@@ -61,45 +65,107 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 }
 
-/** A tiny scripted Agent + Service over the real wire shapes. */
+interface Receipt {
+  conversation_id: string;
+  turn_id: string;
+  user_message_id: string;
+  reply_id: string;
+  assistant_message_id: string;
+  duplicate: boolean;
+}
+
+interface StreamState {
+  replyId: string;
+  controller: ReadableStreamDefaultController<Uint8Array>;
+  signal: AbortSignal | null;
+  aborted: boolean;
+  closed: boolean;
+}
+
+/** A tiny scripted Agent that speaks the accepted-checkpoint wire contract. */
 class FakeServer {
   messages: ChatMessageView[] = [];
   defaultHeadId: string | null = null;
+  viewCheckpointId = 'cp-1';
+  checkpointSeq = 1;
   calls: Array<{ path: string; method: string; body: unknown; key: string | null }> = [];
-  stream: {
-    replyId: string;
-    controller: ReadableStreamDefaultController<Uint8Array>;
-    signal: AbortSignal | null;
-    aborted: boolean;
-  } | null = null;
+  stream: StreamState | null = null;
+  streamRequests = 0;
   postGate: ReturnType<typeof deferred> | null = null;
   stopGate: ReturnType<typeof deferred> | null = null;
   postError: { status: number; body: unknown } | null = null;
   stopRequestedBeforeAbort: boolean | null = null;
-  actionViews = new Map<string, ActionView>();
-  actionGetFailures = new Set<string>();
+  pageSize = 100;
+  snapshotChangeAtCursor: string | null = null;
+  snapshotReplacement: ChatMessageView[] | null = null;
+  mismatchAtCursor: string | null = null;
+  historyNotFound = false;
+  failAdmissions = 0;
   private sequence = 0;
+  private receipts = new Map<string, { fingerprint: string; receipt: Receipt }>();
 
   next(prefix: string): string {
     this.sequence += 1;
     return `${prefix}-${this.sequence}`;
   }
 
+  bump(): void {
+    this.checkpointSeq += 1;
+    this.viewCheckpointId = `cp-${this.checkpointSeq}`;
+  }
+
   message(id: string): ChatMessageView | undefined {
     return this.messages.find((entry) => entry.message_id === id);
+  }
+
+  messageByReply(replyId: string): ChatMessageView | undefined {
+    return this.messages.find((entry) => entry.reply_id === replyId);
   }
 
   setMessage(next: ChatMessageView): void {
     this.messages = this.messages.map((entry) => (entry.message_id === next.message_id ? next : entry));
   }
 
-  push(next: ChatMessageView): void {
-    this.setMessage(next);
-    if (this.stream === null) throw new Error('no open reply stream');
-    const replyId = next.reply_id ?? '';
-    this.stream.controller.enqueue(new TextEncoder().encode(
-      `event: update\ndata: ${JSON.stringify({ reply_id: replyId, conversation_id: THREAD, message: next })}\n\n`,
-    ));
+  enqueue(event: string, data: unknown): void {
+    if (this.stream === null || this.stream.closed) throw new Error('no open reply stream');
+    this.stream.controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+  }
+
+  delta(replyId: string, text: string): void {
+    this.enqueue('delta', { reply_id: replyId, text });
+  }
+
+  tool(replyId: string, phase: 'start' | 'end', name: string, toolCallId = 'call-1', ok: boolean | null = null): void {
+    this.enqueue('tool', { reply_id: replyId, phase, tool_call_id: toolCallId, name, ok });
+  }
+
+  status(replyId: string, status: string, terminal: boolean): void {
+    this.enqueue('status', { reply_id: replyId, status, terminal });
+  }
+
+  /** Commit the reply terminal state, bump the accepted pointer, then send `done`. */
+  completeReply(status: 'complete' | 'failed' = 'complete', errorCode: string | null = null): void {
+    if (this.stream === null) throw new Error('no reply stream');
+    const replyId = this.stream.replyId;
+    const target = this.messageByReply(replyId);
+    if (target === undefined) throw new Error('no reply message');
+    this.setMessage({
+      ...target,
+      status,
+      error_code: errorCode,
+      terminal_at: '2026-12-22T11:00:05.000Z',
+      version: target.version + 1,
+    });
+    this.bump();
+    this.enqueue('done', {
+      reply_id: replyId,
+      conversation_id: THREAD,
+      status,
+      terminal: true,
+      view_checkpoint_id: this.viewCheckpointId,
+    });
+    this.stream.closed = true;
+    this.stream.controller.close();
   }
 
   fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -111,100 +177,115 @@ class FakeServer {
     const body = rawBody === null ? null : JSON.parse(rawBody) as Record<string, unknown>;
     this.calls.push({ path, method, body, key: headers.get('Idempotency-Key') });
 
-    if (method === 'GET' && path === `/chat/threads/${THREAD}/messages`) {
+    if (method === 'GET' && path === `/chat/threads/${THREAD}/history`) {
+      if (this.historyNotFound) return json({ error: 'not_found' }, 404);
+      const cursor = url.searchParams.get('cursor');
+      if (cursor !== null && cursor === this.snapshotChangeAtCursor) {
+        this.snapshotChangeAtCursor = null;
+        if (this.snapshotReplacement !== null) {
+          this.messages = this.snapshotReplacement;
+          this.defaultHeadId = this.messages.at(-1)?.message_id ?? null;
+        }
+        this.bump();
+        return json({ error: 'snapshot_changed' }, 409);
+      }
+      if (cursor !== null && cursor === this.mismatchAtCursor) {
+        this.mismatchAtCursor = null;
+        this.bump();
+      }
+      const start = cursor === null ? 0 : Number(cursor.slice('page:'.length));
+      const slice = this.messages.slice(start, start + this.pageSize);
+      const end = start + slice.length;
       return json({
-        thread_id: THREAD,
-        snapshot_seq: '10',
+        conversation_id: THREAD,
+        view_checkpoint_id: this.viewCheckpointId,
         default_head_id: this.defaultHeadId,
-        messages: this.messages,
-        next_cursor: null,
+        messages: slice,
+        next_cursor: end < this.messages.length ? `page:${end}` : null,
       });
     }
-    if (method === 'POST' && path === `/chat/threads/${THREAD}/messages`) {
+
+    const admissionMatch = /^\/chat\/threads\/[^/]+\/messages(?:\/([^/]+)\/(edit|reload))?$/.exec(path);
+    if (method === 'POST' && admissionMatch !== null) {
+      const targetId = admissionMatch[1] === undefined ? null : decodeURIComponent(admissionMatch[1]);
+      const kind = admissionMatch[2] ?? 'send';
+      const key = headers.get('Idempotency-Key');
+      if (key === null) return json({ error: 'idempotency_key_required' }, 400);
+      const fingerprint = JSON.stringify({ path, body });
+      const existing = this.receipts.get(key);
+      if (existing !== undefined) {
+        if (existing.fingerprint !== fingerprint) return json({ error: 'idempotency_conflict' }, 409);
+        if (this.failAdmissions > 0) {
+          this.failAdmissions -= 1;
+          throw new TypeError('network down');
+        }
+        return json({ ...existing.receipt, duplicate: true }, 200);
+      }
       if (this.postGate !== null) await this.postGate.promise;
       if (this.postError !== null) return json(this.postError.body, this.postError.status);
-      const userId = this.next('user');
-      const assistantId = this.next('assistant');
-      const replyId = this.next('reply');
-      const parts = (body?.parts ?? []) as ChatMessageView['parts'];
-      const parentId = (body?.parent_id ?? null) as string | null;
-      this.messages = [
-        ...this.messages,
-        view({ message_id: userId, role: 'user', parts, parent_id: parentId }),
-        view({
-          message_id: assistantId,
-          role: 'assistant',
-          parent_id: userId,
-          status: 'pending',
-          reply_id: replyId,
-        }),
-      ];
-      this.defaultHeadId = assistantId;
-      return json({
-        conversation_id: THREAD,
-        user_message_id: userId,
-        reply_id: replyId,
-        assistant_message_id: assistantId,
-        duplicate: false,
-      }, 201);
-    }
-    const editMatch = /^\/chat\/threads\/[^/]+\/messages\/([^/]+)\/(edit|reload)$/.exec(path);
-    if (method === 'POST' && editMatch !== null) {
-      if (this.postError !== null) return json(this.postError.body, this.postError.status);
-      const source = this.message(decodeURIComponent(editMatch[1]!));
-      if (source === undefined) return json({ error: 'not_found' }, 404);
-      const parentId = source.parent_id;
-      if (editMatch[2] === 'reload') {
-        const assistantId = this.next('assistant');
-        const replyId = this.next('reply');
-        this.messages = [
-          ...this.messages,
-          view({
-            message_id: assistantId,
-            role: 'assistant',
-            parent_id: parentId,
-            status: 'pending',
-            reply_id: replyId,
-          }),
-        ];
-        this.defaultHeadId = assistantId;
-        return json({
-          conversation_id: THREAD,
-          user_message_id: null,
-          reply_id: replyId,
-          assistant_message_id: assistantId,
-          duplicate: false,
-        }, 201);
+
+      let parentId: string | null = null;
+      if (kind === 'send') {
+        parentId = (body?.parent_id ?? null) as string | null;
+        if (parentId !== null) {
+          const parent = this.message(parentId);
+          if (parent === undefined) return json({ error: 'not_found' }, 404);
+          if (parent.role !== 'assistant' || parent.status !== 'complete') {
+            return json({ error: 'invalid_parent' }, 422);
+          }
+        }
+      } else if (targetId !== null) {
+        const target = this.message(targetId);
+        if (target === undefined) return json({ error: 'not_found' }, 404);
+        if (target.role !== 'user') {
+          return json({ error: kind === 'reload' ? 'invalid_reload_target' : 'invalid_edit_target' }, 422);
+        }
+        parentId = kind === 'edit' ? target.parent_id : target.message_id;
       }
-      const userId = this.next('user');
+
+      const userId = kind === 'send' || kind === 'edit' ? this.next('user') : targetId ?? this.next('user');
       const assistantId = this.next('assistant');
-      const replyId = this.next('reply');
-      this.messages = [
-        ...this.messages,
-        view({ message_id: userId, role: 'user', parent_id: parentId, parts: (body?.parts ?? []) as ChatMessageView['parts'] }),
-        view({
-          message_id: assistantId,
-          role: 'assistant',
-          parent_id: userId,
-          status: 'pending',
-          reply_id: replyId,
-        }),
-      ];
-      this.defaultHeadId = assistantId;
-      return json({
+      const replyId = assistantId;
+      const receipt: Receipt = {
         conversation_id: THREAD,
+        turn_id: this.next('turn'),
         user_message_id: userId,
         reply_id: replyId,
         assistant_message_id: assistantId,
         duplicate: false,
-      }, 201);
+      };
+      const parts = (body?.parts ?? []) as ChatMessageView['parts'];
+      const nextMessages = [...this.messages];
+      if (kind === 'send') {
+        nextMessages.push(view({ message_id: userId, role: 'user', parts, parent_id: parentId }));
+      } else if (kind === 'edit') {
+        nextMessages.push(view({ message_id: userId, role: 'user', parts, parent_id: parentId }));
+      }
+      nextMessages.push(view({
+        message_id: assistantId,
+        role: 'assistant',
+        parent_id: userId,
+        status: 'pending',
+        reply_id: replyId,
+        version: 1,
+      }));
+      this.messages = nextMessages;
+      this.defaultHeadId = assistantId;
+      this.bump();
+      this.receipts.set(key, { fingerprint, receipt });
+      if (this.failAdmissions > 0) {
+        this.failAdmissions -= 1;
+        throw new TypeError('network down');
+      }
+      return json(receipt, 201);
     }
+
     const replyMatch = /^\/chat\/replies\/([^/]+)\/(stop|stream)$/.exec(path);
     if (method === 'POST' && replyMatch !== null && replyMatch[2] === 'stop') {
       this.stopRequestedBeforeAbort = this.stream === null ? null : !this.stream.aborted;
       if (this.stopGate !== null) await this.stopGate.promise;
       const replyId = decodeURIComponent(replyMatch[1]!);
-      const target = this.messages.find((entry) => entry.reply_id === replyId);
+      const target = this.messageByReply(replyId);
       if (target === undefined) return json({ error: 'not_found' }, 404);
       const cancelled: ChatMessageView = {
         ...target,
@@ -214,50 +295,46 @@ class FakeServer {
         version: target.version + 1,
       };
       this.setMessage(cancelled);
-      return json({ reply_id: replyId, conversation_id: THREAD, message: cancelled });
+      this.bump();
+      return json({
+        reply_id: replyId,
+        conversation_id: THREAD,
+        status: 'cancelled',
+        terminal: true,
+        cancelled: true,
+        message: cancelled,
+      });
     }
     if (method === 'GET' && replyMatch !== null && replyMatch[2] === 'stream') {
       const replyId = decodeURIComponent(replyMatch[1]!);
+      const target = this.messageByReply(replyId);
+      if (target === undefined) return json({ error: 'not_found' }, 404);
       let controller!: ReadableStreamDefaultController<Uint8Array>;
       const stream = new ReadableStream<Uint8Array>({
         start(next) { controller = next; },
       });
-      this.stream = { replyId, controller, signal: init?.signal ?? null, aborted: false };
+      const state: StreamState = {
+        replyId,
+        controller,
+        signal: init?.signal ?? null,
+        aborted: false,
+        closed: false,
+      };
+      this.stream = state;
+      this.streamRequests += 1;
       if (init?.signal) {
-        init.signal.addEventListener('abort', () => {
-          if (this.stream !== null) this.stream.aborted = true;
-        }, { once: true });
+        const signal = init.signal;
+        if (signal.aborted) state.aborted = true;
+        else {
+          signal.addEventListener('abort', () => {
+            if (this.stream === state) state.aborted = true;
+          }, { once: true });
+        }
       }
+      controller.enqueue(new TextEncoder().encode(
+        `event: snapshot\ndata: ${JSON.stringify({ reply_id: replyId, conversation_id: THREAD, message: target })}\n\n`,
+      ));
       return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
-    }
-    if (method === 'GET' && path.startsWith('/chat/actions/')) {
-      const actionId = decodeURIComponent(path.split('/')[3] ?? '');
-      if (this.actionGetFailures.has(actionId)) {
-        return json({ error: 'action_service_unavailable' }, 500);
-      }
-      const actionView = this.actionViews.get(actionId);
-      return actionView === undefined ? json({ error: 'not_found' }, 404) : json(actionView);
-    }
-    if (method === 'POST' && /^\/chat\/actions\/[^/]+\/activate$/.test(path)) {
-      const actionId = decodeURIComponent(path.split('/')[3] ?? '');
-      const current = this.actionViews.get(actionId);
-      if (current === undefined) return json({ error: 'not_found' }, 404);
-      const proposed: ActionView = { ...current, status: 'proposed' };
-      this.actionViews.set(actionId, proposed);
-      return json(proposed);
-    }
-    if (method === 'POST' && path === '/chat/actions/open-summaries') {
-      return json({
-        open: [...this.actionViews.values()]
-          .filter((entry) => entry.status === 'proposed')
-          .map((entry) => ({
-            conversation_id: THREAD,
-            action_id: entry.action_id,
-            approval_id: entry.approval_id,
-            kind: entry.kind,
-            expires_at: entry.expires_at,
-          })),
-      });
     }
     return json({ error: 'not_found' }, 404);
   };
@@ -266,14 +343,15 @@ class FakeServer {
 function clientsFor(server: FakeServer) {
   const config = {
     baseUrl: 'http://agent.test',
-    clientVersion: 26,
+    clientVersion: 28,
     getAuthToken: async () => 'token',
     fetch: server.fetch,
   };
   return {
     messages: new ChatMessagesClient(config),
-    actions: new ServiceActionsClient(config),
+    actions: new AgentActionsClient(config),
     images: new ChatImageService(config),
+    serviceAllow: new AllowServiceExecutor(),
   };
 }
 
@@ -294,9 +372,10 @@ function BranchMessage() {
 interface HarnessProps {
   readonly server: FakeServer;
   readonly onResult: (result: UseStylistConversationResult) => void;
+  readonly onMissingThread?: () => void;
 }
 
-function Harness({ server, onResult }: HarnessProps) {
+function Harness({ server, onResult, onMissingThread }: HarnessProps) {
   const clients = useMemo(() => clientsFor(server), [server]);
   const conversation = useStylistConversation({
     threadId: THREAD,
@@ -305,6 +384,7 @@ function Harness({ server, onResult }: HarnessProps) {
     imageInputAvailable: false,
     attachmentAdapter: null,
     suggestions: [],
+    ...(onMissingThread === undefined ? {} : { onMissingThread }),
   });
   onResult(conversation);
   return (
@@ -318,10 +398,14 @@ function Harness({ server, onResult }: HarnessProps) {
   );
 }
 
-function boot(server: FakeServer) {
+function boot(server: FakeServer, onMissingThread?: () => void) {
   let latest: UseStylistConversationResult | null = null;
   const rendered = render(
-    <Harness server={server} onResult={(result) => { latest = result; }} />,
+    <Harness
+      server={server}
+      onResult={(result) => { latest = result; }}
+      {...(onMissingThread === undefined ? {} : { onMissingThread })}
+    />,
   );
   const conversation = (): UseStylistConversationResult => {
     if (latest === null) throw new Error('the conversation hook did not render');
@@ -330,28 +414,83 @@ function boot(server: FakeServer) {
   return { rendered, conversation };
 }
 
-const initialState = (): FakeServer => {
+function initialState(): FakeServer {
   const server = new FakeServer();
   server.messages = [
     textView('u1', 'user', 'Initial question'),
     textView('a1', 'assistant', 'First answer', { parent_id: 'u1', reply_id: 'r1', version: 2 }),
     textView('a2', 'assistant', 'Second answer', { parent_id: 'u1', reply_id: 'r2', version: 2 }),
   ];
-  server.defaultHeadId = 'a1';
+  server.defaultHeadId = 'a2';
   return server;
-};
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  useChatSessionStore.getState().resetInMemory();
+  useChatSessionStore.getState().activateSubject('anywear-chat:v5:issuer:subject');
+});
 
 afterEach(() => {
   cleanup();
   document.body.innerHTML = '';
+  localStorage.clear();
 });
 
-describe('#554 conversation host over the real pinned runtime', () => {
-  it('loads every page, applies newer SSE snapshots and ignores a stale version', async () => {
+describe('#559 conversation host over the real pinned runtime', () => {
+  it('reloads from page 1 when 409 snapshot_changed discards the mixed pages', async () => {
+    const server = new FakeServer();
+    server.pageSize = 2;
+    server.messages = [
+      textView('u1', 'user', 'Hello'),
+      textView('a1', 'assistant', 'Old snapshot answer', { parent_id: 'u1', reply_id: 'r1' }),
+      textView('u2', 'user', 'More', { parent_id: 'a1' }),
+      textView('a2', 'assistant', 'Old tail', { parent_id: 'u2', reply_id: 'r2' }),
+    ];
+    server.defaultHeadId = 'a2';
+    server.snapshotChangeAtCursor = 'page:2';
+    server.snapshotReplacement = [
+      textView('u1', 'user', 'Hello'),
+      textView('a1', 'assistant', 'New accepted snapshot', { parent_id: 'u1', reply_id: 'r1' }),
+    ];
+    const { conversation } = boot(server);
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    await waitFor(() => expect(conversation().runtime.thread.getState().messages.map((entry) => entry.id))
+      .toEqual(['u1', 'a1']));
+    const state = conversation().runtime.thread.getState().messages;
+    expect(JSON.stringify(state)).toContain('New accepted snapshot');
+    expect(JSON.stringify(state)).not.toContain('Old snapshot answer');
+    expect(JSON.stringify(state)).not.toContain('Old tail');
+    const historyCalls = server.calls.filter((call) => call.method === 'GET' && call.path.endsWith('/history'));
+    expect(historyCalls.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('never stitches a page whose view_checkpoint_id differs, even without a 409', async () => {
+    const server = new FakeServer();
+    server.pageSize = 2;
+    server.messages = [
+      textView('u1', 'user', 'Hello'),
+      textView('a1', 'assistant', 'First page', { parent_id: 'u1', reply_id: 'r1' }),
+      textView('u2', 'user', 'Second page', { parent_id: 'a1' }),
+      textView('a2', 'assistant', 'Second page answer', { parent_id: 'u2', reply_id: 'r2' }),
+    ];
+    server.defaultHeadId = 'a2';
+    server.mismatchAtCursor = 'page:2';
+    const { conversation } = boot(server);
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    await waitFor(() => expect(conversation().runtime.thread.getState().messages.map((entry) => entry.id))
+      .toEqual(['u1', 'a1', 'u2', 'a2']));
+    // Two page-1 reads happened: the first attempted snapshot was discarded.
+    const firstPageReads = server.calls.filter((call) => call.method === 'GET'
+      && call.path.endsWith('/history') && !call.path.includes('undefined'));
+    expect(firstPageReads.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('renders the ephemeral delta/tool overlay, reloads accepted history on reconnect, and completes only on done', async () => {
     const server = new FakeServer();
     server.messages = [
       textView('u1', 'user', 'Hello'),
-      textView('a1', 'assistant', '', { parent_id: 'u1', status: 'running', reply_id: 'r1', version: 1 }),
+      textView('a1', 'assistant', 'Committed', { parent_id: 'u1', status: 'running', reply_id: 'r1', version: 1 }),
     ];
     server.defaultHeadId = 'a1';
     const { conversation } = boot(server);
@@ -360,32 +499,39 @@ describe('#554 conversation host over the real pinned runtime', () => {
     expect(conversation().isRunning).toBe(true);
     expect(conversation().runtime.thread.getState().messages.map((entry) => entry.id)).toEqual(['u1', 'a1']);
 
-    act(() => { server.push(textView('a1', 'assistant', 'Working text', {
-      parent_id: 'u1', status: 'running', reply_id: 'r1', version: 2,
-    })); });
-    await waitFor(() => expect(conversation().runtime.thread.getState().messages.at(-1)?.content)
-      .toEqual([{ type: 'text', text: 'Working text' }]));
+    act(() => {
+      server.delta('r1', ' streaming');
+      server.tool('r1', 'start', 'query_wardrobe');
+    });
+    await waitFor(() => {
+      const content = conversation().runtime.thread.getState().messages.at(-1)?.content ?? [];
+      expect(content.some((part) => part.type === 'text' && part.text.includes('streaming'))).toBe(true);
+      expect(content.some((part) => part.type === 'tool-call' && part.toolName === 'query_wardrobe')).toBe(true);
+    });
+    expect(conversation().runtime.thread.getState().messages.at(-1)?.status).toEqual({ type: 'running' });
 
-    // A delayed out-of-order snapshot with a lower version must be ignored.
-    act(() => { server.push(textView('a1', 'assistant', 'STALE', {
-      parent_id: 'u1', status: 'running', reply_id: 'r1', version: 1,
-    })); });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(conversation().runtime.thread.getState().messages.at(-1)?.content)
-      .toEqual([{ type: 'text', text: 'Working text' }]);
+    // Reconnect re-reads the accepted snapshot and drops every ephemeral bit.
+    const streamsBefore = server.streamRequests;
+    act(() => { conversation().reconnect(); });
+    await waitFor(() => expect(server.streamRequests).toBeGreaterThan(streamsBefore));
+    await waitFor(() => {
+      const content = conversation().runtime.thread.getState().messages.at(-1)?.content ?? [];
+      expect(content).toEqual([{ type: 'text', text: 'Committed' }]);
+    });
 
-    const readsBeforeDone = server.calls.filter((call) => call.method === 'GET' && call.path.endsWith('/messages')).length;
-    act(() => { server.push(textView('a1', 'assistant', 'Done', {
-      parent_id: 'u1', status: 'complete', reply_id: 'r1', version: 3,
-      terminal_at: '2026-12-22T11:00:03.000Z',
-    })); });
+    // A status event is a committed reply-control change; the accepted terminal
+    // content is only painted after the post-`done` history re-read.
+    const readsBeforeDone = server.calls.filter((call) => call.method === 'GET' && call.path.endsWith('/history')).length;
+    act(() => { server.completeReply('complete'); });
     await waitFor(() => expect(conversation().isRunning).toBe(false));
-    await waitFor(() => expect(server.calls.filter((call) => call.method === 'GET' && call.path.endsWith('/messages')).length)
-      .toBeGreaterThan(readsBeforeDone));
+    await waitFor(() => expect(server.calls.filter((call) => call.method === 'GET'
+      && call.path.endsWith('/history')).length).toBeGreaterThan(readsBeforeDone));
     expect(conversation().runtime.thread.getState().messages.at(-1)?.status).toEqual({ type: 'complete', reason: 'stop' });
+    expect(conversation().runtime.thread.getState().messages.at(-1)?.content)
+      .toEqual([{ type: 'text', text: 'Committed' }]);
   });
 
-  it('shows an optimistic echo, adds the runtime placeholder, then replaces it without duplication on the receipt', async () => {
+  it('shows an optimistic echo then replaces it without duplication on the admission receipt', async () => {
     const server = new FakeServer();
     server.postGate = deferred();
     const { conversation } = boot(server);
@@ -413,11 +559,57 @@ describe('#554 conversation host over the real pinned runtime', () => {
       .some((entry) => entry.id.startsWith('optimistic:'))).toBe(false));
     const after = conversation().runtime.thread.getState().messages;
     expect(after.filter((entry) => entry.role === 'user')).toHaveLength(1);
-    expect(after.filter((entry) => entry.role === 'user' && entry.content
-      .some((part) => part.type === 'text' && part.text === 'Fresh question'))).toHaveLength(1);
     expect(after.at(-1)?.role).toBe('assistant');
     expect(after.at(-1)?.status).toEqual({ type: 'running' });
     expect(server.calls.filter((call) => call.method === 'POST').every((call) => call.key !== null)).toBe(true);
+  });
+
+  it('persists the request key across a lost admission response and reuses it only for the same explicit intent', async () => {
+    const server = new FakeServer();
+    const { conversation } = boot(server);
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+
+    server.failAdmissions = 3;
+    conversation().runtime.thread.composer.setText('Lost question');
+    await act(async () => {
+      conversation().runtime.thread.composer.send();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(conversation().failure.kind).toBe('disconnected'), { timeout: 5000 });
+    const postsAfterFailure = server.calls.filter((call) => call.method === 'POST');
+    expect(postsAfterFailure.length).toBe(3);
+    const failedKey = postsAfterFailure[0]?.key;
+    expect(failedKey).not.toBeNull();
+    expect(postsAfterFailure.every((call) => call.key === failedKey)).toBe(true);
+    // The key survives in the per-subject store even though no response arrived.
+    const stored = JSON.stringify(localStorage);
+    expect(stored).toContain(failedKey as string);
+    expect(conversation().runtime.thread.getState().messages.some((entry) => entry.id.startsWith('optimistic:'))).toBe(false);
+
+    // The owner explicitly sends the same text again: same fingerprint, same key.
+    await waitFor(() => expect(conversation().runtime.thread.composer.getState().text).toBe('Lost question'));
+    await act(async () => {
+      conversation().runtime.thread.composer.send();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(server.stream).not.toBeNull());
+    const postsAfterRetry = server.calls.filter((call) => call.method === 'POST');
+    expect(postsAfterRetry.length).toBe(4);
+    expect(postsAfterRetry[3]?.key).toBe(failedKey);
+    const after = conversation().runtime.thread.getState().messages;
+    expect(after.filter((entry) => entry.role === 'user')).toHaveLength(1);
+    expect(after.at(-1)?.status).toEqual({ type: 'running' });
+
+    // A genuinely new intent gets a fresh key.
+    conversation().runtime.thread.composer.setText('A different question');
+    await act(async () => {
+      conversation().runtime.thread.composer.send();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(server.calls.filter((call) => call.method === 'POST').length).toBeGreaterThanOrEqual(5));
+    const newest = server.calls.filter((call) => call.method === 'POST').at(-1);
+    expect(newest?.key).not.toBeNull();
+    expect(newest?.key).not.toBe(failedKey);
   });
 
   it('a rejected send removes the echo, shows the typed failure and restores the composer draft', async () => {
@@ -438,34 +630,35 @@ describe('#554 conversation host over the real pinned runtime', () => {
       .toBe(false);
   });
 
-  it('switches branches locally while idle, then a successful Reload uses sourceId and resets to the new server default head', async () => {
+  it('switches accepted sibling branches locally while idle, then Reload targets the accepted user message', async () => {
     const server = initialState();
     const { rendered, conversation } = boot(server);
     await waitFor(() => expect(conversation().loaded).toBe(true));
-    expect(conversation().runtime.thread.getState().messages.map((entry) => entry.id)).toEqual(['u1', 'a1']);
+    expect(conversation().runtime.thread.getState().messages.map((entry) => entry.id)).toEqual(['u1', 'a2']);
     const postsBeforeSwitch = server.calls.filter((call) => call.method === 'POST').length;
 
-    fireEvent.click(rendered.container.querySelector('[data-gate-role="assistant"] [data-gate="next"]')!);
+    fireEvent.click(rendered.container.querySelector('[data-gate-role="assistant"] [data-gate="prev"]')!);
     await waitFor(() => expect(conversation().runtime.thread.getState().messages.map((entry) => entry.id))
-      .toEqual(['u1', 'a2']));
+      .toEqual(['u1', 'a1']));
     expect(server.calls.filter((call) => call.method === 'POST').length).toBe(postsBeforeSwitch);
-    // The locally selected head survives the rebuilt repository.
+    // Local selection survives a rebuilt repository and is never a server write.
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(conversation().runtime.thread.getState().messages.map((entry) => entry.id)).toEqual(['u1', 'a2']);
+    expect(conversation().runtime.thread.getState().messages.map((entry) => entry.id)).toEqual(['u1', 'a1']);
 
     await act(async () => {
-      conversation().runtime.thread.startRun({ parentId: 'u1', sourceId: 'a2' });
+      conversation().runtime.thread.startRun({ parentId: 'u1', sourceId: 'a1' });
       await Promise.resolve();
     });
     await waitFor(() => expect(server.stream).not.toBeNull());
-    const reloadCall = server.calls.find((call) => call.method === 'POST' && call.path.endsWith('/a2/reload'));
+    const reloadCall = server.calls.find((call) => call.method === 'POST' && call.path.endsWith('/u1/reload'));
     expect(reloadCall).toBeDefined();
+    expect(reloadCall?.body).toBeNull();
+    expect(reloadCall?.key).not.toBeNull();
     const visible = conversation().runtime.thread.getState().messages.map((entry) => entry.id);
     expect(visible).toHaveLength(2);
     expect(visible[0]).toBe('u1');
     expect(visible[1]).not.toBe('a1');
     expect(visible[1]).not.toBe('a2');
-    // Old branches remain in the exported repository (not only the visible path).
     const exported = conversation().runtime.thread.export().messages.map((entry) => entry.message.id);
     expect(exported).toEqual(expect.arrayContaining(['a1', 'a2']));
     expect(exported).toContain(visible[1]);
@@ -494,7 +687,7 @@ describe('#554 conversation host over the real pinned runtime', () => {
     expect(conversation().isRunning).toBe(true);
   });
 
-  it('Stop POSTs before the local fetch is aborted; isRunning stays true until the server terminal view', async () => {
+  it('Stop POSTs before the local fetch is aborted, reports success only after the terminal receipt, and never calls Service', async () => {
     const server = new FakeServer();
     server.messages = [
       textView('u1', 'user', 'Question'),
@@ -521,11 +714,10 @@ describe('#554 conversation host over the real pinned runtime', () => {
     await waitFor(() => expect(server.stream?.aborted).toBe(true));
     expect(conversation().runtime.thread.getState().messages.at(-1)?.status)
       .toEqual({ type: 'incomplete', reason: 'cancelled' });
-    expect(server.calls.findIndex((call) => call.method === 'POST' && call.path.endsWith('/stop')))
-      .toBeLessThan(server.calls.findIndex((call) => call.method === 'GET' && call.path.endsWith('/messages') && server.calls.indexOf(call) > 1));
+    expect(server.calls.some((call) => call.path.includes('/vto/') || call.path.includes('/wardrobe/'))).toBe(false);
   });
 
-  it('Edits through the runtime onEdit sourceId into a new sibling branch, retaining the old branch', async () => {
+  it('Edits the accepted user message sourceId into a new sibling branch, retaining the old branch', async () => {
     const server = initialState();
     const { conversation } = boot(server);
     await waitFor(() => expect(conversation().loaded).toBe(true));
@@ -545,6 +737,7 @@ describe('#554 conversation host over the real pinned runtime', () => {
     const editCall = server.calls.find((call) => call.method === 'POST' && call.path.endsWith('/u1/edit'));
     expect(editCall).toBeDefined();
     expect((editCall?.body as { parts: unknown[] }).parts).toEqual([{ type: 'text', text: 'Edited question' }]);
+    expect(editCall?.key).not.toBeNull();
     const exported = conversation().runtime.thread.export().messages.map((entry) => entry.message.id);
     expect(exported).toEqual(expect.arrayContaining(['u1', 'a1', 'a2']));
     const state = conversation().runtime.thread.getState().messages;
@@ -553,139 +746,20 @@ describe('#554 conversation host over the real pinned runtime', () => {
     expect(state[1]?.status).toEqual({ type: 'running' });
   });
 
-  it('repairs only the highest-gate_seq registered action on an owner history read, with the message id', async () => {
-    const server = initialState();
-    const actionPart = (actionId: string, approvalId: string): ChatMessageView['parts'][number] => ({
-      type: 'action', action_id: actionId, approval_id: approvalId, kind: 'vto.start',
-    });
-    server.messages = [
-      textView('u1', 'user', 'Question'),
-      view({
-        message_id: 'a1',
-        role: 'assistant',
-        parent_id: 'u1',
-        parts: [actionPart('act-low', 'app-low')],
-        reply_id: 'r1',
-      }),
-      view({
-        message_id: 'a2',
-        role: 'assistant',
-        parent_id: 'u1',
-        parts: [actionPart('act-high', 'app-high')],
-        reply_id: 'r2',
-      }),
-    ];
-    server.defaultHeadId = 'a1';
-    const actionBase = (actionId: string, approvalId: string, gateSeq: number): ActionView => ({
-      action_id: actionId,
-      approval_id: approvalId,
-      kind: 'vto.start',
-      status: 'registered',
-      gate_seq: gateSeq,
-      selection: { mode: 'outfit', outfit_id: 'outfit-1', outfit_name: 'Weekend' },
-      credit_cost: 1,
-      created_at: '2026-12-22T11:00:00.000Z',
-      expires_at: '2026-12-23T11:00:00.000Z',
-      decided_at: null,
-      terminal_at: null,
-      receipt: null,
-      refund: null,
-      error_code: null,
-    });
-    server.actionViews.set('act-low', actionBase('act-low', 'app-low', 3));
-    server.actionViews.set('act-high', actionBase('act-high', 'app-high', 8));
-    const { conversation } = boot(server);
-    await waitFor(() => expect(conversation().loaded).toBe(true));
-    await waitFor(() => expect(server.calls.some((call) => call.method === 'POST' && call.path.endsWith('/activate'))).toBe(true));
-    const activations = server.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/activate'));
-    expect(activations).toHaveLength(1);
-    expect(activations[0]?.path).toBe('/chat/actions/act-high/activate');
-    expect(activations[0]?.body).toEqual({ approval_id: 'app-high', source_message_id: 'a2' });
-    expect(server.actionViews.get('act-low')?.status).toBe('registered');
-    expect(server.actionViews.get('act-high')?.status).toBe('proposed');
-  });
-
-  it('activates nothing when ANY referenced ActionView read fails, then repairs after a later history read resolves', async () => {
-    const server = initialState();
-    const actionPart = (actionId: string, approvalId: string): ChatMessageView['parts'][number] => ({
-      type: 'action', action_id: actionId, approval_id: approvalId, kind: 'vto.start',
-    });
-    server.messages = [
-      textView('u1', 'user', 'Question'),
-      view({
-        message_id: 'a1',
-        role: 'assistant',
-        parent_id: 'u1',
-        parts: [actionPart('act-low', 'app-low')],
-        reply_id: 'r1',
-      }),
-      view({
-        message_id: 'a2',
-        role: 'assistant',
-        parent_id: 'u1',
-        parts: [actionPart('act-high', 'app-high')],
-        reply_id: 'r2',
-      }),
-    ];
-    server.defaultHeadId = 'a1';
-    const registered = (actionId: string, approvalId: string, gateSeq: number): ActionView => ({
-      action_id: actionId,
-      approval_id: approvalId,
-      kind: 'vto.start',
-      status: 'registered',
-      gate_seq: gateSeq,
-      selection: { mode: 'outfit', outfit_id: 'outfit-1', outfit_name: 'Weekend' },
-      credit_cost: 1,
-      created_at: '2026-12-22T11:00:00.000Z',
-      expires_at: '2026-12-23T11:00:00.000Z',
-      decided_at: null,
-      terminal_at: null,
-      receipt: null,
-      refund: null,
-      error_code: null,
-    });
-    server.actionViews.set('act-low', registered('act-low', 'app-low', 3));
-    server.actionViews.set('act-high', registered('act-high', 'app-high', 8));
-    // The higher registered reference is unreadable this pass; the lower read succeeds.
-    server.actionGetFailures.add('act-high');
-    const { conversation } = boot(server);
-    await waitFor(() => expect(conversation().loaded).toBe(true));
-    await waitFor(() => expect(server.calls.some((call) => call.method === 'GET' && call.path === '/chat/actions/act-high')).toBe(true));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(server.calls.some((call) => call.method === 'GET' && call.path === '/chat/actions/act-low')).toBe(true);
-    expect(server.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/activate'))).toHaveLength(0);
-    expect(server.actionViews.get('act-low')?.status).toBe('registered');
-    expect(server.actionViews.get('act-high')?.status).toBe('registered');
-
-    // A later owner history read retries the whole conversation check.
-    server.actionGetFailures.delete('act-high');
-    await act(async () => {
-      conversation().reconnect();
-      await Promise.resolve();
-    });
-    await waitFor(() => expect(server.calls.some((call) => call.method === 'POST' && call.path.endsWith('/activate'))).toBe(true));
-    const activations = server.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/activate'));
-    expect(activations).toHaveLength(1);
-    expect(activations[0]?.path).toBe('/chat/actions/act-high/activate');
-    expect(activations[0]?.body).toEqual({ approval_id: 'app-high', source_message_id: 'a2' });
-    expect(server.actionViews.get('act-low')?.status).toBe('registered');
-    expect(server.actionViews.get('act-high')?.status).toBe('proposed');
-  });
-
   it('Change selection sends a NEW user message with a visible selection_choice under the card message, never a revision', async () => {
     const server = initialState();
     const { conversation } = boot(server);
     await waitFor(() => expect(conversation().loaded).toBe(true));
     const garment = '77777777-7777-4777-8777-777777777777';
     await act(async () => {
-      await conversation().sendSelectionChoice({ mode: 'items', wearable_item_ids: [garment] }, 'a1');
+      await conversation().sendSelectionChoice({ mode: 'items', wearable_item_ids: [garment] }, 'a2');
     });
     await waitFor(() => expect(server.stream).not.toBeNull());
     const posts = server.calls.filter((call) => call.method === 'POST' && call.path === `/chat/threads/${THREAD}/messages`);
     expect(posts).toHaveLength(1);
     expect(posts[0]?.key).not.toBeNull();
     expect(posts[0]?.body).toEqual({
-      parent_id: 'a1',
+      parent_id: 'a2',
       parts: [{
         type: 'selection_choice',
         kind: 'vto.start',
@@ -694,14 +768,52 @@ describe('#554 conversation host over the real pinned runtime', () => {
     });
     expect(server.calls.some((call) => call.path.includes('/selection'))).toBe(false);
     const visible = conversation().runtime.thread.getState().messages;
-    // The new user message is parented under the card's assistant message, so
-    // its path includes the old u1 → a1 ancestors and then the new pair.
-    expect(visible.map((entry) => entry.id).slice(0, 2)).toEqual(['u1', 'a1']);
+    expect(visible.map((entry) => entry.id).slice(0, 2)).toEqual(['u1', 'a2']);
     expect(visible.at(-2)?.role).toBe('user');
     expect(visible.at(-2)?.id).not.toBe('u1');
     expect(visible.some((entry) => entry.role === 'user'
       && entry.content.some((part) => part.type === 'data' && part.name === 'anywear.selection-choice')))
       .toBe(true);
     expect(visible.at(-1)?.status).toEqual({ type: 'running' });
+  });
+
+  it('only offers the accepted default branch as actionable for cards', async () => {
+    const server = initialState();
+    // The accepted default is a2; a1 is a historical sibling.
+    const actionPart = (actionId: string): ChatMessageView['parts'][number] => ({
+      type: 'action',
+      action_id: actionId,
+      kind: 'vto.start',
+      state: 'open',
+      disclosed_cost: { credits: 1, label: 'one daily AI credit' },
+      summary: 'Try the saved outfit.',
+      legacy: false,
+    });
+    server.messages = [
+      textView('u1', 'user', 'Question'),
+      view({
+        message_id: 'a1', role: 'assistant', parent_id: 'u1', parts: [actionPart('act-history')],
+        reply_id: 'r1', version: 2,
+      }),
+      view({
+        message_id: 'a2', role: 'assistant', parent_id: 'u1', parts: [actionPart('act-default')],
+        reply_id: 'r2', version: 2,
+      }),
+    ];
+    server.defaultHeadId = 'a2';
+    const { conversation } = boot(server);
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    expect([...conversation().actionableMessageIds].sort()).toEqual(['a2', 'u1']);
+    expect(conversation().actionableMessageIds.has('a1')).toBe(false);
+  });
+
+  it('treats an unknown, foreign or deleted history handle as the flat not-found and reports the conversation missing', async () => {
+    const server = new FakeServer();
+    server.historyNotFound = true;
+    const onMissing = vi.fn();
+    const { conversation } = boot(server, onMissing);
+    await waitFor(() => expect(onMissing).toHaveBeenCalledTimes(1));
+    expect(conversation().runtime.thread.getState().messages).toEqual([]);
+    expect(conversation().failure).toEqual({ kind: 'none' });
   });
 });

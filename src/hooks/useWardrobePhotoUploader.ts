@@ -129,6 +129,10 @@ export function useWardrobePhotoUploader({
     postBytes: (upload, file) => uploadImageWithSignedPost(upload, file),
     confirm: async (reservationId) => {
       const confirmation = await confirmUpload({ data: { reservationId } });
+      // The merged contract's 202 body is a union: the `{reservationId}` branch
+      // answers WardrobeUploadConfirmed, while `{source_image_id}` answers
+      // WardrobeAddAccepted. This caller only sends the reservation branch.
+      if (!('itemId' in confirmation)) throw new Error('Unexpected wardrobe upload confirmation');
       return { itemId: confirmation.itemId, taggingStatus: confirmation.taggingStatus };
     },
   };

@@ -1,8 +1,13 @@
-// The framework-free client for the #554 conversation, message and reply routes.
+// The framework-free client for the #559 accepted-checkpoint HTTP adapter.
 //
 // Reads carry the bearer token and the build's Client version. Every path is
-// owner-scoped on the server; this module never invents a title, a reply status,
-// a message view or a cleanup state.
+// owner-scoped on the server; this module never invents a title, a reply
+// status, a message view or a cleanup state. History is read only from the
+// accepted snapshot named by `view_checkpoint_id`; the DTO never carries raw
+// checkpoint state. Admissions carry their owner-wide R-b request key in the
+// `Idempotency-Key` header and that key must be persisted by the caller across
+// lost responses. The SSE stream is ephemeral: only the accepted history read
+// is durable.
 
 import { parseClientVersionRefusal } from '../client-version-refusal';
 import { useClientVersionRefusalStore } from '../../store/clientVersionRefusalStore';
@@ -30,29 +35,60 @@ export interface ChatSelectionChoicePart {
     | { readonly wearable_item_ids: readonly string[] };
 }
 export interface ChatTaskCardChild {
-  readonly role: 'assistant' | 'tool';
+  readonly role: 'assistant';
   readonly text: string;
-  readonly state: 'done' | 'failed' | 'cancelled';
+  readonly state: 'done' | 'failed';
 }
 export interface ChatTaskCardPart {
   readonly type: 'task_card';
   readonly task_id: string;
   readonly title: string;
-  readonly state: 'done' | 'failed' | 'cancelled';
+  readonly state: 'done' | 'failed';
   readonly children: readonly ChatTaskCardChild[];
+}
+export type ChatActionState = 'open' | 'declined' | 'allow_intent' | 'unknown' | 'submitted';
+export interface ChatActionCost {
+  readonly credits: number;
+  readonly label: string;
 }
 export interface ChatActionPart {
   readonly type: 'action';
   readonly action_id: string;
-  readonly approval_id: string;
   readonly kind: 'vto.start' | 'wardrobe.add_item';
+  readonly state: ChatActionState;
+  /** Server-derived disclosure shown before Allow; never model text. */
+  readonly disclosed_cost: ChatActionCost | null;
+  /** Server-derived bounded summary of what the action would do. */
+  readonly summary: string;
+  /**
+   * A migrated v7 card is history only: its `state` is the terminal `declined`
+   * marker, but no user decision was recorded and every transition 409s.
+   */
+  readonly legacy: boolean;
+}
+export interface ChatToolCallPart {
+  readonly type: 'tool_call';
+  readonly tool_call_id: string;
+  readonly name: string;
+  /** Bounded JSON arguments, or null when the server truncated them. */
+  readonly args: unknown;
+  readonly args_truncated: boolean;
+}
+export interface ChatToolResultPart {
+  readonly type: 'tool_result';
+  readonly tool_call_id: string;
+  readonly name: string;
+  readonly text: string;
+  readonly state: 'done' | 'failed';
 }
 export type ChatMessagePart =
   | ChatTextPart
   | ChatImagePart
   | ChatSelectionChoicePart
   | ChatTaskCardPart
-  | ChatActionPart;
+  | ChatActionPart
+  | ChatToolCallPart
+  | ChatToolResultPart;
 
 export interface ChatMessageView {
   readonly message_id: string;
@@ -70,6 +106,15 @@ export interface ChatMessageView {
 export interface ChatReplyView {
   readonly reply_id: string;
   readonly conversation_id: string;
+  readonly message: ChatMessageView;
+}
+
+export interface ChatStopReceipt {
+  readonly reply_id: string;
+  readonly conversation_id: string;
+  readonly status: string;
+  readonly terminal: boolean;
+  readonly cancelled: boolean;
   readonly message: ChatMessageView;
 }
 
@@ -96,9 +141,14 @@ export interface ChatThreadListPage {
   readonly next_cursor: string | null;
 }
 
+/**
+ * One page of the accepted snapshot. `view_checkpoint_id` is the snapshot
+ * revision: a different revision between pages means the caller reloads from
+ * the first page and never renders a mix of two snapshots.
+ */
 export interface ChatMessagePage {
-  readonly thread_id: string;
-  readonly snapshot_seq: string;
+  readonly conversation_id: string;
+  readonly view_checkpoint_id: string;
   readonly default_head_id: string | null;
   readonly messages: readonly ChatMessageView[];
   readonly next_cursor: string | null;
@@ -106,7 +156,8 @@ export interface ChatMessagePage {
 
 export interface ChatAdmissionReceipt {
   readonly conversation_id: string;
-  readonly user_message_id: string | null;
+  readonly turn_id: string;
+  readonly user_message_id: string;
   readonly reply_id: string;
   readonly assistant_message_id: string;
   readonly duplicate: boolean;
@@ -274,7 +325,7 @@ export function parseDeleteThreadResponse(body: unknown): ChatDeleteThreadRespon
   };
 }
 
-// --- #554 message parts / views -------------------------------------------
+// --- #559 accepted-checkpoint message parts / views -------------------------
 
 function parseImagePart(raw: Record<string, unknown>): ChatImagePart | null {
   const imageId = nonEmptyString(raw.image_id);
@@ -313,7 +364,7 @@ function parseTaskCardPart(raw: Record<string, unknown>): ChatTaskCardPart | nul
   const taskId = nonEmptyString(raw.task_id);
   if (taskId === null || typeof raw.title !== 'string') return null;
   const state = raw.state;
-  if (state !== 'done' && state !== 'failed' && state !== 'cancelled') return null;
+  if (state !== 'done' && state !== 'failed') return null;
   const children: ChatTaskCardChild[] = [];
   if (Array.isArray(raw.children)) {
     for (const entry of raw.children) {
@@ -321,22 +372,69 @@ function parseTaskCardPart(raw: Record<string, unknown>): ChatTaskCardPart | nul
       if (entry.role !== 'assistant' && entry.role !== 'tool') continue;
       if (typeof entry.text !== 'string') continue;
       const childState = entry.state;
-      if (childState !== 'done' && childState !== 'failed' && childState !== 'cancelled') continue;
-      children.push({ role: entry.role, text: entry.text, state: childState });
+      if (childState !== 'done' && childState !== 'failed') continue;
+      children.push({ role: 'assistant', text: entry.text, state: childState });
+      if (children.length === 1) break;
     }
   }
   return { type: 'task_card', task_id: taskId, title: raw.title, state, children };
 }
 
-function parseActionPart(raw: Record<string, unknown>): ChatActionPart | null {
-  const actionId = nonEmptyString(raw.action_id);
-  const approvalId = nonEmptyString(raw.approval_id);
-  if (actionId === null || approvalId === null) return null;
-  if (raw.kind !== 'vto.start' && raw.kind !== 'wardrobe.add_item') return null;
-  return { type: 'action', action_id: actionId, approval_id: approvalId, kind: raw.kind };
+function parseActionCost(value: unknown): ChatActionCost | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.credits !== 'number' || !Number.isFinite(value.credits) || value.credits < 0) return null;
+  if (typeof value.label !== 'string') return null;
+  return { credits: value.credits, label: value.label };
 }
 
-/** Parses one stored part; unknown part types are ignored (a later version may have stored them). */
+function parseActionPart(raw: Record<string, unknown>): ChatActionPart | null {
+  const actionId = nonEmptyString(raw.action_id);
+  if (actionId === null) return null;
+  if (raw.kind !== 'vto.start' && raw.kind !== 'wardrobe.add_item') return null;
+  const state = raw.state;
+  if (state !== 'open' && state !== 'declined' && state !== 'allow_intent'
+    && state !== 'unknown' && state !== 'submitted') return null;
+  return {
+    type: 'action',
+    action_id: actionId,
+    kind: raw.kind,
+    state,
+    disclosed_cost: parseActionCost(raw.disclosed_cost),
+    summary: typeof raw.summary === 'string' ? raw.summary : '',
+    legacy: raw.legacy === true,
+  };
+}
+
+function parseToolCallPart(raw: Record<string, unknown>): ChatToolCallPart | null {
+  const toolCallId = nonEmptyString(raw.tool_call_id);
+  const name = nonEmptyString(raw.name);
+  if (toolCallId === null || name === null) return null;
+  const args = raw.args;
+  if (args !== null && args !== undefined && typeof args !== 'object') return null;
+  return {
+    type: 'tool_call',
+    tool_call_id: toolCallId,
+    name,
+    args: args ?? null,
+    args_truncated: raw.args_truncated === true,
+  };
+}
+
+function parseToolResultPart(raw: Record<string, unknown>): ChatToolResultPart | null {
+  const toolCallId = nonEmptyString(raw.tool_call_id);
+  const name = nonEmptyString(raw.name);
+  if (toolCallId === null || name === null || typeof raw.text !== 'string') return null;
+  if (raw.state !== 'done' && raw.state !== 'failed') return null;
+  return {
+    type: 'tool_result',
+    tool_call_id: toolCallId,
+    name,
+    text: raw.text,
+    state: raw.state,
+  };
+}
+
+/** Parses one allowlisted part; unknown or malformed parts are ignored. */
 export function parseMessagePart(value: unknown): ChatMessagePart | null {
   if (!isRecord(value)) return null;
   switch (value.type) {
@@ -350,6 +448,10 @@ export function parseMessagePart(value: unknown): ChatMessagePart | null {
       return parseTaskCardPart(value);
     case 'action':
       return parseActionPart(value);
+    case 'tool_call':
+      return parseToolCallPart(value);
+    case 'tool_result':
+      return parseToolResultPart(value);
     default:
       return null;
   }
@@ -360,7 +462,11 @@ export function parseMessageView(value: unknown): ChatMessageView | null {
   const messageId = nonEmptyString(value.message_id);
   if (messageId === null) return null;
   if (value.role !== 'user' && value.role !== 'assistant') return null;
-  const status = typeof value.status === 'string' ? value.status : 'complete';
+  const rawStatus = typeof value.status === 'string' ? value.status : 'complete';
+  const status = rawStatus === 'pending' || rawStatus === 'running' || rawStatus === 'complete'
+    || rawStatus === 'failed' || rawStatus === 'cancelled' || rawStatus === 'expired'
+    ? rawStatus
+    : 'complete';
   const version = finiteNumber(value.version);
   const createdAt = nonEmptyString(value.created_at);
   if (version === null || createdAt === null) return null;
@@ -375,7 +481,7 @@ export function parseMessageView(value: unknown): ChatMessageView | null {
     message_id: messageId,
     parent_id: nullableString(value.parent_id),
     role: value.role,
-    status: status as ChatMessageView['status'],
+    status,
     parts,
     version,
     reply_id: nullableString(value.reply_id),
@@ -385,22 +491,27 @@ export function parseMessageView(value: unknown): ChatMessageView | null {
   };
 }
 
-export function parseMessagePage(body: unknown): ChatMessagePage {
+/**
+ * Parses one history page. A page with no `view_checkpoint_id` is rejected:
+ * the accepted snapshot revision is mandatory, because the caller detects a
+ * changed snapshot between pages by comparing it.
+ */
+export function parseHistoryPage(body: unknown): ChatMessagePage {
   if (!isRecord(body) || !Array.isArray(body.messages)) {
-    throw new Error('The message history response is not a message page');
+    throw new Error('The history response is not a checkpoint page');
   }
-  const threadId = nonEmptyString(body.thread_id);
-  if (threadId === null) throw new Error('The message history response names no thread');
+  const conversationId = nonEmptyString(body.conversation_id);
+  const viewCheckpointId = nonEmptyString(body.view_checkpoint_id);
+  if (conversationId === null) throw new Error('The history response names no conversation');
+  if (viewCheckpointId === null) throw new Error('The history response names no accepted snapshot');
   const messages: ChatMessageView[] = [];
   for (const entry of body.messages) {
     const parsed = parseMessageView(entry);
     if (parsed !== null) messages.push(parsed);
   }
-  const rawSeq = body.snapshot_seq;
-  const snapshotSeq = typeof rawSeq === 'number' ? String(rawSeq) : nullableString(rawSeq) ?? '0';
   return {
-    thread_id: threadId,
-    snapshot_seq: snapshotSeq,
+    conversation_id: conversationId,
+    view_checkpoint_id: viewCheckpointId,
     default_head_id: nullableString(body.default_head_id),
     messages,
     next_cursor: nullableString(body.next_cursor),
@@ -416,6 +527,23 @@ export function parseReplyView(value: unknown): ChatReplyView | null {
   return { reply_id: replyId, conversation_id: conversationId, message };
 }
 
+export function parseStopReceipt(value: unknown): ChatStopReceipt | null {
+  if (!isRecord(value)) return null;
+  const replyId = nonEmptyString(value.reply_id);
+  const conversationId = nonEmptyString(value.conversation_id);
+  const status = nonEmptyString(value.status);
+  const message = parseMessageView(value.message);
+  if (replyId === null || conversationId === null || status === null || message === null) return null;
+  return {
+    reply_id: replyId,
+    conversation_id: conversationId,
+    status,
+    terminal: value.terminal === true,
+    cancelled: value.cancelled === true,
+    message,
+  };
+}
+
 export function parseAdmissionReceipt(body: unknown): ChatAdmissionReceipt {
   if (!isRecord(body)) throw new Error('The admission response is not an object');
   const conversationId = nonEmptyString(body.conversation_id);
@@ -426,7 +554,8 @@ export function parseAdmissionReceipt(body: unknown): ChatAdmissionReceipt {
   }
   return {
     conversation_id: conversationId,
-    user_message_id: nullableString(body.user_message_id),
+    turn_id: typeof body.turn_id === 'string' ? body.turn_id : '',
+    user_message_id: nonEmptyString(body.user_message_id) ?? '',
     reply_id: replyId,
     assistant_message_id: assistantMessageId,
     duplicate: body.duplicate === true,
@@ -500,13 +629,13 @@ export class ChatSessionClient {
 
   async listThreads(options: {
     readonly limit?: number;
-    readonly after?: string | null;
+    readonly cursor?: string | null;
     readonly signal?: AbortSignal;
   } = {}): Promise<ChatThreadListPage> {
     const query = new URLSearchParams();
     query.set('limit', String(options.limit ?? 50));
-    if (options.after !== null && options.after !== undefined && options.after !== '') {
-      query.set('after', options.after);
+    if (options.cursor !== null && options.cursor !== undefined && options.cursor !== '') {
+      query.set('cursor', options.cursor);
     }
     const response = await this.#fetch(this.#url(`/chat/threads?${query.toString()}`), {
       method: 'GET',
@@ -621,7 +750,46 @@ export function conversationsEnabledFromCapabilities(body: unknown): boolean {
   return body.conversations.version === 1 && body.conversations.enabled === true;
 }
 
-/** The #554 message/reply client: REST reads + admission + one fetch SSE stream. */
+export type ChatStreamOutcome = 'done' | 'ended';
+
+export interface ChatStreamHandlers {
+  readonly onSnapshot: (view: ChatReplyView) => void;
+  readonly onStatus: (event: ChatStreamStatusEvent) => void;
+  readonly onDelta: (event: ChatStreamDeltaEvent) => void;
+  readonly onTool: (event: ChatStreamToolEvent) => void;
+  readonly onDone: (event: ChatStreamDoneEvent) => void;
+}
+
+export interface ChatStreamStatusEvent {
+  readonly reply_id: string;
+  readonly status: string;
+  readonly terminal: boolean;
+}
+
+/** Ephemeral text increment. Never durable and never replayed after reload. */
+export interface ChatStreamDeltaEvent {
+  readonly reply_id: string;
+  readonly text: string;
+}
+
+export interface ChatStreamToolEvent {
+  readonly reply_id: string;
+  readonly phase: 'start' | 'end';
+  readonly tool_call_id: string;
+  readonly name: string;
+  readonly ok: boolean | null;
+}
+
+/** Sent only after the terminal accepted visible pointer commit. */
+export interface ChatStreamDoneEvent {
+  readonly reply_id: string;
+  readonly conversation_id: string;
+  readonly status: string;
+  readonly terminal: true;
+  readonly view_checkpoint_id: string;
+}
+
+/** The #559 accepted-checkpoint message/reply client. */
 export class ChatMessagesClient {
   readonly #config: ChatSessionClientConfig;
   readonly #fetch: (url: string, init: RequestInit) => Promise<Response>;
@@ -659,34 +827,41 @@ export class ChatMessagesClient {
     return new ChatSessionError(response.status, code, body);
   }
 
-  async listMessagePage(
-    threadId: string,
-    options: { readonly after?: string | null; readonly limit?: number; readonly signal?: AbortSignal } = {},
+  /** One accepted-snapshot history page: `cursor` is opaque and snapshot-bound. */
+  async listHistoryPage(
+    conversationId: string,
+    options: { readonly cursor?: string | null; readonly limit?: number; readonly signal?: AbortSignal } = {},
   ): Promise<ChatMessagePage> {
     const query = new URLSearchParams();
     query.set('limit', String(options.limit ?? 100));
-    if (options.after !== null && options.after !== undefined && options.after !== '') {
-      query.set('after', options.after);
+    if (options.cursor !== null && options.cursor !== undefined && options.cursor !== '') {
+      query.set('cursor', options.cursor);
     }
     const response = await this.#fetch(
-      this.#url(`/chat/threads/${encodeURIComponent(threadId)}/messages?${query.toString()}`),
+      this.#url(`/chat/threads/${encodeURIComponent(conversationId)}/history?${query.toString()}`),
       { method: 'GET', headers: await this.#headers(), signal: options.signal },
     );
     if (!response.ok) throw await this.#failure(response);
-    return parseMessagePage(await response.json());
+    return parseHistoryPage(await response.json());
   }
 
+  /**
+   * Send a new user message. `parentId` must be an accepted assistant message
+   * with accepted status `complete` (the selected path's completed memory), or
+   * null for a new root from the explicit empty baseline. The request key is
+   * the owner-wide R-b `Idempotency-Key` header, never a body field.
+   */
   async postMessage(
-    threadId: string,
+    conversationId: string,
     input: { readonly parentId: string | null; readonly parts: readonly ChatMessagePart[] },
-    idempotencyKey: string,
+    requestKey: string,
     options: { readonly signal?: AbortSignal } = {},
   ): Promise<ChatAdmissionReceipt> {
-    const response = await this.#fetch(this.#url(`/chat/threads/${encodeURIComponent(threadId)}/messages`), {
+    const response = await this.#fetch(this.#url(`/chat/threads/${encodeURIComponent(conversationId)}/messages`), {
       method: 'POST',
       headers: await this.#headers({
         'Content-Type': 'application/json',
-        'Idempotency-Key': idempotencyKey,
+        'Idempotency-Key': requestKey,
       }),
       body: JSON.stringify({ parent_id: input.parentId, parts: input.parts }),
       signal: options.signal,
@@ -695,20 +870,21 @@ export class ChatMessagesClient {
     return parseAdmissionReceipt(await response.json());
   }
 
+  /** Edit an accepted user message: forks from its verified pre-user base. */
   async editMessage(
-    threadId: string,
-    sourceMessageId: string,
+    conversationId: string,
+    userMessageId: string,
     parts: readonly ChatMessagePart[],
-    idempotencyKey: string,
+    requestKey: string,
     options: { readonly signal?: AbortSignal } = {},
   ): Promise<ChatAdmissionReceipt> {
     const response = await this.#fetch(
-      this.#url(`/chat/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(sourceMessageId)}/edit`),
+      this.#url(`/chat/threads/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(userMessageId)}/edit`),
       {
         method: 'POST',
         headers: await this.#headers({
           'Content-Type': 'application/json',
-          'Idempotency-Key': idempotencyKey,
+          'Idempotency-Key': requestKey,
         }),
         body: JSON.stringify({ parts }),
         signal: options.signal,
@@ -718,21 +894,21 @@ export class ChatMessagesClient {
     return parseAdmissionReceipt(await response.json());
   }
 
+  /**
+   * Reload an accepted user message's reply: the server reuses the original
+   * input once from its verified boundary. No body is sent.
+   */
   async reloadMessage(
-    threadId: string,
-    sourceMessageId: string,
-    idempotencyKey: string,
+    conversationId: string,
+    userMessageId: string,
+    requestKey: string,
     options: { readonly signal?: AbortSignal } = {},
   ): Promise<ChatAdmissionReceipt> {
     const response = await this.#fetch(
-      this.#url(`/chat/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(sourceMessageId)}/reload`),
+      this.#url(`/chat/threads/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(userMessageId)}/reload`),
       {
         method: 'POST',
-        headers: await this.#headers({
-          'Content-Type': 'application/json',
-          'Idempotency-Key': idempotencyKey,
-        }),
-        body: JSON.stringify({}),
+        headers: await this.#headers({ 'Idempotency-Key': requestKey }),
         signal: options.signal,
       },
     );
@@ -752,30 +928,30 @@ export class ChatMessagesClient {
     return view;
   }
 
-  async stopReply(replyId: string, options: { readonly signal?: AbortSignal } = {}): Promise<ChatReplyView> {
+  async stopReply(replyId: string, options: { readonly signal?: AbortSignal } = {}): Promise<ChatStopReceipt> {
     const response = await this.#fetch(this.#url(`/chat/replies/${encodeURIComponent(replyId)}/stop`), {
       method: 'POST',
       headers: await this.#headers(),
       signal: options.signal,
     });
     if (!response.ok) throw await this.#failure(response);
-    const view = parseReplyView(await response.json());
-    if (view === null) throw new Error('The stop response is not a reply view');
-    return view;
+    const receipt = parseStopReceipt(await response.json());
+    if (receipt === null) throw new Error('The stop response is not a stop receipt');
+    return receipt;
   }
 
   /**
-   * Reads one `GET /chat/replies/{replyId}/stream` response until a terminal
-   * view or the stream ends. A caller reconnects with a fresh GET (the first
-   * event is a full snapshot; there is no Last-Event-ID and no replay).
+   * Reads one ephemeral `GET /chat/replies/{replyId}/stream` response until
+   * the server's `done` event (sent only after the terminal visible pointer
+   * commit) or the stream ends. Reconnect with a fresh GET after reloading
+   * accepted history; the stream carries no replay identity.
    */
   async streamReply(
     replyId: string,
     options: {
       readonly signal?: AbortSignal;
-      readonly onView: (view: ChatReplyView) => void;
-    },
-  ): Promise<'terminal' | 'ended'> {
+    } & ChatStreamHandlers,
+  ): Promise<ChatStreamOutcome> {
     const controller = new AbortController();
     const abort = (): void => controller.abort();
     if (options.signal?.aborted === true) controller.abort();
@@ -788,27 +964,64 @@ export class ChatMessagesClient {
       });
       if (!response.ok) throw await this.#failure(response);
       if (response.body === null) throw new Error('The reply stream response has no body');
-      let terminal = false;
-      const outcome = await consumeEventStream<unknown>(
+      let done = false;
+      await consumeEventStream<unknown>(
         response,
         controller,
-        (data) => {
-          const view = parseReplyView(data);
-          if (view === null) return;
-          options.onView(view);
-          if (isTerminalAssistantStatus(view.message.status)) terminal = true;
-        },
+        () => undefined,
         {
-          isTerminal: (data) => {
-            const view = parseReplyView(data);
-            return view !== null && isTerminalAssistantStatus(view.message.status);
+          onNamedEvent: (event, data) => {
+            if (!isRecord(data)) return;
+            if (event === 'snapshot') {
+              const view = parseReplyView(data);
+              if (view !== null) options.onSnapshot(view);
+            } else if (event === 'status') {
+              const replyIdValue = nonEmptyString(data.reply_id);
+              const status = nonEmptyString(data.status);
+              if (replyIdValue !== null && status !== null) {
+                options.onStatus({
+                  reply_id: replyIdValue,
+                  status,
+                  terminal: data.terminal === true,
+                });
+              }
+            } else if (event === 'delta') {
+              if (typeof data.text === 'string' && typeof data.reply_id === 'string') {
+                options.onDelta({ reply_id: data.reply_id, text: data.text });
+              }
+            } else if (event === 'tool') {
+              if (typeof data.tool_call_id === 'string' && typeof data.name === 'string'
+                && (data.phase === 'start' || data.phase === 'end')) {
+                options.onTool({
+                  reply_id: typeof data.reply_id === 'string' ? data.reply_id : '',
+                  phase: data.phase,
+                  tool_call_id: data.tool_call_id,
+                  name: data.name,
+                  ok: typeof data.ok === 'boolean' ? data.ok : null,
+                });
+              }
+            } else if (event === 'done') {
+              if (typeof data.reply_id === 'string' && typeof data.conversation_id === 'string'
+                && typeof data.status === 'string' && typeof data.view_checkpoint_id === 'string') {
+                done = true;
+                options.onDone({
+                  reply_id: data.reply_id,
+                  conversation_id: data.conversation_id,
+                  status: data.status,
+                  terminal: true,
+                  view_checkpoint_id: data.view_checkpoint_id,
+                });
+              }
+            }
           },
-          idleTimeoutMs: 30_000,
+          isTerminal: () => done,
+          idleTimeoutMs: 35_000,
         },
       );
-      return terminal || outcome === 'terminal' ? 'terminal' : 'ended';
+      return done ? 'done' : 'ended';
     } finally {
       options.signal?.removeEventListener('abort', abort);
+      if (!controller.signal.aborted) controller.abort();
     }
   }
 }

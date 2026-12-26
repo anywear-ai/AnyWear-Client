@@ -6,9 +6,9 @@ import type {
   PostImagesUploadUrlBody,
 } from '../../api/model';
 import {
-  parseDurableMessagesCapability,
+  parseCheckpointMemoryCapability,
   parseTryOnSelectionCapability,
-  type DurableMessagesCapability,
+  type CheckpointMemoryCapability,
   type TryOnSelectionCapability,
 } from './capabilities';
 
@@ -79,8 +79,8 @@ export interface ChatCapabilities {
   readonly imageOutput: { readonly maxImagesPerMessage: number };
   /** The #529 per-gate try-on selection capability, or null when not advertised. */
   readonly tryOnSelection: TryOnSelectionCapability | null;
-  /** The #554 durable message surface capability, or null when not advertised. */
-  readonly durableMessages: DurableMessagesCapability | null;
+  /** The #559 accepted-checkpoint memory capability, or null when not advertised. */
+  readonly checkpointMemory: CheckpointMemoryCapability | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -118,7 +118,7 @@ export function parseChatCapabilities(body: unknown): ChatCapabilities | null {
       maxImagesPerMessage: finiteNumber(output.max_images_per_message, 4),
     },
     tryOnSelection: parseTryOnSelectionCapability(body),
-    durableMessages: parseDurableMessagesCapability(body),
+    checkpointMemory: parseCheckpointMemoryCapability(body),
   };
 }
 

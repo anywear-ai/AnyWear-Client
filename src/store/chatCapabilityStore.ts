@@ -2,7 +2,10 @@ import { create } from 'zustand';
 
 import { CLIENT_VERSION, CLIENT_VERSION_HEADER } from '../lib/client-version';
 import { conversationsEnabledFromCapabilities } from '../lib/chat/chat-session-api';
-import { durableMessagesGate, type CapabilityGate } from '../lib/chat/capabilities';
+import {
+  checkpointMemoryGate as readCheckpointMemoryGate,
+  type CapabilityGate,
+} from '../lib/chat/capabilities';
 
 const DEFAULT_BASE_URL = 'http://localhost:3000';
 
@@ -21,14 +24,15 @@ async function capabilityToken(): Promise<string> {
 
 // `GET /chat/capabilities` is the enablement gate for the app-shell layer
 // (`conversations: {version:1, enabled:true}`) and, separately, for the new
-// message runtime (`durable_messages: {version, min_client_version}`). A
-// missing/malformed/wrong-version member never selects an old transcript UI.
+// accepted-checkpoint runtime (`durable-checkpoint-v1` protocol plus the
+// `durable_checkpoint` / `checkpoint_memory` capabilities). A missing,
+// malformed or wrong-version member never selects an old transcript UI.
 
 export interface ChatCapabilityState {
   loaded: boolean;
   loading: boolean;
   conversationsEnabled: boolean;
-  durableMessagesGate: CapabilityGate;
+  checkpointMemoryGate: CapabilityGate;
   reset: () => void;
 }
 
@@ -36,12 +40,12 @@ export const useChatCapabilityStore = create<ChatCapabilityState>(() => ({
   loaded: false,
   loading: false,
   conversationsEnabled: false,
-  durableMessagesGate: 'unavailable',
+  checkpointMemoryGate: 'unavailable',
   reset: () => setCapability({
     loaded: false,
     loading: false,
     conversationsEnabled: false,
-    durableMessagesGate: 'unavailable',
+    checkpointMemoryGate: 'unavailable',
   }),
 }));
 
@@ -51,12 +55,12 @@ function setCapability(patch: Partial<ChatCapabilityState>): void {
 
 export interface ChatCapabilityRead {
   readonly conversationsEnabled: boolean;
-  readonly durableMessagesGate: CapabilityGate;
+  readonly checkpointMemoryGate: CapabilityGate;
 }
 
 const UNAVAILABLE: ChatCapabilityRead = {
   conversationsEnabled: false,
-  durableMessagesGate: 'unavailable',
+  checkpointMemoryGate: 'unavailable',
 };
 
 let inFlight: Promise<boolean> | null = null;
@@ -80,7 +84,7 @@ async function readChatCapability(
     const body: unknown = await response.json();
     return {
       conversationsEnabled: conversationsEnabledFromCapabilities(body),
-      durableMessagesGate: durableMessagesGate(body, CLIENT_VERSION),
+      checkpointMemoryGate: readCheckpointMemoryGate(body, CLIENT_VERSION),
     };
   } catch {
     return UNAVAILABLE;
@@ -111,7 +115,7 @@ export function refreshChatCapabilities(
       loaded: true,
       loading: false,
       conversationsEnabled: read.conversationsEnabled,
-      durableMessagesGate: read.durableMessagesGate,
+      checkpointMemoryGate: read.checkpointMemoryGate,
     });
     return read.conversationsEnabled;
   });

@@ -28,11 +28,12 @@ const payload = base64url(JSON.stringify({ iss: ISS, sub: SUB }));
 const TOKEN = `fixture.${payload}.signature`;
 
 const CAPABILITIES = {
-  chat_protocol: 'durable-messages-v1',
-  min_client_version: 26,
-  durable_messages: { version: 1, min_client_version: 26 },
+  chat_protocol: 'durable-checkpoint-v1',
+  min_client_version: 28,
+  durable_checkpoint: { version: 1, min_client_version: 28 },
+  checkpoint_memory: { version: 1, min_client_version: 28 },
   conversations: { version: 1, enabled: true },
-  try_on_selection: { version: 1, min_client_version: 26 },
+  try_on_selection: { version: 1, min_client_version: 28 },
   image_input: {
     available: true,
     types: ['image/jpeg', 'image/png', 'image/webp'],
@@ -106,7 +107,7 @@ describe('ChatSessionBridge — subject activation and the exact capability gate
 
     await waitFor(() => expect(useChatCapabilityStore.getState().loaded).toBe(true));
     expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(true);
-    expect(useChatCapabilityStore.getState().durableMessagesGate).toBe('enabled');
+    expect(useChatCapabilityStore.getState().checkpointMemoryGate).toBe('enabled');
 
     const urls = vi.mocked(fetch).mock.calls.map(([input]) => String(input));
     expect(urls.some((url) => url.includes('/chat/threads/'))).toBe(false);
@@ -115,26 +116,26 @@ describe('ChatSessionBridge — subject activation and the exact capability gate
     expect(urls.filter((url) => url.endsWith('/chat/capabilities')).length).toBeGreaterThanOrEqual(1);
   });
 
-  it('fails the durable-message gate closed while keeping the layer gate truthful', async () => {
+  it('fails the checkpoint-memory gate closed while keeping the layer gate truthful', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => json({
       ...CAPABILITIES,
-      durable_messages: { version: 1, min_client_version: 99 },
+      checkpoint_memory: { version: 1, min_client_version: 99 },
     })));
     render(<ChatSessionBridge />);
     await waitFor(() => expect(useChatCapabilityStore.getState().loaded).toBe(true));
     expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(true);
-    expect(useChatCapabilityStore.getState().durableMessagesGate).toBe('update-required');
+    expect(useChatCapabilityStore.getState().checkpointMemoryGate).toBe('update-required');
     cleanup();
 
     vi.stubGlobal('fetch', vi.fn(async () => json({
       ...CAPABILITIES,
-      durable_messages: undefined,
+      checkpoint_memory: undefined,
     })));
     resetChatCapabilityRead();
     useChatCapabilityStore.getState().reset();
     render(<ChatSessionBridge />);
     await waitFor(() => expect(useChatCapabilityStore.getState().loaded).toBe(true));
     expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(true);
-    expect(useChatCapabilityStore.getState().durableMessagesGate).toBe('unavailable');
+    expect(useChatCapabilityStore.getState().checkpointMemoryGate).toBe('unavailable');
   });
 });

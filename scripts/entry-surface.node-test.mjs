@@ -226,9 +226,9 @@ test('[c2] the repository exposes exactly four entries, in a closed trigger map'
   // The trigger classes are a closed map, not mutually exclusive three ways: the
   // repository now has two dispatch entries, so each entry's own trigger set is
   // pinned instead of counting how many classes it belongs to. `check.yml` adds the
-  // merge queue's serial re-test to its pull-request-and-push set.
+  // merge queue's serial re-test to its pull-request-and-merge-group set.
   const entryTriggers = {
-    [automaticEntry]: ['merge_group', 'pull_request', 'push'],
+    [automaticEntry]: ['merge_group', 'pull_request'],
     [mergeAndroidEntry]: ['push', 'workflow_dispatch'],
     [tagEntry]: ['push'],
     [manualEntry]: ['push', 'workflow_dispatch'],
@@ -242,7 +242,7 @@ test('[c2] the repository exposes exactly four entries, in a closed trigger map'
   // `entryTriggers` map above already states every one of them, and `check.yml`'s
   // `merge_group` trigger — required by the ruleset's merge queue, without which no
   // called workflow's context reports on the queue branch — is stated below.
-  assert.deepEqual(Object.keys(triggersOf(automaticEntry)).sort(), ['merge_group', 'pull_request', 'push']);
+  assert.deepEqual(Object.keys(triggersOf(automaticEntry)).sort(), ['merge_group', 'pull_request']);
 
   for (const name of calledWorkflows) {
     assert.deepEqual(Object.keys(triggersOf(name)), ['workflow_call'], `${name} is a called workflow, not an entry`);

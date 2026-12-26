@@ -4,8 +4,6 @@ name: Check
 # `browser.yml` and `tauri-smoke.yml` are called workflows: they are
 # implementation of this entry, not dispatch surfaces of their own.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
   # The merge queue's serial re-test: the same checks run on the queue's temporary

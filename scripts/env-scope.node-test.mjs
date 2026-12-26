@@ -248,7 +248,6 @@ test('the automatic entry stays automatic and the two named entries are the disp
   const check = workflowOf('check.yml');
   assert.equal(check.triggers.workflow_dispatch, undefined);
   assert.doesNotMatch(read('check.yml'), /workflow_dispatch/, 'the automatic check has no dispatch surface');
-  assert.deepEqual(check.triggers.push, { branches: ['main'] });
   assert.deepEqual(check.triggers.pull_request, { branches: ['main'] });
 
   // The publication entry adds the merge event; it is not a second automatic check.

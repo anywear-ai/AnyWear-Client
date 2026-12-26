@@ -61,6 +61,7 @@ function storedConversation(): ChatMessageView[] {
           state: 'open',
           disclosed_cost: { credits: 1, label: 'one daily AI credit' },
           summary: 'Try on Weekend Casual.',
+          legacy: false,
         },
       ],
       version: 2,

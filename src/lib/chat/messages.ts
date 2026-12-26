@@ -123,6 +123,7 @@ function actionPart(part: ChatActionPart, messageId: string): ThreadMessageLikeP
       ? null
       : { credits: part.disclosed_cost.credits, label: part.disclosed_cost.label },
     source_message_id: messageId,
+    legacy: part.legacy,
   };
   return {
     type: 'tool-call',

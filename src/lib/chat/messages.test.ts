@@ -132,6 +132,7 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
         state: 'open',
         disclosed_cost: { credits: 1, label: 'one daily AI credit' },
         summary: 'Try the saved outfit.',
+        legacy: false,
       }],
     }));
     const part = (like.content as readonly Record<string, unknown>[])[0]!;
@@ -142,6 +143,7 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
       summary: 'Try the saved outfit.',
       disclosed_cost: { credits: 1, label: 'one daily AI credit' },
       source_message_id: MESSAGE,
+      legacy: false,
     };
     expect(part).toEqual({
       type: 'tool-call',
@@ -153,6 +155,28 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
     expect('approval' in part).toBe(false);
     expect('respondToApproval' in part).toBe(false);
     expect(JSON.stringify(part)).not.toContain('approval_id');
+  });
+
+  it('preserves the migrated legacy marker through the runtime-facing action args', () => {
+    const like = toThreadMessageLike(base({
+      parts: [{
+        type: 'action',
+        action_id: ACTION,
+        kind: 'wardrobe.add_item',
+        state: 'declined',
+        disclosed_cost: null,
+        summary: 'History only; no decision was recorded.',
+        legacy: true,
+      }],
+    }));
+    const part = (like.content as readonly Record<string, unknown>[])[0]!;
+    expect(part.toolCallId).toBe(ACTION);
+    expect(part.toolName).toBe(ANYWEAR_ACTION_TOOL_NAME);
+    expect(part.args).toMatchObject({
+      action_id: ACTION,
+      state: 'declined',
+      legacy: true,
+    });
   });
 
   it('maps root tool call/results in order and attaches a bounded result to its matching call', () => {
@@ -266,6 +290,7 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
         state: 'allow_intent',
         disclosed_cost: null,
         summary: 'Add the photo.',
+        legacy: false,
       }],
     });
     expect(actionReferences([user, active, withAction])).toEqual([{

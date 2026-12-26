@@ -21,6 +21,8 @@ export interface StylistActionCardProps {
   readonly disclosedCost: ChatActionCost | null;
   /** The accepted assistant message that carries this action reference. */
   readonly sourceMessageId: string;
+  /** A migrated v7 card: history only, no decision was recorded, never actionable. */
+  readonly legacy: boolean;
 }
 
 const STATE_LABEL: Record<ChatActionState, string> = {
@@ -83,6 +85,7 @@ export default function StylistActionCard({
   summary,
   disclosedCost,
   sourceMessageId,
+  legacy,
 }: StylistActionCardProps) {
   const context = useStylistAction();
   const [state, setState] = useState<ChatActionState>(durableState);
@@ -90,7 +93,7 @@ export default function StylistActionCard({
   const [busy, setBusy] = useState<'allow' | 'deny' | 'retry' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const actionable = context.actionableMessageIds.has(sourceMessageId);
+  const actionable = !legacy && context.actionableMessageIds.has(sourceMessageId);
 
   // The accepted snapshot is the state authority; a reload/card transition
   // replaces the local mirror with its state. This is the documented
@@ -123,7 +126,7 @@ export default function StylistActionCard({
   };
 
   const deny = async (): Promise<void> => {
-    if (busy !== null) return;
+    if (legacy || busy !== null) return;
     setBusy('deny');
     setError(null);
     setNotice(null);
@@ -139,7 +142,7 @@ export default function StylistActionCard({
   };
 
   const allow = async (): Promise<void> => {
-    if (busy !== null) return;
+    if (legacy || busy !== null) return;
     setBusy(state === 'open' ? 'allow' : 'retry');
     setError(null);
     setNotice(null);
@@ -196,9 +199,11 @@ export default function StylistActionCard({
     context.refreshHistory();
   };
 
-  const nonTerminal = state === 'open' || state === 'allow_intent' || state === 'unknown';
-  const awaitingConfirmation = state === 'allow_intent' || state === 'unknown';
-  const costLabel = disclosedCost === null ? null : disclosedCost.label;
+  // A legacy card's `declined` state is only the non-actionable rendering
+  // marker; never present it as a real user decision or offer any transition.
+  const nonTerminal = !legacy && (state === 'open' || state === 'allow_intent' || state === 'unknown');
+  const awaitingConfirmation = !legacy && (state === 'allow_intent' || state === 'unknown');
+  const costLabel = legacy || disclosedCost === null ? null : disclosedCost.label;
 
   return (
     <Card
@@ -208,13 +213,14 @@ export default function StylistActionCard({
       data-slot="stylist-action-card"
       data-action-id={actionId}
       data-action-kind={kind}
-      data-action-state={state}
+      data-action-state={legacy ? 'legacy' : state}
+      data-action-legacy={legacy ? 'true' : undefined}
       className="min-w-0"
     >
       <CardHeader className="gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h3 className="text-sm font-medium">{titleForKind(kind)}</h3>
-          <Badge variant="secondary">{STATE_LABEL[state]}</Badge>
+          <Badge variant="secondary">{legacy ? 'History only' : STATE_LABEL[state]}</Badge>
         </div>
         {summary === '' ? null : (
           <p data-slot="stylist-action-summary" className="text-muted-foreground text-sm whitespace-pre-wrap">
@@ -227,13 +233,19 @@ export default function StylistActionCard({
           <p className="text-sm" data-slot="stylist-action-cost">{costLabel}</p>
         )}
 
-        {state === 'open' ? (
+        {legacy ? (
+          <p className="text-sm" data-slot="stylist-action-outcome" data-legacy="true">
+            History only — no decision was recorded; this card is not actionable.
+          </p>
+        ) : null}
+
+        {!legacy && state === 'open' ? (
           <p className="text-sm" data-slot="stylist-action-outcome">
             Allow records your decision and sends this request directly to AnyWear. Deny sends nothing.
           </p>
         ) : null}
 
-        {state === 'declined' ? (
+        {!legacy && state === 'declined' ? (
           <p className="text-sm" data-slot="stylist-action-outcome">
             You declined this request. Nothing was sent.
           </p>
@@ -248,7 +260,7 @@ export default function StylistActionCard({
           </p>
         ) : null}
 
-        {state === 'submitted' ? (
+        {!legacy && state === 'submitted' ? (
           <p className="text-sm" data-slot="stylist-action-outcome">
             AnyWear accepted this request{effectId === null ? '' : ` (effect ID: ${effectId})`}. It will finish or fail on its own.
           </p>
@@ -274,7 +286,7 @@ export default function StylistActionCard({
           </>
         ) : null}
 
-        {state === 'submitted' ? (
+        {!legacy && state === 'submitted' ? (
           <p className="text-muted-foreground text-xs" data-slot="stylist-action-stop-note">
             {STOP_NOTE}
           </p>

@@ -787,6 +787,7 @@ describe('#559 conversation host over the real pinned runtime', () => {
       state: 'open',
       disclosed_cost: { credits: 1, label: 'one daily AI credit' },
       summary: 'Try the saved outfit.',
+      legacy: false,
     });
     server.messages = [
       textView('u1', 'user', 'Question'),

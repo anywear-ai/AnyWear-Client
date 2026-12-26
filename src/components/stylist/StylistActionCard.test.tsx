@@ -43,6 +43,7 @@ function transition(state: ChatActionState) {
 function setup(overrides: {
   state?: ChatActionState;
   actionable?: ReadonlySet<string>;
+  legacy?: boolean;
 } = {}) {
   const actions = {
     allow: vi.fn(),
@@ -70,6 +71,7 @@ function setup(overrides: {
         summary="Try on Weekend Casual."
         disclosedCost={COST}
         sourceMessageId={ASSISTANT}
+        legacy={overrides.legacy ?? false}
       />
     </StylistActionContext.Provider>,
   );
@@ -228,5 +230,30 @@ describe('#559 immutable action card', () => {
       if (state === 'declined') expect(screen.getByText('You declined this request. Nothing was sent.')).toBeInTheDocument();
       cleanup();
     }
+  });
+
+  it('a migrated legacy card is history only: no decline claim, no decision controls, no transition or Service call', async () => {
+    const { actions, serviceAllow, refreshHistory } = setup({
+      state: 'declined',
+      legacy: true,
+      actionable: new Set([ASSISTANT]),
+    });
+    expect(await screen.findByText(/History only — no decision was recorded; this card is not actionable/))
+      .toBeInTheDocument();
+    expect(screen.queryByText('Declined')).toBeNull();
+    expect(screen.queryByText(/You declined this request/)).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    const card = document.querySelector('[data-slot="stylist-action-card"]');
+    expect(card?.getAttribute('data-action-legacy')).toBe('true');
+    expect(card?.getAttribute('data-action-state')).toBe('legacy');
+    expect(document.querySelector('[data-slot="stylist-action-idempotency-warning"]')).toBeNull();
+    expect(document.querySelector('[data-slot="stylist-action-stop-note"]')).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(actions.allow).not.toHaveBeenCalled();
+    expect(actions.deny).not.toHaveBeenCalled();
+    expect(actions.reportUnknown).not.toHaveBeenCalled();
+    expect(actions.recordSubmitted).not.toHaveBeenCalled();
+    expect(serviceAllow.execute).not.toHaveBeenCalled();
+    expect(refreshHistory).not.toHaveBeenCalled();
   });
 });

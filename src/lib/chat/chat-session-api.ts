@@ -60,6 +60,11 @@ export interface ChatActionPart {
   readonly disclosed_cost: ChatActionCost | null;
   /** Server-derived bounded summary of what the action would do. */
   readonly summary: string;
+  /**
+   * A migrated v7 card is history only: its `state` is the terminal `declined`
+   * marker, but no user decision was recorded and every transition 409s.
+   */
+  readonly legacy: boolean;
 }
 export interface ChatToolCallPart {
   readonly type: 'tool_call';
@@ -396,6 +401,7 @@ function parseActionPart(raw: Record<string, unknown>): ChatActionPart | null {
     state,
     disclosed_cost: parseActionCost(raw.disclosed_cost),
     summary: typeof raw.summary === 'string' ? raw.summary : '',
+    legacy: raw.legacy === true,
   };
 }
 

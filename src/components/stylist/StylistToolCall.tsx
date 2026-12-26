@@ -47,6 +47,7 @@ const StylistToolCall: ToolCallMessagePartComponent = (props) => {
           summary={typeof args.summary === 'string' ? args.summary : ''}
           disclosedCost={costArg(args.disclosed_cost)}
           sourceMessageId={sourceMessageId}
+          legacy={args.legacy === true}
         />
       );
     }

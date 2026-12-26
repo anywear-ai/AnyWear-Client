@@ -9,6 +9,7 @@
 // automatically and nothing here runs on reload, branch change or reconnect:
 // `execute` only runs inside an explicit Allow/retry click.
 
+import type { AxiosAdapter } from 'axios';
 import type { PostVtoGenerations202, PostVtoGenerationsBody } from '../../api/model';
 import { postVtoGenerations } from '../../api/endpoints/vto/vto';
 import { postWardrobeUpload } from '../../api/endpoints/wardrobe/wardrobe';
@@ -77,8 +78,24 @@ function unresolved(error: unknown): AllowServiceOutcome {
  * `postWardrobeUpload` are the generated Service clients: they send the
  * current in-memory bearer (through the shared Axios interceptor), the normal
  * Client version header and the supplied ordinary `Idempotency-Key`.
+ *
+ * Those generated calls go through the shared Axios instance, which normally
+ * retries a keyed request once when it gets no response. The Allow path opts
+ * out explicitly (`anywearNoNetworkRetry`): a lost response must become an
+ * unresolved card, and only the owner's manual retry may issue the next POST.
  */
+export interface AllowServiceExecutorOptions {
+  /** Transport adapter override used by the transport-level tests. */
+  readonly adapter?: AxiosAdapter;
+}
+
 export class AllowServiceExecutor {
+  readonly #adapter: AxiosAdapter | undefined;
+
+  constructor(options: AllowServiceExecutorOptions = {}) {
+    this.#adapter = options.adapter;
+  }
+
   async execute(
     request: FrozenServiceRequest,
     options: { readonly signal?: AbortSignal } = {},
@@ -87,11 +104,18 @@ export class AllowServiceExecutor {
       'Content-Type': 'application/json',
       'Idempotency-Key': request.idempotency_key,
     };
+    const requestOptions = {
+      headers,
+      // One explicit owner action = one Service POST. Never let the shared
+      // no-response interceptor add a hidden retry to this Allow.
+      anywearNoNetworkRetry: true,
+      ...(this.#adapter === undefined ? {} : { adapter: this.#adapter }),
+    };
     try {
       if (request.path === '/vto/generations') {
         const body = vtoBody(request.body);
         if (body === null) return { kind: 'unresolved', reason: 'invalid_frozen_body' };
-        const accepted: PostVtoGenerations202 = await postVtoGenerations(body, { headers }, options.signal);
+        const accepted: PostVtoGenerations202 = await postVtoGenerations(body, requestOptions, options.signal);
         const effectId = isRecord(accepted) ? nonEmptyString(accepted.generation_id) : null;
         if (effectId === null) return { kind: 'unresolved', reason: 'unexpected_service_response' };
         return { kind: 'accepted', effectId };
@@ -104,7 +128,7 @@ export class AllowServiceExecutor {
         // `{itemId, taggingStatus}` | `{add_id}`. The generated function now
         // types the exact frozen `{ source_image_id }` branch and its `add_id`
         // acceptance; anything else is an unexpected response.
-        const response = await postWardrobeUpload(body, { headers }, options.signal);
+        const response = await postWardrobeUpload(body, requestOptions, options.signal);
         if ('add_id' in response) {
           const effectId = nonEmptyString(response.add_id);
           if (effectId !== null) return { kind: 'accepted', effectId };

@@ -97,6 +97,7 @@ describe('#559 checkpoint DTO parsing', () => {
       state: 'open',
       disclosed_cost: { credits: 1, label: 'one daily AI credit' },
       summary: 'Try on the weekend outfit.',
+      legacy: false,
     });
     expect(view?.parts[5]).toEqual({
       type: 'tool_call', tool_call_id: 'call-1', name: 'query_wardrobe', args: { tag: 'rain' }, args_truncated: false,
@@ -115,6 +116,28 @@ describe('#559 checkpoint DTO parsing', () => {
       parts: [{ type: 'action', action_id: 'x', approval_id: 'y', kind: 'vto.start' }],
     });
     expect(legacy?.parts).toEqual([]);
+    // A migrated v7 card keeps its optional `legacy:true` marker through the DTO.
+    const migrated = parseMessageView({
+      ...MESSAGE_VIEW,
+      parts: [{
+        type: 'action',
+        action_id: 'x',
+        kind: 'wardrobe.add_item',
+        state: 'declined',
+        disclosed_cost: null,
+        summary: 'History only; no decision was recorded.',
+        legacy: true,
+      }],
+    });
+    expect(migrated?.parts).toEqual([{
+      type: 'action',
+      action_id: 'x',
+      kind: 'wardrobe.add_item',
+      state: 'declined',
+      disclosed_cost: null,
+      summary: 'History only; no decision was recorded.',
+      legacy: true,
+    }]);
     // A union-valid selection shape is parsed; an invalid payload is dropped.
     const selection = parseMessageView({
       ...MESSAGE_VIEW,

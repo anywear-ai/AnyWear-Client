@@ -44,7 +44,10 @@ describe('#559 direct Service Allow execution', () => {
     expect(api.postVtoGenerations).toHaveBeenCalledTimes(1);
     expect(api.postVtoGenerations).toHaveBeenCalledWith(
       vto.body,
-      { headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'ordinary-service-key' } },
+      {
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'ordinary-service-key' },
+        anywearNoNetworkRetry: true,
+      },
       undefined,
     );
     expect(api.postWardrobeUpload).not.toHaveBeenCalled();
@@ -62,7 +65,10 @@ describe('#559 direct Service Allow execution', () => {
     expect(outcome).toEqual({ kind: 'accepted', effectId: 'add-4' });
     expect(api.postWardrobeUpload).toHaveBeenCalledWith(
       { source_image_id: SOURCE_IMAGE },
-      { headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'wardrobe-key' } },
+      {
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'wardrobe-key' },
+        anywearNoNetworkRetry: true,
+      },
       undefined,
     );
     expect(api.postVtoGenerations).not.toHaveBeenCalled();

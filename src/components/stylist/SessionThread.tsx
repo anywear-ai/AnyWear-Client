@@ -84,11 +84,16 @@ import {
 import StylistToolCall from "./StylistToolCall";
 import StylistTaskGroup from "./StylistTaskCard";
 import { useStylistRunTruth } from "./stylist-run-activity-context";
+import { ANYWEAR_ACTION_TOOL_NAME } from "../../lib/chat/messages";
 
 export type SessionThreadGroupPart = MessagePrimitive.GroupedParts.GroupPart;
 
 const messageGroupBy = groupPartByType({
   reasoning: ["group-chainOfThought", "group-reasoning"],
+  // The stored Service action is a product card, not a tool disclosure. The
+  // tool-name-specific entry leaves it an ungrouped leaf so its Allow/Deny
+  // controls are visible without opening a generic tool group.
+  [`tool-call:${ANYWEAR_ACTION_TOOL_NAME}`]: [],
   "tool-call": ["group-chainOfThought", "group-tool"],
   "standalone-tool-call": [],
 });

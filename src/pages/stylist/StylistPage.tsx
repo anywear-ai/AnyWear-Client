@@ -7,7 +7,6 @@ import StopRequestNotice from '../../components/stylist/StopRequestNotice';
 import StylistComposerStatus from '../../components/stylist/StylistComposerStatus';
 import StylistImageDataRenderer from '../../components/stylist/StylistImageDataRenderer';
 import StylistTaskGroup from '../../components/stylist/StylistTaskCard';
-import { StylistRunTruthContext } from '../../components/stylist/stylist-run-activity-context';
 import {
   ChatImageServiceContext,
   StylistComposerStatusContext,
@@ -161,9 +160,7 @@ export function StylistConversation(props: StylistConversationProps) {
               ) : null}
               <div data-slot="stylist-thread-frame" className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 <StylistImageDataRenderer />
-                <StylistRunTruthContext.Provider value="live">
-                  <SessionThread autoFocus={false} components={sessionThreadComponents} />
-                </StylistRunTruthContext.Provider>
+                <SessionThread autoFocus={false} components={sessionThreadComponents} />
               </div>
             </div>
           </StylistActionContext.Provider>

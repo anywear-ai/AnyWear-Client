@@ -6,11 +6,13 @@ import type { DataMessagePartProps } from '@assistant-ui/react';
 
 import AnywearImageActivity from './AnywearImageActivity';
 import { ChatImageServiceContext } from './chat-image-context';
+import { ANYWEAR_IMAGE_DATA_PART, toThreadMessageLike } from '../../lib/chat/messages';
 import { clearChatImageUrlCache, chatImageUrlCache } from '../../lib/chat/image-url-cache';
 import type { ChatImageUrlLookup, ChatImageUrlResolver } from '../../lib/chat/image-service';
+import type { ChatMessageView } from '../../lib/chat/chat-session-api';
 
 function part(data: unknown): DataMessagePartProps<unknown> {
-  return { type: 'data', name: 'agui-activity/anywear.image', data, status: { type: 'complete' } } as unknown as DataMessagePartProps<unknown>;
+  return { type: 'data', name: ANYWEAR_IMAGE_DATA_PART, data, status: { type: 'complete' } } as unknown as DataMessagePartProps<unknown>;
 }
 
 function wrap(resolver: ChatImageUrlResolver, children: ReactNode) {
@@ -29,7 +31,39 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('the app-owned agui-activity/anywear.image data renderer', () => {
+describe('the app-owned anywear.image data renderer', () => {
+  it('renders a stored durable image part through the neutral message mapping', async () => {
+    const resolveUrls = vi.fn(async (ids: readonly string[]) => ok(ids));
+    const message: ChatMessageView = {
+      message_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      parent_id: null,
+      role: 'assistant',
+      status: 'complete',
+      parts: [{
+        type: 'image',
+        image_id: 'img-9',
+        mime_type: 'image/webp',
+        width: 1024,
+        height: 1024,
+        alt: 'Red dress',
+      }],
+      version: 1,
+      reply_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      created_at: '2026-12-22T11:00:00.000Z',
+      terminal_at: '2026-12-22T11:00:01.000Z',
+      error_code: null,
+    };
+    const like = toThreadMessageLike(message);
+    const content = like.content as readonly { readonly type?: string; readonly name?: string; readonly data?: unknown }[];
+    expect(content[0]).toMatchObject({ type: 'data', name: ANYWEAR_IMAGE_DATA_PART });
+    render(wrap({ resolveUrls }, <AnywearImageActivity {...part(content[0]!.data)} />));
+
+    const image = await screen.findByRole('img');
+    expect(image.getAttribute('src')).toBe('https://signed.test/img-9.webp');
+    expect(screen.getAllByText('Red dress').length).toBeGreaterThan(0);
+    expect(resolveUrls).toHaveBeenCalledWith(['img-9']);
+  });
+
   it('resolves the activity refs through /images/urls and paints MessageImage with the item caption', async () => {
     const resolveUrls = vi.fn(async (ids: readonly string[]) => ok(ids));
     render(wrap({ resolveUrls }, <AnywearImageActivity {...part({

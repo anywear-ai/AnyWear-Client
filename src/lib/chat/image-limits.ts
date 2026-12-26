@@ -61,7 +61,7 @@ export function imageIdFromRef(value: unknown): string | null {
     : null;
 }
 
-/** The stable journal/history source value of one uploaded image. */
+/** The stable chat image reference value of one uploaded image. */
 export function chatImageRef(imageId: string): string {
   return `${CHAT_IMAGE_REF_PREFIX}${imageId}`;
 }

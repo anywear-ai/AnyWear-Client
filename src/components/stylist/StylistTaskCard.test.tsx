@@ -2,7 +2,7 @@
 import { useMemo } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import {
   AssistantRuntimeProvider,
   ExportedMessageRepository,
@@ -12,7 +12,6 @@ import {
 
 import { SessionAssistantMessage, SessionThread } from './SessionThread';
 import StylistTaskGroup from './StylistTaskCard';
-import { StylistRunTruthContext } from './stylist-run-activity-context';
 import { toBranchableItems } from '../../lib/chat/messages';
 import type { ChatMessageView } from '../../lib/chat/chat-session-api';
 
@@ -53,12 +52,10 @@ function RuntimeMessage({ message }: { readonly message: ChatMessageView }) {
   const runtime = useExternalStoreRuntime(adapter);
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <StylistRunTruthContext.Provider value="live">
-        <SessionThread
-          autoFocus={false}
-          components={{ AssistantMessage: SessionAssistantMessage, TaskGroup: StylistTaskGroup }}
-        />
-      </StylistRunTruthContext.Provider>
+      <SessionThread
+        autoFocus={false}
+        components={{ AssistantMessage: SessionAssistantMessage, TaskGroup: StylistTaskGroup }}
+      />
     </AssistantRuntimeProvider>
   );
 }
@@ -66,20 +63,26 @@ function RuntimeMessage({ message }: { readonly message: ChatMessageView }) {
 afterEach(() => cleanup());
 
 describe('durable task_card → official task composition', () => {
-  it('renders the frozen title and a Done task with its visible children after expansion', async () => {
-    render(<RuntimeMessage message={taskMessage('done', 'done')} />);
+  it.each([
+    ['done', 'Done'],
+    ['failed', 'Couldn’t finish'],
+    ['cancelled', 'Cancelled'],
+  ] as const)('renders the frozen title, %s state and bounded visible children through the official TaskCard', async (state, stateLabel) => {
+    render(<RuntimeMessage message={taskMessage(state, state)} />);
     expect(await screen.findByText('Wardrobe scout')).toBeInTheDocument();
-    expect(screen.getByText('Done: Wardrobe scout')).toBeInTheDocument();
+    expect(screen.getByText(`${stateLabel}: Wardrobe scout`)).toBeInTheDocument();
     expect(screen.getByText('Here is what I found.')).toBeInTheDocument();
-  });
+    expect(document.querySelector('[data-slot="task-card"]')).toHaveAttribute('data-state', state);
 
-  it('renders a failed task as Couldn’t finish and a cancelled task as Cancelled', async () => {
-    render(<RuntimeMessage message={taskMessage('failed', 'failed')} />);
-    expect(await screen.findByText('Wardrobe scout')).toBeInTheDocument();
-    expect(screen.getByText('Couldn’t finish: Wardrobe scout')).toBeInTheDocument();
-    cleanup();
-    render(<RuntimeMessage message={taskMessage('cancelled', 'cancelled')} />);
-    expect(await screen.findByText('Wardrobe scout')).toBeInTheDocument();
-    expect(screen.getByText('Cancelled: Wardrobe scout')).toBeInTheDocument();
+    // A durable task card has the frozen state, not runtime approval controls.
+    expect(screen.queryByRole('button', { name: /Allow|Deny/ })).toBeNull();
+
+    const toggle = screen.getByRole('button', { name: /Wardrobe scout/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('Checked your wardrobe.')).toBeNull();
+    fireEvent.click(toggle);
+    expect(await screen.findByText('Checked your wardrobe.')).toBeInTheDocument();
+    expect(screen.getByText('query_wardrobe')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-slot="aui_task-transcript-message"]')).toHaveLength(2);
   });
 });

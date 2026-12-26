@@ -4,7 +4,6 @@
 // allowlisted DTO parts through the official branchable repository. This is
 // not a mock of the runtime and not a hand-built ThreadMessageLike.
 
-import { useMemo } from 'react';
 import { describe, expect, it } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import {
@@ -50,15 +49,13 @@ const ALL_PARTS: ChatMessageView = {
 };
 
 function runtimeFor(message: ChatMessageView) {
-  return renderHook(() => {
-    const items = useMemo(() => toBranchableItems([message]), [message]);
-    const adapter = useMemo<ExternalStoreAdapter>(() => ({
-      messageRepository: ExportedMessageRepository.fromBranchableArray(items, { headId: message.message_id }),
-      onNew: async () => undefined,
-      isRunning: false,
-    }), [items, message.message_id]);
-    return useExternalStoreRuntime(adapter);
-  }).result.current;
+  const items = toBranchableItems([message]);
+  const adapter: ExternalStoreAdapter = {
+    messageRepository: ExportedMessageRepository.fromBranchableArray(items, { headId: message.message_id }),
+    onNew: async () => undefined,
+    isRunning: false,
+  };
+  return renderHook(() => useExternalStoreRuntime(adapter)).result.current;
 }
 
 describe('#559 real ExternalStoreRuntime DTO part mapping', () => {

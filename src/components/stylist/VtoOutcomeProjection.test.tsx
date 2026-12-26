@@ -162,7 +162,7 @@ describe('#559 §6.1 submitted VTO outcome in the same card', () => {
   it('Complete without a signed URL says the image is temporarily unavailable instead of declaring failure', async () => {
     read.mockResolvedValue(status('Complete', 2, { imageId: IMAGE, url: null, urls: null }));
     setup();
-    expect(await screen.findByText(/The try-on is complete, but its image is temporarily unavailable/)).toBeInTheDocument();
+    expect(await screen.findByText(/The try-on is complete, but its image is unavailable right now/)).toBeInTheDocument();
     expect(outcome()?.getAttribute('data-phase')).toBe('complete');
     expect(card()?.getAttribute('data-action-state')).toBe('submitted');
     expect(screen.queryByRole('img')).toBeNull();

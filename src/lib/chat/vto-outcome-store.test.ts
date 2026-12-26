@@ -254,6 +254,119 @@ describe('#559 §6.1 shared VTO outcome store', () => {
     unsubscribe();
   });
 
+  it('keeps Complete when an equal-version Pending, Processing or Failed arrives, but refreshes image identity/URL at that equal version', async () => {
+    read.mockResolvedValue(status('Complete', 5, { imageId: IMAGE, url: URL1 }));
+    const unsubscribe = subscribeVtoOutcome(EFFECT, vi.fn());
+    await flush();
+    expect(getVtoOutcomeSnapshot(EFFECT)).toMatchObject({
+      phase: 'complete',
+      stateVersion: 5,
+      imageId: IMAGE,
+      imageUrl: URL1,
+    });
+
+    for (const incoming of [
+      status('Pending', 5),
+      status('Processing', 5),
+      status('Failed', 5, { error_message: 'equal-version failure' }),
+    ]) {
+      read.mockResolvedValueOnce(incoming);
+      window.dispatchEvent(new Event('focus'));
+      await flush();
+      expect(getVtoOutcomeSnapshot(EFFECT)).toMatchObject({
+        phase: 'complete',
+        stateVersion: 5,
+        imageId: IMAGE,
+        imageUrl: URL1,
+      });
+    }
+
+    // An equal-version Complete may replace only the image identity and fresh
+    // signed URL; the status remains Complete.
+    read.mockResolvedValueOnce(status('Complete', 5, { imageId: 'image-result-2', url: URL2 }));
+    window.dispatchEvent(new Event('focus'));
+    await flush();
+    expect(getVtoOutcomeSnapshot(EFFECT)).toMatchObject({
+      phase: 'complete',
+      stateVersion: 5,
+      imageId: 'image-result-2',
+      imageUrl: URL2,
+    });
+    unsubscribe();
+  });
+
+  it('keeps Failed when an equal-version nonterminal or Complete arrives, while a newer version is authoritative', async () => {
+    read.mockResolvedValue(status('Failed', 4, { error_message: 'private detail' }));
+    const unsubscribe = subscribeVtoOutcome(EFFECT, vi.fn());
+    await flush();
+    expect(getVtoOutcomeSnapshot(EFFECT)).toMatchObject({ phase: 'failed', stateVersion: 4 });
+
+    for (const incoming of [
+      status('Pending', 4),
+      status('Processing', 4),
+      status('Complete', 4, { imageId: IMAGE, url: URL1 }),
+    ]) {
+      read.mockResolvedValueOnce(incoming);
+      window.dispatchEvent(new Event('focus'));
+      await flush();
+      expect(getVtoOutcomeSnapshot(EFFECT)).toMatchObject({
+        phase: 'failed',
+        stateVersion: 4,
+        imageId: null,
+        imageUrl: null,
+      });
+    }
+
+    read.mockResolvedValueOnce(status('Pending', 5));
+    window.dispatchEvent(new Event('focus'));
+    await flush();
+    expect(getVtoOutcomeSnapshot(EFFECT)).toMatchObject({
+      phase: 'pending',
+      stateVersion: 5,
+      imageId: null,
+      imageUrl: null,
+    });
+    read.mockResolvedValueOnce(status('Processing', 6));
+    window.dispatchEvent(new Event('focus'));
+    await flush();
+    expect(getVtoOutcomeSnapshot(EFFECT)).toMatchObject({ phase: 'processing', stateVersion: 6 });
+    read.mockResolvedValueOnce(status('Complete', 7, { imageId: IMAGE, url: URL1 }));
+    window.dispatchEvent(new Event('focus'));
+    await flush();
+    expect(getVtoOutcomeSnapshot(EFFECT)).toMatchObject({
+      phase: 'complete',
+      stateVersion: 7,
+      imageId: IMAGE,
+      imageUrl: URL1,
+    });
+    unsubscribe();
+  });
+
+  it('does not let an equal-version different nonterminal replace the held status, but recovers the same status after a transient failure', async () => {
+    read.mockResolvedValueOnce(status('Pending', 2));
+    const unsubscribe = subscribeVtoOutcome(EFFECT, vi.fn());
+    await flush();
+    expect(getVtoOutcomeSnapshot(EFFECT)).toMatchObject({ phase: 'pending', stateVersion: 2 });
+
+    read.mockResolvedValueOnce(status('Processing', 2));
+    window.dispatchEvent(new Event('focus'));
+    await flush();
+    expect(getVtoOutcomeSnapshot(EFFECT)).toMatchObject({ phase: 'pending', stateVersion: 2 });
+
+    read.mockRejectedValueOnce(Object.assign(new Error('temporary'), { response: { status: 503 } }));
+    window.dispatchEvent(new Event('focus'));
+    await flush();
+    expect(getVtoOutcomeSnapshot(EFFECT)).toMatchObject({ phase: 'unavailable', stateVersion: 2 });
+
+    // Same known status at the same version restores the UI after the
+    // transport-only unavailable state, without changing status fields.
+    read.mockResolvedValueOnce(status('Pending', 2));
+    window.dispatchEvent(new Event('focus'));
+    await flush();
+    expect(getVtoOutcomeSnapshot(EFFECT)).toMatchObject({ phase: 'pending', stateVersion: 2 });
+    unsubscribe();
+  });
+
   it('ignores a late response from a timed-out read after a newer read settled', async () => {
     const first = deferred<VtoStatusResponse>();
     const second = deferred<VtoStatusResponse>();

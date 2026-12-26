@@ -7,6 +7,7 @@
 // generated client adds the current in-memory bearer and Client version.
 
 import { getVtoGenerationsGenerationId } from '../../api/endpoints/vto/vto';
+import { decideStatusVersion } from '../status-arbitration';
 
 export const VTO_OUTCOME_POLL_MS = 10_000;
 export const VTO_OUTCOME_TIMEOUT_MS = 15_000;
@@ -53,6 +54,8 @@ interface Entry {
   inFlight: InFlight | null;
   timer: ReturnType<typeof setTimeout> | null;
   stateVersion: number;
+  /** Last known Service status accepted at `stateVersion`; transport errors do not clear it. */
+  lastStatus: KnownVtoStatus | null;
 }
 
 const entries = new Map<string, Entry>();
@@ -89,6 +92,7 @@ function getOrCreateEntry(effectId: string): Entry {
       inFlight: null,
       timer: null,
       stateVersion: 0,
+      lastStatus: null,
     };
     entries.set(effectId, entry);
   }
@@ -145,11 +149,15 @@ function acceptRead(entry: Entry, raw: unknown): void {
     acceptTransient(entry);
     return;
   }
-  // state_version is the Service's arbiter: a late/stale response never
-  // replaces a newer accepted outcome (including a newer pending state).
-  if (read.stateVersion < entry.stateVersion) return;
-  entry.stateVersion = read.stateVersion;
+  // The shared status-arbitration rule: a newer version is authoritative, an
+  // older one is ignored, and an equal version never changes status fields.
+  // At equal version only a Complete outcome's image identity and fresh signed
+  // URL may refresh (the Service can re-sign without bumping state_version).
+  const heldVersion = entry.stateVersion === 0 && entry.lastStatus === null ? null : entry.stateVersion;
+  const decision = decideStatusVersion(read.stateVersion, heldVersion);
+  if (decision === 'older') return;
   if (read.status === null) {
+    if (decision === 'newer') entry.stateVersion = read.stateVersion;
     publish(entry, {
       effectId: entry.effectId,
       phase: 'unavailable',
@@ -159,6 +167,13 @@ function acceptRead(entry: Entry, raw: unknown): void {
     });
     return;
   }
+  if (decision === 'equal' && entry.lastStatus !== null && entry.lastStatus !== read.status) {
+    // Equal-version Pending/Processing/Failed must not replace Complete (nor
+    // Complete replace Failed); the status fields and their image stay held.
+    return;
+  }
+  if (decision === 'newer' || entry.lastStatus === null) entry.stateVersion = read.stateVersion;
+  entry.lastStatus = read.status;
   if (read.status === 'Pending' || read.status === 'Processing') {
     publish(entry, {
       effectId: entry.effectId,
@@ -179,6 +194,8 @@ function acceptRead(entry: Entry, raw: unknown): void {
     });
     return;
   }
+  // Complete is the only status whose equal-version read may replace the image
+  // identity and signed URL; Pending/Processing/Failed have no image data.
   publish(entry, {
     effectId: entry.effectId,
     phase: 'complete',

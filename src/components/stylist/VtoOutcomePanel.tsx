@@ -38,7 +38,7 @@ export default function VtoOutcomePanel({ effectId }: { readonly effectId: strin
       {snapshot.phase === 'complete' ? (
         snapshot.imageUrl === null ? (
           <p className="text-sm" data-slot="stylist-vto-outcome-text">
-            The try-on is complete, but its image is temporarily unavailable. We will check again while this chat is open.
+            The try-on is complete, but its image is unavailable right now. Return to this chat or reload it to check again.
           </p>
         ) : (
           <img

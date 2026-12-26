@@ -363,17 +363,15 @@ async function startFixtureServer() {
       '/outfits': { outfits: [] },
       '/weather/current': fixtureWeather(),
       '/chat/capabilities': {
-        chat_protocol: 'durable-messages-v1',
-        min_client_version: 26,
-        durable_messages: { version: 1, min_client_version: 26 },
+        chat_protocol: 'durable-messages-v2',
+        min_client_version: 27,
+        durable_messages: { version: 2, min_client_version: 27 },
         image_input: { available: false, types: [], max_bytes: 10485760, min_side_px: 64, max_side_px: 8192, max_pixels: 50000000, max_images_per_message: 4, vision_model_configured: false },
         image_output: { max_images_per_message: 4 },
-        conversations: { version: 1, enabled: true },
-        try_on_selection: { version: 1, min_client_version: 26 },
+        conversations: { version: 2, enabled: true },
+        try_on_selection: { version: 2, min_client_version: 27 },
       },
       '/chat/threads': { threads: [], next_cursor: null },
-      '/chat/actions/open-summaries': { open: [] },
-      '/chat/approvals': { approvals: [] },
     };
     if (pathname in jsonResponses) {
       response.writeHead(200, { ...headers, 'content-type': 'application/json' });
@@ -769,8 +767,8 @@ function assertSmoke(result) {
     if (fetchFacts.headerAuthorization !== 'Bearer smoke-gate-token') {
       problems.push('the stream fetch did not carry the bearer token to the fixture');
     }
-    if (fetchFacts.headerClientVersion !== '26') {
-      problems.push('the stream fetch did not carry X-AnyWear-Client-Version: 26');
+    if (fetchFacts.headerClientVersion !== '27') {
+      problems.push('the stream fetch did not carry X-AnyWear-Client-Version: 27');
     }
     if (fetchFacts.jsonBody !== JSON.stringify({ gate: 'stream', sequence: 1, nested: { ok: true } })) {
       problems.push('the JSON POST body did not reach the SSE fixture intact');

@@ -1,11 +1,11 @@
-import type { OpenActionSummary } from '../../lib/chat/actions-api';
 import type { ChatThreadSummary } from '../../lib/chat/chat-session-api';
 
 /**
- * The truthful row label from `ThreadSummary.latest_reply` alone (§6.2).
+ * The truthful row label from `ThreadSummary.latest_reply` alone.
  * `pending` and `running` are one Working state; `failed` and `expired` are
  * "The last reply failed"; `cancelled` is Stopped; complete/no reply is none.
- * Waiting for your approval comes only from an unexpired Service open summary.
+ * Card open/declined/submitted state belongs to the in-thread Agent messages;
+ * the directory never reads or infers a Service approval summary.
  */
 export function runStatusLabel(status: string | null | undefined): string | null {
   switch (status) {
@@ -26,20 +26,8 @@ export function threadStatusLabel(thread: ChatThreadSummary | null): string | nu
   return thread?.latest_reply ? runStatusLabel(thread.latest_reply.status) : null;
 }
 
-/**
- * The list label precedence: an unexpired open Service proposal, then the
- * Agent `latest_reply` label. `registered` never reaches `open-summaries` and
- * an open-summaries failure yields no summary, so it can never assert Waiting.
- */
-export function conversationRowLabel(
-  thread: ChatThreadSummary,
-  openSummary: OpenActionSummary | null | undefined,
-  now: number = Date.now(),
-): string | null {
-  if (openSummary !== null && openSummary !== undefined) {
-    const expiresAt = Date.parse(openSummary.expires_at);
-    if (Number.isFinite(expiresAt) && expiresAt > now) return 'Waiting for your approval';
-  }
+/** The row label derives only from the Agent's newest-assistant summary. */
+export function conversationRowLabel(thread: ChatThreadSummary): string | null {
   return threadStatusLabel(thread);
 }
 

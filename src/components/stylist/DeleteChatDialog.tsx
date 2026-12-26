@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import type { ChatThreadSummary } from '@/lib/chat/chat-session-api';
 
 /** Whether a confirmation for this chat must warn about stopping a reply. */
-function hasActiveOrParkedReply(thread: ChatThreadSummary | null): boolean {
+function hasActiveReply(thread: ChatThreadSummary | null): boolean {
   return thread !== null && thread.latest_reply !== null && !thread.latest_reply.terminal;
 }
 
@@ -32,7 +32,7 @@ export default function DeleteChatDialog({
   onConfirm,
 }: DeleteChatDialogProps) {
   const title = thread?.title ?? '';
-  const stopWarning = hasActiveOrParkedReply(thread);
+  const stopWarning = hasActiveReply(thread);
   return (
     <AppDialog
       open={open}
@@ -67,12 +67,12 @@ export default function DeleteChatDialog({
     >
       <div className="flex flex-col gap-3 text-sm" data-slot="delete-chat-dialog-body">
         {stopWarning ? (
-          <p>A reply is still in progress or waiting for you. Deleting will stop it and discard any pending approval.</p>
+          <p>A reply is still in progress. Deleting will stop it. Accepted Service effects and pending try-ons or wardrobe adds are not cancelled or undone.</p>
         ) : null}
         <p>
           Messages and reply history are removed from AnyWear’s chat records. Limited internal
-          safety and audit records may be kept. Uploaded images, wardrobe items and actions that
-          already completed are not deleted or undone.
+          safety and audit records may be kept. Uploaded images, wardrobe items and accepted or
+          completed Service effects are not deleted, cancelled or undone.
         </p>
         <p>If cleanup doesn’t finish, a notice with Retry will appear in Chats.</p>
         {error === null ? null : (

@@ -7,25 +7,23 @@ import StopRequestNotice from '../../components/stylist/StopRequestNotice';
 import StylistComposerStatus from '../../components/stylist/StylistComposerStatus';
 import StylistImageDataRenderer from '../../components/stylist/StylistImageDataRenderer';
 import StylistTaskGroup from '../../components/stylist/StylistTaskCard';
-import { StylistRunTruthContext } from '../../components/stylist/stylist-run-activity-context';
 import {
   ChatImageServiceContext,
   StylistComposerStatusContext,
   type StylistComposerStatusValue,
 } from '../../components/stylist/chat-image-context';
-import { StylistActionContext, type StylistActionContextValue } from '../../components/stylist/service-action-context';
+import { StylistActionContext, type StylistActionContextValue } from '../../components/stylist/agent-action-context';
 import { CLIENT_VERSION } from '../../lib/client-version';
 import { tryOnSelectionEnabled } from '../../lib/chat/capabilities';
 import { ChatImageAttachmentAdapter } from '../../lib/chat/image-attachments';
 import type { ChatCapabilities } from '../../lib/chat/image-service';
-import { useChatLayerStore } from '../../store/chatLayerStore';
 import { createStylistConversationClients, type StylistConversationClients } from './stylistAgent';
 import { useStylistConversation } from './useStylistConversation';
 
 // The #554 conversation surface: the pinned official `useExternalStoreRuntime`
 // with a server-built branchable repository, ordinary REST admission/history
-// and one fetch SSE reply subscription. Service owns action state; the runtime
-// owns only the live view and the locally selected head.
+// and one fetch SSE reply subscription. Agent messages own the immutable action
+// parts and chat-local state; the runtime owns only the live view and selected head.
 
 /** The official welcome suggestions (D8). */
 const STYLIST_SUGGESTIONS = [
@@ -116,21 +114,17 @@ export function StylistConversation(props: StylistConversationProps) {
     onBlockingChange: () => undefined,
   }), [capabilitiesLoaded, capabilities, issue]);
 
-  const refreshActions = conversation.refreshActions;
   const actionContext = useMemo<StylistActionContextValue>(() => ({
-    actions: clients.actions,
-    refreshKey: conversation.actionsRefreshKey,
-    refresh: () => {
-      refreshActions();
-      useChatLayerStore.getState().bumpOpenSummariesRevision();
-    },
+    effects: clients.effects,
     selectionEnabled,
+    saveActionState: conversation.saveActionState,
+    refreshHistory: conversation.refreshHistory,
     sendSelectionChoice: conversation.sendSelectionChoice,
   }), [
-    clients.actions,
-    conversation.actionsRefreshKey,
+    clients.effects,
+    conversation.refreshHistory,
+    conversation.saveActionState,
     conversation.sendSelectionChoice,
-    refreshActions,
     selectionEnabled,
   ]);
 
@@ -161,9 +155,7 @@ export function StylistConversation(props: StylistConversationProps) {
               ) : null}
               <div data-slot="stylist-thread-frame" className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 <StylistImageDataRenderer />
-                <StylistRunTruthContext.Provider value="live">
-                  <SessionThread autoFocus={false} components={sessionThreadComponents} />
-                </StylistRunTruthContext.Provider>
+                <SessionThread autoFocus={false} components={sessionThreadComponents} />
               </div>
             </div>
           </StylistActionContext.Provider>

@@ -45,7 +45,7 @@ import {
 
 const GATE_ORIGIN = 'http://127.0.0.1:38471';
 const GATE_AUTH_TOKEN = 'smoke-gate-token';
-const GATE_CLIENT_VERSION = '26';
+const GATE_CLIENT_VERSION = '27';
 
 export interface RuntimeGateResult {
   readonly passed: boolean;
@@ -883,7 +883,7 @@ export async function runRuntimeGate(): Promise<RuntimeGateResult> {
   expect(api.cryptoRandomUUID, 'crypto.randomUUID is missing in the packaged webview');
   expect(/^[0-9a-f-]{36}$/.test(api.randomUUID), 'crypto.randomUUID did not return a UUID');
   expect(state.stream.authorization === `Bearer ${GATE_AUTH_TOKEN}`, 'the stream fetch did not send the bearer token');
-  expect(state.stream.clientVersion === GATE_CLIENT_VERSION, 'the stream fetch did not send X-AnyWear-Client-Version: 26');
+  expect(state.stream.clientVersion === GATE_CLIENT_VERSION, 'the stream fetch did not send X-AnyWear-Client-Version: 27');
   expect(state.stream.jsonBody === JSON.stringify({ gate: 'stream', sequence: 1, nested: { ok: true } }), 'the JSON POST body did not arrive intact');
   expect(stream.contentType !== null && stream.contentType.includes('text/event-stream'), `text/event-stream was not the response content type (${String(stream.contentType)})`);
   expect(stream.firstFrameBeforeEof, 'the first SSE frame did not arrive before the response ended');

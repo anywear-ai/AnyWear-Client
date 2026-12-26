@@ -5,7 +5,6 @@ import {
   useEffect,
   useMemo,
   useRef,
-  useState,
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
@@ -29,7 +28,6 @@ import { useAppMode } from '@/mobile/widthPolicy';
 import { registerChatLayerBack } from '@/mobile/overlayRegistry';
 import { COARSE_TARGET } from '@/mobile/touch';
 import { type ChatThreadListPage } from '../../lib/chat/chat-session-api';
-import type { OpenActionSummary } from '../../lib/chat/actions-api';
 import { refreshChatCapabilities, useChatCapabilityStore } from '../../store/chatCapabilityStore';
 import {
   CHAT_LAYER_MIN_WIDTH,
@@ -40,7 +38,6 @@ import {
 } from '../../store/chatLayerStore';
 import { useChatSessionStore } from '../../store/chatSessionStore';
 import { StylistConversation } from '../../pages/stylist/StylistPage';
-import { createServiceActionsClient } from '../../pages/stylist/stylistAgent';
 import ChatDirectory from './ChatDirectory';
 import { runStatusLabel } from './chatDirectoryModel';
 import {
@@ -204,9 +201,10 @@ function SessionConversation({
 /**
  * The #517 summoned Stylist layer host, migrated to the #554 durable-message
  * runtime. It is app-shell state, never a route, Dialog, Drawer or Sheet.
- * `conversations` gates the layer mount; `durable_messages` gates the new
- * message runtime (missing/below-minimum shows the honest unavailable/update
- * state instead of any old transcript reader).
+ * `conversations.version === 2 && enabled` gates the layer mount; the exact
+ * durable-messages-v2 contract gates the message runtime (missing/malformed/
+ * v1/below-minimum shows the honest unavailable/update state, never a v1
+ * transcript reader or Service action summary projection).
  */
 export default function StylistLayerHost() {
   const phase = useChatLayerStore((state) => state.phase);
@@ -220,7 +218,6 @@ export default function StylistLayerHost() {
   const renamingThreadId = useChatLayerStore((state) => state.renamingThreadId);
   const desktopWidth = useChatLayerStore((state) => state.desktopWidth);
   const desktopMaximized = useChatLayerStore((state) => state.desktopMaximized);
-  const openSummariesRevision = useChatLayerStore((state) => state.openSummariesRevision);
   const durableMessagesGate = useChatCapabilityStore((state) => state.durableMessagesGate);
   const viewportWidth = useSyncExternalStore(subscribeViewportWidth, readViewportWidth, readViewportWidth);
   const subjectKey = useChatSessionStore((state) => state.subjectKey);
@@ -232,7 +229,6 @@ export default function StylistLayerHost() {
   }, [isPhone]);
 
   const queryClient = useQueryClient();
-  const [actionsClient] = useState(() => createServiceActionsClient());
   const layerRef = useRef<HTMLElement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const launcherRef = useRef<HTMLButtonElement | null>(null);
@@ -359,47 +355,6 @@ export default function StylistLayerHost() {
     void queryClient.invalidateQueries({ queryKey: chatThreadQueryKey(subjectKey, id) });
   }, [queryClient, subjectKey]);
 
-  // ── Conversation-list approval labels (`POST /chat/actions/open-summaries`) ──
-  const [openSummaries, setOpenSummaries] = useState<ReadonlyMap<string, OpenActionSummary>>(new Map());
-  const [openSummaryError, setOpenSummaryError] = useState(false);
-  const openSummaryGeneration = useRef(0);
-  const fetchOpenSummaries = useCallback(async (ids: readonly string[]): Promise<void> => {
-    const generation = openSummaryGeneration.current + 1;
-    openSummaryGeneration.current = generation;
-    if (ids.length === 0) {
-      setOpenSummaries(new Map());
-      setOpenSummaryError(false);
-      return;
-    }
-    try {
-      const collected: OpenActionSummary[] = [];
-      for (let index = 0; index < ids.length; index += 100) {
-        const chunk = ids.slice(index, index + 100);
-        const page = await actionsClient.openSummaries(chunk);
-        collected.push(...page);
-      }
-      if (generation !== openSummaryGeneration.current) return;
-      const next = new Map<string, OpenActionSummary>();
-      for (const summary of collected) next.set(summary.conversation_id, summary);
-      setOpenSummaries(next);
-      setOpenSummaryError(false);
-    } catch {
-      if (generation !== openSummaryGeneration.current) return;
-      // Never assert Waiting for your approval from a failed Service read.
-      setOpenSummaries(new Map());
-      setOpenSummaryError(true);
-    }
-  }, [actionsClient]);
-
-  const liveThreadIds = useMemo(() => threads.map((thread) => thread.thread_id), [threads]);
-  useEffect(() => {
-    if (!everOpened) return;
-    const timer = window.setTimeout(() => {
-      void fetchOpenSummaries(liveThreadIds);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [everOpened, fetchOpenSummaries, liveThreadIds, openSummariesRevision]);
-
   // ── Refresh triggers ──
   const previousPhaseRef = useRef(phase);
   useEffect(() => {
@@ -414,7 +369,6 @@ export default function StylistLayerHost() {
     if (phase !== 'summoned') return undefined;
     const refresh = () => {
       void listQuery.refetch();
-      void fetchOpenSummaries(liveThreadIds);
     };
     const onVisibility = () => {
       if (document.visibilityState === 'visible') refresh();
@@ -425,7 +379,7 @@ export default function StylistLayerHost() {
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [phase, listQuery, fetchOpenSummaries, liveThreadIds]);
+  }, [phase, listQuery]);
 
   useEffect(() => {
     if (!isPhone && historyOpen && renamingThreadId === null) {
@@ -817,7 +771,6 @@ export default function StylistLayerHost() {
                       useChatLayerStore.getState().setHistoryOpen(next);
                       if (next) {
                         void listQuery.refetch();
-                        void fetchOpenSummaries(liveThreadIds);
                       }
                     }}
                   >
@@ -896,8 +849,6 @@ export default function StylistLayerHost() {
                 variant={isPhone ? 'view' : 'column'}
                 subjectKey={subjectKey}
                 threads={threads}
-                openSummaries={openSummaries}
-                openSummaryError={openSummaryError}
                 listLoading={listQuery.isPending}
                 listError={listQuery.isError && !listQuery.isFetchNextPageError}
                 hasNextPage={listQuery.hasNextPage === true}
@@ -906,7 +857,6 @@ export default function StylistLayerHost() {
                 onRetryList={() => { void listQuery.refetch(); }}
                 onRefresh={() => {
                   void listQuery.refetch();
-                  void fetchOpenSummaries(liveThreadIds);
                 }}
                 onShowMore={() => { void listQuery.fetchNextPage(); }}
                 onNewChat={handleNewChat}

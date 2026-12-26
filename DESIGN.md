@@ -17,9 +17,11 @@ the vendored files and the generated theme tokens stay pinned.
 | Mobile layer | `src/mobile/**`, `src/mobile/mobile.css` | app-owned width store, shell, route-ledger transitions, overlay coordination, scroll owner, Android Back, and width-scoped 44×44 target classes; the stylesheet is imported after `src/index.css` and holds the app-owned screen-transition keyframes/classes, reduced-motion overrides, and one phone geometry block under `@media (any-pointer: coarse), (width < 768px)` anchored on existing official hooks (plus the pinned `Close zoomed image` button inside `image-zoom-overlay`) |
 
 The superseded `elements/approval-card` registry item is deliberately not
-vendored. The `/stylist` page mounts the official `Thread` from
-`src/components/assistant-ui/elements/thread.aui.tsx` inside the official
-`AssistantRuntimeProvider`; it never overrides its component slots.
+vendored. The summoned Stylist layer (`StylistLayerHost` in
+`src/components/stylist/StylistLayer.tsx`) mounts the app-owned `SessionThread`
+composition built on the official primitives inside the official
+`AssistantRuntimeProvider`. `/stylist` is a retired, unmatched URL route; chat
+is the summoned layer, not a page.
 
 ## Verification
 
@@ -77,14 +79,14 @@ vendored. The `/stylist` page mounts the official `Thread` from
    (`Dashboard`, `Wardrobe`, centre `Add wardrobe photo`, `Fitting Room`,
    `Settings`) and no `SidebarTrigger`, separator or Sheet. Ask Stylist remains
    the top-row action at both widths. Phone ordinary routes scroll inside the
-   bounded route region; `/stylist` leaves scrolling to the official Thread
+   bounded route region; the summoned Stylist layer leaves scrolling to the official Thread
    viewport. Signed-in screens use one native top-row Back control in a reserved
    leading slot: a warm screen with an observed same-session predecessor shows
    `Back` and pops chronologically with reverse motion, taking precedence over
    parentage. A cold child with no predecessor uses the same slot and visible
    label with an accessible destination name (`Back to Wardrobe`,
    `Back to My outfits`, or `Back to All settings`) and replaces to that parent;
-   fresh roots, cold `/stylist` and cold `/wardrobe/add-photo` show no Back.
+   fresh roots and cold `/wardrobe/add-photo` show no Back.
    Navigation uses one in-memory same-session ledger: pushes append, Back pops
    one, replace-class navigation creates no predecessor and never animates, and
    no separate lower parent-link row exists. A different bottom root or
@@ -94,18 +96,26 @@ vendored. The `/stylist` page mounts the official `Thread` from
    Location and Device links move out of the tabs into a separate full-width
    wrapped route-link strip below the top row, while the Settings hub has no
    strip.
-7. **Approval is the official assistant-ui `ToolFallback`.** `/stylist` renders
-   Allow/Deny through the official `ToolFallback`; the #487 delivery added no
-   app-owned approval card, interrupt card or wrapper around it. The app
-   assembles the official local history from the journal/snapshot and
-   adds `metadata.custom.agui.interrupts` on the Client only, filtered by the
-   authoritative run status and the pending-only `GET /chat/approvals` read.
-   The credential park banner and its empty-object `Continue this conversation`
-   resume stay app-owned. Expired gates and expired credential grants are
-   dropped before attachment/submission. After a failed or transport-lost
-   decision (lost ACK) the authoritative journal, run status and pending-only
-   approvals are re-read and the history is reset/repainted rather than keeping
-   an optimistic receipt or stale gate.
+7. **Agent-owned action cards, not runtime approvals.** The summoned Stylist
+   layer uses the pinned official assistant-ui external-store runtime over
+   Agent REST history and fetch SSE. An immutable version-1 `action` part in an
+   Agent assistant message renders through the app-owned `AgentActionCard` with
+   its frozen request/selection/credit cost. Deny persists only chat-local
+   `action_state: declined` (effect `null`) through the Agent message route and
+   never calls Service. Allow calls the existing Service execution endpoint —
+   `POST /vto/generations` or the `POST /wardrobe/upload` `source_image_id`
+   branch — with the deterministic `chat-action:v1:<sha256>` key, then persists
+   `action_state: submitted` with the returned effect id. Submitted cards read
+   existing Service effect status and can cancel a pending/processing effect
+   without rewriting the local submitted record. The newest open version-1 card
+   in conversation order is marked current; older open cards remain usable. A
+   v7 `action` part without `version` renders as inert historical/unavailable
+   content with no Allow/Deny. The official `ToolFallback` stays the generic
+   renderer for ordinary/unknown tool calls and owns no approval flow. There is
+   no AG-UI encoder/adapter, event journal or snapshot projection, interrupt
+   metadata, `GET /chat/approvals`, runtime resume, Service action API, approval
+   id, expiry countdown or v1 capability fallback. The app-owned credential and
+   error banners use official `Alert` + `Button`.
 8. **Official controls stay available.** The official composer, message, tool
    and attachment controls remain the base. Width-scoped call-site classes
    (phone `< 768px`, including `max-md`) and coarse-pointer classes provide

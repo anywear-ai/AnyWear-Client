@@ -1,8 +1,10 @@
-// Pure presentation conversion for the #554 durable message protocol.
+// Pure presentation conversion for the #554 v8 durable message protocol.
 //
 // A stored `MessageView` becomes one `ThreadMessageLike`; nothing here
 // reconstructs a transcript, reasoning, tool event or AG-UI payload, and no
-// message is ever written back to the server from a converted value.
+// message is ever written back to the server from a converted value. An Agent
+// action part is rendered from frozen message data; a v7 action without
+// `version` is inert historical content.
 
 import {
   fromThreadMessageLike,
@@ -11,18 +13,25 @@ import {
   type ThreadMessageLike,
 } from '@assistant-ui/react';
 
+import {
+  actionCardKey,
+  deriveActionCards,
+  type ActionCardModel,
+} from './action-cards';
 import type {
+  ChatActionPart,
+  ChatLegacyActionPart,
   ChatMessagePart,
   ChatMessageView,
   ChatReplyView,
   ChatTaskCardChild,
   ChatTaskCardPart,
-  ChatActionPart,
 } from './chat-session-api';
 
 export const ANYWEAR_IMAGE_DATA_PART = 'anywear.image';
 export const ANYWEAR_SELECTION_DATA_PART = 'anywear.selection-choice';
 export const ANYWEAR_ACTION_TOOL_NAME = 'anywear.action';
+export const ANYWEAR_LEGACY_ACTION_TOOL_NAME = 'anywear.action-legacy';
 export const ANYWEAR_TASK_TOOL_NAME = 'task';
 
 /** Fixed epoch used when a message carries no valid ISO `created_at`. */
@@ -97,7 +106,7 @@ function taskCardPart(part: ChatTaskCardPart): ThreadMessageLikePart {
       }, id, status));
     }
   }
-  const args = { title: part.title, task_id: part.task_id };
+  const args = { title: part.title, task_id: part.task_id, state: part.state };
   return {
     type: 'tool-call',
     toolCallId: part.task_id,
@@ -108,19 +117,31 @@ function taskCardPart(part: ChatTaskCardPart): ThreadMessageLikePart {
   };
 }
 
-function actionPart(part: ChatActionPart, messageId: string): ThreadMessageLikePart {
-  // A tool-call-shaped app renderer keyed by approval_id, with no runtime
-  // approval object: Allow/Deny are Service REST calls in ServiceActionCard.
+function actionPart(part: ChatActionPart, card: ActionCardModel): ThreadMessageLikePart {
+  // App renderer seam only: no runtime approval/respondToApproval object exists.
+  // Allow/Deny are direct Service execution + Agent chat-local state calls.
   const args = {
-    action_id: part.action_id,
-    approval_id: part.approval_id,
-    kind: part.kind,
-    source_message_id: messageId,
-  };
+    conversation_id: card.conversationId,
+    assistant_message_id: card.assistantMessageId,
+    action: card.action,
+    action_state: card.state,
+    is_current: card.current,
+  } as unknown as Extract<ThreadMessageLikePart, { type: 'tool-call' }>['args'];
   return {
     type: 'tool-call',
-    toolCallId: part.approval_id,
+    toolCallId: part.action_id,
     toolName: ANYWEAR_ACTION_TOOL_NAME,
+    args,
+    argsText: JSON.stringify(args),
+  };
+}
+
+function legacyActionPart(part: ChatLegacyActionPart, messageId: string, index: number): ThreadMessageLikePart {
+  const args = { action_id: part.action_id, kind: part.kind, version_available: false };
+  return {
+    type: 'tool-call',
+    toolCallId: `legacy-action:${messageId}:${index}`,
+    toolName: ANYWEAR_LEGACY_ACTION_TOOL_NAME,
     args,
     argsText: JSON.stringify(args),
   };
@@ -128,7 +149,7 @@ function actionPart(part: ChatActionPart, messageId: string): ThreadMessageLikeP
 
 type ThreadMessageLikePart = Extract<ThreadMessageLike['content'], readonly unknown[]>[number];
 
-function contentPart(part: ChatMessagePart, messageId: string): ThreadMessageLikePart | null {
+function contentPart(part: ChatMessagePart): ThreadMessageLikePart | null {
   switch (part.type) {
     case 'text':
       return { type: 'text', text: part.text };
@@ -152,17 +173,30 @@ function contentPart(part: ChatMessagePart, messageId: string): ThreadMessageLik
       };
     case 'task_card':
       return taskCardPart(part);
-    case 'action':
-      return actionPart(part, messageId);
     default:
       return null;
   }
 }
 
-export function toThreadMessageLike(view: ChatMessageView): ThreadMessageLike {
+export function toThreadMessageLike(
+  view: ChatMessageView,
+  actionCards: ReadonlyMap<string, ActionCardModel> = new Map(),
+): ThreadMessageLike {
   const content: ThreadMessageLikePart[] = [];
-  for (const part of view.parts) {
-    const converted = contentPart(part, view.message_id);
+  for (let index = 0; index < view.parts.length; index += 1) {
+    const part = view.parts[index];
+    if (part === undefined) continue;
+    if (part.type === 'action') {
+      const card = actionCards.get(actionCardKey(view.message_id, part.action_id));
+      if (card !== undefined) content.push(actionPart(part, card));
+      continue;
+    }
+    if (part.type === 'action_state') continue;
+    if (part.type === 'legacy_action') {
+      content.push(legacyActionPart(part, view.message_id, index));
+      continue;
+    }
+    const converted = contentPart(part);
     if (converted !== null) content.push(converted);
   }
   const status = chatMessageStatus(view);
@@ -177,7 +211,6 @@ export function toThreadMessageLike(view: ChatMessageView): ThreadMessageLike {
         anywear: {
           status: view.status,
           errorCode: view.error_code,
-          replyId: view.reply_id,
         },
       },
     },
@@ -190,68 +223,57 @@ export interface ChatBranchableItem {
 }
 
 /** Every stored message as a branchable item; parentage is the server's. */
-export function toBranchableItems(messages: readonly ChatMessageView[]): ChatBranchableItem[] {
+export function toBranchableItems(
+  messages: readonly ChatMessageView[],
+  conversationId = '',
+): ChatBranchableItem[] {
+  const cards = new Map<string, ActionCardModel>();
+  for (const card of deriveActionCards(conversationId, messages)) {
+    cards.set(actionCardKey(card.assistantMessageId, card.action.action_id), card);
+  }
   return messages.map((message) => ({
-    message: toThreadMessageLike(message),
+    message: toThreadMessageLike(message, cards),
     parentId: message.parent_id,
   }));
 }
 
 export interface ActiveReply {
-  readonly replyId: string;
   readonly messageId: string;
 }
 
-/** The one active reply row (pending/running) in the loaded conversation. */
+/** The one active reply row (pending/running), whose reply alias is its message_id. */
 export function findActiveReply(messages: readonly ChatMessageView[]): ActiveReply | null {
   for (const message of messages) {
     if (message.role !== 'assistant') continue;
     if (message.status !== 'pending' && message.status !== 'running') continue;
-    if (message.reply_id === null || message.reply_id === '') continue;
-    return { replyId: message.reply_id, messageId: message.message_id };
+    return { messageId: message.message_id };
   }
   return null;
 }
 
 /**
- * Replaces one message with a streamed `ReplyView.message` only when its
- * version is strictly newer; a stale snapshot is ignored.
+ * Replaces one message with a streamed MessageView only when its version is
+ * strictly newer; a stale snapshot is ignored.
  */
+export function applyMessageView(
+  messages: readonly ChatMessageView[],
+  view: ChatMessageView,
+): { readonly messages: readonly ChatMessageView[]; readonly applied: boolean } {
+  const index = messages.findIndex((message) => message.message_id === view.message_id);
+  if (index < 0) return { messages, applied: false };
+  const current = messages[index];
+  if (current === undefined || view.version <= current.version) {
+    return { messages, applied: false };
+  }
+  const next = [...messages];
+  next[index] = view;
+  return { messages: next, applied: true };
+}
+
+/** The GET/stop ReplyView's message is applied through the same version fence. */
 export function applyReplyView(
   messages: readonly ChatMessageView[],
   view: ChatReplyView,
 ): { readonly messages: readonly ChatMessageView[]; readonly applied: boolean } {
-  const index = messages.findIndex((message) => message.message_id === view.message.message_id);
-  if (index < 0) return { messages, applied: false };
-  const current = messages[index];
-  if (current === undefined || view.message.version <= current.version) {
-    return { messages, applied: false };
-  }
-  const next = [...messages];
-  next[index] = view.message;
-  return { messages: next, applied: true };
-}
-
-export interface ChatActionReference {
-  readonly actionId: string;
-  readonly approvalId: string;
-  readonly kind: string;
-  readonly messageId: string;
-}
-
-/** Every action reference in the loaded tree, in message order. */
-export function actionReferences(messages: readonly ChatMessageView[]): ChatActionReference[] {
-  const references: ChatActionReference[] = [];
-  for (const message of messages) {
-    for (const part of message.parts) {
-      if (part.type !== 'action') continue;
-      references.push({
-        actionId: part.action_id,
-        approvalId: part.approval_id,
-        kind: part.kind,
-        messageId: message.message_id,
-      });
-    }
-  }
-  return references;
+  return applyMessageView(messages, view.message);
 }

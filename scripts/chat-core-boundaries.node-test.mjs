@@ -99,6 +99,13 @@ const RETIRED_MODULES = [
   'src/lib/chat/history.ts',
   'src/lib/chat/chat-pointer-host.ts',
   'src/store/chatStore.ts',
+  'src/lib/chat/actions-api.ts',
+  'src/lib/chat/actions-api.test.ts',
+  'src/components/stylist/ServiceActionCard.tsx',
+  'src/components/stylist/ServiceActionCard.test.tsx',
+  'src/components/stylist/service-action-context.ts',
+  'src/components/stylist/delegated-approval-context.ts',
+  'src/components/stylist/stylist-run-activity-context.ts',
 ];
 
 test('[c1] the pinned official external-store runtime is the chat stack; AG-UI packages and the patch are gone', () => {
@@ -172,6 +179,22 @@ test('[c2] the pinned external-store seam is used with toBranchable repository, 
       'unstable_getPendingInterrupts',
       'unstable_respondToToolApproval',
       'unstable_submitInterruptResponses',
+      'respondToToolApproval',
+      'ChildGateApproval',
+      'StylistRunTruth',
+      'StylistChildError',
+      'SUBAGENT_ERROR',
+      'approval_id',
+      'expires_at',
+      'open-summaries',
+      '/chat/actions/',
+      'ServiceActionsClient',
+      'ServiceActionCard',
+      'openSummariesRevision',
+      'after_seq',
+      'native_thread_tree',
+      'agui.interrupts',
+      'agui-activity',
     ]) {
       assert.ok(!code.includes(banned), `${relative(file)} must not use retired runtime symbol \`${banned}\``);
     }
@@ -184,7 +207,18 @@ test('[c3] the retired AG-UI adapter, replay, interrupt, pointer and store modul
   }
   for (const file of liveSourceFiles) {
     const code = codeText(file);
-    for (const banned of ['agent-adapter', 'tree-history', 'durable-stop', 'chat-pointer-host', 'store/chatStore']) {
+    for (const banned of [
+      'agent-adapter',
+      'tree-history',
+      'durable-stop',
+      'chat-pointer-host',
+      'store/chatStore',
+      'actions-api',
+      'service-action-context',
+      'ServiceActionCard',
+      'delegated-approval-context',
+      'stylist-run-activity-context',
+    ]) {
       assert.ok(!code.includes(banned), `${relative(file)} must not reference retired module \`${banned}\``);
     }
   }
@@ -194,30 +228,60 @@ test('[c3] the retired AG-UI adapter, replay, interrupt, pointer and store modul
   assert.ok(!hook.includes('/tree'), 'the new hook reads no thread-node tree');
 });
 
-test('[c4] durable REST/SSE routes and the capability gates exist; legacy protocol fields do not', () => {
+test('[c4] durable v8 REST/SSE routes, Agent cards and the capability gates exist; legacy protocol fields do not', () => {
   const api = read(join(sourceRoot, 'lib/chat/chat-session-api.ts'));
+  assert.ok(!api.includes('reply_id'), 'the v8 MessageView/ReplyView/AdmissionReceipt types and parsers carry no reply_id');
+  assert.ok(!api.includes('approval_id'), 'the v8 chat session API carries no Service approval id');
+  assert.ok(api.includes('parseMessageView(data)'), 'the SSE snapshot/update/done frames are parsed as bare MessageView');
   for (const route of [
     '/messages?',
     '/messages/${encodeURIComponent(sourceMessageId)}/edit',
     '/messages/${encodeURIComponent(sourceMessageId)}/reload',
+    '/action-state',
     '/chat/replies/${encodeURIComponent(replyId)}/stream',
     '/chat/replies/${encodeURIComponent(replyId)}/stop',
+    '/wardrobe/adds/',
+    '/vto/generations/${encodeURIComponent(generationId)}/cancel',
   ]) {
-    assert.ok(api.includes(route), `chat-session-api must implement \`${route}\``);
+    const file = route.startsWith('/vto/') || route.startsWith('/wardrobe/')
+      ? read(join(sourceRoot, 'lib/chat/action-effects-api.ts'))
+      : api;
+    assert.ok(file.includes(route), `the chat client must implement \`${route}\``);
   }
-  const actions = read(join(sourceRoot, 'lib/chat/actions-api.ts'));
-  for (const route of ['/chat/actions/${encodeURIComponent(actionId)}/decision', '/chat/actions/open-summaries', '/activate', '/cancel']) {
-    assert.ok(actions.includes(route), `actions-api must implement \`${route}\``);
+  assert.equal(existsSync(join(sourceRoot, 'lib/chat/actions-api.ts')), false, 'the Service action API client is removed');
+  const effects = read(join(sourceRoot, 'lib/chat/action-effects-api.ts'));
+  for (const route of [
+    '/vto/generations',
+    '/wardrobe/upload',
+    '/vto/generations/${encodeURIComponent(generationId)}',
+    '/vto/generations/${encodeURIComponent(generationId)}/cancel',
+    '/wardrobe/adds/${encodeURIComponent(addId)}',
+    '/wardrobe/adds/${encodeURIComponent(addId)}/cancel',
+  ]) {
+    assert.ok(effects.includes(route), `action-effects-api must call the existing Service route \`${route}\``);
   }
+  assert.ok(!effects.includes('/chat/actions'), 'Allow/Deny/cancel never call a Service action API');
+  const card = read(join(sourceRoot, 'components/stylist/AgentActionCard.tsx'));
+  assert.ok(card.includes('data-slot="stylist-service-action"'), 'the Agent card keeps the stable E2E slot');
+  assert.ok(card.includes('data-action-id={action.action_id}'), 'the Agent card exposes the Agent action_id seam');
+  assert.ok(card.includes('Allow') && card.includes('Deny'), 'Allow/Deny are accessible controls on the card');
+  const key = read(join(sourceRoot, 'lib/chat/action-confirmation.ts'));
+  assert.ok(key.includes("ACTION_CONFIRMATION_PREFIX = 'chat-action:v1:'"));
+  assert.ok(key.includes("'SHA-256'"));
+  assert.ok(key.includes('TextEncoder'));
+  assert.ok(!/randomUUID|Math\.random|expires|expiry/.test(codeText(join(sourceRoot, 'lib/chat/action-confirmation.ts'))), 'the stable key is not random or an expiry token');
   const capabilities = read(join(sourceRoot, 'lib/chat/capabilities.ts'));
   assert.ok(capabilities.includes('durable_messages'));
   assert.ok(capabilities.includes('try_on_selection'));
+  assert.ok(capabilities.includes("'durable-messages-v2'"));
+  assert.ok(capabilities.includes('MINIMUM_CHAT_CLIENT_VERSION = 27'));
+  assert.ok(!capabilities.includes('durable-messages-v1'));
   const imageService = read(join(sourceRoot, 'lib/chat/image-service.ts'));
   assert.ok(imageService.includes('body.image_input'));
   assert.ok(imageService.includes('body.image_output'));
   assert.ok(!imageService.includes('native_thread_tree'));
   assert.ok(!imageService.includes('parseNativeThreadTreeCapability'));
-  assert.equal(JSON.parse(read(join(root, 'client-version.json'))).client_version, 26);
+  assert.equal(JSON.parse(read(join(root, 'client-version.json'))).client_version, 27);
 
   for (const file of liveSourceFiles) {
     const code = codeText(file);
@@ -229,6 +293,17 @@ test('[c4] durable REST/SSE routes and the capability gates exist; legacy protoc
       'expectedRevision',
       'onRespondToToolApproval',
       'canResume',
+      '/chat/actions/',
+      'open-summaries',
+      'approval_id',
+      'expires_at',
+      'after_seq',
+      'native_thread_tree',
+      'chat.events',
+      'chat.runs',
+      'chat.approvals',
+      'agui.interrupts',
+      'agui-activity',
       '/threads/${',
     ]) {
       if (banned === '/threads/${') {

@@ -60,7 +60,6 @@ import {
   ChevronRightIcon,
   CopyIcon,
   DownloadIcon,
-  Loader2Icon,
   MicIcon,
   MoreHorizontalIcon,
   PencilIcon,
@@ -83,17 +82,20 @@ import {
 
 import StylistToolCall from "./StylistToolCall";
 import StylistTaskGroup from "./StylistTaskCard";
-import { useStylistRunTruth } from "./stylist-run-activity-context";
-import { ANYWEAR_ACTION_TOOL_NAME } from "../../lib/chat/messages";
+import {
+  ANYWEAR_ACTION_TOOL_NAME,
+  ANYWEAR_LEGACY_ACTION_TOOL_NAME,
+} from "../../lib/chat/messages";
 
 export type SessionThreadGroupPart = MessagePrimitive.GroupedParts.GroupPart;
 
 const messageGroupBy = groupPartByType({
   reasoning: ["group-chainOfThought", "group-reasoning"],
-  // The stored Service action is a product card, not a tool disclosure. The
+  // The stored Agent action is a product card, not a tool disclosure. The
   // tool-name-specific entry leaves it an ungrouped leaf so its Allow/Deny
   // controls are visible without opening a generic tool group.
   [`tool-call:${ANYWEAR_ACTION_TOOL_NAME}`]: [],
+  [`tool-call:${ANYWEAR_LEGACY_ACTION_TOOL_NAME}`]: [],
   "tool-call": ["group-chainOfThought", "group-tool"],
   "standalone-tool-call": [],
 });
@@ -215,7 +217,6 @@ const SessionThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
           <ThreadPrimitive.Messages>
             {() => <SessionThreadMessage />}
           </ThreadPrimitive.Messages>
-          <SessionThreadReplyStatus />
         </div>
         <ThreadPrimitive.ViewportFooter
           className={cn(
@@ -476,61 +477,14 @@ const SessionComposerAction: FC = () => {
 };
 
 const SessionMessageError: FC = () => {
-  const truth = useStylistRunTruth();
-  if (truth === "reconnecting") return null;
   return (
     <MessagePrimitive.Error>
       <ErrorPrimitive.Root className="aui-message-error-root group/error border-destructive bg-destructive/10 text-destructive dark:bg-destructive/5 mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border p-3 text-sm">
-        <TriangleAlertIcon className="hidden size-4 shrink-0 group-data-[run-state=stale]/error:block" />
-        <Loader2Icon className="hidden size-4 shrink-0 animate-spin group-data-[run-state=in-progress]/error:block motion-reduce:animate-none" />
+        <TriangleAlertIcon className="size-4 shrink-0" />
         <ErrorPrimitive.Message className="aui-message-error-message line-clamp-2 min-w-0 flex-1" />
       </ErrorPrimitive.Root>
     </MessagePrimitive.Error>
   );
-};
-
-const SessionThreadReplyStatus: FC = () => {
-  const runState = useAuiState((s) =>
-    s.thread.messages.at(-1)?.role === "user" && !s.thread.isRunning
-      ? s.thread.runState
-      : undefined,
-  );
-  if (runState === "in-progress") {
-    return (
-      <div
-        role="status"
-        data-reply-state="in-progress"
-        className="aui-thread-reply-status border-border bg-muted/40 text-muted-foreground mx-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border p-3 text-sm"
-      >
-        <Loader2Icon className="size-4 shrink-0 animate-spin motion-reduce:animate-none" />
-        <span className="min-w-0 flex-1">Generating in another tab…</span>
-      </div>
-    );
-  }
-  if (runState === "interrupted") {
-    return (
-      <div
-        role="alert"
-        data-reply-state="interrupted"
-        className="aui-thread-reply-status mx-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-800 dark:bg-amber-500/5 dark:text-amber-200"
-      >
-        <TriangleAlertIcon className="size-4 shrink-0" />
-        <span className="min-w-0 flex-1">
-          This response was interrupted before it finished.
-        </span>
-        <ThreadPrimitive.Resume asChild>
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 gap-1.5 border-amber-500/40 bg-transparent hover:bg-amber-500/15 disabled:hidden dark:border-amber-400/30"
-          >
-            Resume
-          </Button>
-        </ThreadPrimitive.Resume>
-      </div>
-    );
-  }
-  return null;
 };
 
 const SessionMessageFile: FileMessagePartComponent = (part) => {

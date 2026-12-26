@@ -22,10 +22,13 @@ function json(body: unknown, status = 200): Response {
 }
 
 const ENABLED = {
+  chat_protocol: 'durable-messages-v2',
+  min_client_version: 27,
+  durable_messages: { version: 2, min_client_version: 27 },
+  try_on_selection: { version: 2, min_client_version: 27 },
   image_input: { available: false },
   image_output: { max_images_per_message: 4 },
-  conversations: { version: 1, enabled: true },
-  native_thread_tree: { version: 1, min_client_version: 25 },
+  conversations: { version: 2, enabled: true },
 };
 
 beforeEach(() => {
@@ -49,8 +52,8 @@ describe('BETA-CUTOVER-01 Client evidence', () => {
       if (refuse) {
         return json({
           error: 'CLIENT_VERSION_UNSUPPORTED',
-          minimum_client_version: 25,
-          received_client_version: 24,
+          minimum_client_version: 27,
+          received_client_version: 26,
         }, 400);
       }
       return json(ENABLED);
@@ -62,7 +65,7 @@ describe('BETA-CUTOVER-01 Client evidence', () => {
     });
     expect(calls).toHaveLength(1);
     expect(calls[0]!.url).toBe('http://localhost:3000/chat/capabilities');
-    expect(calls[0]!.headers.get('x-anywear-client-version')).toBe('26');
+    expect(calls[0]!.headers.get('x-anywear-client-version')).toBe('27');
     expect(calls[0]!.headers.get('authorization')).toBe('Bearer token');
     expect(calls[0]!.url).not.toContain('/messages');
 

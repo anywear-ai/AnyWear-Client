@@ -12,8 +12,8 @@ import {
 } from './chatCapabilityStore';
 
 const BASE = { image_input: { available: false }, image_output: { max_images_per_message: 4 } };
-const enabled = { ...BASE, conversations: { version: 1, enabled: true } };
-const disabled = { ...BASE, conversations: { version: 1, enabled: false } };
+const enabled = { ...BASE, conversations: { version: 2, enabled: true } };
+const disabled = { ...BASE, conversations: { version: 2, enabled: false } };
 
 function response(body: unknown, status = 200): Promise<Response> {
   return Promise.resolve(new Response(JSON.stringify(body), {
@@ -28,7 +28,7 @@ beforeEach(() => {
 });
 
 describe('the required conversations capability gate', () => {
-  it('enables only for the exact v1 enabled capability and can be downgraded by a later successful read', async () => {
+  it('enables only for the version-2 enabled capability and can be downgraded by a later successful read', async () => {
     await expect(refreshChatCapabilities(() => response(enabled))).resolves.toBe(true);
     expect(useChatCapabilityStore.getState()).toMatchObject({ loaded: true, loading: false, conversationsEnabled: true });
     await expect(refreshChatCapabilities(() => response(disabled))).resolves.toBe(false);
@@ -39,7 +39,7 @@ describe('the required conversations capability gate', () => {
     for (const [body, status] of [
       [BASE, 200],
       [disabled, 200],
-      [{ ...BASE, conversations: { version: 2, enabled: true } }, 200],
+      [{ ...BASE, conversations: { version: 1, enabled: true } }, 200],
       [{ error: 'internal' }, 500],
     ] as const) {
       useChatCapabilityStore.getState().reset();

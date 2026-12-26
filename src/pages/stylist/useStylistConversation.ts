@@ -2,9 +2,10 @@
 // callbacks, one fetch SSE reply subscription and the real pinned
 // `useExternalStoreRuntime` adapter.
 //
-// The server owns history, status, reply IDs and branch parentage; Service owns
-// action state. This hook owns only the live view repository, the locally
-// selected head and the optimistic user echo that lives until the 201 receipt.
+// The Agent owns history, status, reply aliases, branch parentage, immutable
+// action parts and chat-local action_state. The Service only executes an Allow
+// through ordinary effect endpoints. This hook owns only the live view
+// repository, the locally selected head and the optimistic echo until receipt.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -21,24 +22,18 @@ import {
 
 import {
   ChatSessionError,
+  type ChatActionStateInput,
   type ChatMessagePage,
   type ChatMessagePart,
   type ChatMessageView,
   type ChatThreadSummary,
 } from '../../lib/chat/chat-session-api';
 import type { ChatMessagesClient } from '../../lib/chat/chat-session-api';
-import {
-  ActionApiError,
-  actionViewFromErrorBody,
-  highestGateToRepair,
-  type ActionView,
-  type OpenActionSummary,
-  type ServiceActionsClient,
-} from '../../lib/chat/actions-api';
+import type { ActionEffectsClient } from '../../lib/chat/action-effects-api';
 import type { ChatImageService } from '../../lib/chat/image-service';
 import { failureFor, type ChatFailure } from '../../lib/chat/failure';
 import {
-  actionReferences,
+  applyMessageView,
   applyReplyView,
   findActiveReply,
   toBranchableItems,
@@ -47,7 +42,7 @@ import type { VtoSelectionRequest } from '../../lib/chat/vto-selection';
 
 export interface StylistConversationClients {
   readonly messages: ChatMessagesClient;
-  readonly actions: ServiceActionsClient;
+  readonly effects: ActionEffectsClient;
   readonly images: ChatImageService;
 }
 
@@ -62,7 +57,6 @@ export interface StylistConversationState {
   readonly loading: boolean;
   readonly failure: ChatFailure;
   readonly stopState: StopState;
-  readonly actionsRefreshKey: number;
   readonly pendingAdmission: boolean;
 }
 
@@ -75,7 +69,6 @@ const INITIAL_STATE: StylistConversationState = {
   loading: true,
   failure: { kind: 'none' },
   stopState: 'idle',
-  actionsRefreshKey: 0,
   pendingAdmission: false,
 };
 
@@ -177,11 +170,14 @@ export interface UseStylistConversationResult {
   readonly isRunning: boolean;
   readonly failure: ChatFailure;
   readonly stopState: StopState;
-  readonly actionsRefreshKey: number;
   readonly loaded: boolean;
   readonly clearFailure: () => void;
   readonly reconnect: () => void;
-  readonly refreshActions: () => void;
+  readonly saveActionState: (
+    assistantMessageId: string,
+    input: ChatActionStateInput,
+  ) => Promise<ChatMessageView>;
+  readonly refreshHistory: () => Promise<void>;
   readonly sendSelectionChoice: (selection: VtoSelectionRequest, parentMessageId: string) => Promise<void>;
 }
 
@@ -218,43 +214,6 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     onRuntimeRef.current = options.onRuntime;
     onComposerTextChangeRef.current = options.onComposerTextChange;
   });
-
-  /**
-   * Owner-request-driven activation repair: read each referenced Service
-   * action, then activate only the highest-`gate_seq` registered reference of
-   * the conversation with the Client's own bearer and the message's approval id.
-   * The repair is all-or-nothing per conversation: one unreadable ActionView
-   * could hide a higher gate_seq reference, so a failed read skips every
-   * `/activate` call in this pass. A later owner history read retries the check.
-   * Nothing is stored; without an owner request the registered row expires.
-   */
-  const repairActions = useCallback(async (messages: readonly ChatMessageView[]): Promise<void> => {
-    const references = actionReferences(messages);
-    if (references.length === 0) return;
-    const unique = [...new Map(references.map((reference) => [reference.actionId, reference])).values()];
-    const views = new Map<string, ActionView>();
-    let unresolvedRead = false;
-    await Promise.all(unique.map(async (reference) => {
-      try {
-        views.set(reference.actionId, await clients.actions.getAction(reference.actionId));
-      } catch {
-        unresolvedRead = true;
-      }
-    }));
-    if (unresolvedRead || views.size === 0) return;
-    const target = highestGateToRepair(unique, views);
-    if (target !== null) {
-      try {
-        await clients.actions.activate(target.actionId, target.approvalId, target.sourceMessageId);
-      } catch (error) {
-        if (error instanceof ActionApiError) {
-          const current = actionViewFromErrorBody(error.body);
-          if (current !== null) views.set(target.actionId, current);
-        }
-      }
-    }
-    applyState((previous) => ({ ...previous, actionsRefreshKey: previous.actionsRefreshKey + 1 }));
-  }, [applyState, clients]);
 
   /** Reads every page of the conversation before one branchable repository is built. */
   const loadHistory = useCallback(async (loadOptions: { readonly resetSelection: boolean }): Promise<boolean> => {
@@ -308,12 +267,10 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
         : previous.selectedHeadId,
       loaded: true,
       loading: false,
-      actionsRefreshKey: previous.actionsRefreshKey + 1,
     }));
     hasConversationRef.current = true;
-    void repairActions(collected);
     return true;
-  }, [applyState, clients, repairActions, threadId]);
+  }, [applyState, clients, threadId]);
 
   // Initial history load (a brand-new draft has no server conversation yet).
   useEffect(() => {
@@ -337,7 +294,6 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
       status: 'complete',
       parts,
       version: 0,
-      reply_id: null,
       created_at: new Date().toISOString(),
       terminal_at: null,
       error_code: null,
@@ -418,7 +374,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     applyState((previous) => ({ ...previous, stopState: 'stopping' }));
     try {
       // Stop POST first; only the server's terminal answer ends the local read.
-      const view = await clients.messages.stopReply(active.replyId);
+      const view = await clients.messages.stopReply(active.messageId);
       applyState((previous) => {
         const merged = applyReplyView(previous.messages, view);
         return {
@@ -458,7 +414,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
   }, [applyState, clients, loadHistory, threadId]);
 
   const activeReply = useMemo(() => findActiveReply(state.messages), [state.messages]);
-  const activeReplyId = state.loaded ? activeReply?.replyId ?? null : null;
+  const activeReplyId = state.loaded ? activeReply?.messageId ?? null : null;
   const isRunning = activeReply !== null || state.pendingAdmission;
 
   // One fetch SSE subscription per active reply. A reconnect is a new GET
@@ -476,7 +432,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
             signal: controller.signal,
             onView: (view) => {
               applyState((previous) => {
-                const merged = applyReplyView(previous.messages, view);
+                const merged = applyMessageView(previous.messages, view);
                 return merged.applied ? { ...previous, messages: merged.messages } : previous;
               });
             },
@@ -513,8 +469,8 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
   }, [isRunning]);
 
   const items = useMemo<readonly { message: ThreadMessageLike; parentId: string | null }[]>(
-    () => toBranchableItems(state.messages),
-    [state.messages],
+    () => toBranchableItems(state.messages, threadId),
+    [state.messages, threadId],
   );
   const messageRepository = useMemo(
     () => ExportedMessageRepository.fromBranchableArray(items, {
@@ -593,22 +549,39 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     applyState((previous) => ({ ...previous, failure: { kind: 'none' } }));
     void loadHistory({ resetSelection: true });
   }, [applyState, loadHistory]);
-  const refreshActions = useCallback((): void => {
-    applyState((previous) => ({ ...previous, actionsRefreshKey: previous.actionsRefreshKey + 1 }));
-  }, [applyState]);
+  const refreshHistory = useCallback(async (): Promise<void> => {
+    await loadHistory({ resetSelection: false });
+  }, [loadHistory]);
+  const saveActionState = useCallback(async (
+    assistantMessageId: string,
+    input: ChatActionStateInput,
+  ): Promise<ChatMessageView> => {
+    const view = await clients.messages.postActionState(threadId, assistantMessageId, input);
+    let applied = false;
+    applyState((previous) => {
+      const merged = applyMessageView(previous.messages, view);
+      if (!merged.applied) return previous;
+      applied = true;
+      return { ...previous, messages: merged.messages, failure: { kind: 'none' } };
+    });
+    if (!applied && !stateRef.current.messages.some((message) => message.message_id === view.message_id)) {
+      await loadHistory({ resetSelection: true });
+    }
+    return view;
+  }, [applyState, clients.messages, loadHistory, threadId]);
 
   return {
     runtime,
     isRunning,
     failure: state.failure,
     stopState: state.stopState,
-    actionsRefreshKey: state.actionsRefreshKey,
     loaded: state.loaded,
     clearFailure,
     reconnect,
-    refreshActions,
+    saveActionState,
+    refreshHistory,
     sendSelectionChoice,
   };
 }
 
-export type { ChatThreadSummary, OpenActionSummary };
+export type { ChatThreadSummary };

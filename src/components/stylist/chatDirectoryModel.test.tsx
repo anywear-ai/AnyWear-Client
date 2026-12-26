@@ -16,7 +16,6 @@ import {
   threadStatusLabel,
 } from './chatDirectoryModel';
 import type { ChatThreadSummary } from '../../lib/chat/chat-session-api';
-import type { OpenActionSummary } from '../../lib/chat/actions-api';
 import { useChatLayerStore } from '../../store/chatLayerStore';
 import { useChatSessionStore } from '../../store/chatSessionStore';
 
@@ -32,21 +31,10 @@ function thread(status: string | null): ChatThreadSummary {
     last_activity_at: '2026-12-22T11:00:00.000Z',
     default_head_id: null,
     latest_reply: status === null ? null : {
-      reply_id: '22222222-2222-4222-8222-222222222222',
       assistant_message_id: '33333333-3333-4333-8333-333333333333',
       status,
       terminal: ['complete', 'failed', 'cancelled', 'expired'].includes(status),
     },
-  };
-}
-
-function summary(conversationId: string, expiresAt = '2099-01-01T00:00:00.000Z'): OpenActionSummary {
-  return {
-    conversation_id: conversationId,
-    action_id: '44444444-4444-4444-8444-444444444444',
-    approval_id: '55555555-5555-4555-8555-555555555555',
-    kind: 'vto.start',
-    expires_at: expiresAt,
   };
 }
 
@@ -68,8 +56,6 @@ function renderDirectory(props: Partial<Parameters<typeof ChatDirectory>[0]> = {
         variant="column"
         subjectKey="anywear-chat:v5:issuer:subject"
         threads={[]}
-        openSummaries={new Map()}
-        openSummaryError={false}
         listLoading={false}
         listError={false}
         hasNextPage={false}
@@ -108,34 +94,25 @@ describe('#554 conversation-list labels', () => {
     expect(threadStatusLabel(thread(null))).toBeNull();
   });
 
-  it('precedence: unexpired open proposal first, then Agent latest_reply, and expired summaries do not assert waiting', () => {
-    const running = thread('running');
-    expect(conversationRowLabel(thread('complete'), summary('c'))).toBe('Waiting for your approval');
-    expect(conversationRowLabel(running, summary(running.thread_id))).toBe('Waiting for your approval');
-    expect(conversationRowLabel(thread('failed'), undefined)).toBe('The last reply failed');
-    expect(conversationRowLabel(thread('cancelled'), undefined)).toBe('Stopped');
-    expect(conversationRowLabel(thread('complete'), summary('c', '2000-01-01T00:00:00.000Z'))).toBeNull();
-    expect(conversationRowLabel(thread('running'), summary('c', 'not-a-date'))).toBe('Working');
-    // registered actions never reach open-summaries, so no summary means no Waiting.
-    expect(conversationRowLabel(thread('complete'), undefined)).toBeNull();
+  it('derives every row label only from Agent ThreadSummary.latest_reply and never asserts a Service Waiting state', () => {
+    expect(conversationRowLabel(thread('complete'))).toBeNull();
+    expect(conversationRowLabel(thread('running'))).toBe('Working');
+    expect(conversationRowLabel(thread('failed'))).toBe('The last reply failed');
+    expect(conversationRowLabel(thread('cancelled'))).toBe('Stopped');
+    expect(conversationRowLabel(thread(null))).toBeNull();
+    for (const status of [null, 'pending', 'running', 'complete', 'failed', 'cancelled', 'expired']) {
+      expect(conversationRowLabel(thread(status))).not.toBe('Waiting for your approval');
+    }
   });
 
-  it('renders the label in the row and shows a non-blocking Retry when open-summaries failed', async () => {
-    const waiting = thread('complete');
+  it('renders only latest_reply labels in the directory with no Service approval-status alert or Waiting badge', async () => {
+    const completed = thread('complete');
     const working = thread('running');
-    const { handlers } = renderDirectory({
-      threads: [waiting, working],
-      openSummaries: new Map([[waiting.thread_id, summary(waiting.thread_id)]]),
-      openSummaryError: true,
-    });
-    expect(await screen.findByText('Waiting for your approval')).toBeInTheDocument();
+    renderDirectory({ threads: [completed, working] });
+    expect(await screen.findByText(completed.title)).toBeInTheDocument();
     expect(screen.getByText('Working')).toBeInTheDocument();
-    const alert = document.querySelector('[data-slot="chat-open-summary-error"]');
-    expect(alert).toHaveTextContent('Couldn’t refresh approval status.');
-    fireEvent.click(alert!.querySelector('button')!);
-    expect(handlers.onRefresh).toHaveBeenCalledTimes(1);
-    // The Agent latest_reply label stays truthful despite the Service read failure.
-    expect(screen.getByText('Working')).toBeInTheDocument();
+    expect(screen.queryByText('Waiting for your approval')).toBeNull();
+    expect(document.querySelector('[data-slot="chat-open-summary-error"]')).toBeNull();
   });
 });
 

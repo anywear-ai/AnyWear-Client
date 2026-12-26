@@ -20,8 +20,9 @@ import {
   ChatMessagesClient,
   type ChatMessageView,
 } from '../../lib/chat/chat-session-api';
-import { ServiceActionsClient, type ActionView } from '../../lib/chat/actions-api';
+import { ActionEffectsClient } from '../../lib/chat/action-effects-api';
 import { ChatImageService } from '../../lib/chat/image-service';
+import { ANYWEAR_ACTION_TOOL_NAME } from '../../lib/chat/messages';
 import {
   useStylistConversation,
   type UseStylistConversationResult,
@@ -45,7 +46,6 @@ function view(overrides: Partial<ChatMessageView> & Pick<ChatMessageView, 'messa
     status: 'complete',
     parts: [],
     version: 1,
-    reply_id: null,
     created_at: '2026-12-22T11:00:00.000Z',
     terminal_at: null,
     error_code: null,
@@ -76,8 +76,6 @@ class FakeServer {
   stopGate: ReturnType<typeof deferred> | null = null;
   postError: { status: number; body: unknown } | null = null;
   stopRequestedBeforeAbort: boolean | null = null;
-  actionViews = new Map<string, ActionView>();
-  actionGetFailures = new Set<string>();
   private sequence = 0;
 
   next(prefix: string): string {
@@ -96,9 +94,8 @@ class FakeServer {
   push(next: ChatMessageView): void {
     this.setMessage(next);
     if (this.stream === null) throw new Error('no open reply stream');
-    const replyId = next.reply_id ?? '';
     this.stream.controller.enqueue(new TextEncoder().encode(
-      `event: update\ndata: ${JSON.stringify({ reply_id: replyId, conversation_id: THREAD, message: next })}\n\n`,
+      `event: update\ndata: ${JSON.stringify(next)}\n\n`,
     ));
   }
 
@@ -125,7 +122,6 @@ class FakeServer {
       if (this.postError !== null) return json(this.postError.body, this.postError.status);
       const userId = this.next('user');
       const assistantId = this.next('assistant');
-      const replyId = this.next('reply');
       const parts = (body?.parts ?? []) as ChatMessageView['parts'];
       const parentId = (body?.parent_id ?? null) as string | null;
       this.messages = [
@@ -136,14 +132,12 @@ class FakeServer {
           role: 'assistant',
           parent_id: userId,
           status: 'pending',
-          reply_id: replyId,
         }),
       ];
       this.defaultHeadId = assistantId;
       return json({
         conversation_id: THREAD,
         user_message_id: userId,
-        reply_id: replyId,
         assistant_message_id: assistantId,
         duplicate: false,
       }, 201);
@@ -156,7 +150,6 @@ class FakeServer {
       const parentId = source.parent_id;
       if (editMatch[2] === 'reload') {
         const assistantId = this.next('assistant');
-        const replyId = this.next('reply');
         this.messages = [
           ...this.messages,
           view({
@@ -164,21 +157,18 @@ class FakeServer {
             role: 'assistant',
             parent_id: parentId,
             status: 'pending',
-            reply_id: replyId,
           }),
         ];
         this.defaultHeadId = assistantId;
         return json({
           conversation_id: THREAD,
           user_message_id: null,
-          reply_id: replyId,
           assistant_message_id: assistantId,
           duplicate: false,
         }, 201);
       }
       const userId = this.next('user');
       const assistantId = this.next('assistant');
-      const replyId = this.next('reply');
       this.messages = [
         ...this.messages,
         view({ message_id: userId, role: 'user', parent_id: parentId, parts: (body?.parts ?? []) as ChatMessageView['parts'] }),
@@ -187,14 +177,12 @@ class FakeServer {
           role: 'assistant',
           parent_id: userId,
           status: 'pending',
-          reply_id: replyId,
         }),
       ];
       this.defaultHeadId = assistantId;
       return json({
         conversation_id: THREAD,
         user_message_id: userId,
-        reply_id: replyId,
         assistant_message_id: assistantId,
         duplicate: false,
       }, 201);
@@ -204,7 +192,7 @@ class FakeServer {
       this.stopRequestedBeforeAbort = this.stream === null ? null : !this.stream.aborted;
       if (this.stopGate !== null) await this.stopGate.promise;
       const replyId = decodeURIComponent(replyMatch[1]!);
-      const target = this.messages.find((entry) => entry.reply_id === replyId);
+      const target = this.messages.find((entry) => entry.message_id === replyId);
       if (target === undefined) return json({ error: 'not_found' }, 404);
       const cancelled: ChatMessageView = {
         ...target,
@@ -214,7 +202,7 @@ class FakeServer {
         version: target.version + 1,
       };
       this.setMessage(cancelled);
-      return json({ reply_id: replyId, conversation_id: THREAD, message: cancelled });
+      return json({ conversation_id: THREAD, message: cancelled });
     }
     if (method === 'GET' && replyMatch !== null && replyMatch[2] === 'stream') {
       const replyId = decodeURIComponent(replyMatch[1]!);
@@ -230,34 +218,27 @@ class FakeServer {
       }
       return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     }
-    if (method === 'GET' && path.startsWith('/chat/actions/')) {
-      const actionId = decodeURIComponent(path.split('/')[3] ?? '');
-      if (this.actionGetFailures.has(actionId)) {
-        return json({ error: 'action_service_unavailable' }, 500);
+    const stateMatch = /^\/chat\/threads\/[^/]+\/messages\/([^/]+)\/action-state$/.exec(path);
+    if (method === 'POST' && stateMatch !== null) {
+      const assistantId = decodeURIComponent(stateMatch[1]!);
+      const target = this.message(assistantId);
+      if (target === undefined) return json({ error: 'not_found' }, 404);
+      const actionId = typeof body?.action_id === 'string' ? body.action_id : '';
+      const action = target.parts.find((part) => part.type === 'action' && part.action_id === actionId);
+      if (action === undefined) return json({ error: 'not_found' }, 404);
+      const existing = target.parts.find((part) => part.type === 'action_state' && part.action_id === actionId);
+      const existingState = existing?.type === 'action_state' ? existing : undefined;
+      const requested = body?.state === 'declined'
+        ? { type: 'action_state' as const, version: 1 as const, action_id: actionId, state: 'declined' as const, effect_id: null }
+        : { type: 'action_state' as const, version: 1 as const, action_id: actionId, state: 'submitted' as const, effect_id: String(body?.effect_id ?? '') };
+      if (existingState !== undefined
+        && (existingState.state !== requested.state || existingState.effect_id !== requested.effect_id)) {
+        return json({ error: 'action_state_conflict' }, 409);
       }
-      const actionView = this.actionViews.get(actionId);
-      return actionView === undefined ? json({ error: 'not_found' }, 404) : json(actionView);
-    }
-    if (method === 'POST' && /^\/chat\/actions\/[^/]+\/activate$/.test(path)) {
-      const actionId = decodeURIComponent(path.split('/')[3] ?? '');
-      const current = this.actionViews.get(actionId);
-      if (current === undefined) return json({ error: 'not_found' }, 404);
-      const proposed: ActionView = { ...current, status: 'proposed' };
-      this.actionViews.set(actionId, proposed);
-      return json(proposed);
-    }
-    if (method === 'POST' && path === '/chat/actions/open-summaries') {
-      return json({
-        open: [...this.actionViews.values()]
-          .filter((entry) => entry.status === 'proposed')
-          .map((entry) => ({
-            conversation_id: THREAD,
-            action_id: entry.action_id,
-            approval_id: entry.approval_id,
-            kind: entry.kind,
-            expires_at: entry.expires_at,
-          })),
-      });
+      const without = target.parts.filter((part) => !(part.type === 'action_state' && part.action_id === actionId));
+      const next = { ...target, parts: [...without, requested], version: target.version + (existingState === undefined ? 1 : 0) };
+      this.setMessage(next);
+      return json(next);
     }
     return json({ error: 'not_found' }, 404);
   };
@@ -266,13 +247,13 @@ class FakeServer {
 function clientsFor(server: FakeServer) {
   const config = {
     baseUrl: 'http://agent.test',
-    clientVersion: 26,
+    clientVersion: 27,
     getAuthToken: async () => 'token',
     fetch: server.fetch,
   };
   return {
     messages: new ChatMessagesClient(config),
-    actions: new ServiceActionsClient(config),
+    effects: new ActionEffectsClient(config),
     images: new ChatImageService(config),
   };
 }
@@ -289,6 +270,23 @@ function BranchMessage() {
       ) : null}
     </MessagePrimitive.Root>
   );
+}
+
+interface ActionToolCallView {
+  readonly type: 'tool-call';
+  readonly toolName: string;
+  readonly args: Record<string, unknown>;
+}
+
+function actionToolCall(conversation: UseStylistConversationResult): ActionToolCallView | undefined {
+  const parts = conversation.runtime.thread.getState().messages.flatMap((message) => (
+    Array.from(message.content as readonly unknown[])
+  ));
+  return parts.find((part): part is ActionToolCallView => (
+    typeof part === 'object' && part !== null
+    && (part as Record<string, unknown>).type === 'tool-call'
+    && (part as Record<string, unknown>).toolName === ANYWEAR_ACTION_TOOL_NAME
+  ));
 }
 
 interface HarnessProps {
@@ -334,8 +332,8 @@ const initialState = (): FakeServer => {
   const server = new FakeServer();
   server.messages = [
     textView('u1', 'user', 'Initial question'),
-    textView('a1', 'assistant', 'First answer', { parent_id: 'u1', reply_id: 'r1', version: 2 }),
-    textView('a2', 'assistant', 'Second answer', { parent_id: 'u1', reply_id: 'r2', version: 2 }),
+    textView('a1', 'assistant', 'First answer', { parent_id: 'u1', version: 2 }),
+    textView('a2', 'assistant', 'Second answer', { parent_id: 'u1', version: 2 }),
   ];
   server.defaultHeadId = 'a1';
   return server;
@@ -351,7 +349,7 @@ describe('#554 conversation host over the real pinned runtime', () => {
     const server = new FakeServer();
     server.messages = [
       textView('u1', 'user', 'Hello'),
-      textView('a1', 'assistant', '', { parent_id: 'u1', status: 'running', reply_id: 'r1', version: 1 }),
+      textView('a1', 'assistant', '', { parent_id: 'u1', status: 'running', version: 1 }),
     ];
     server.defaultHeadId = 'a1';
     const { conversation } = boot(server);
@@ -361,14 +359,14 @@ describe('#554 conversation host over the real pinned runtime', () => {
     expect(conversation().runtime.thread.getState().messages.map((entry) => entry.id)).toEqual(['u1', 'a1']);
 
     act(() => { server.push(textView('a1', 'assistant', 'Working text', {
-      parent_id: 'u1', status: 'running', reply_id: 'r1', version: 2,
+      parent_id: 'u1', status: 'running', version: 2,
     })); });
     await waitFor(() => expect(conversation().runtime.thread.getState().messages.at(-1)?.content)
       .toEqual([{ type: 'text', text: 'Working text' }]));
 
     // A delayed out-of-order snapshot with a lower version must be ignored.
     act(() => { server.push(textView('a1', 'assistant', 'STALE', {
-      parent_id: 'u1', status: 'running', reply_id: 'r1', version: 1,
+      parent_id: 'u1', status: 'running', version: 1,
     })); });
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(conversation().runtime.thread.getState().messages.at(-1)?.content)
@@ -376,7 +374,7 @@ describe('#554 conversation host over the real pinned runtime', () => {
 
     const readsBeforeDone = server.calls.filter((call) => call.method === 'GET' && call.path.endsWith('/messages')).length;
     act(() => { server.push(textView('a1', 'assistant', 'Done', {
-      parent_id: 'u1', status: 'complete', reply_id: 'r1', version: 3,
+      parent_id: 'u1', status: 'complete', version: 3,
       terminal_at: '2026-12-22T11:00:03.000Z',
     })); });
     await waitFor(() => expect(conversation().isRunning).toBe(false));
@@ -422,7 +420,7 @@ describe('#554 conversation host over the real pinned runtime', () => {
 
   it('a rejected send removes the echo, shows the typed failure and restores the composer draft', async () => {
     const server = new FakeServer();
-    server.postError = { status: 409, body: { error: 'reply_active', reply_id: 'r1', status: 'running' } };
+    server.postError = { status: 409, body: { error: 'reply_active', status: 'running' } };
     const { conversation } = boot(server);
     await waitFor(() => expect(conversation().loaded).toBe(true));
     conversation().runtime.thread.composer.setText('Keep this draft');
@@ -475,7 +473,7 @@ describe('#554 conversation host over the real pinned runtime', () => {
     const server = initialState();
     server.messages = [
       textView('u1', 'user', 'Question'),
-      textView('a1', 'assistant', 'Working', { parent_id: 'u1', reply_id: 'r1', status: 'running', version: 2 }),
+      textView('a1', 'assistant', 'Working', { parent_id: 'u1', status: 'running', version: 2 }),
     ];
     server.defaultHeadId = 'a1';
     const { conversation } = boot(server);
@@ -483,7 +481,7 @@ describe('#554 conversation host over the real pinned runtime', () => {
     await waitFor(() => expect(server.stream).not.toBeNull());
     const beforeIds = conversation().runtime.thread.export().messages.map((entry) => entry.message.id);
     const beforeVisible = conversation().runtime.thread.getState().messages.map((entry) => entry.id);
-    server.postError = { status: 409, body: { error: 'reply_active', reply_id: 'r1', status: 'running' } };
+    server.postError = { status: 409, body: { error: 'reply_active', status: 'running' } };
     await act(async () => {
       conversation().runtime.thread.startRun({ parentId: 'u1', sourceId: 'a1' });
       await Promise.resolve();
@@ -498,7 +496,7 @@ describe('#554 conversation host over the real pinned runtime', () => {
     const server = new FakeServer();
     server.messages = [
       textView('u1', 'user', 'Question'),
-      textView('a1', 'assistant', 'Partial', { parent_id: 'u1', reply_id: 'r1', status: 'running', version: 2 }),
+      textView('a1', 'assistant', 'Partial', { parent_id: 'u1', status: 'running', version: 2 }),
     ];
     server.defaultHeadId = 'a1';
     server.stopGate = deferred();
@@ -553,123 +551,75 @@ describe('#554 conversation host over the real pinned runtime', () => {
     expect(state[1]?.status).toEqual({ type: 'running' });
   });
 
-  it('repairs only the highest-gate_seq registered action on an owner history read, with the message id', async () => {
+  it('renders v1 action parts from live history without calling Service action routes, and applies the Agent action_state MessageView', async () => {
     const server = initialState();
-    const actionPart = (actionId: string, approvalId: string): ChatMessageView['parts'][number] => ({
-      type: 'action', action_id: actionId, approval_id: approvalId, kind: 'vto.start',
-    });
+    const actionId = '33333333-3333-4333-8333-333333333333';
+    const outfitId = '44444444-4444-4444-8444-444444444444';
+    const action: ChatMessageView['parts'][number] = {
+      type: 'action',
+      version: 1,
+      action_id: actionId,
+      kind: 'vto.start',
+      request: { outfit_id: outfitId },
+      selection: { mode: 'outfit', outfit_id: outfitId, outfit_name: 'Weekend' },
+      credit_cost: 1,
+      created_at: '2026-12-22T11:00:00.000Z',
+    };
     server.messages = [
       textView('u1', 'user', 'Question'),
       view({
         message_id: 'a1',
         role: 'assistant',
         parent_id: 'u1',
-        parts: [actionPart('act-low', 'app-low')],
-        reply_id: 'r1',
-      }),
-      view({
-        message_id: 'a2',
-        role: 'assistant',
-        parent_id: 'u1',
-        parts: [actionPart('act-high', 'app-high')],
-        reply_id: 'r2',
+        parts: [action],
       }),
     ];
     server.defaultHeadId = 'a1';
-    const actionBase = (actionId: string, approvalId: string, gateSeq: number): ActionView => ({
-      action_id: actionId,
-      approval_id: approvalId,
-      kind: 'vto.start',
-      status: 'registered',
-      gate_seq: gateSeq,
-      selection: { mode: 'outfit', outfit_id: 'outfit-1', outfit_name: 'Weekend' },
-      credit_cost: 1,
-      created_at: '2026-12-22T11:00:00.000Z',
-      expires_at: '2026-12-23T11:00:00.000Z',
-      decided_at: null,
-      terminal_at: null,
-      receipt: null,
-      refund: null,
-      error_code: null,
-    });
-    server.actionViews.set('act-low', actionBase('act-low', 'app-low', 3));
-    server.actionViews.set('act-high', actionBase('act-high', 'app-high', 8));
     const { conversation } = boot(server);
     await waitFor(() => expect(conversation().loaded).toBe(true));
-    await waitFor(() => expect(server.calls.some((call) => call.method === 'POST' && call.path.endsWith('/activate'))).toBe(true));
-    const activations = server.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/activate'));
-    expect(activations).toHaveLength(1);
-    expect(activations[0]?.path).toBe('/chat/actions/act-high/activate');
-    expect(activations[0]?.body).toEqual({ approval_id: 'app-high', source_message_id: 'a2' });
-    expect(server.actionViews.get('act-low')?.status).toBe('registered');
-    expect(server.actionViews.get('act-high')?.status).toBe('proposed');
-  });
-
-  it('activates nothing when ANY referenced ActionView read fails, then repairs after a later history read resolves', async () => {
-    const server = initialState();
-    const actionPart = (actionId: string, approvalId: string): ChatMessageView['parts'][number] => ({
-      type: 'action', action_id: actionId, approval_id: approvalId, kind: 'vto.start',
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(server.calls.some((call) => call.path.includes('/chat/actions'))).toBe(false);
+    expect(server.calls.some((call) => call.path.startsWith('/vto') || call.path.startsWith('/wardrobe'))).toBe(false);
+    const toolCall = actionToolCall(conversation());
+    expect(toolCall).toBeDefined();
+    expect(toolCall?.args).toMatchObject({
+      action,
+      action_state: null,
+      is_current: true,
     });
-    server.messages = [
-      textView('u1', 'user', 'Question'),
-      view({
-        message_id: 'a1',
-        role: 'assistant',
-        parent_id: 'u1',
-        parts: [actionPart('act-low', 'app-low')],
-        reply_id: 'r1',
-      }),
-      view({
-        message_id: 'a2',
-        role: 'assistant',
-        parent_id: 'u1',
-        parts: [actionPart('act-high', 'app-high')],
-        reply_id: 'r2',
-      }),
-    ];
-    server.defaultHeadId = 'a1';
-    const registered = (actionId: string, approvalId: string, gateSeq: number): ActionView => ({
-      action_id: actionId,
-      approval_id: approvalId,
-      kind: 'vto.start',
-      status: 'registered',
-      gate_seq: gateSeq,
-      selection: { mode: 'outfit', outfit_id: 'outfit-1', outfit_name: 'Weekend' },
-      credit_cost: 1,
-      created_at: '2026-12-22T11:00:00.000Z',
-      expires_at: '2026-12-23T11:00:00.000Z',
-      decided_at: null,
-      terminal_at: null,
-      receipt: null,
-      refund: null,
-      error_code: null,
-    });
-    server.actionViews.set('act-low', registered('act-low', 'app-low', 3));
-    server.actionViews.set('act-high', registered('act-high', 'app-high', 8));
-    // The higher registered reference is unreadable this pass; the lower read succeeds.
-    server.actionGetFailures.add('act-high');
-    const { conversation } = boot(server);
-    await waitFor(() => expect(conversation().loaded).toBe(true));
-    await waitFor(() => expect(server.calls.some((call) => call.method === 'GET' && call.path === '/chat/actions/act-high')).toBe(true));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(server.calls.some((call) => call.method === 'GET' && call.path === '/chat/actions/act-low')).toBe(true);
-    expect(server.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/activate'))).toHaveLength(0);
-    expect(server.actionViews.get('act-low')?.status).toBe('registered');
-    expect(server.actionViews.get('act-high')?.status).toBe('registered');
+    expect(toolCall !== undefined && 'approval' in toolCall).toBe(false);
 
-    // A later owner history read retries the whole conversation check.
-    server.actionGetFailures.delete('act-high');
     await act(async () => {
-      conversation().reconnect();
+      await conversation().saveActionState('a1', { actionId, state: 'declined', effectId: null });
       await Promise.resolve();
     });
-    await waitFor(() => expect(server.calls.some((call) => call.method === 'POST' && call.path.endsWith('/activate'))).toBe(true));
-    const activations = server.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/activate'));
-    expect(activations).toHaveLength(1);
-    expect(activations[0]?.path).toBe('/chat/actions/act-high/activate');
-    expect(activations[0]?.body).toEqual({ approval_id: 'app-high', source_message_id: 'a2' });
-    expect(server.actionViews.get('act-low')?.status).toBe('registered');
-    expect(server.actionViews.get('act-high')?.status).toBe('proposed');
+    const stateCalls = server.calls.filter((call) => call.path === `/chat/threads/${THREAD}/messages/a1/action-state`);
+    expect(stateCalls).toHaveLength(1);
+    expect(stateCalls[0]?.body).toEqual({ action_id: actionId, state: 'declined', effect_id: null });
+    expect(server.calls.some((call) => call.path.startsWith('/vto') || call.path.startsWith('/wardrobe'))).toBe(false);
+    const after = actionToolCall(conversation());
+    expect(after).toBeDefined();
+    expect(after?.args).toMatchObject({
+      action_state: { type: 'action_state', version: 1, action_id: actionId, state: 'declined', effect_id: null },
+      is_current: false,
+    });
+
+    // Same state is idempotent at the Agent; a conflicting transition is 409.
+    await act(async () => {
+      await conversation().saveActionState('a1', { actionId, state: 'declined', effectId: null });
+      await Promise.resolve();
+    });
+    expect(server.calls.filter((call) => call.path === `/chat/threads/${THREAD}/messages/a1/action-state`)).toHaveLength(2);
+    await expect(conversation().saveActionState('a1', {
+      actionId,
+      state: 'submitted',
+      effectId: '55555555-5555-4555-8555-555555555555',
+    })).rejects.toMatchObject({ status: 409, code: 'action_state_conflict' });
+    await expect(conversation().saveActionState('missing-assistant', {
+      actionId,
+      state: 'declined',
+      effectId: null,
+    })).rejects.toMatchObject({ status: 404, code: 'not_found' });
   });
 
   it('Change selection sends a NEW user message with a visible selection_choice under the card message, never a revision', async () => {

@@ -128,6 +128,7 @@ function actionPart(part: ChatActionPart, messageId: string): ThreadMessageLikeP
       : { credits: part.disclosed_cost.credits, label: part.disclosed_cost.label },
     source_message_id: messageId,
     legacy: part.legacy,
+    effect_id: part.effect_id,
   };
   return {
     type: 'tool-call',

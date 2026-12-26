@@ -12,6 +12,7 @@
 import { parseClientVersionRefusal } from '../client-version-refusal';
 import { useClientVersionRefusalStore } from '../../store/clientVersionRefusalStore';
 import { consumeEventStream } from '../sse';
+import { isCanonicalUuid } from './vto-selection';
 
 export type ChatAssistantStatus = 'pending' | 'running' | 'complete' | 'failed' | 'cancelled' | 'expired';
 
@@ -67,6 +68,12 @@ export interface ChatActionPart {
    * marker, but no user decision was recorded and every transition 409s.
    */
   readonly legacy: boolean;
+  /**
+   * The Agent's typed public reference to an accepted VTO generation. Null for
+   * every non-submitted, non-VTO or legacy action; the Client reads the
+   * Service-owned outcome itself and never expects an outcome in this DTO.
+   */
+  readonly effect_id: string | null;
 }
 export interface ChatToolCallPart {
   readonly type: 'tool_call';
@@ -411,6 +418,11 @@ function parseActionPart(raw: Record<string, unknown>): ChatActionPart | null {
   const state = raw.state;
   if (state !== 'open' && state !== 'declined' && state !== 'allow_intent'
     && state !== 'unknown' && state !== 'submitted') return null;
+  const legacy = raw.legacy === true;
+  const effectId = !legacy && raw.kind === 'vto.start' && state === 'submitted'
+    && isCanonicalUuid(raw.effect_id)
+    ? raw.effect_id
+    : null;
   return {
     type: 'action',
     action_id: actionId,
@@ -418,7 +430,8 @@ function parseActionPart(raw: Record<string, unknown>): ChatActionPart | null {
     state,
     disclosed_cost: parseActionCost(raw.disclosed_cost),
     summary: typeof raw.summary === 'string' ? raw.summary : '',
-    legacy: raw.legacy === true,
+    legacy,
+    effect_id: effectId,
   };
 }
 

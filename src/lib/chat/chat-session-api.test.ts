@@ -98,6 +98,7 @@ describe('#559 checkpoint DTO parsing', () => {
       disclosed_cost: { credits: 1, label: 'one daily AI credit' },
       summary: 'Try on the weekend outfit.',
       legacy: false,
+      effect_id: null,
     });
     expect(view?.parts[5]).toEqual({
       type: 'tool_call', tool_call_id: 'call-1', name: 'query_wardrobe', args: { tag: 'rain' }, args_truncated: false,
@@ -161,6 +162,7 @@ describe('#559 checkpoint DTO parsing', () => {
       disclosed_cost: null,
       summary: 'History only; no decision was recorded.',
       legacy: true,
+      effect_id: null,
     }]);
     // A union-valid selection shape is parsed; an invalid payload is dropped.
     const selection = parseMessageView({
@@ -173,6 +175,33 @@ describe('#559 checkpoint DTO parsing', () => {
     expect(selection?.parts).toEqual([
       { type: 'selection_choice', kind: 'vto.start', payload: { outfit_id: 'outfit-1' } },
     ]);
+  });
+
+  it('parses the typed VTO effect_id only for submitted non-legacy VTO actions', () => {
+    const effectId = '77777777-7777-4777-8777-777777777777';
+    const submittedVto = {
+      type: 'action',
+      action_id: 'x',
+      kind: 'vto.start',
+      state: 'submitted',
+      disclosed_cost: { credits: 1, label: 'one daily AI credit' },
+      summary: 'Try on the saved outfit.',
+      legacy: false,
+      effect_id: effectId,
+    };
+    const parsed = (part: Record<string, unknown>) => parseMessageView({ ...MESSAGE_VIEW, parts: [part] })?.parts[0];
+    expect(parsed(submittedVto)).toMatchObject({ type: 'action', state: 'submitted', effect_id: effectId });
+    // Non-submitted, non-VTO, legacy and malformed references never claim an effect id.
+    expect(parsed({ ...submittedVto, state: 'allow_intent' })).toMatchObject({ effect_id: null });
+    expect(parsed({ ...submittedVto, state: 'unknown' })).toMatchObject({ effect_id: null });
+    expect(parsed({ ...submittedVto, kind: 'wardrobe.add_item' })).toMatchObject({ effect_id: null });
+    expect(parsed({ ...submittedVto, legacy: true })).toMatchObject({ effect_id: null });
+    expect(parsed({ ...submittedVto, effect_id: 'generation-9' })).toMatchObject({ effect_id: null });
+    expect(parsed({ ...submittedVto, effect_id: null })).toMatchObject({ effect_id: null });
+    // An absent optional field on old cards is null, not a parse failure.
+    const withoutEffect: Record<string, unknown> = { ...submittedVto };
+    delete withoutEffect.effect_id;
+    expect(parsed(withoutEffect)).toMatchObject({ type: 'action', effect_id: null });
   });
 
   it('parses a history page only with the accepted snapshot revision', () => {

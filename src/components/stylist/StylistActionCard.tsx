@@ -10,7 +10,9 @@ import {
 } from '../../lib/chat/actions-api';
 import type { ChatActionCost, ChatActionState } from '../../lib/chat/chat-session-api';
 import type { AllowServiceOutcome } from '../../lib/chat/service-allow';
+import { isCanonicalUuid } from '../../lib/chat/vto-selection';
 import { useStylistAction } from './stylist-action-context';
+import VtoOutcomePanel from './VtoOutcomePanel';
 
 export interface StylistActionCardProps {
   readonly actionId: string;
@@ -23,6 +25,8 @@ export interface StylistActionCardProps {
   readonly sourceMessageId: string;
   /** A migrated v7 card: history only, no decision was recorded, never actionable. */
   readonly legacy: boolean;
+  /** The Agent's typed public VTO generation reference; null unless submitted VTO. */
+  readonly effectId: string | null;
 }
 
 const STATE_LABEL: Record<ChatActionState, string> = {
@@ -86,14 +90,19 @@ export default function StylistActionCard({
   disclosedCost,
   sourceMessageId,
   legacy,
+  effectId: agentEffectId,
 }: StylistActionCardProps) {
   const context = useStylistAction();
   const [state, setState] = useState<ChatActionState>(durableState);
-  const [effectId, setEffectId] = useState<string | null>(null);
+  const [localEffectId, setLocalEffectId] = useState<string | null>(null);
   const [busy, setBusy] = useState<'allow' | 'deny' | 'retry' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const actionable = !legacy && context.actionableMessageIds.has(sourceMessageId);
+  const acceptedEffectId = agentEffectId ?? localEffectId;
+  const vtoEffectId = acceptedEffectId !== null && isCanonicalUuid(acceptedEffectId)
+    ? acceptedEffectId
+    : null;
 
   // The accepted snapshot is the state authority; a reload/card transition
   // replaces the local mirror with its state. This is the documented
@@ -119,7 +128,7 @@ export default function StylistActionCard({
     if (phase === 'deny') {
       setError('We couldn’t record your decision. Try again.');
     } else if (phase === 'record') {
-      setError('AnyWear accepted the request, but the chat couldn’t record that yet. Retry to confirm the same request.');
+      setError('AnyWear accepted the request, but the chat couldn’t record that yet. Retry records the accepted request without sending it again.');
     } else {
       setError('We couldn’t confirm whether Allow was recorded. Reload the chat to see its current state.');
     }
@@ -146,6 +155,25 @@ export default function StylistActionCard({
     setBusy(state === 'open' ? 'allow' : 'retry');
     setError(null);
     setNotice(null);
+    if (state !== 'open' && acceptedEffectId !== null) {
+      // A Service acceptance already exists (local 202 receipt or the Agent's
+      // public effect_id). A local retry only repairs `/submitted`; it never
+      // asks for Allow again and never re-POSTs the Service request.
+      try {
+        const receipt = await context.actions.recordSubmitted(
+          context.conversationId,
+          actionId,
+          acceptedEffectId,
+        );
+        setLocalEffectId(receipt.effect_id ?? acceptedEffectId);
+        setState(receipt.state);
+      } catch (failure) {
+        reportActionError(failure, 'record');
+      }
+      setBusy(null);
+      context.refreshHistory();
+      return;
+    }
     let allowed: AllowActionResult;
     try {
       // Durable allow_intent (or the idempotent frozen-request read from
@@ -175,10 +203,10 @@ export default function StylistActionCard({
           actionId,
           outcome.effectId,
         );
-        setEffectId(receipt.effect_id ?? outcome.effectId);
+        setLocalEffectId(receipt.effect_id ?? outcome.effectId);
         setState(receipt.state);
       } catch (failure) {
-        setEffectId(outcome.effectId);
+        setLocalEffectId(outcome.effectId);
         reportActionError(failure, 'record');
       }
     } else {
@@ -203,6 +231,7 @@ export default function StylistActionCard({
   // marker; never present it as a real user decision or offer any transition.
   const nonTerminal = !legacy && (state === 'open' || state === 'allow_intent' || state === 'unknown');
   const awaitingConfirmation = !legacy && (state === 'allow_intent' || state === 'unknown');
+  const repairOnly = awaitingConfirmation && acceptedEffectId !== null;
   const costLabel = legacy || disclosedCost === null ? null : disclosedCost.label;
 
   return (
@@ -253,17 +282,32 @@ export default function StylistActionCard({
 
         {awaitingConfirmation ? (
           <p className="text-sm" data-slot="stylist-action-outcome">
-            {state === 'allow_intent'
-              ? 'Allow was recorded. AnyWear has not confirmed the result yet, so this request is still unresolved.'
-              : 'AnyWear has not confirmed whether this request was accepted. It is still unresolved.'}
-            {effectId === null ? '' : ` AnyWear returned effect ID ${effectId}; retry to confirm the same request.`}
+            {acceptedEffectId === null
+              ? state === 'allow_intent'
+                ? 'Allow was recorded. AnyWear has not confirmed the result yet, so this request is still unresolved.'
+                : 'AnyWear has not confirmed whether this request was accepted. It is still unresolved.'
+              : `AnyWear accepted this request (effect ID: ${acceptedEffectId}), but the chat hasn’t recorded it yet. Retry records the accepted request without sending it again.`}
           </p>
         ) : null}
 
         {!legacy && state === 'submitted' ? (
           <p className="text-sm" data-slot="stylist-action-outcome">
-            AnyWear accepted this request{effectId === null ? '' : ` (effect ID: ${effectId})`}. It will finish or fail on its own.
+            AnyWear accepted this request{acceptedEffectId === null ? '' : ` (effect ID: ${acceptedEffectId})`}. It will finish or fail on its own.
           </p>
+        ) : null}
+
+        {!legacy && kind === 'vto.start' && vtoEffectId !== null ? (
+          <VtoOutcomePanel effectId={vtoEffectId} />
+        ) : null}
+
+        {!legacy && state === 'submitted' && kind === 'wardrobe.add_item' ? (
+          <a
+            href="/wardrobe"
+            data-slot="stylist-action-wardrobe-link"
+            className="text-primary self-start text-sm font-medium underline underline-offset-4"
+          >
+            Check Wardrobe
+          </a>
         ) : null}
 
         {nonTerminal && !actionable ? (
@@ -274,12 +318,14 @@ export default function StylistActionCard({
 
         {nonTerminal ? (
           <>
-            <p
-              className="text-muted-foreground text-xs"
-              data-slot="stylist-action-idempotency-warning"
-            >
-              {IDEMPOTENCY_WARNING}
-            </p>
+            {acceptedEffectId === null ? (
+              <p
+                className="text-muted-foreground text-xs"
+                data-slot="stylist-action-idempotency-warning"
+              >
+                {IDEMPOTENCY_WARNING}
+              </p>
+            ) : null}
             <p className="text-muted-foreground text-xs" data-slot="stylist-action-stop-note">
               {STOP_NOTE}
             </p>
@@ -325,9 +371,12 @@ export default function StylistActionCard({
               size="sm"
               disabled={busy !== null}
               data-slot="stylist-action-retry"
+              data-retry-kind={repairOnly ? 'repair-record' : 'same-key-allow'}
               onClick={() => { void allow(); }}
             >
-              {busy === 'retry' ? 'Retrying the same request…' : 'Retry the same request'}
+              {repairOnly
+                ? busy === 'retry' ? 'Recording the accepted request…' : 'Record the accepted request'
+                : busy === 'retry' ? 'Retrying the same request…' : 'Retry the same request'}
             </Button>
           </div>
         ) : null}

@@ -8,6 +8,7 @@
 // browser can observe the real scroll anchoring state.
 
 import { createRoot } from 'react-dom/client';
+import '../src/lib/amplify';
 import '../src/index.css';
 import '../src/mobile/mobile.css';
 
@@ -26,6 +27,9 @@ const THREAD = '11111111-1111-4111-8111-111111111111';
 const encoder = new TextEncoder();
 const TS = '2026-12-22T11:00:00.000Z';
 const TASK_SCENARIO = new URLSearchParams(window.location.search).has('task');
+const VTO_SCENARIO = new URLSearchParams(window.location.search).has('vto');
+const VTO_EFFECT_ID = '77777777-7777-4777-8777-777777777777';
+const VTO_ACTION_ID = '55555555-5555-4555-8555-555555555555';
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -93,6 +97,23 @@ for (let turn = 1; turn <= 6; turn += 1) {
               { type: 'tool_call' as const, tool_call_id: 'call-weather', name: 'get_weather', args: { city: 'Shanghai' }, args_truncated: false as const },
               { type: 'tool_result' as const, tool_call_id: 'call-weather', name: 'get_weather', text: '18 degrees', state: 'done' as const },
               { type: 'task_card' as const, task_id: 'call-task', title: 'Find wardrobe facts', subagent_type: 'wardrobe_scout', state: 'done' as const, children: [{ role: 'assistant' as const, text: 'Wardrobe has three jackets.', state: 'done' as const }] },
+            ],
+          }
+        : {}),
+      ...(VTO_SCENARIO && turn === 6
+        ? {
+            parts: [
+              { type: 'text' as const, text: `Answer 6: ${answerSentence.repeat(3)}` },
+              {
+                type: 'action' as const,
+                action_id: VTO_ACTION_ID,
+                kind: 'vto.start' as const,
+                state: 'submitted' as const,
+                disclosed_cost: { credits: 1, label: 'one daily AI credit' },
+                summary: 'Try on the rainy-day outfit.',
+                legacy: false as const,
+                effect_id: VTO_EFFECT_ID,
+              },
             ],
           }
         : {}),

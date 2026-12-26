@@ -38,6 +38,7 @@ const ALL_PARTS: ChatMessageView = {
       disclosed_cost: { credits: 1, label: 'one daily AI credit' },
       summary: 'Try the blue coat.',
       legacy: false,
+      effect_id: null,
     },
     { type: 'tool_call', tool_call_id: 'call-1', name: 'query_wardrobe', args: { tag: 'blue' }, args_truncated: false },
     { type: 'tool_result', tool_call_id: 'call-1', name: 'query_wardrobe', text: 'Blue coat', state: 'done' },
@@ -100,6 +101,7 @@ describe('#559 real ExternalStoreRuntime DTO part mapping', () => {
         disclosed_cost: { credits: 1, label: 'one daily AI credit' },
         source_message_id: MESSAGE,
         legacy: false,
+        effect_id: null,
       },
     });
     expect(content[5]).toMatchObject({

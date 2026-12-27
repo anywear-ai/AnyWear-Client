@@ -36,7 +36,6 @@ const CAPABILITIES = {
   structured_proposals: { version: 1, min_client_version: 28 },
   task_activity: { version: 1, min_client_version: 28 },
   conversations: { version: 1, enabled: true },
-  try_on_selection: { version: 1, min_client_version: 28 },
   image_input: {
     available: false,
     types: ['image/jpeg', 'image/png', 'image/webp'],

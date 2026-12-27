@@ -307,7 +307,6 @@ async function fakeFetch(input: RequestInfo | URL, init: RequestInit = {}): Prom
       structured_proposals: { version: 1, min_client_version: 28 },
       ...(CAPABILITY_MISSING ? {} : { task_activity: { version: 1, min_client_version: 28 } }),
       conversations: { version: 1, enabled: true },
-      try_on_selection: { version: 1, min_client_version: 28 },
       image_input: { available: false },
       image_output: { max_images_per_message: 4 },
     });

@@ -372,7 +372,6 @@ async function startFixtureServer() {
         image_input: { available: false, types: [], max_bytes: 10485760, min_side_px: 64, max_side_px: 8192, max_pixels: 50000000, max_images_per_message: 4, vision_model_configured: false },
         image_output: { max_images_per_message: 4 },
         conversations: { version: 1, enabled: true },
-        try_on_selection: { version: 1, min_client_version: 28 },
       },
       '/chat/threads': { threads: [], next_cursor: null },
     };

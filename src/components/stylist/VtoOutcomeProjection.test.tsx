@@ -108,8 +108,6 @@ function setup(overrides: {
     actions: actions as unknown as AgentActionsClient,
     serviceAllow: serviceAllow as unknown as AllowServiceExecutor,
     refreshHistory,
-    selectionEnabled: true,
-    sendSelectionChoice: async () => undefined,
     actionableMessageIds: overrides.actionable ?? new Set([ASSISTANT]),
   };
   render(
@@ -348,8 +346,6 @@ describe('#559 §6.1 submitted VTO outcome in the same card', () => {
       actions: actions as unknown as AgentActionsClient,
       serviceAllow: serviceAllow as unknown as AllowServiceExecutor,
       refreshHistory: vi.fn(),
-      selectionEnabled: true,
-      sendSelectionChoice: async () => undefined,
       actionableMessageIds: new Set([ASSISTANT]),
     };
     function Harness() {

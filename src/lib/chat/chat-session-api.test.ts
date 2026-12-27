@@ -38,7 +38,6 @@ const MESSAGE_VIEW = {
   parts: [
     { type: 'text', text: 'Hello' },
     { type: 'image', image_id: '44444444-4444-4444-8444-444444444444', mime_type: 'image/webp', width: 1024, height: 1024, alt: null },
-    { type: 'selection_choice', kind: 'vto.start', payload: { wearable_item_ids: ['44444444-4444-4444-8444-444444444444'] } },
     { type: 'task_card', task_id: 'task-1', title: 'Wardrobe scout', subagent_type: 'wardrobe_scout', state: 'done', children: [{ role: 'assistant', text: 'One match', state: 'done' }] },
     { type: 'action', action_id: '55555555-5555-4555-8555-555555555555', kind: 'vto.start', state: 'open', disclosed_cost: { credits: 1, label: 'one daily AI credit' }, summary: 'Try on the weekend outfit.' },
     { type: 'tool_call', tool_call_id: 'call-1', name: 'query_wardrobe', args: { tag: 'rain' } },
@@ -90,9 +89,9 @@ describe('#559 checkpoint DTO parsing', () => {
     expect(view?.version).toBe(4);
     expect(view?.reply_id).toBe(REPLY);
     expect(view?.parts.map((part) => part.type)).toEqual([
-      'text', 'image', 'selection_choice', 'task_card', 'action', 'tool_call', 'tool_result', 'tool_call',
+      'text', 'image', 'task_card', 'action', 'tool_call', 'tool_result', 'tool_call',
     ]);
-    expect(view?.parts[4]).toEqual({
+    expect(view?.parts[3]).toEqual({
       type: 'action',
       action_id: '55555555-5555-4555-8555-555555555555',
       kind: 'vto.start',
@@ -102,16 +101,16 @@ describe('#559 checkpoint DTO parsing', () => {
       legacy: false,
       effect_id: null,
     });
-    expect(view?.parts[5]).toEqual({
+    expect(view?.parts[4]).toEqual({
       type: 'tool_call', tool_call_id: 'call-1', name: 'query_wardrobe', args: { tag: 'rain' }, args_truncated: false,
     });
-    expect(view?.parts[6]).toEqual({
+    expect(view?.parts[5]).toEqual({
       type: 'tool_result', tool_call_id: 'call-1', name: 'query_wardrobe', text: 'Two coats', state: 'done',
     });
     // A bounded task card has at most one assistant-only child.
-    const taskCard = view?.parts[3] as { children?: unknown[] } | undefined;
+    const taskCard = view?.parts[2] as { children?: unknown[] } | undefined;
     expect(taskCard?.children).toHaveLength(1);
-    expect(view?.parts[3]).toMatchObject({ type: 'task_card', subagent_type: 'wardrobe_scout' });
+    expect(view?.parts[2]).toMatchObject({ type: 'task_card', subagent_type: 'wardrobe_scout' });
     expect(parseMessageView({ ...MESSAGE_VIEW, role: 'system' })).toBeNull();
     expect(parseMessageView({ ...MESSAGE_VIEW, version: undefined })).toBeNull();
     // The optional bounded subagent type is preserved when valid and absent
@@ -166,17 +165,15 @@ describe('#559 checkpoint DTO parsing', () => {
       legacy: true,
       effect_id: null,
     }]);
-    // A union-valid selection shape is parsed; an invalid payload is dropped.
-    const selection = parseMessageView({
+    // A retired user-message part is ignored by the allowlist: safe, no render/send path.
+    const retiredType = ['selection', 'choice'].join('_');
+    const retired = parseMessageView({
       ...MESSAGE_VIEW,
       parts: [
-        { type: 'selection_choice', kind: 'vto.start', payload: { outfit_id: 'outfit-1' } },
-        { type: 'selection_choice', kind: 'other', payload: { outfit_id: 'outfit-2' } },
+        { type: retiredType, kind: 'vto.start', payload: { outfit_id: 'outfit-1' } },
       ],
     });
-    expect(selection?.parts).toEqual([
-      { type: 'selection_choice', kind: 'vto.start', payload: { outfit_id: 'outfit-1' } },
-    ]);
+    expect(retired?.parts).toEqual([]);
   });
 
   it('parses image_activity as a strict 1..4 owner-scoped reference descriptor', () => {

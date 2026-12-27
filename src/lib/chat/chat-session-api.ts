@@ -12,7 +12,7 @@
 import { parseClientVersionRefusal } from '../client-version-refusal';
 import { useClientVersionRefusalStore } from '../../store/clientVersionRefusalStore';
 import { consumeEventStream } from '../sse';
-import { isCanonicalUuid } from './vto-selection';
+import { isCanonicalUuid } from './canonical-uuid';
 import { isReservedProposalToolName } from './structured-proposals';
 
 export type ChatAssistantStatus = 'pending' | 'running' | 'complete' | 'failed' | 'cancelled' | 'expired';
@@ -38,13 +38,6 @@ export interface ChatImageActivityImage {
 export interface ChatImageActivityPart {
   readonly type: 'image_activity';
   readonly images: readonly ChatImageActivityImage[];
-}
-export interface ChatSelectionChoicePart {
-  readonly type: 'selection_choice';
-  readonly kind: 'vto.start';
-  readonly payload:
-    | { readonly outfit_id: string }
-    | { readonly wearable_item_ids: readonly string[] };
 }
 export interface ChatTaskCardChild {
   readonly role: 'assistant';
@@ -120,7 +113,6 @@ export type ChatMessagePart =
   | ChatTextPart
   | ChatImagePart
   | ChatImageActivityPart
-  | ChatSelectionChoicePart
   | ChatTaskCardPart
   | ChatActionPart
   | ChatToolCallPart
@@ -408,22 +400,6 @@ export function parseImageActivityPart(raw: Record<string, unknown>): ChatImageA
   return images === null ? null : { type: 'image_activity', images };
 }
 
-function parseSelectionPart(raw: Record<string, unknown>): ChatSelectionChoicePart | null {
-  if (raw.kind !== 'vto.start' || !isRecord(raw.payload)) return null;
-  const payload = raw.payload;
-  if (typeof payload.outfit_id === 'string') {
-    return { type: 'selection_choice', kind: 'vto.start', payload: { outfit_id: payload.outfit_id } };
-  }
-  if (Array.isArray(payload.wearable_item_ids) && payload.wearable_item_ids.every((id) => typeof id === 'string')) {
-    return {
-      type: 'selection_choice',
-      kind: 'vto.start',
-      payload: { wearable_item_ids: payload.wearable_item_ids as string[] },
-    };
-  }
-  return null;
-}
-
 const TASK_ACTIVITY_VERSION = 1;
 const TASK_ACTIVITY_MAX_ENTRIES = 16;
 const TASK_ACTIVITY_MAX_REPLY_ENTRIES = 64;
@@ -587,8 +563,6 @@ export function parseMessagePart(value: unknown): ChatMessagePart | null {
       return parseImagePart(value);
     case 'image_activity':
       return parseImageActivityPart(value);
-    case 'selection_choice':
-      return parseSelectionPart(value);
     case 'task_card':
       return parseTaskCardPart(value);
     case 'action':

@@ -53,7 +53,6 @@ import {
 } from '../../lib/chat/request-key-store';
 import { useChatSessionStore } from '../../store/chatSessionStore';
 import { useChatCapabilityStore } from '../../store/chatCapabilityStore';
-import type { VtoSelectionRequest } from '../../lib/chat/vto-selection';
 
 export interface StylistConversationClients {
   readonly messages: ChatMessagesClient;
@@ -319,7 +318,6 @@ export interface UseStylistConversationResult {
   readonly clearFailure: () => void;
   readonly reconnect: () => void;
   readonly refreshHistory: () => void;
-  readonly sendSelectionChoice: (selection: VtoSelectionRequest, parentMessageId: string) => Promise<void>;
 }
 
 export function useStylistConversation(options: UseStylistConversationOptions): UseStylistConversationResult {
@@ -705,36 +703,6 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     applyState((previous) => ({ ...previous, stopState: 'stopping' }));
   }, [applyState, requestStop]);
 
-  const sendSelectionChoice = useCallback(async (
-    selection: VtoSelectionRequest,
-    parentMessageId: string,
-  ): Promise<void> => {
-    const payload = selection.mode === 'outfit'
-      ? { outfit_id: selection.outfit_id }
-      : { wearable_item_ids: [...selection.wearable_item_ids] };
-    const parts: ChatMessagePart[] = [{ type: 'selection_choice', kind: 'vto.start', payload }];
-    const parentId = completedAssistantParent(
-      stateRef.current.messages,
-      acceptedIdForViewId(viewAliasesRef.current, parentMessageId),
-    );
-    const identity = intentIdentity('send', parentId, parts);
-    const key = requestKeyForIntent(identity);
-    try {
-      await withTransportRetry(() => clients.messages.postMessage(
-        threadId,
-        { parentId, parts },
-        key,
-      ));
-    } catch (error) {
-      if (settlesRequestKey(error)) settleIntent(identity);
-      applyState((previous) => ({ ...previous, failure: failureFor(error) }));
-      throw error;
-    }
-    settleIntent(identity);
-    applyState((previous) => ({ ...previous, failure: { kind: 'none' }, stopState: 'idle' }));
-    await loadHistory({ resetSelection: true });
-  }, [applyState, clients, intentIdentity, loadHistory, threadId]);
-
   const activeReply = useMemo(() => findActiveReply(state.messages), [state.messages]);
   const activeReplyId = state.loaded ? activeReply?.replyId ?? null : null;
   const isRunning = activeReply !== null || state.pendingAdmission;
@@ -1070,7 +1038,6 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     clearFailure,
     reconnect,
     refreshHistory,
-    sendSelectionChoice,
   };
 }
 

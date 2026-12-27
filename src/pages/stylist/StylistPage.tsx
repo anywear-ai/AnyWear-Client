@@ -14,8 +14,6 @@ import {
   type StylistComposerStatusValue,
 } from '../../components/stylist/chat-image-context';
 import { StylistActionContext, type StylistActionContextValue } from '../../components/stylist/stylist-action-context';
-import { CLIENT_VERSION } from '../../lib/client-version';
-import { tryOnSelectionEnabled } from '../../lib/chat/capabilities';
 import { ChatImageAttachmentAdapter } from '../../lib/chat/image-attachments';
 import type { ChatCapabilities } from '../../lib/chat/image-service';
 import { createStylistConversationClients, type StylistConversationClients } from './stylistAgent';
@@ -88,8 +86,6 @@ export function StylistConversation(props: StylistConversationProps) {
   }, [clients]);
 
   const imageInputAvailable = capabilities?.imageInput.available === true;
-  const selectionEnabled = capabilitiesLoaded
-    && tryOnSelectionEnabled(capabilities?.tryOnSelection, CLIENT_VERSION);
 
   const conversation = useStylistConversation({
     threadId,
@@ -120,17 +116,13 @@ export function StylistConversation(props: StylistConversationProps) {
     actions: clients.actions,
     serviceAllow: clients.serviceAllow,
     refreshHistory: conversation.refreshHistory,
-    selectionEnabled,
-    sendSelectionChoice: conversation.sendSelectionChoice,
     actionableMessageIds: conversation.actionableMessageIds,
   }), [
     threadId,
     clients.actions,
     clients.serviceAllow,
     conversation.refreshHistory,
-    conversation.sendSelectionChoice,
     conversation.actionableMessageIds,
-    selectionEnabled,
   ]);
 
   const sessionThreadComponents = useMemo(() => ({

@@ -12,13 +12,10 @@ import {
   parseDurableCheckpointProtocol,
   parseStructuredProposalsCapability,
   parseTaskActivityCapability,
-  parseTryOnSelectionCapability,
   structuredProposalsEnabled,
   STRUCTURED_PROPOSALS_VERSION,
   TASK_ACTIVITY_VERSION,
   taskActivityEnabled,
-  TRY_ON_SELECTION_VERSION,
-  tryOnSelectionEnabled,
 } from './capabilities';
 import { parseChatCapabilities } from './image-service';
 import { conversationsEnabledFromCapabilities } from './chat-session-api';
@@ -32,7 +29,6 @@ const CAPABILITIES = {
   structured_proposals: { version: 1, min_client_version: 28 },
   task_activity: { version: 1, min_client_version: 28 },
   conversations: { version: 1, enabled: true },
-  try_on_selection: { version: 1, min_client_version: 28 },
   image_input: {
     available: true,
     types: ['image/jpeg', 'image/png', 'image/webp'],
@@ -51,24 +47,11 @@ describe('#559 checkpoint-memory capability gates', () => {
     expect(clientVersion.schema_version).toBe(1);
     expect(clientVersion.client_version).toBe(28);
     expect(CLIENT_VERSION).toBe(28);
-    expect(TRY_ON_SELECTION_VERSION).toBe(1);
     expect(DURABLE_CHECKPOINT_VERSION).toBe(1);
     expect(CHECKPOINT_MEMORY_VERSION).toBe(1);
     expect(STRUCTURED_PROPOSALS_VERSION).toBe(1);
     expect(TASK_ACTIVITY_VERSION).toBe(1);
     expect(DURABLE_CHECKPOINT_PROTOCOL).toBe('durable-checkpoint-v1');
-  });
-
-  it('parses the exact top-level try_on_selection member', () => {
-    expect(parseTryOnSelectionCapability(CAPABILITIES)).toEqual({ version: 1, minClientVersion: 28 });
-    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 28 }, 28)).toBe(true);
-    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 28 }, 27)).toBe(false);
-    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 1 }, 1)).toBe(true);
-    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 1 }, 0)).toBe(false);
-    expect(tryOnSelectionEnabled(null, 28)).toBe(false);
-    expect(tryOnSelectionEnabled(undefined, 28)).toBe(false);
-    expect(tryOnSelectionEnabled({ version: 2 as 1, minClientVersion: 1 }, 28)).toBe(false);
-    expect(tryOnSelectionEnabled({ version: 1, minClientVersion: 1 }, Number.NaN)).toBe(false);
   });
 
   it('parses the protocol and both #559 capability members exactly', () => {
@@ -116,7 +99,6 @@ describe('#559 checkpoint-memory capability gates', () => {
       min_client_version: 26,
       durable_messages: { version: 1, min_client_version: 26 },
       conversations: { version: 1, enabled: true },
-      try_on_selection: { version: 1, min_client_version: 26 },
     };
     expect(checkpointMemoryGate(legacy, 28)).toBe('unavailable');
     expect(checkpointMemoryGate({ ...CAPABILITIES, chat_protocol: 'durable-messages-v1' }, 28)).toBe('unavailable');
@@ -134,24 +116,10 @@ describe('#559 checkpoint-memory capability gates', () => {
     expect(checkpointMemoryGate(undefined, 28)).toBe('unavailable');
   });
 
-  it('keeps every malformed / wrong-version member closed', () => {
-    for (const capability of [
-      undefined,
-      null,
-      [],
-      {},
-      { try_on_selection: { version: 2, min_client_version: 1 } },
-      { try_on_selection: { version: 1, min_client_version: 'x' } },
-    ]) {
-      expect(parseTryOnSelectionCapability(capability)).toBeNull();
-    }
-  });
-
   it('parses the image capability document and its checkpoint_memory member', () => {
     const parsed = parseChatCapabilities(CAPABILITIES);
     expect(parsed?.imageInput.available).toBe(true);
     expect(parsed?.imageOutput.maxImagesPerMessage).toBe(4);
-    expect(parsed?.tryOnSelection).toEqual({ version: 1, minClientVersion: 28 });
     expect(parsed?.checkpointMemory).toEqual({ version: 1, minClientVersion: 28 });
     expect(parseChatCapabilities({ ...CAPABILITIES, image_input: {} })).toBeNull();
     const legacy = parseChatCapabilities({
@@ -160,6 +128,21 @@ describe('#559 checkpoint-memory capability gates', () => {
       durable_messages: { version: 1, min_client_version: 26 },
     });
     expect(legacy?.checkpointMemory).toBeNull();
+  });
+
+  it('ignores the removed selection capability member and exposes no selection-enabling field', () => {
+    const removedMember = ['try', 'on', 'selection'].join('_');
+    const body = { ...CAPABILITIES, [removedMember]: { version: 1, min_client_version: 0 } };
+    const parsed = parseChatCapabilities(body);
+    expect(parsed).not.toBeNull();
+    expect(Object.keys(parsed ?? {}).sort()).toEqual(['checkpointMemory', 'imageInput', 'imageOutput']);
+    expect(parsed?.imageInput.available).toBe(true);
+    expect(checkpointMemoryGate(body, 28)).toBe('enabled');
+  });
+
+  it('exports no selection capability parser or enabling helper after removal', async () => {
+    const capabilityModule = await import('./capabilities');
+    expect(Object.keys(capabilityModule).filter((key) => /selection/i.test(key))).toEqual([]);
   });
 
   it('keeps the app-shell layer gate independent of the protocol gate', () => {

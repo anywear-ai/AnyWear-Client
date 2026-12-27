@@ -7,9 +7,7 @@ import type {
 } from '../../api/model';
 import {
   parseCheckpointMemoryCapability,
-  parseTryOnSelectionCapability,
   type CheckpointMemoryCapability,
-  type TryOnSelectionCapability,
 } from './capabilities';
 
 // The framework-free Service client for the four chat image routes (#500).
@@ -77,8 +75,6 @@ export interface ChatImageCapabilities {
 export interface ChatCapabilities {
   readonly imageInput: ChatImageCapabilities;
   readonly imageOutput: { readonly maxImagesPerMessage: number };
-  /** The #529 per-gate try-on selection capability, or null when not advertised. */
-  readonly tryOnSelection: TryOnSelectionCapability | null;
   /** The #559 accepted-checkpoint memory capability, or null when not advertised. */
   readonly checkpointMemory: CheckpointMemoryCapability | null;
 }
@@ -117,7 +113,6 @@ export function parseChatCapabilities(body: unknown): ChatCapabilities | null {
     imageOutput: {
       maxImagesPerMessage: finiteNumber(output.max_images_per_message, 4),
     },
-    tryOnSelection: parseTryOnSelectionCapability(body),
     checkpointMemory: parseCheckpointMemoryCapability(body),
   };
 }

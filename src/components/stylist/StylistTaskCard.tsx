@@ -330,7 +330,10 @@ const TaskLane: FC<{
   const shownChildError = truth === 'reconnecting' ? undefined : childError;
   const argsRecord = (part.args ?? {}) as Record<string, unknown>;
   const taskActivity = taskActivityEnabled ? readTaskActivity(argsRecord.tool_activity) : null;
-  const hasTaskActivity = taskActivity !== null && taskActivity.entries.length > 0;
+  // A zero-row envelope can still carry deliberate truncation/incompleteness
+  // disclosures from the Agent; keep those notices visible without inventing rows.
+  const hasTaskActivity = taskActivity !== null
+    && (taskActivity.entries.length > 0 || taskActivity.truncated || taskActivity.incomplete === true);
   return (
     <div data-slot="stylist-task">
       <span role="status" aria-live="polite" className="sr-only">{stateLabel}: {workName(part)}</span>

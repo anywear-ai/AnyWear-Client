@@ -216,6 +216,46 @@ describe('#559 tool-call group and subagent task card', () => {
     expect(document.querySelectorAll('[data-slot="stylist-task-activity-row"]')).toHaveLength(0);
   });
 
+  it('keeps zero-row O7 envelopes that carry truncated/incomplete disclosures without fabricating rows', async () => {
+    for (const flags of [
+      { truncated: true, incomplete: undefined, showsTruncated: true, showsIncomplete: false },
+      { truncated: false, incomplete: true, showsTruncated: false, showsIncomplete: true },
+      { truncated: true, incomplete: true, showsTruncated: true, showsIncomplete: true },
+    ] as const) {
+      cleanup();
+      useChatCapabilityStore.getState().reset();
+      useChatCapabilityStore.setState({ taskActivityEnabled: true });
+      const message = acceptedMessage();
+      const withZeroRows: ChatMessageView = {
+        ...message,
+        parts: message.parts.map((part) => (
+          part.type === 'task_card'
+            ? {
+                ...part,
+                tool_activity: {
+                  version: 1 as const,
+                  entries: [],
+                  truncated: flags.truncated,
+                  ...(flags.incomplete === undefined ? {} : { incomplete: flags.incomplete }),
+                },
+              }
+            : part
+        )),
+      };
+      render(<RuntimeMessage message={withZeroRows} />);
+      const taskButton = document.querySelector('[data-slot="task-card"] button') as HTMLButtonElement;
+      fireEvent.click(taskButton);
+      expect(document.querySelectorAll('[data-slot="stylist-task-activity-row"]')).toHaveLength(0);
+      expect(Boolean(document.querySelector('[data-slot="stylist-task-activity"]'))).toBe(true);
+      expect(Boolean(document.querySelector('[data-slot="stylist-task-activity-truncated"]')))
+        .toBe(flags.showsTruncated);
+      expect(Boolean(document.querySelector('[data-slot="stylist-task-activity-incomplete"]')))
+        .toBe(flags.showsIncomplete);
+      expect(await screen.findByText('Wardrobe has three jackets.')).toBeInTheDocument();
+      expect(document.querySelector('[data-slot="task-card"]')?.getAttribute('data-state')).toBe('done');
+    }
+  });
+
   it('shows live O7 rows in the ephemeral TaskCard and hides them when the capability is absent', async () => {
     const first = '00000000-0000-4000-8000-000000000001';
     const second = '00000000-0000-4000-8000-000000000002';

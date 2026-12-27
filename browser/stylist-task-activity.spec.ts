@@ -224,3 +224,16 @@ for (const mode of ['failed', 'cancelled'] as const) {
     await expect(page.locator('[data-slot="task-card"]')).toHaveCount(mode === 'failed' ? 1 : 0);
   });
 }
+
+test('a valid zero-row O7 envelope still shows truncated/incomplete disclosures without fabricating rows', async ({ page }) => {
+  await page.goto('/browser/stylist-task-activity-harness.html?mode=empty');
+  await expect(page.locator('[data-message-id]')).toHaveCount(2);
+  await expandTask(page);
+  await expect(page.locator('[data-slot="stylist-task-activity-row"]')).toHaveCount(0);
+  await expect(page.locator('[data-slot="stylist-task-activity-truncated"]')).toHaveText('More activity not shown.');
+  await expect(page.locator('[data-slot="stylist-task-activity-incomplete"]')).toHaveText('Activity is incomplete.');
+  await expect(page.getByText('Two coats are available.')).toBeVisible();
+  await expect(page.locator('[data-slot="task-card"]')).toHaveAttribute('data-state', 'done');
+  await expect(page.locator('body')).not.toContainText('query_wardrobe');
+  await expect(page.locator('body')).not.toContainText('get_weather');
+});

@@ -70,6 +70,20 @@ function acceptedParts(): ChatMessagePart[] {
     }];
   }
   if (MODE === 'cancelled') return text('Stopped. No further activity was recorded.');
+  if (MODE === 'empty') {
+    return [
+      { type: 'text', text: 'Here is what I found.' },
+      {
+        type: 'task_card',
+        task_id: TASK_ID,
+        title: 'Find wardrobe facts',
+        subagent_type: 'wardrobe_scout',
+        state: 'done',
+        children: [{ role: 'assistant', text: 'Two coats are available.', state: 'done' }],
+        tool_activity: { version: 1, entries: [], truncated: true, incomplete: true },
+      },
+    ];
+  }
   return [
     { type: 'text', text: 'Here is what I found.' },
     {

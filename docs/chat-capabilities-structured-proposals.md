@@ -34,8 +34,8 @@ Malformed proposals produce zero cards, no error notice and no new copy.
 ## O7 compact tool activity
 
 The accepted `TaskCardPart.tool_activity` envelope is version 1 with terminal
-`done`/`failed` entries (`query_wardrobe` or `get_weather` only), optional
-`truncated`/`incomplete` and no arguments, results, prose, reasoning,
+`done`/`failed` entries (`query_wardrobe` or `get_weather` only), required
+boolean `truncated`, optional boolean `incomplete`, and no arguments, results, prose, reasoning,
 namespace or checkpoint ids. Its preflight caps are 16 entries per task, 64
 per reply and about 8 KiB; malformed or over-cap envelopes are omitted and the
 task summary stays visible. Live `task_activity` rows are validated, deduped

@@ -21,7 +21,6 @@
 // `parseChatCapabilities` in image-service.ts and remain required there.
 
 /** The only contract versions this Client understands. */
-export const TRY_ON_SELECTION_VERSION = 1;
 export const DURABLE_CHECKPOINT_VERSION = 1;
 export const CHECKPOINT_MEMORY_VERSION = 1;
 export const STRUCTURED_PROPOSALS_VERSION = 1;
@@ -29,11 +28,6 @@ export const TASK_ACTIVITY_VERSION = 1;
 
 /** The wire protocol name the Agent advertises for accepted-checkpoint history. */
 export const DURABLE_CHECKPOINT_PROTOCOL = 'durable-checkpoint-v1';
-
-export interface TryOnSelectionCapability {
-  readonly version: typeof TRY_ON_SELECTION_VERSION;
-  readonly minClientVersion: number;
-}
 
 export interface DurableCheckpointCapability {
   readonly version: typeof DURABLE_CHECKPOINT_VERSION;
@@ -62,34 +56,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function minimumClientVersion(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return null;
   return value;
-}
-
-/**
- * Parses the `try_on_selection` member out of the whole capabilities body.
- * Unknown extra members are ignored; the two contract fields must be exact.
- */
-export function parseTryOnSelectionCapability(body: unknown): TryOnSelectionCapability | null {
-  if (!isRecord(body)) return null;
-  const raw = body.try_on_selection;
-  if (!isRecord(raw)) return null;
-  if (raw.version !== TRY_ON_SELECTION_VERSION) return null;
-  const min = minimumClientVersion(raw.min_client_version);
-  if (min === null) return null;
-  return { version: TRY_ON_SELECTION_VERSION, minClientVersion: min };
-}
-
-/**
- * The compiled Client version must reach the advertised minimum. A capability
- * of another version never enables this UI, even when the version is higher.
- */
-export function tryOnSelectionEnabled(
-  capability: TryOnSelectionCapability | null | undefined,
-  clientVersion: number,
-): boolean {
-  if (capability === null || capability === undefined) return false;
-  if (capability.version !== TRY_ON_SELECTION_VERSION) return false;
-  if (!Number.isSafeInteger(clientVersion) || clientVersion < 0) return false;
-  return clientVersion >= capability.minClientVersion;
 }
 
 function parseVersionedCapability<T extends number>(

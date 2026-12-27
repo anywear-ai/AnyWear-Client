@@ -217,7 +217,6 @@ test('[c4] accepted-checkpoint REST/SSE routes and the capability gates exist; l
   assert.ok(capabilities.includes('task_activity'));
   assert.ok(capabilities.includes("'durable-checkpoint-v1'"));
   assert.ok(!capabilities.includes('parseDurableMessagesCapability'));
-  assert.ok(capabilities.includes('try_on_selection'));
   const imageService = read(join(sourceRoot, 'lib/chat/image-service.ts'));
   assert.ok(imageService.includes('body.image_input'));
   assert.ok(imageService.includes('body.image_output'));

@@ -2,7 +2,6 @@ import { createContext, useContext } from 'react';
 
 import type { AgentActionsClient } from '../../lib/chat/actions-api';
 import type { AllowServiceExecutor } from '../../lib/chat/service-allow';
-import type { VtoSelectionRequest } from '../../lib/chat/vto-selection';
 
 /**
  * The conversation's action-card seam. `StylistActionCard` records Deny/Allow
@@ -16,8 +15,6 @@ export interface StylistActionContextValue {
   readonly serviceAllow: AllowServiceExecutor;
   /** Re-reads accepted history after a durable transition; never sends Service requests. */
   readonly refreshHistory: () => void;
-  readonly selectionEnabled: boolean;
-  readonly sendSelectionChoice: (selection: VtoSelectionRequest, parentMessageId: string) => Promise<void>;
   /** Accepted default-branch message ids; cards elsewhere are read-only. */
   readonly actionableMessageIds: ReadonlySet<string>;
 }

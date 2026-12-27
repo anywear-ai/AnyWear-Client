@@ -4,7 +4,6 @@ import type { ChatMessageView } from './chat-session-api';
 import {
   ANYWEAR_ACTION_TOOL_NAME,
   ANYWEAR_IMAGE_DATA_PART,
-  ANYWEAR_SELECTION_DATA_PART,
   actionReferences,
   applyReplyView,
   chatMessageStatus,
@@ -47,7 +46,7 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
     expect(chatMessageStatus(base({ role: 'user', status: 'complete' }))).toEqual({ type: 'complete', reason: 'stop' });
   });
 
-  it('maps text, image and selection_choice parts without inventing a URL or a name', () => {
+  it('maps text and image parts without inventing a URL or a name', () => {
     const message = base({
       role: 'user',
       parts: [
@@ -59,11 +58,6 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
           width: 1024,
           height: 1024,
           alt: 'Red dress',
-        },
-        {
-          type: 'selection_choice',
-          kind: 'vto.start',
-          payload: { wearable_item_ids: ['44444444-4444-4444-8444-444444444444'] },
         },
       ],
     });
@@ -80,14 +74,19 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
       data: { images: [{ imageId: '33333333-3333-4333-8333-333333333333', name: 'Red dress', alt: 'Red dress' }] },
     });
     expect(JSON.stringify(content[1])).not.toContain('https://');
-    expect(content[2]).toEqual({
-      type: 'data',
-      name: ANYWEAR_SELECTION_DATA_PART,
-      data: {
+  });
+
+  it('does not render a retired user selection part', () => {
+    const retiredType = ['selection', 'choice'].join('_');
+    const message = base({
+      role: 'user',
+      parts: [{
+        type: retiredType,
         kind: 'vto.start',
-        payload: { wearable_item_ids: ['44444444-4444-4444-8444-444444444444'] },
-      },
+        payload: { outfit_id: 'outfit-1' },
+      }] as unknown as ChatMessageView['parts'],
     });
+    expect(toThreadMessageLike(message).content).toEqual([]);
   });
 
   it('maps a bounded task_card to the official task composition with its single visible child', () => {

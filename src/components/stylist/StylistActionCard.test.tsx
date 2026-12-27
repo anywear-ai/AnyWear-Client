@@ -8,48 +8,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
-const selectionApi = vi.hoisted(() => {
-  const outfitId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-  const first = '11111111-1111-4111-8111-111111111111';
-  const second = '22222222-2222-4222-8222-222222222222';
-  const ok = <T,>(data: T) => ({ data, isLoading: false, isError: false, isFetching: false, refetch: vi.fn() });
-  return {
-    outfitId,
-    outfits: ok({
-      outfits: [{
-        id: outfitId,
-        userId: 'owner',
-        name: 'Weekend Casual',
-        createdAt: '2026-01-01T00:00:00.000Z',
-        wearableItems: [
-          {
-            id: first,
-            name: 'White Shirt',
-            category: 'Top',
-            images: [{ imageId: 'img-a', url: 'https://example.test/image' }],
-            archivedAt: null,
-          },
-          {
-            id: second,
-            name: 'Blue Jeans',
-            category: 'Bottom',
-            images: [{ imageId: 'img-b', url: 'https://example.test/image' }],
-            archivedAt: null,
-          },
-        ],
-      }],
-    }),
-    active: ok([]),
-    archived: ok([]),
-  };
-});
-vi.mock('@/api/endpoints/outfits/outfits', () => ({ useGetOutfits: () => selectionApi.outfits }));
-vi.mock('@/api/endpoints/wardrobe/wardrobe', () => ({
-  useGetWardrobe: (params?: { archive_status?: string }) => (
-    params?.archive_status === 'archived' ? selectionApi.archived : selectionApi.active
-  ),
-}));
-
 import StylistActionCard from './StylistActionCard';
 import { StylistActionContext, type StylistActionContextValue } from './stylist-action-context';
 import { ActionApiError, type AgentActionsClient, type AllowActionResult } from '../../lib/chat/actions-api';
@@ -88,8 +46,6 @@ function setup(overrides: {
   legacy?: boolean;
   kind?: string;
   effectId?: string | null;
-  selectionEnabled?: boolean;
-  sendSelectionChoice?: (selection: unknown, parentMessageId: string) => Promise<void>;
 } = {}) {
   const actions = {
     allow: vi.fn(),
@@ -104,8 +60,6 @@ function setup(overrides: {
     actions: actions as unknown as AgentActionsClient,
     serviceAllow: serviceAllow as unknown as AllowServiceExecutor,
     refreshHistory,
-    selectionEnabled: overrides.selectionEnabled ?? true,
-    sendSelectionChoice: overrides.sendSelectionChoice ?? (async () => undefined),
     actionableMessageIds: overrides.actionable ?? new Set([ASSISTANT]),
   };
   const rendered = render(
@@ -131,112 +85,21 @@ afterEach(() => {
 });
 
 describe('#559 immutable action card', () => {
-  it('open shows the server disclosure, the explicit 7-day warning, Allow/Deny and Change selection — never a cancel control', () => {
+  it('open shows the server disclosure, the explicit 7-day warning and Allow/Deny — never a cancel control or selection picker', () => {
     setup();
     expect(screen.getByText('Try on Weekend Casual.')).toBeInTheDocument();
     expect(screen.getByText('one daily AI credit')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Change selection' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /cancel/i })).toBeNull();
+    const retiredLabel = new RegExp(['change', 'selection'].join(' '), 'i');
+    expect(screen.queryByRole('button', { name: retiredLabel })).toBeNull();
+    expect(document.querySelector('[data-slot*="selection"]')).toBeNull();
     const warning = document.querySelector('[data-slot="stylist-action-idempotency-warning"]');
     expect(warning?.textContent).toContain('7-day');
     expect(warning?.textContent).toContain('charged again');
     expect(document.querySelector('[data-slot="stylist-action-stop-note"]')?.textContent)
       .toContain('Stopping the chat reply does not cancel');
-  });
-
-  it('Change selection opens the inline chooser and submits the typed outfit through sendSelectionChoice', async () => {
-    const sendSelectionChoice = vi.fn(async () => undefined);
-    const { refreshHistory } = setup({ sendSelectionChoice });
-    fireEvent.click(screen.getByRole('button', { name: 'Change selection' }));
-    expect(await screen.findByRole('group', { name: 'Change try-on selection' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Change selection' })).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('tab', { name: 'Saved Outfits' })).toHaveAttribute('aria-selected', 'true');
-    fireEvent.click(await screen.findByRole('radio', { name: 'Weekend Casual, 2 garments' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Update selection' }));
-    await waitFor(() => expect(sendSelectionChoice).toHaveBeenCalledWith(
-      { mode: 'outfit', outfit_id: selectionApi.outfitId },
-      ASSISTANT,
-    ));
-    expect(refreshHistory).toHaveBeenCalled();
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Change try-on selection' })).toBeNull());
-  });
-
-  it('Change selection locks card and picker controls while sending and keeps a refusal in the picker', async () => {
-    let rejectSelection: ((error: unknown) => void) | undefined;
-    const sendSelectionChoice = vi.fn(() => new Promise<void>((_, reject) => {
-      rejectSelection = reject;
-    }));
-    setup({ sendSelectionChoice });
-    fireEvent.click(screen.getByRole('button', { name: 'Change selection' }));
-    await screen.findByRole('group', { name: 'Change try-on selection' });
-    fireEvent.click(await screen.findByRole('radio', { name: 'Weekend Casual, 2 garments' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Update selection' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Updating…' })).toBeDisabled());
-    expect(screen.getByRole('button', { name: 'Allow' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Deny' })).toBeDisabled();
-
-    rejectSelection?.(new Error('refused'));
-    await waitFor(() => expect(screen.getByText('That selection could not be sent. Try again.')).toBeInTheDocument());
-    expect(screen.getByRole('group', { name: 'Change try-on selection' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Update selection' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled();
-  });
-
-  it.each(['allow', 'deny'] as const)(
-    'locks an open selection picker while %s is in flight and never starts a selection send',
-    async (decision) => {
-      let resolveAction: ((value: unknown) => void) | undefined;
-      const pending = new Promise((resolve) => { resolveAction = resolve; });
-      const sendSelectionChoice = vi.fn(async () => undefined);
-      const { actions, serviceAllow, refreshHistory } = setup({ sendSelectionChoice });
-      if (decision === 'allow') {
-        actions.allow.mockReturnValue(pending);
-        serviceAllow.execute.mockResolvedValue({ kind: 'accepted', effectId: 'generation-busy' });
-        actions.recordSubmitted.mockResolvedValue({ ...transition('submitted'), effect_id: 'generation-busy' });
-      } else {
-        actions.deny.mockReturnValue(pending);
-      }
-      fireEvent.click(screen.getByRole('button', { name: 'Change selection' }));
-      await screen.findByRole('group', { name: 'Change try-on selection' });
-      fireEvent.click(await screen.findByRole('radio', { name: 'Weekend Casual, 2 garments' }));
-      fireEvent.click(screen.getByRole('button', { name: decision === 'allow' ? 'Allow' : 'Deny' }));
-      const busyName = decision === 'allow' ? 'Allowing…' : 'Denying…';
-      await waitFor(() => expect(screen.getByRole('button', { name: busyName })).toBeDisabled());
-      expect(screen.getByRole('button', { name: 'Change selection' })).toBeDisabled();
-      const lockedSubmit = screen.getByRole('button', { name: 'Updating…' });
-      expect(lockedSubmit).toBeDisabled();
-      fireEvent.click(lockedSubmit);
-      expect(sendSelectionChoice).not.toHaveBeenCalled();
-
-      resolveAction?.(decision === 'allow' ? allowed() : transition('declined'));
-      await waitFor(() => expect(screen.queryByRole('group', { name: 'Change try-on selection' })).toBeNull());
-      if (decision === 'allow') {
-        await waitFor(() => expect(refreshHistory).toHaveBeenCalled());
-        expect(screen.getByText(/generation-busy/)).toBeInTheDocument();
-      } else {
-        expect(screen.getByText('You declined this request. Nothing was sent.')).toBeInTheDocument();
-      }
-      expect(sendSelectionChoice).not.toHaveBeenCalled();
-    },
-  );
-
-  it('offers Change selection only for an actionable open non-legacy VTO card when selection is enabled', () => {
-    setup({ selectionEnabled: false });
-    expect(screen.queryByRole('button', { name: 'Change selection' })).toBeNull();
-    cleanup();
-    setup({ kind: 'wardrobe.add_item' });
-    expect(screen.queryByRole('button', { name: 'Change selection' })).toBeNull();
-    cleanup();
-    setup({ state: 'allow_intent' });
-    expect(screen.queryByRole('button', { name: 'Change selection' })).toBeNull();
-    cleanup();
-    setup({ actionable: new Set(['other-message']) });
-    expect(screen.queryByRole('button', { name: 'Change selection' })).toBeNull();
-    cleanup();
-    setup({ legacy: true });
-    expect(screen.queryByRole('button', { name: 'Change selection' })).toBeNull();
   });
 
   it('Allow records allow_intent first, calls Service directly with the frozen request, then records the submitted effect id', async () => {

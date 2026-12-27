@@ -1611,35 +1611,30 @@ describe('#559 conversation host over the real pinned runtime', () => {
     expect(state[1]?.status).toEqual({ type: 'running' });
   });
 
-  it('Change selection sends a NEW user message with a visible selection_choice under the card message, never a revision', async () => {
+  it('exposes no selection submission path and safely drops a retired selection part from accepted history', async () => {
     const server = initialState();
+    const retiredType = ['selection', 'choice'].join('_');
+    server.messages = server.messages.map((message) => (
+      message.message_id === 'u1'
+        ? {
+            ...message,
+            parts: [{
+              type: retiredType,
+              kind: 'vto.start',
+              payload: { outfit_id: 'outfit-1' },
+            }] as unknown as ChatMessageView['parts'],
+          }
+        : message
+    ));
     const { conversation } = boot(server);
     await waitFor(() => expect(conversation().loaded).toBe(true));
-    const garment = '77777777-7777-4777-8777-777777777777';
-    await act(async () => {
-      await conversation().sendSelectionChoice({ mode: 'items', wearable_item_ids: [garment] }, 'a2');
-    });
-    await waitFor(() => expect(server.stream).not.toBeNull());
-    const posts = server.calls.filter((call) => call.method === 'POST' && call.path === `/chat/threads/${THREAD}/messages`);
-    expect(posts).toHaveLength(1);
-    expect(posts[0]?.key).not.toBeNull();
-    expect(posts[0]?.body).toEqual({
-      parent_id: 'a2',
-      parts: [{
-        type: 'selection_choice',
-        kind: 'vto.start',
-        payload: { wearable_item_ids: [garment] },
-      }],
-    });
-    expect(server.calls.some((call) => call.path.includes('/selection'))).toBe(false);
     const visible = conversation().runtime.thread.getState().messages;
-    expect(visible.map((entry) => entry.id).slice(0, 2)).toEqual(['u1', 'a2']);
-    expect(visible.at(-2)?.role).toBe('user');
-    expect(visible.at(-2)?.id).not.toBe('u1');
-    expect(visible.some((entry) => entry.role === 'user'
-      && entry.content.some((part) => part.type === 'data' && part.name === 'anywear.selection-choice')))
-      .toBe(true);
-    expect(visible.at(-1)?.status).toEqual({ type: 'running' });
+    expect(visible[0]?.role).toBe('user');
+    expect(visible[0]?.content).toEqual([]);
+    const result = conversation() as unknown as Record<string, unknown>;
+    expect(Object.keys(result).filter((key) => /selection/i.test(key))).toEqual([]);
+    expect(result[['send', 'Selection', 'Choice'].join('')]).toBeUndefined();
+    expect(server.calls.some((call) => call.path.includes('/selection'))).toBe(false);
   });
 
   it('only offers the accepted default branch as actionable for cards', async () => {

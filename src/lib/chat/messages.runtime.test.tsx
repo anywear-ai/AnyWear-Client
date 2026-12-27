@@ -28,7 +28,6 @@ const ALL_PARTS: ChatMessageView = {
   parts: [
     { type: 'text', text: 'Here is what I found.' },
     { type: 'image', image_id: IMAGE, mime_type: 'image/png', width: 512, height: 512, alt: 'Blue coat' },
-    { type: 'selection_choice', kind: 'vto.start', payload: { outfit_id: 'outfit-1' } },
     { type: 'task_card', task_id: 'task-1', title: 'Wardrobe scout', subagent_type: null, state: 'done', children: [{ role: 'assistant', text: 'One match.', state: 'done' }] },
     {
       type: 'action',
@@ -70,7 +69,7 @@ describe('#559 real ExternalStoreRuntime DTO part mapping', () => {
     expect(message.status).toEqual({ type: 'running' });
     const content = message.content as readonly Record<string, unknown>[];
     expect(content.map((part) => part.type)).toEqual([
-      'text', 'data', 'data', 'tool-call', 'tool-call', 'tool-call',
+      'text', 'data', 'tool-call', 'tool-call', 'tool-call',
     ]);
     expect(content[0]).toMatchObject({ type: 'text', text: 'Here is what I found.' });
     expect(content[1]).toMatchObject({
@@ -79,17 +78,12 @@ describe('#559 real ExternalStoreRuntime DTO part mapping', () => {
       data: { images: [{ imageId: IMAGE, name: 'Blue coat', alt: 'Blue coat' }] },
     });
     expect(content[2]).toMatchObject({
-      type: 'data',
-      name: 'anywear.selection-choice',
-      data: { kind: 'vto.start', payload: { outfit_id: 'outfit-1' } },
-    });
-    expect(content[3]).toMatchObject({
       type: 'tool-call',
       toolCallId: 'task-1',
       toolName: 'task',
       args: { title: 'Wardrobe scout', task_id: 'task-1' },
     });
-    expect(content[4]).toMatchObject({
+    expect(content[3]).toMatchObject({
       type: 'tool-call',
       toolCallId: ACTION,
       toolName: 'anywear.action',
@@ -104,7 +98,7 @@ describe('#559 real ExternalStoreRuntime DTO part mapping', () => {
         effect_id: null,
       },
     });
-    expect(content[5]).toMatchObject({
+    expect(content[4]).toMatchObject({
       type: 'tool-call',
       toolCallId: 'call-1',
       toolName: 'query_wardrobe',

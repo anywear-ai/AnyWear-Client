@@ -2,8 +2,8 @@
 //
 // A stored `MessageView` becomes one `ThreadMessageLike`; nothing here
 // reconstructs a transcript, reasoning or internal file. The allowlisted
-// Agent DTO parts are mapped in their given order: text, image, selection,
-// root tool calls/results, task cards and action cards. No message is ever
+// Agent DTO parts are mapped in their given order: text, image, root tool
+// calls/results, task cards and action cards. No message is ever
 // written back to the server from a converted value.
 //
 // `view_checkpoint_id` is the snapshot revision and `message_id` is identity.
@@ -30,7 +30,6 @@ import type {
 import { isReservedProposalToolName } from './structured-proposals';
 
 export const ANYWEAR_IMAGE_DATA_PART = 'anywear.image';
-export const ANYWEAR_SELECTION_DATA_PART = 'anywear.selection-choice';
 export const ANYWEAR_ACTION_TOOL_NAME = 'anywear.action';
 export const ANYWEAR_TASK_TOOL_NAME = 'task';
 
@@ -202,12 +201,6 @@ function singlePart(part: ChatMessagePart, messageId: string): ThreadMessageLike
       };
     case 'image_activity':
       return imageActivityDataPart(part.images);
-    case 'selection_choice':
-      return {
-        type: 'data',
-        name: ANYWEAR_SELECTION_DATA_PART,
-        data: { kind: part.kind, payload: part.payload },
-      };
     case 'task_card':
       return taskCardPart(part);
     case 'action':

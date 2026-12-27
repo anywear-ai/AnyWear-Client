@@ -1486,6 +1486,33 @@ describe('#559 conversation host over the real pinned runtime', () => {
     }
   });
 
+  it('recomputes the failed-reply banner for the selected branch without false failure on a complete sibling', async () => {
+    const server = initialState();
+    server.messages = server.messages.map((message) => (
+      message.message_id === 'a2' ? { ...message, status: 'failed' as const } : message
+    ));
+    const { rendered, conversation } = boot(server);
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    expect(conversation().runtime.thread.getState().messages.map((message) => message.id))
+      .toEqual(['u1', 'a2']);
+    expect(conversation().failure).toEqual({ kind: 'failed' });
+    expect(conversation().runtime.thread.getState().isSendDisabled).toBe(false);
+
+    fireEvent.click(rendered.container.querySelector('[data-gate-role="assistant"] [data-gate="prev"]')!);
+    await waitFor(() => expect(conversation().runtime.thread.getState().messages.map((message) => message.id))
+      .toEqual(['u1', 'a1']));
+    expect(conversation().runtime.thread.getState().messages.at(-1)?.status)
+      .toEqual({ type: 'complete', reason: 'stop' });
+    expect(conversation().failure).toEqual({ kind: 'none' });
+    expect(conversation().runtime.thread.getState().isSendDisabled).toBe(false);
+
+    fireEvent.click(rendered.container.querySelector('[data-gate-role="assistant"] [data-gate="next"]')!);
+    await waitFor(() => expect(conversation().runtime.thread.getState().messages.map((message) => message.id))
+      .toEqual(['u1', 'a2']));
+    expect(conversation().failure).toEqual({ kind: 'failed' });
+    expect(conversation().runtime.thread.getState().isSendDisabled).toBe(false);
+  });
+
   it('disables send for a hard client-version refusal while ordinary send failures remain retryable', async () => {
     const server = initialState();
     const { conversation } = boot(server);

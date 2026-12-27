@@ -232,7 +232,7 @@ export default function StylistActionCard({
   };
 
   const submitSelection = async (selection: VtoSelectionRequest): Promise<void> => {
-    if (selectionBusy) return;
+    if (selectionBusy || busy !== null) return;
     setSelectionBusy(true);
     setSelectionError(null);
     try {
@@ -390,6 +390,7 @@ export default function StylistActionCard({
                 aria-expanded={selectionOpen}
                 data-slot="stylist-action-change-selection"
                 onClick={() => {
+                  if (busy !== null || selectionBusy) return;
                   setSelectionError(null);
                   setSelectionOpen(true);
                 }}
@@ -431,10 +432,10 @@ export default function StylistActionCard({
       <StartVtoSelectionDialog
         open
         onOpenChange={(next) => {
-          if (selectionBusy && !next) return;
+          if ((selectionBusy || busy !== null) && !next) return;
           setSelectionOpen(next);
         }}
-        submitting={selectionBusy}
+        submitting={selectionBusy || busy !== null}
         error={selectionError}
         onSubmit={(selection) => { void submitSelection(selection); }}
         onDirty={() => setSelectionError(null)}

@@ -67,6 +67,7 @@ export interface StylistConversationState {
   readonly viewCheckpointId: string;
   readonly defaultHeadId: string | null;
   readonly selectedHeadId: string | null;
+  readonly dismissedReplyFailureHeadId: string | null;
   readonly loaded: boolean;
   readonly loading: boolean;
   readonly failure: ChatFailure;
@@ -82,6 +83,7 @@ const INITIAL_STATE: StylistConversationState = {
   viewCheckpointId: '',
   defaultHeadId: null,
   selectedHeadId: null,
+  dismissedReplyFailureHeadId: null,
   loaded: false,
   loading: true,
   failure: { kind: 'none' },
@@ -90,6 +92,23 @@ const INITIAL_STATE: StylistConversationState = {
   ephemeral: null,
   streamNonce: 0,
 };
+
+const REPLY_FAILURE: ChatFailure = { kind: 'failed' };
+
+/** The accepted head id whose own reply status is failed/expired, if any. */
+function failedReplyHeadId(state: StylistConversationState, aliases: MessageViewAliases): string | null {
+  const selected = state.selectedHeadId === null
+    ? null
+    : acceptedIdForViewId(aliases, state.selectedHeadId);
+  const headId = selected !== null && state.messages.some((message) => message.message_id === selected)
+    ? selected
+    : state.defaultHeadId;
+  if (headId === null) return null;
+  const head = state.messages.find((message) => message.message_id === headId);
+  return head?.role === 'assistant' && (head.status === 'failed' || head.status === 'expired')
+    ? headId
+    : null;
+}
 
 /** A snapshot reload is retried a bounded number of times before surfacing the honest failure. */
 const MAX_SNAPSHOT_RELOADS = 3;
@@ -447,13 +466,6 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
         }));
         return 'failed';
       }
-      const head = defaultHeadId === null
-        ? undefined
-        : collected.find((message) => message.message_id === defaultHeadId);
-      const terminalFailure: ChatFailure | null = head?.role === 'assistant'
-        && (head.status === 'failed' || head.status === 'expired')
-        ? { kind: 'failed' }
-        : null;
       applyState((previous) => {
         const previousSelected = previous.selectedHeadId;
         const previousSelectedAcceptedId = previousSelected === null || previous.pendingAdmission
@@ -473,7 +485,6 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
           pendingAdmission: false,
           ephemeral: null,
           streamNonce: previous.streamNonce + 1,
-          ...(terminalFailure === null ? {} : { failure: terminalFailure }),
         };
       });
       hasConversationRef.current = true;
@@ -558,6 +569,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
       failure: { kind: 'none' },
       stopState: 'idle',
       ephemeral: null,
+      dismissedReplyFailureHeadId: null,
     }));
     try {
       const receipt = await withTransportRetry(() => clients.messages.postMessage(threadId, { parentId, parts }, key));
@@ -723,6 +735,12 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
   const activeReply = useMemo(() => findActiveReply(state.messages), [state.messages]);
   const activeReplyId = state.loaded ? activeReply?.replyId ?? null : null;
   const isRunning = activeReply !== null || state.pendingAdmission;
+  const failedReplyHead = failedReplyHeadId(state, viewAliasesRef.current);
+  const visibleFailure: ChatFailure = state.failure.kind !== 'none'
+    ? state.failure
+    : failedReplyHead !== null && state.dismissedReplyFailureHeadId !== failedReplyHead
+      ? REPLY_FAILURE
+      : state.failure;
   const actionableMessageIds = useMemo<ReadonlySet<string>>(() => {
     const ids = new Set<string>();
     if (state.defaultHeadId === null) return ids;
@@ -915,13 +933,17 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
       setMessages,
       isLoading: state.loading && hasConversationRef.current,
       isRunning,
-      isSendDisabled: state.loading || blocksSend(state.failure),
+      isSendDisabled: state.loading || blocksSend(visibleFailure),
       onNew: handleNew,
       onEdit: handleEdit,
       onReload: handleReload,
       onCancel: handleCancel,
       unstable_onBranchChange: (event: ExternalStoreBranchChange) => {
-        applyState((previous) => ({ ...previous, selectedHeadId: event.headId }));
+        applyState((previous) => ({
+          ...previous,
+          selectedHeadId: event.headId,
+          dismissedReplyFailureHeadId: null,
+        }));
       },
       adapters: {
         ...(imageInputAvailable && attachmentAdapter !== null ? { attachments: attachmentAdapter } : {}),
@@ -943,7 +965,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     isRunning,
     messageRepository,
     setMessages,
-    state.failure,
+    visibleFailure,
     state.loading,
     suggestions,
   ]);
@@ -971,9 +993,16 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
   }, [options.onComposerTextChange, runtime]);
 
   const clearFailure = useCallback((): void => {
-    applyState((previous) => (previous.failure.kind === 'none'
-      ? previous
-      : { ...previous, failure: { kind: 'none' } }));
+    applyState((previous) => {
+      const replyHead = failedReplyHeadId(previous, viewAliasesRef.current);
+      const nextFailure = previous.failure.kind === 'none' ? previous.failure : { kind: 'none' as const };
+      if (replyHead === null) {
+        return previous.failure.kind === 'none' && previous.dismissedReplyFailureHeadId === null
+          ? previous
+          : { ...previous, failure: nextFailure, dismissedReplyFailureHeadId: null };
+      }
+      return { ...previous, failure: nextFailure, dismissedReplyFailureHeadId: replyHead };
+    });
   }, [applyState]);
   const reconnect = useCallback((): void => {
     applyState((previous) => ({ ...previous, failure: { kind: 'none' }, loading: true }));
@@ -986,7 +1015,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
   return {
     runtime,
     isRunning,
-    failure: state.failure,
+    failure: visibleFailure,
     stopState: state.stopState,
     loaded: state.loaded,
     actionableMessageIds,

@@ -184,6 +184,44 @@ describe('#559 immutable action card', () => {
     expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled();
   });
 
+  it.each(['allow', 'deny'] as const)(
+    'locks an open selection picker while %s is in flight and never starts a selection send',
+    async (decision) => {
+      let resolveAction: ((value: unknown) => void) | undefined;
+      const pending = new Promise((resolve) => { resolveAction = resolve; });
+      const sendSelectionChoice = vi.fn(async () => undefined);
+      const { actions, serviceAllow, refreshHistory } = setup({ sendSelectionChoice });
+      if (decision === 'allow') {
+        actions.allow.mockReturnValue(pending);
+        serviceAllow.execute.mockResolvedValue({ kind: 'accepted', effectId: 'generation-busy' });
+        actions.recordSubmitted.mockResolvedValue({ ...transition('submitted'), effect_id: 'generation-busy' });
+      } else {
+        actions.deny.mockReturnValue(pending);
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Change selection' }));
+      await screen.findByRole('group', { name: 'Change try-on selection' });
+      fireEvent.click(await screen.findByRole('radio', { name: 'Weekend Casual, 2 garments' }));
+      fireEvent.click(screen.getByRole('button', { name: decision === 'allow' ? 'Allow' : 'Deny' }));
+      const busyName = decision === 'allow' ? 'Allowing…' : 'Denying…';
+      await waitFor(() => expect(screen.getByRole('button', { name: busyName })).toBeDisabled());
+      expect(screen.getByRole('button', { name: 'Change selection' })).toBeDisabled();
+      const lockedSubmit = screen.getByRole('button', { name: 'Updating…' });
+      expect(lockedSubmit).toBeDisabled();
+      fireEvent.click(lockedSubmit);
+      expect(sendSelectionChoice).not.toHaveBeenCalled();
+
+      resolveAction?.(decision === 'allow' ? allowed() : transition('declined'));
+      await waitFor(() => expect(screen.queryByRole('group', { name: 'Change try-on selection' })).toBeNull());
+      if (decision === 'allow') {
+        await waitFor(() => expect(refreshHistory).toHaveBeenCalled());
+        expect(screen.getByText(/generation-busy/)).toBeInTheDocument();
+      } else {
+        expect(screen.getByText('You declined this request. Nothing was sent.')).toBeInTheDocument();
+      }
+      expect(sendSelectionChoice).not.toHaveBeenCalled();
+    },
+  );
+
   it('offers Change selection only for an actionable open non-legacy VTO card when selection is enabled', () => {
     setup({ selectionEnabled: false });
     expect(screen.queryByRole('button', { name: 'Change selection' })).toBeNull();

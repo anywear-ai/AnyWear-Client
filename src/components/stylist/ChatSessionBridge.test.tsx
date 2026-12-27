@@ -32,6 +32,8 @@ const CAPABILITIES = {
   min_client_version: 28,
   durable_checkpoint: { version: 1, min_client_version: 28 },
   checkpoint_memory: { version: 1, min_client_version: 28 },
+  structured_proposals: { version: 1, min_client_version: 28 },
+  task_activity: { version: 1, min_client_version: 28 },
   conversations: { version: 1, enabled: true },
   try_on_selection: { version: 1, min_client_version: 28 },
   image_input: {
@@ -109,6 +111,7 @@ describe('ChatSessionBridge — subject activation and the exact capability gate
     await waitFor(() => expect(useChatCapabilityStore.getState().loaded).toBe(true));
     expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(true);
     expect(useChatCapabilityStore.getState().checkpointMemoryGate).toBe('enabled');
+    expect(useChatCapabilityStore.getState().taskActivityEnabled).toBe(true);
 
     const urls = vi.mocked(fetch).mock.calls.map(([input]) => String(input));
     expect(urls.some((url) => url.includes('/chat/threads/'))).toBe(false);
@@ -138,5 +141,30 @@ describe('ChatSessionBridge — subject activation and the exact capability gate
     await waitFor(() => expect(useChatCapabilityStore.getState().loaded).toBe(true));
     expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(true);
     expect(useChatCapabilityStore.getState().checkpointMemoryGate).toBe('unavailable');
+  });
+
+  it('refuses an old fence-producing Agent without structured_proposals while task_activity remains additive', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({
+      ...CAPABILITIES,
+      structured_proposals: undefined,
+    })));
+    render(<ChatSessionBridge />);
+    await waitFor(() => expect(useChatCapabilityStore.getState().loaded).toBe(true));
+    expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(true);
+    expect(useChatCapabilityStore.getState().checkpointMemoryGate).toBe('unavailable');
+    expect(useChatCapabilityStore.getState().taskActivityEnabled).toBe(true);
+    cleanup();
+
+    vi.stubGlobal('fetch', vi.fn(async () => json({
+      ...CAPABILITIES,
+      task_activity: undefined,
+    })));
+    resetChatCapabilityRead();
+    useChatCapabilityStore.getState().reset();
+    render(<ChatSessionBridge />);
+    await waitFor(() => expect(useChatCapabilityStore.getState().loaded).toBe(true));
+    expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(true);
+    expect(useChatCapabilityStore.getState().checkpointMemoryGate).toBe('enabled');
+    expect(useChatCapabilityStore.getState().taskActivityEnabled).toBe(false);
   });
 });

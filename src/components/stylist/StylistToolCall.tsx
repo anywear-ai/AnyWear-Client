@@ -6,6 +6,7 @@ import { ToolFallback } from '@/components/assistant-ui/elements/tool-fallback.a
 import { ANYWEAR_ACTION_TOOL_NAME } from '../../lib/chat/messages';
 import { isActionState } from '../../lib/chat/actions-api';
 import type { ChatActionCost } from '../../lib/chat/chat-session-api';
+import { isReservedProposalToolName } from '../../lib/chat/structured-proposals';
 import StylistActionCard from './StylistActionCard';
 
 function textArg(args: Record<string, unknown>, key: string): string | null {
@@ -20,6 +21,19 @@ function costArg(value: unknown): ChatActionCost | null {
   return { credits: record.credits, label: record.label };
 }
 
+/** Explicit safe fallback for malformed/reserved action-shaped tool UI. */
+function UnavailableAction() {
+  return (
+    <div
+      role="status"
+      data-slot="stylist-action-unavailable"
+      className="text-muted-foreground rounded-md border px-3 py-2 text-sm"
+    >
+      This action is unavailable.
+    </div>
+  );
+}
+
 /**
  * Tool-call-shaped parts from the accepted message:
  *
@@ -32,27 +46,41 @@ function costArg(value: unknown): ChatActionCost | null {
  *   with its bounded result attached by the DTO mapper when present.
  */
 const StylistToolCall: ToolCallMessagePartComponent = (props) => {
+  if (isReservedProposalToolName(props.toolName)) return <UnavailableAction />;
   if (props.toolName === ANYWEAR_ACTION_TOOL_NAME) {
+    if (typeof props.args !== 'object' || props.args === null || Array.isArray(props.args)) {
+      return <UnavailableAction />;
+    }
     const args = props.args as Record<string, unknown>;
     const actionId = textArg(args, 'action_id');
     const sourceMessageId = textArg(args, 'source_message_id');
     const kind = textArg(args, 'kind') ?? '';
     const state = args.state;
-    if (actionId !== null && sourceMessageId !== null && isActionState(state)) {
+    const summary = args.summary;
+    const rawCost = args.disclosed_cost;
+    const disclosedCost = rawCost === null ? null : costArg(rawCost);
+    if (
+      actionId !== null
+      && sourceMessageId !== null
+      && (kind === 'vto.start' || kind === 'wardrobe.add_item')
+      && isActionState(state)
+      && typeof summary === 'string'
+      && (rawCost === null || disclosedCost !== null)
+    ) {
       return (
         <StylistActionCard
           actionId={actionId}
           kind={kind}
           state={state}
-          summary={typeof args.summary === 'string' ? args.summary : ''}
-          disclosedCost={costArg(args.disclosed_cost)}
+          summary={summary}
+          disclosedCost={disclosedCost}
           sourceMessageId={sourceMessageId}
           legacy={args.legacy === true}
           effectId={textArg(args, 'effect_id')}
         />
       );
     }
-    return null;
+    return <UnavailableAction />;
   }
   return <ToolFallback {...props} />;
 };

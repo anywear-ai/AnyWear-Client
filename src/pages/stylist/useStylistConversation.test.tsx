@@ -27,6 +27,7 @@ import { ChatImageService } from '../../lib/chat/image-service';
 import { AllowServiceExecutor } from '../../lib/chat/service-allow';
 import { useChatSessionStore } from '../../store/chatSessionStore';
 import { useChatLayerStore } from '../../store/chatLayerStore';
+import { useChatCapabilityStore } from '../../store/chatCapabilityStore';
 import { requestKeyStorageKey } from '../../lib/chat/request-key-store';
 import {
   useStylistConversation,
@@ -151,6 +152,10 @@ class FakeServer {
     extra: Record<string, unknown> = {},
   ): void {
     this.enqueue('tool', { reply_id: replyId, phase, tool_call_id: toolCallId, name, ok, ...extra });
+  }
+
+  taskActivity(replyId: string, data: Record<string, unknown>): void {
+    this.enqueue('task_activity', { reply_id: replyId, ...data });
   }
 
   status(replyId: string, status: string, terminal: boolean): void {
@@ -473,6 +478,7 @@ function initialState(): FakeServer {
 
 beforeEach(() => {
   localStorage.clear();
+  useChatCapabilityStore.setState({ taskActivityEnabled: false });
   useChatSessionStore.getState().resetInMemory();
   useChatSessionStore.getState().activateSubject('anywear-chat:v5:issuer:subject');
 });
@@ -608,7 +614,7 @@ describe('#559 conversation host over the real pinned runtime', () => {
     expect(content()?.[1]).toMatchObject({
       type: 'tool-call',
       toolName: 'task',
-      toolCallId: 'stream:call-task',
+      toolCallId: 'call-task',
       args: {
         title: 'Find wardrobe facts',
         task_id: 'call-task',
@@ -653,6 +659,201 @@ describe('#559 conversation host over the real pinned runtime', () => {
         subagent_type: 'wardrobe_scout',
       },
     });
+  });
+
+  it('consumes live O7 task_activity only with capability, dedupes/orders it, and replaces it with the accepted artifact', async () => {
+    useChatCapabilityStore.setState({ taskActivityEnabled: true });
+    const first = '00000000-0000-4000-8000-000000000001';
+    const second = '00000000-0000-4000-8000-000000000002';
+    const server = new FakeServer();
+    server.messages = [
+      textView('u1', 'user', 'What should I wear?'),
+      textView('a1', 'assistant', '', { parent_id: 'u1', reply_id: 'r1', status: 'running' }),
+    ];
+    server.defaultHeadId = 'a1';
+    const { conversation } = boot(server);
+    await waitFor(() => expect(conversation().isRunning).toBe(true));
+    const content = () => conversation().runtime.thread.getState().messages.at(-1)?.content as
+      | readonly Record<string, unknown>[]
+      | undefined;
+    act(() => {
+      server.tool('r1', 'start', 'task', 'call-task', null, {
+        subagent_type: 'wardrobe_scout', description: 'Find wardrobe facts',
+      });
+      server.taskActivity('r1', {
+        task_id: 'call-task', activity_id: first, tool_name: 'query_wardrobe', state: 'running', order: 1,
+      });
+      server.taskActivity('r1', {
+        task_id: 'call-task', activity_id: second, tool_name: 'get_weather', state: 'running', order: 2,
+      });
+    });
+    await waitFor(() => expect(content()?.map((part) => part.type)).toEqual(['tool-call']));
+    expect(content()?.[0]).toMatchObject({
+      toolName: 'task',
+      args: {
+        title: 'Find wardrobe facts',
+        tool_activity: {
+          version: 1,
+          entries: [
+            { activity_id: first, tool_name: 'query_wardrobe', state: 'running' },
+            { activity_id: second, tool_name: 'get_weather', state: 'running' },
+          ],
+          truncated: false,
+        },
+      },
+    });
+    act(() => {
+      server.taskActivity('r1', {
+        task_id: 'call-task', activity_id: first, tool_name: 'query_wardrobe', state: 'done', order: 1,
+      });
+      server.taskActivity('r1', {
+        task_id: 'call-task', activity_id: second, tool_name: 'get_weather', state: 'failed', order: 2,
+      });
+      // A late duplicate running event cannot regress a terminal row.
+      server.taskActivity('r1', {
+        task_id: 'call-task', activity_id: first, tool_name: 'query_wardrobe', state: 'running', order: 1,
+      });
+    });
+    await waitFor(() => expect(content()?.[0]).toMatchObject({
+      args: {
+        tool_activity: {
+          entries: [
+            { activity_id: first, tool_name: 'query_wardrobe', state: 'done' },
+            { activity_id: second, tool_name: 'get_weather', state: 'failed' },
+          ],
+        },
+      },
+    }));
+
+    const target = server.messages.find((message) => message.message_id === 'a1')!;
+    server.messages = server.messages.map((message) => (
+      message.message_id === 'a1'
+        ? {
+            ...target,
+            status: 'complete',
+            terminal_at: '2026-12-27T12:00:01.000Z',
+            parts: [{
+              type: 'task_card',
+              task_id: 'call-task',
+              title: 'Find wardrobe facts',
+              subagent_type: 'wardrobe_scout',
+              state: 'done',
+              children: [{ role: 'assistant', text: 'Two coats.', state: 'done' }],
+              tool_activity: {
+                version: 1,
+                entries: [
+                  { activity_id: first, tool_name: 'query_wardrobe', state: 'done' },
+                  { activity_id: second, tool_name: 'get_weather', state: 'failed' },
+                ],
+                truncated: false,
+              },
+            }],
+          }
+        : message
+    ));
+    act(() => { server.completeReply(); });
+    await waitFor(() => expect(conversation().isRunning).toBe(false));
+    await waitFor(() => expect(content()?.[0]).toMatchObject({
+      toolName: 'task',
+      args: {
+        task_id: 'call-task',
+        tool_activity: {
+          version: 1,
+          entries: [
+            { activity_id: first, tool_name: 'query_wardrobe', state: 'done' },
+            { activity_id: second, tool_name: 'get_weather', state: 'failed' },
+          ],
+          truncated: false,
+        },
+      },
+    }));
+    expect(content()).toHaveLength(1);
+  });
+
+  it('ignores live O7 task_activity when the task_activity capability is absent and caps live rows per task', async () => {
+    const activity = (index: number) => ({
+      task_id: 'call-task',
+      activity_id: `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`,
+      tool_name: 'query_wardrobe',
+      state: 'running',
+      order: index,
+    });
+    const runningServer = (): FakeServer => {
+      const server = new FakeServer();
+      server.messages = [
+        textView('u1', 'user', 'What should I wear?'),
+        textView('a1', 'assistant', '', { parent_id: 'u1', reply_id: 'r1', status: 'running' }),
+      ];
+      server.defaultHeadId = 'a1';
+      return server;
+    };
+    const server = runningServer();
+    const missing = boot(server);
+    await waitFor(() => expect(missing.conversation().isRunning).toBe(true));
+    act(() => {
+      server.tool('r1', 'start', 'task', 'call-task', null, {});
+      server.taskActivity('r1', activity(1));
+    });
+    await waitFor(() => expect(missing.conversation().runtime.thread.getState().messages.at(-1)?.content)
+      .toHaveLength(1));
+    const withoutCapability = missing.conversation().runtime.thread.getState().messages.at(-1)?.content[0] as
+      | Record<string, unknown>
+      | undefined;
+    expect((withoutCapability?.args as Record<string, unknown>).tool_activity).toBeUndefined();
+    missing.rendered.unmount();
+    cleanup();
+
+    useChatCapabilityStore.setState({ taskActivityEnabled: true });
+    const cappedServer = runningServer();
+    const capped = boot(cappedServer);
+    await waitFor(() => expect(capped.conversation().isRunning).toBe(true));
+    act(() => {
+      cappedServer.tool('r1', 'start', 'task', 'call-task', null, {});
+      for (let index = 1; index <= 18; index += 1) cappedServer.taskActivity('r1', activity(index));
+    });
+    await waitFor(() => expect(capped.conversation().runtime.thread.getState().messages.at(-1)?.content)
+      .toHaveLength(1));
+    const withCapability = capped.conversation().runtime.thread.getState().messages.at(-1)?.content[0] as
+      | Record<string, unknown>
+      | undefined;
+    const rows = (withCapability?.args as Record<string, unknown>).tool_activity as
+      | { entries: readonly Record<string, unknown>[] }
+      | undefined;
+    expect(rows?.entries).toHaveLength(16);
+    expect(rows?.entries[0]).toMatchObject({ activity_id: activity(1).activity_id, state: 'running' });
+    expect(rows?.entries[15]).toMatchObject({ activity_id: activity(16).activity_id, state: 'running' });
+  });
+
+  it('drops live O7 rows when the stream ends without done and loads the accepted snapshot', async () => {
+    useChatCapabilityStore.setState({ taskActivityEnabled: true });
+    const server = new FakeServer();
+    server.messages = [
+      textView('u1', 'user', 'Question'),
+      textView('a1', 'assistant', '', { parent_id: 'u1', reply_id: 'r1', status: 'running', version: 2 }),
+    ];
+    server.defaultHeadId = 'a1';
+    const { rendered, conversation } = boot(server);
+    await waitFor(() => expect(server.stream).not.toBeNull());
+    act(() => {
+      server.tool('r1', 'start', 'task', 'call-task', null, { subagent_type: 'wardrobe_scout' });
+      server.taskActivity('r1', {
+        task_id: 'call-task', activity_id: '00000000-0000-4000-8000-000000000001',
+        tool_name: 'query_wardrobe', state: 'running', order: 1,
+      });
+    });
+    await waitFor(() => expect(conversation().runtime.thread.getState().messages.at(-1)?.content[0]).toMatchObject({
+      toolName: 'task',
+      args: { tool_activity: { entries: [{ state: 'running' }] } },
+    }));
+    const stream = server.stream;
+    if (stream === null) throw new Error('stream missing');
+    act(() => {
+      stream.closed = true;
+      stream.controller.close();
+    });
+    await waitFor(() => expect(conversation().runtime.thread.getState().messages.at(-1)?.content).toEqual([]));
+    expect(JSON.stringify(conversation().runtime.thread.getState().messages)).not.toContain('query_wardrobe');
+    rendered.unmount();
   });
 
   it('shows an optimistic echo then replaces it without duplication on the admission receipt', async () => {
@@ -1277,6 +1478,45 @@ describe('#559 conversation host over the real pinned runtime', () => {
         expect.objectContaining({ type: 'tool-call', toolName: 'query_wardrobe' }),
       ]));
     expect(server.calls.some((call) => call.path.includes('/vto/') || call.path.includes('/wardrobe/'))).toBe(false);
+  });
+
+  it('Stop clears live O7 task activity only when the accepted cancelled snapshot replaces ephemeral state', async () => {
+    useChatCapabilityStore.setState({ taskActivityEnabled: true });
+    const server = new FakeServer();
+    server.messages = [
+      textView('u1', 'user', 'Question'),
+      textView('a1', 'assistant', '', { parent_id: 'u1', reply_id: 'r1', status: 'running', version: 2 }),
+    ];
+    server.defaultHeadId = 'a1';
+    server.stopGate = deferred();
+    const { conversation } = boot(server);
+    await waitFor(() => expect(server.stream).not.toBeNull());
+    act(() => {
+      server.tool('r1', 'start', 'task', 'call-task', null, { subagent_type: 'wardrobe_scout' });
+      server.taskActivity('r1', {
+        task_id: 'call-task', activity_id: '00000000-0000-4000-8000-000000000001',
+        tool_name: 'query_wardrobe', state: 'running', order: 1,
+      });
+    });
+    await waitFor(() => expect(conversation().runtime.thread.getState().messages.at(-1)?.content[0]).toMatchObject({
+      toolName: 'task',
+      args: { tool_activity: { entries: [{ state: 'running' }] } },
+    }));
+
+    act(() => { conversation().runtime.thread.cancelRun(); });
+    await waitFor(() => expect(server.calls.some((call) => call.path.endsWith('/stop'))).toBe(true));
+    expect(conversation().stopState).toBe('stopping');
+
+    await act(async () => {
+      server.stopGate?.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(conversation().isRunning).toBe(false));
+    expect(conversation().runtime.thread.getState().messages.at(-1)?.status)
+      .toEqual({ type: 'incomplete', reason: 'cancelled' });
+    expect(conversation().runtime.thread.getState().messages.at(-1)?.content).toEqual([]);
+    expect(JSON.stringify(conversation().runtime.thread.getState().messages))
+      .not.toContain('query_wardrobe');
   });
 
   it('queues Stop during a gated admission and POSTs it to the reply id from the receipt', async () => {

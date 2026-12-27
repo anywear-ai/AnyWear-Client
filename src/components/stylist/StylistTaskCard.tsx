@@ -25,6 +25,7 @@ import {
 import { ToolFallback } from '@/components/assistant-ui/elements/tool-fallback.aui';
 import { useChildGateApproval } from './delegated-approval-context';
 import { useStylistAuthoritativeChildErrors, useStylistRunTruth } from './stylist-run-activity-context';
+import { useChatCapabilityStore } from '../../store/chatCapabilityStore';
 
 // The app-owned `Thread.components.TaskGroup` composition (#509).
 //
@@ -41,6 +42,78 @@ type TaskPart = ToolCallMessagePart & {
   readonly status?: ToolCallMessagePartStatus;
   readonly timing?: TaskTiming;
 };
+
+interface TaskActivityRow {
+  readonly activity_id: string;
+  readonly tool_name: 'query_wardrobe' | 'get_weather';
+  readonly state: 'running' | 'done' | 'failed';
+}
+
+interface TaskActivityItems {
+  readonly entries: readonly TaskActivityRow[];
+  readonly truncated: boolean;
+  readonly incomplete?: boolean;
+}
+
+function readTaskActivity(value: unknown): TaskActivityItems | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (record.version !== 1 || !Array.isArray(record.entries) || record.entries.length > 16) return null;
+  if (typeof record.truncated !== 'boolean') return null;
+  if (record.incomplete !== undefined && typeof record.incomplete !== 'boolean') return null;
+  const entries: TaskActivityRow[] = [];
+  const seen = new Set<string>();
+  for (const raw of record.entries) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+    const entry = raw as Record<string, unknown>;
+    if (typeof entry.activity_id !== 'string' || entry.activity_id === '' || seen.has(entry.activity_id)) return null;
+    if (entry.tool_name !== 'query_wardrobe' && entry.tool_name !== 'get_weather') return null;
+    if (entry.state !== 'running' && entry.state !== 'done' && entry.state !== 'failed') return null;
+    seen.add(entry.activity_id);
+    entries.push({
+      activity_id: entry.activity_id,
+      tool_name: entry.tool_name,
+      state: entry.state,
+    });
+  }
+  return {
+    entries,
+    truncated: record.truncated,
+    ...(record.incomplete === undefined ? {} : { incomplete: record.incomplete }),
+  };
+}
+
+const TaskActivityRows: FC<{ readonly activity: TaskActivityItems }> = ({ activity }) => (
+  <div data-slot="stylist-task-activity" className="flex flex-col gap-1">
+    <ul className="m-0 flex list-none flex-col gap-1 p-0" aria-label="Subagent tool activity">
+      {activity.entries.map((entry) => (
+        <li
+          key={entry.activity_id}
+          data-slot="stylist-task-activity-row"
+          data-activity-id={entry.activity_id}
+          data-tool-name={entry.tool_name}
+          data-state={entry.state}
+          className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-xs"
+        >
+          <span data-slot="stylist-task-activity-tool" className="min-w-0 break-all">{entry.tool_name}</span>
+          <span data-slot="stylist-task-activity-state" className="text-muted-foreground shrink-0">
+            {entry.state}
+          </span>
+        </li>
+      ))}
+    </ul>
+    {activity.truncated ? (
+      <p data-slot="stylist-task-activity-truncated" className="text-muted-foreground m-0 text-xs">
+        More activity not shown.
+      </p>
+    ) : null}
+    {activity.incomplete === true ? (
+      <p data-slot="stylist-task-activity-incomplete" className="text-muted-foreground m-0 text-xs">
+        Activity is incomplete.
+      </p>
+    ) : null}
+  </div>
+);
 
 const STATE_LABELS: Record<TaskCardState, string> = {
   working: 'Working',
@@ -214,6 +287,7 @@ const TaskLane: FC<{
   const truth = useStylistRunTruth();
   const authoritativeChildErrors = useStylistAuthoritativeChildErrors();
   const elapsed = useElapsed(part?.timing);
+  const taskActivityEnabled = useChatCapabilityStore((store) => store.taskActivityEnabled);
   if (part?.type !== 'tool-call') return null;
   const messages = part.messages ?? [];
   const gate = pendingGateOf(messages);
@@ -254,6 +328,12 @@ const TaskLane: FC<{
   // The synthetic transport error is not a child failure: its text must not
   // leak into the card's result while the truth is still unknown.
   const shownChildError = truth === 'reconnecting' ? undefined : childError;
+  const argsRecord = (part.args ?? {}) as Record<string, unknown>;
+  const taskActivity = taskActivityEnabled ? readTaskActivity(argsRecord.tool_activity) : null;
+  // A zero-row envelope can still carry deliberate truncation/incompleteness
+  // disclosures from the Agent; keep those notices visible without inventing rows.
+  const hasTaskActivity = taskActivity !== null
+    && (taskActivity.entries.length > 0 || taskActivity.truncated || taskActivity.incomplete === true);
   return (
     <div data-slot="stylist-task">
       <span role="status" aria-live="polite" className="sr-only">{stateLabel}: {workName(part)}</span>
@@ -267,10 +347,15 @@ const TaskLane: FC<{
         actions={gate !== undefined ? <ChildGateAction gate={gate} /> : undefined}
         result={shownChildError !== undefined ? <p className="m-0 whitespace-pre-wrap">{shownChildError}</p> : undefined}
       >
-        {messages.length > 0 ? (
-          <ReadonlyThreadProvider messages={messages}>
-            <ThreadPrimitive.Messages>{() => <NestedMessage />}</ThreadPrimitive.Messages>
-          </ReadonlyThreadProvider>
+        {messages.length > 0 || hasTaskActivity ? (
+          <>
+            {hasTaskActivity ? <TaskActivityRows activity={taskActivity} /> : null}
+            {messages.length > 0 ? (
+              <ReadonlyThreadProvider messages={messages}>
+                <ThreadPrimitive.Messages>{() => <NestedMessage />}</ThreadPrimitive.Messages>
+              </ReadonlyThreadProvider>
+            ) : null}
+          </>
         ) : undefined}
       </TaskCard>
     </div>

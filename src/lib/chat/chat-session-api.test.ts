@@ -14,6 +14,7 @@ import {
   isTerminalAssistantStatus,
   conversationsEnabledFromCapabilities,
 } from './chat-session-api';
+import { RESERVED_PROPOSAL_TOOL_NAMES } from './structured-proposals';
 
 const THREAD = '11111111-1111-4111-8111-111111111111';
 const REPLY = '22222222-2222-4222-8222-222222222222';
@@ -348,6 +349,185 @@ describe('#559 checkpoint DTO parsing', () => {
       { reply_id: REPLY, phase: 'end', tool_call_id: 'task-1', name: 'task', ok: true },
       { reply_id: REPLY, phase: 'start', tool_call_id: 'tool-1', name: 'query_wardrobe', ok: null },
     ]);
+  });
+
+  it('parses O7 task_card tool_activity strictly with ordered terminal rows and safe fallback', () => {
+    const uuid = (n: number): string => `00000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+    const entry = (n: number, extra: Record<string, unknown> = {}) => ({
+      activity_id: uuid(n),
+      tool_name: 'query_wardrobe' as const,
+      state: 'done' as const,
+      ...extra,
+    });
+    const card = (toolActivity: unknown) => ({
+      ...MESSAGE_VIEW,
+      parts: [{
+        type: 'task_card',
+        task_id: 'task-1',
+        title: 'Find wardrobe facts',
+        subagent_type: 'wardrobe_scout',
+        state: 'done',
+        children: [{ role: 'assistant', text: 'Summary', state: 'done' }],
+        tool_activity: toolActivity,
+      }],
+    });
+    const valid = parseMessageView(card({
+      version: 1,
+      entries: [
+        entry(1, { args: { secret: 'never-copy' }, result: 'never-copy' }),
+        entry(2, { tool_name: 'get_weather', state: 'failed', reasoning: 'never-copy' }),
+      ],
+      truncated: true,
+      incomplete: true,
+    }));
+    expect(valid?.parts[0]).toMatchObject({
+      type: 'task_card',
+      tool_activity: {
+        version: 1,
+        entries: [
+          { activity_id: uuid(1), tool_name: 'query_wardrobe', state: 'done' },
+          { activity_id: uuid(2), tool_name: 'get_weather', state: 'failed' },
+        ],
+        truncated: true,
+        incomplete: true,
+      },
+    });
+    expect(JSON.stringify(valid?.parts[0])).not.toContain('never-copy');
+
+    const invalidValues: unknown[] = [
+      undefined,
+      {},
+      { version: 2, entries: [entry(1)], truncated: false },
+      { version: 1, entries: [entry(1)], truncated: 'false' },
+      { version: 1, entries: [entry(1)], truncated: false, incomplete: 'yes' },
+      { version: 1, truncated: false },
+      { version: 1, entries: Array.from({ length: 17 }, (_, index) => entry(index + 1)), truncated: false },
+      { version: 1, entries: [entry(1), entry(1)], truncated: false },
+      { version: 1, entries: [entry(1, { tool_name: 'task' })], truncated: false },
+      { version: 1, entries: [entry(1, { state: 'running' })], truncated: false },
+      { version: 1, entries: [entry(1, { activity_id: 'not-a-uuid' })], truncated: false },
+      { version: 1, entries: [entry(1, { activity_id: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA' })], truncated: false },
+      { version: 1, entries: [entry(1, { blob: 'x'.repeat(9000) })], truncated: false },
+      { version: 1, entries: [null], truncated: false },
+    ];
+    for (const value of invalidValues) {
+      const parsed = parseMessageView(card(value));
+      expect(parsed?.parts[0]?.type).toBe('task_card');
+      expect('tool_activity' in (parsed?.parts[0] ?? {})).toBe(false);
+    }
+
+    const fiveTasks = Array.from({ length: 5 }, (_, task) => ({
+      type: 'task_card',
+      task_id: `task-${task}`,
+      title: 'Many facts',
+      state: 'done',
+      children: [],
+      tool_activity: {
+        version: 1,
+        entries: Array.from({ length: 16 }, (_, offset) => entry(task * 16 + offset + 1)),
+        truncated: false,
+      },
+    }));
+    const capped = parseMessageView({ ...MESSAGE_VIEW, parts: fiveTasks });
+    expect(capped?.parts.map((part) => (
+      part.type === 'task_card' ? part.tool_activity?.entries.length ?? 0 : -1
+    ))).toEqual([16, 16, 16, 16, 0]);
+    const duplicateAcross = parseMessageView({
+      ...MESSAGE_VIEW,
+      parts: [
+        { ...fiveTasks[0], task_id: 'task-a' },
+        { ...fiveTasks[0], task_id: 'task-b' },
+      ],
+    });
+    expect(duplicateAcross?.parts[1]?.type === 'task_card'
+      && duplicateAcross.parts[1].tool_activity === undefined).toBe(true);
+  });
+
+  it('defense-filters the exact reserved proposal tool call/ack pairs from accepted parts', () => {
+    const parts: Record<string, unknown>[] = [];
+    for (const [index, name] of RESERVED_PROPOSAL_TOOL_NAMES.entries()) {
+      const id = `reserved-${index}`;
+      parts.push({ type: 'tool_call', tool_call_id: id, name, args: { secret: 'never-visible' }, args_truncated: false });
+      parts.push({ type: 'tool_result', tool_call_id: id, name, text: '{accepted_for_validation:true,executed:false}', state: 'done' });
+    }
+    parts.push({ type: 'tool_call', tool_call_id: 'ordinary', name: 'query_wardrobe', args: {}, args_truncated: false });
+    parts.push({ type: 'tool_result', tool_call_id: 'ordinary', name: 'query_wardrobe', text: 'Two coats', state: 'done' });
+    const parsed = parseMessageView({ ...MESSAGE_VIEW, parts });
+    expect(parsed?.parts.map((part) => part.type)).toEqual(['tool_call', 'tool_result']);
+    expect(parsed?.parts[0]).toMatchObject({ name: 'query_wardrobe', tool_call_id: 'ordinary' });
+    expect(JSON.stringify(parsed)).not.toContain('never-visible');
+    expect(JSON.stringify(parsed)).not.toContain('accepted_for_validation');
+  });
+
+  it('parses additive O7 task_activity live events and suppresses reserved proposal tool frames only', async () => {
+    const uuid = (n: number): string => `00000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+    const frame = (data: Record<string, unknown>): string => `event: ${String(data.__event)}\ndata: ${JSON.stringify(
+      Object.fromEntries(Object.entries(data).filter(([key]) => key !== '__event')),
+    )}\n\n`;
+    const encoder = new TextEncoder();
+    const frames = [
+      frame({
+        __event: 'task_activity', reply_id: REPLY, task_id: 'task-1', activity_id: uuid(1),
+        tool_name: 'query_wardrobe', state: 'running', order: 0,
+        subagent_type: 'wardrobe_scout', description: 'Find wardrobe facts',
+      }),
+      frame({
+        __event: 'task_activity', reply_id: REPLY, task_id: 'task-1', activity_id: uuid(1),
+        tool_name: 'query_wardrobe', state: 'done', order: 0,
+      }),
+      frame({
+        __event: 'task_activity', reply_id: REPLY, task_id: 'task-1', activity_id: uuid(2),
+        tool_name: 'get_weather', state: 'failed', order: 1,
+        subagent_type: 'Not Allowed!', description: 'x'.repeat(201),
+      }),
+      frame({
+        __event: 'task_activity', reply_id: REPLY, task_id: 'task-1', activity_id: 'bad',
+        tool_name: 'query_wardrobe', state: 'running', order: 0,
+      }),
+      frame({
+        __event: 'task_activity', reply_id: REPLY, task_id: 'task-1', activity_id: uuid(3),
+        tool_name: 'query_wardrobe', state: 'complete', order: 0,
+      }),
+      frame({
+        __event: 'task_activity', reply_id: REPLY, task_id: 'task-1', activity_id: uuid(4),
+        tool_name: 'query_wardrobe', state: 'running', order: -1,
+      }),
+      frame({ __event: 'tool', reply_id: REPLY, phase: 'start', tool_call_id: 'r1', name: 'anywear_propose_vto_outfit', ok: null, args: { secret: 'x' } }),
+      frame({ __event: 'tool', reply_id: REPLY, phase: 'end', tool_call_id: 'r1', name: 'anywear_propose_vto_outfit', ok: true }),
+      frame({ __event: 'tool', reply_id: REPLY, phase: 'end', tool_call_id: 'r1', name: 'ordinary_ack', ok: true }),
+      frame({ __event: 'tool', reply_id: REPLY, phase: 'start', tool_call_id: 'ordinary', name: 'query_wardrobe', ok: null }),
+    ];
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream({
+      start(controller) {
+        for (const event of frames) controller.enqueue(encoder.encode(event));
+        controller.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({
+          reply_id: REPLY, conversation_id: THREAD, status: 'complete', terminal: true, view_checkpoint_id: 'cp-1',
+        })}\n\n`));
+        controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    const activities: unknown[] = [];
+    const tools: unknown[] = [];
+    await messagesClient(fetchImpl).streamReply(REPLY, {
+      onSnapshot: () => undefined,
+      onStatus: () => undefined,
+      onDelta: () => undefined,
+      onTool: (event) => tools.push(event),
+      onTaskActivity: (event) => activities.push(event),
+      onDone: () => undefined,
+    });
+    expect(activities).toEqual([
+      {
+        reply_id: REPLY, task_id: 'task-1', activity_id: uuid(1),
+        tool_name: 'query_wardrobe', state: 'running', order: 0,
+        subagent_type: 'wardrobe_scout', description: 'Find wardrobe facts',
+      },
+      { reply_id: REPLY, task_id: 'task-1', activity_id: uuid(1), tool_name: 'query_wardrobe', state: 'done', order: 0 },
+      { reply_id: REPLY, task_id: 'task-1', activity_id: uuid(2), tool_name: 'get_weather', state: 'failed', order: 1 },
+    ]);
+    expect(tools).toEqual([{
+      reply_id: REPLY, phase: 'start', tool_call_id: 'ordinary', name: 'query_wardrobe', ok: null,
+    }]);
   });
 
   it('parses the typed VTO effect_id only for submitted non-legacy VTO actions', () => {

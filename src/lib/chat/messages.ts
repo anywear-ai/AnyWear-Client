@@ -25,7 +25,9 @@ import type {
   ChatActionPart,
   ChatToolCallPart,
   ChatImageActivityImage,
+  ChatTaskActivityToolName,
 } from './chat-session-api';
+import { isReservedProposalToolName } from './structured-proposals';
 
 export const ANYWEAR_IMAGE_DATA_PART = 'anywear.image';
 export const ANYWEAR_SELECTION_DATA_PART = 'anywear.selection-choice';
@@ -104,6 +106,18 @@ function taskCardPart(part: ChatTaskCardPart): ThreadMessageLikePart {
     title: part.title,
     task_id: part.task_id,
     ...(part.subagent_type === null ? {} : { subagent_type: part.subagent_type }),
+    ...(part.tool_activity === undefined ? {} : {
+      tool_activity: {
+        version: part.tool_activity.version,
+        entries: part.tool_activity.entries.map((entry) => ({
+          activity_id: entry.activity_id,
+          tool_name: entry.tool_name,
+          state: entry.state,
+        })),
+        truncated: part.tool_activity.truncated,
+        ...(part.tool_activity.incomplete === undefined ? {} : { incomplete: part.tool_activity.incomplete }),
+      },
+    }),
   };
   return {
     type: 'tool-call',
@@ -211,7 +225,16 @@ function singlePart(part: ChatMessagePart, messageId: string): ThreadMessageLike
 function contentFromParts(parts: readonly ChatMessagePart[], messageId: string): ThreadMessageLikePart[] {
   const content: ThreadMessageLikePart[] = [];
   const byToolCallId = new Map<string, number>();
+  const reservedProposalCallIds = new Set<string>();
   for (const part of parts) {
+    if (part.type === 'tool_call' && isReservedProposalToolName(part.name)) {
+      reservedProposalCallIds.add(part.tool_call_id);
+      continue;
+    }
+    if (part.type === 'tool_result'
+      && (isReservedProposalToolName(part.name) || reservedProposalCallIds.has(part.tool_call_id))) {
+      continue;
+    }
     if (part.type === 'tool_result') {
       const index = byToolCallId.get(part.tool_call_id);
       if (index === undefined) continue;
@@ -253,6 +276,16 @@ export type EphemeralStreamEvent =
   | { readonly type: 'text'; readonly text: string }
   | { readonly type: 'tool'; readonly tool: EphemeralToolActivity };
 
+export interface EphemeralTaskActivity {
+  readonly task_id: string;
+  readonly activity_id: string;
+  readonly tool_name: ChatTaskActivityToolName;
+  readonly state: 'running' | 'done' | 'failed';
+  readonly order: number;
+  readonly subagent_type?: string;
+  readonly description?: string;
+}
+
 export interface EphemeralStreamActivity {
   readonly replyId: string;
   readonly text: string;
@@ -262,17 +295,23 @@ export interface EphemeralStreamActivity {
    * legacy synthetic fixtures, which fall back to tools-then-text.
    */
   readonly events?: readonly EphemeralStreamEvent[];
+  /** Live O7 activity rows; cleared with the ephemeral overlay. */
+  readonly taskActivities?: readonly EphemeralTaskActivity[];
 }
 
-function ephemeralToolParts(tool: EphemeralToolActivity): ThreadMessageLikePart[] {
+function ephemeralToolParts(
+  tool: EphemeralToolActivity,
+  taskActivities: readonly EphemeralTaskActivity[] | undefined,
+): ThreadMessageLikePart[] {
   const parts: ThreadMessageLikePart[] = [];
+  if (isReservedProposalToolName(tool.name)) return parts;
   if (tool.name === ANYWEAR_TASK_TOOL_NAME) {
     // A streamed `task` tool event is the subagent starting/finishing. Keep it
     // in its own titled task card instead of showing a transient generic
     // "1 tool call" group that the accepted task_card would later replace.
     // Start-event hints use the same bounded identifier/title as the accepted
     // task_card, so the friendly name does not jump at settlement.
-    const key = `stream:${tool.tool_call_id}`;
+    const key = tool.tool_call_id;
     const childId = `${key}:child`;
     const childStatus = tool.done ? (tool.ok === false ? INCOMPLETE_ERROR : COMPLETE) : RUNNING;
     const child = fromThreadMessageLike({
@@ -283,10 +322,32 @@ function ephemeralToolParts(tool: EphemeralToolActivity): ThreadMessageLikePart[
       createdAt: MESSAGE_EPOCH,
       metadata: { custom: {} },
     }, childId, childStatus);
+    const rowsById = new Map<string, EphemeralTaskActivity>();
+    for (const row of taskActivities ?? []) {
+      if (row.task_id === tool.tool_call_id) rowsById.set(row.activity_id, row);
+    }
+    const rows = [...rowsById.values()]
+      .sort((left, right) => left.order - right.order || left.activity_id.localeCompare(right.activity_id))
+      .slice(0, 16);
+    const forTask = (taskActivities ?? []).filter((row) => row.task_id === tool.tool_call_id);
+    const hintDescription = forTask.filter((row) => row.description !== undefined).at(-1)?.description;
+    const hintSubagent = forTask.filter((row) => row.subagent_type !== undefined).at(-1)?.subagent_type;
+    const subagentType = tool.subagent_type ?? hintSubagent;
     const args = {
-      title: tool.title ?? tool.description ?? 'Delegated task',
+      title: tool.title ?? tool.description ?? hintDescription ?? 'Delegated task',
       task_id: tool.tool_call_id,
-      ...(tool.subagent_type === undefined ? {} : { subagent_type: tool.subagent_type }),
+      ...(subagentType === undefined ? {} : { subagent_type: subagentType }),
+      ...(rows.length === 0 ? {} : {
+        tool_activity: {
+          version: 1,
+          entries: rows.map((row) => ({
+            activity_id: row.activity_id,
+            tool_name: row.tool_name,
+            state: row.state,
+          })),
+          truncated: false,
+        },
+      }),
     };
     parts.push({
       type: 'tool-call',
@@ -324,7 +385,7 @@ function ephemeralParts(activity: EphemeralStreamActivity | null | undefined, vi
     if (event.type === 'text') {
       if (event.text !== '') parts.push({ type: 'text', text: event.text });
     } else {
-      parts.push(...ephemeralToolParts(event.tool));
+      parts.push(...ephemeralToolParts(event.tool, activity.taskActivities));
     }
   }
   return parts;

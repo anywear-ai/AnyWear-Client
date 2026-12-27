@@ -12,6 +12,7 @@ import StylistLayerHost from './StylistLayer';
 import { useChatLayerStore } from '../../store/chatLayerStore';
 import { useChatCapabilityStore } from '../../store/chatCapabilityStore';
 import { useChatSessionStore } from '../../store/chatSessionStore';
+import { checkpointMemoryGate } from '../../lib/chat/capabilities';
 
 function json(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -63,6 +64,26 @@ describe('StylistLayerHost — checkpoint_memory capability gate', () => {
     fireEvent.click(screen.getByRole('button', { name: /Ask Stylist/ }));
     expect(await screen.findByText('Update the app to keep using Stylist.')).toBeInTheDocument();
     expect(screen.queryByLabelText('Message input')).toBeNull();
+  });
+
+  it('refuses an old fence-producing Agent without structured_proposals with the unavailable notice and no composer', async () => {
+    const oldAgentCapabilities = {
+      chat_protocol: 'durable-checkpoint-v1',
+      min_client_version: 28,
+      durable_checkpoint: { version: 1, min_client_version: 28 },
+      checkpoint_memory: { version: 1, min_client_version: 28 },
+      conversations: { version: 1, enabled: true },
+    };
+    const gate = checkpointMemoryGate(oldAgentCapabilities, 28);
+    expect(gate).toBe('unavailable');
+    useChatCapabilityStore.setState({
+      loaded: true, loading: false, conversationsEnabled: true, checkpointMemoryGate: gate,
+    });
+    renderHost();
+    fireEvent.click(screen.getByRole('button', { name: /Ask Stylist/ }));
+    expect(await screen.findByText('Stylist is unavailable')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Message input')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
   });
 
   it('restores the launcher after dismiss and renders a list error affordance with Retry', async () => {

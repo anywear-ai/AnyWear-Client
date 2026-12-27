@@ -213,6 +213,8 @@ test('[c4] accepted-checkpoint REST/SSE routes and the capability gates exist; l
   const capabilities = read(join(sourceRoot, 'lib/chat/capabilities.ts'));
   assert.ok(capabilities.includes('durable_checkpoint'));
   assert.ok(capabilities.includes('checkpoint_memory'));
+  assert.ok(capabilities.includes('structured_proposals'));
+  assert.ok(capabilities.includes('task_activity'));
   assert.ok(capabilities.includes("'durable-checkpoint-v1'"));
   assert.ok(!capabilities.includes('parseDurableMessagesCapability'));
   assert.ok(capabilities.includes('try_on_selection'));

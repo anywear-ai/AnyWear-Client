@@ -427,7 +427,7 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
     expect(content[1]).toMatchObject({
       type: 'tool-call',
       toolName: 'task',
-      toolCallId: 'stream:task-1',
+      toolCallId: 'task-1',
       args: {
         title: 'Find wardrobe facts',
         task_id: 'task-1',
@@ -436,6 +436,109 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
     });
     expect(content[2]).toEqual({ type: 'text', text: ' After tool.' });
     expect(content[3]).toMatchObject({ type: 'tool-call', toolName: 'get_weather' });
+  });
+
+  it('maps accepted and live O7 task activity into the task args, ordered and deduplicated', () => {
+    const first = '00000000-0000-4000-8000-000000000001';
+    const second = '00000000-0000-4000-8000-000000000002';
+    const accepted = toThreadMessageLike(base({
+      parts: [{
+        type: 'task_card',
+        task_id: 'task-1',
+        title: 'Find wardrobe facts',
+        subagent_type: 'wardrobe_scout',
+        state: 'done',
+        children: [{ role: 'assistant', text: 'Summary', state: 'done' }],
+        tool_activity: {
+          version: 1,
+          entries: [
+            { activity_id: first, tool_name: 'query_wardrobe', state: 'done' },
+            { activity_id: second, tool_name: 'get_weather', state: 'failed' },
+          ],
+          truncated: true,
+          incomplete: true,
+        },
+      }],
+    })).content as readonly Record<string, unknown>[];
+    expect(accepted[0]).toMatchObject({
+      type: 'tool-call',
+      toolName: 'task',
+      args: {
+        title: 'Find wardrobe facts',
+        task_id: 'task-1',
+        subagent_type: 'wardrobe_scout',
+        tool_activity: {
+          version: 1,
+          entries: [
+            { activity_id: first, tool_name: 'query_wardrobe', state: 'done' },
+            { activity_id: second, tool_name: 'get_weather', state: 'failed' },
+          ],
+          truncated: true,
+          incomplete: true,
+        },
+      },
+    });
+
+    const streamed = toBranchableItems([base({ message_id: 'a1', status: 'running', parts: [] })], {
+      replyId: 'a1',
+      text: '',
+      tools: [{ tool_call_id: 'task-1', name: 'task', done: false, ok: null }],
+      events: [{ type: 'tool', tool: { tool_call_id: 'task-1', name: 'task', done: false, ok: null } }],
+      taskActivities: [
+        { task_id: 'task-1', activity_id: second, tool_name: 'get_weather', state: 'failed', order: 2, description: 'Find wardrobe facts' },
+        { task_id: 'task-1', activity_id: first, tool_name: 'query_wardrobe', state: 'running', order: 1, subagent_type: 'wardrobe_scout' },
+        { task_id: 'task-1', activity_id: first, tool_name: 'query_wardrobe', state: 'done', order: 1, subagent_type: 'wardrobe_scout' },
+      ],
+    })[0]!.message.content as readonly Record<string, unknown>[];
+    expect(streamed).toHaveLength(1);
+    expect(streamed[0]).toMatchObject({
+      type: 'tool-call',
+      toolCallId: 'task-1',
+      toolName: 'task',
+      args: {
+        title: 'Find wardrobe facts',
+        task_id: 'task-1',
+        subagent_type: 'wardrobe_scout',
+        tool_activity: {
+          version: 1,
+          entries: [
+            { activity_id: first, tool_name: 'query_wardrobe', state: 'done' },
+            { activity_id: second, tool_name: 'get_weather', state: 'failed' },
+          ],
+          truncated: false,
+        },
+      },
+    });
+  });
+
+  it('defense-skips reserved proposal tools and their ack/errors while keeping ordinary tools and order', () => {
+    const reserved = 'anywear_propose_vto_outfit';
+    const parts: ChatMessageView['parts'][number][] = [
+      { type: 'text', text: 'Advice first.' },
+      { type: 'tool_call', tool_call_id: 'p1', name: reserved, args: { outfit_id: 'secret-arg' }, args_truncated: false },
+      { type: 'tool_result', tool_call_id: 'p1', name: reserved, text: 'secret-ack', state: 'done' },
+      { type: 'tool_call', tool_call_id: 'ordinary', name: 'query_wardrobe', args: {}, args_truncated: false },
+      { type: 'tool_result', tool_call_id: 'ordinary', name: 'query_wardrobe', text: 'Two coats', state: 'done' },
+      { type: 'tool_call', tool_call_id: 'p2', name: 'anywear_propose_vto_items', args: { secret: true }, args_truncated: false },
+    ];
+    const accepted = toThreadMessageLike(base({ parts })).content as readonly Record<string, unknown>[];
+    expect(accepted.map((part) => part.type)).toEqual(['text', 'tool-call']);
+    expect(accepted[1]).toMatchObject({ toolName: 'query_wardrobe', result: 'Two coats' });
+    expect(JSON.stringify(accepted)).not.toContain('secret');
+    expect(JSON.stringify(accepted)).not.toContain(reserved);
+
+    const live = toBranchableItems([base({ message_id: 'a1', status: 'running', parts: [] })], {
+      replyId: 'a1',
+      text: '',
+      tools: [
+        { tool_call_id: 'p1', name: reserved, done: true, ok: true },
+        { tool_call_id: 'ordinary', name: 'query_wardrobe', done: false, ok: null },
+        { tool_call_id: 'p2', name: 'anywear_propose_wardrobe_add_item', done: false, ok: null },
+      ],
+    })[0]!.message.content as readonly Record<string, unknown>[];
+    expect(live).toHaveLength(1);
+    expect(live[0]).toMatchObject({ type: 'tool-call', toolName: 'query_wardrobe' });
+    expect(JSON.stringify(live)).not.toContain('anywear_propose');
   });
 
   it('applies a committed reply snapshot unless it is older than the loaded one', () => {

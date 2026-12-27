@@ -367,6 +367,8 @@ async function startFixtureServer() {
         min_client_version: 28,
         durable_checkpoint: { version: 1, min_client_version: 28 },
         checkpoint_memory: { version: 1, min_client_version: 28 },
+        structured_proposals: { version: 1, min_client_version: 28 },
+        task_activity: { version: 1, min_client_version: 28 },
         image_input: { available: false, types: [], max_bytes: 10485760, min_side_px: 64, max_side_px: 8192, max_pixels: 50000000, max_images_per_message: 4, vision_model_configured: false },
         image_output: { max_images_per_message: 4 },
         conversations: { version: 1, enabled: true },

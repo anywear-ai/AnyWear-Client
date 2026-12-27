@@ -10,7 +10,13 @@ import {
   parseCheckpointMemoryCapability,
   parseDurableCheckpointCapability,
   parseDurableCheckpointProtocol,
+  parseStructuredProposalsCapability,
+  parseTaskActivityCapability,
   parseTryOnSelectionCapability,
+  structuredProposalsEnabled,
+  STRUCTURED_PROPOSALS_VERSION,
+  TASK_ACTIVITY_VERSION,
+  taskActivityEnabled,
   TRY_ON_SELECTION_VERSION,
   tryOnSelectionEnabled,
 } from './capabilities';
@@ -23,6 +29,8 @@ const CAPABILITIES = {
   min_client_version: 28,
   durable_checkpoint: { version: 1, min_client_version: 28 },
   checkpoint_memory: { version: 1, min_client_version: 28 },
+  structured_proposals: { version: 1, min_client_version: 28 },
+  task_activity: { version: 1, min_client_version: 28 },
   conversations: { version: 1, enabled: true },
   try_on_selection: { version: 1, min_client_version: 28 },
   image_input: {
@@ -46,6 +54,8 @@ describe('#559 checkpoint-memory capability gates', () => {
     expect(TRY_ON_SELECTION_VERSION).toBe(1);
     expect(DURABLE_CHECKPOINT_VERSION).toBe(1);
     expect(CHECKPOINT_MEMORY_VERSION).toBe(1);
+    expect(STRUCTURED_PROPOSALS_VERSION).toBe(1);
+    expect(TASK_ACTIVITY_VERSION).toBe(1);
     expect(DURABLE_CHECKPOINT_PROTOCOL).toBe('durable-checkpoint-v1');
   });
 
@@ -66,6 +76,8 @@ describe('#559 checkpoint-memory capability gates', () => {
       .toEqual({ protocol: 'durable-checkpoint-v1', minClientVersion: 28 });
     expect(parseDurableCheckpointCapability(CAPABILITIES)).toEqual({ version: 1, minClientVersion: 28 });
     expect(parseCheckpointMemoryCapability(CAPABILITIES)).toEqual({ version: 1, minClientVersion: 28 });
+    expect(parseStructuredProposalsCapability(CAPABILITIES)).toEqual({ version: 1, minClientVersion: 28 });
+    expect(parseTaskActivityCapability(CAPABILITIES)).toEqual({ version: 1, minClientVersion: 28 });
     expect(checkpointMemoryGate(CAPABILITIES, 28)).toBe('enabled');
     expect(checkpointMemoryGate(CAPABILITIES, 27)).toBe('update-required');
     expect(checkpointMemoryGate({ ...CAPABILITIES, min_client_version: 29 }, 28)).toBe('update-required');
@@ -73,6 +85,29 @@ describe('#559 checkpoint-memory capability gates', () => {
       .toBe('update-required');
     expect(checkpointMemoryGate({ ...CAPABILITIES, checkpoint_memory: { version: 1, min_client_version: 29 } }, 28))
       .toBe('update-required');
+    expect(checkpointMemoryGate({ ...CAPABILITIES, structured_proposals: { version: 1, min_client_version: 29 } }, 28))
+      .toBe('update-required');
+  });
+
+  it('requires structured_proposals for the new Client and treats task_activity additively', () => {
+    expect(structuredProposalsEnabled(CAPABILITIES, 28)).toBe(true);
+    expect(structuredProposalsEnabled(CAPABILITIES, 27)).toBe(false);
+    expect(structuredProposalsEnabled({ ...CAPABILITIES, structured_proposals: undefined }, 28)).toBe(false);
+    expect(structuredProposalsEnabled({ ...CAPABILITIES, structured_proposals: { version: 2, min_client_version: 28 } }, 28)).toBe(false);
+    expect(structuredProposalsEnabled({ ...CAPABILITIES, structured_proposals: { version: 1, min_client_version: '28' } }, 28)).toBe(false);
+    expect(checkpointMemoryGate({ ...CAPABILITIES, structured_proposals: undefined }, 28)).toBe('unavailable');
+    expect(checkpointMemoryGate({ ...CAPABILITIES, structured_proposals: { version: 2, min_client_version: 28 } }, 28))
+      .toBe('unavailable');
+
+    expect(taskActivityEnabled(CAPABILITIES, 28)).toBe(true);
+    expect(taskActivityEnabled(CAPABILITIES, 27)).toBe(false);
+    expect(taskActivityEnabled({ ...CAPABILITIES, task_activity: undefined }, 28)).toBe(false);
+    expect(taskActivityEnabled({ ...CAPABILITIES, task_activity: { version: 2, min_client_version: 28 } }, 28)).toBe(false);
+    expect(taskActivityEnabled({ ...CAPABILITIES, task_activity: { version: 1, min_client_version: '28' } }, 28)).toBe(false);
+    // Missing/old task activity leaves the checkpoint gate untouched: summary-only fallback.
+    expect(checkpointMemoryGate({ ...CAPABILITIES, task_activity: undefined }, 28)).toBe('enabled');
+    // Legacy clients keep parsing the additive capabilities they already know.
+    expect(conversationsEnabledFromCapabilities(CAPABILITIES)).toBe(true);
   });
 
   it('never accepts the removed durable_messages gate or its old protocol', () => {

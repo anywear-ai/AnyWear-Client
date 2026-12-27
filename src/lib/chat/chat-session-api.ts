@@ -13,6 +13,7 @@ import { parseClientVersionRefusal } from '../client-version-refusal';
 import { useClientVersionRefusalStore } from '../../store/clientVersionRefusalStore';
 import { consumeEventStream } from '../sse';
 import { isCanonicalUuid } from './vto-selection';
+import { isReservedProposalToolName } from './structured-proposals';
 
 export type ChatAssistantStatus = 'pending' | 'running' | 'complete' | 'failed' | 'cancelled' | 'expired';
 
@@ -50,6 +51,19 @@ export interface ChatTaskCardChild {
   readonly text: string;
   readonly state: 'done' | 'failed';
 }
+export type ChatTaskActivityToolName = 'query_wardrobe' | 'get_weather';
+export type ChatTaskActivityState = 'done' | 'failed';
+export interface ChatTaskActivityEntry {
+  readonly activity_id: string;
+  readonly tool_name: ChatTaskActivityToolName;
+  readonly state: ChatTaskActivityState;
+}
+export interface ChatTaskActivity {
+  readonly version: 1;
+  readonly entries: readonly ChatTaskActivityEntry[];
+  readonly truncated: boolean;
+  readonly incomplete?: boolean;
+}
 export interface ChatTaskCardPart {
   readonly type: 'task_card';
   readonly task_id: string;
@@ -58,6 +72,8 @@ export interface ChatTaskCardPart {
   readonly subagent_type: string | null;
   readonly state: 'done' | 'failed';
   readonly children: readonly ChatTaskCardChild[];
+  /** O7 compact child tool activity (terminal rows only); absent = summary-only. */
+  readonly tool_activity?: ChatTaskActivity;
 }
 export type ChatActionState = 'open' | 'declined' | 'allow_intent' | 'unknown' | 'submitted';
 export interface ChatActionCost {
@@ -408,6 +424,51 @@ function parseSelectionPart(raw: Record<string, unknown>): ChatSelectionChoicePa
   return null;
 }
 
+const TASK_ACTIVITY_VERSION = 1;
+const TASK_ACTIVITY_MAX_ENTRIES = 16;
+const TASK_ACTIVITY_MAX_REPLY_ENTRIES = 64;
+const TASK_ACTIVITY_MAX_BYTES = 8 * 1024;
+
+/**
+ * Strict O7 `tool_activity` envelope: version 1, at most 16 ordered unique
+ * terminal entries, and an ~8 KiB envelope. Only activity_id/tool_name/state
+ * are copied; any arguments, results, prose, reasoning or extra fields are
+ * dropped and can never reach the UI. Invalid/over-cap returns null so the
+ * task summary still renders with the summary-only fallback.
+ */
+export function parseTaskActivity(value: unknown): ChatTaskActivity | null {
+  if (!isRecord(value)) return null;
+  if (value.version !== TASK_ACTIVITY_VERSION) return null;
+  if (!Array.isArray(value.entries) || value.entries.length > TASK_ACTIVITY_MAX_ENTRIES) return null;
+  if (typeof value.truncated !== 'boolean') return null;
+  if (value.incomplete !== undefined && typeof value.incomplete !== 'boolean') return null;
+  try {
+    if (new TextEncoder().encode(JSON.stringify(value)).length > TASK_ACTIVITY_MAX_BYTES) return null;
+  } catch {
+    return null;
+  }
+  const entries: ChatTaskActivityEntry[] = [];
+  const seen = new Set<string>();
+  for (const raw of value.entries) {
+    if (!isRecord(raw)) return null;
+    const activityId = raw.activity_id;
+    const toolName = raw.tool_name;
+    const state = raw.state;
+    if (!isCanonicalUuid(activityId)) return null;
+    if (toolName !== 'query_wardrobe' && toolName !== 'get_weather') return null;
+    if (state !== 'done' && state !== 'failed') return null;
+    if (seen.has(activityId)) return null;
+    seen.add(activityId);
+    entries.push({ activity_id: activityId, tool_name: toolName, state });
+  }
+  return {
+    version: TASK_ACTIVITY_VERSION,
+    entries,
+    truncated: value.truncated,
+    ...(value.incomplete === undefined ? {} : { incomplete: value.incomplete }),
+  };
+}
+
 function parseTaskCardPart(raw: Record<string, unknown>): ChatTaskCardPart | null {
   const taskId = nonEmptyString(raw.task_id);
   if (taskId === null || typeof raw.title !== 'string') return null;
@@ -433,6 +494,7 @@ function parseTaskCardPart(raw: Record<string, unknown>): ChatTaskCardPart | nul
       if (children.length === 1) break;
     }
   }
+  const toolActivity = parseTaskActivity(raw.tool_activity);
   return {
     type: 'task_card',
     task_id: taskId,
@@ -440,6 +502,18 @@ function parseTaskCardPart(raw: Record<string, unknown>): ChatTaskCardPart | nul
     subagent_type: subagentType,
     state,
     children,
+    ...(toolActivity === null ? {} : { tool_activity: toolActivity }),
+  };
+}
+
+function withoutTaskActivity(part: ChatTaskCardPart): ChatTaskCardPart {
+  return {
+    type: 'task_card',
+    task_id: part.task_id,
+    title: part.title,
+    subagent_type: part.subagent_type,
+    state: part.state,
+    children: part.children,
   };
 }
 
@@ -542,10 +616,32 @@ export function parseMessageView(value: unknown): ChatMessageView | null {
   const createdAt = nonEmptyString(value.created_at);
   if (version === null || createdAt === null) return null;
   const parts: ChatMessagePart[] = [];
+  const seenTaskActivities = new Set<string>();
+  const reservedProposalCallIds = new Set<string>();
+  let taskActivityCount = 0;
   if (Array.isArray(value.parts)) {
     for (const entry of value.parts) {
       const parsed = parseMessagePart(entry);
-      if (parsed !== null) parts.push(parsed);
+      if (parsed === null) continue;
+      if (parsed.type === 'tool_call' && isReservedProposalToolName(parsed.name)) {
+        reservedProposalCallIds.add(parsed.tool_call_id);
+        continue;
+      }
+      if (parsed.type === 'tool_result'
+        && (isReservedProposalToolName(parsed.name) || reservedProposalCallIds.has(parsed.tool_call_id))) {
+        continue;
+      }
+      if (parsed.type === 'task_card' && parsed.tool_activity !== undefined) {
+        const entries = parsed.tool_activity.entries;
+        const duplicate = entries.some((item) => seenTaskActivities.has(item.activity_id));
+        if (duplicate || taskActivityCount + entries.length > TASK_ACTIVITY_MAX_REPLY_ENTRIES) {
+          parts.push(withoutTaskActivity(parsed));
+          continue;
+        }
+        for (const item of entries) seenTaskActivities.add(item.activity_id);
+        taskActivityCount += entries.length;
+      }
+      parts.push(parsed);
     }
   }
   return {
@@ -828,6 +924,7 @@ export interface ChatStreamHandlers {
   readonly onStatus: (event: ChatStreamStatusEvent) => void;
   readonly onDelta: (event: ChatStreamDeltaEvent) => void;
   readonly onTool: (event: ChatStreamToolEvent) => void;
+  readonly onTaskActivity?: (event: ChatStreamTaskActivityEvent) => void;
   readonly onDone: (event: ChatStreamDoneEvent) => void;
 }
 
@@ -858,6 +955,59 @@ export interface ChatStreamToolEvent {
   readonly subagent_type?: string;
   readonly title?: string;
   readonly description?: string;
+}
+
+export type ChatStreamTaskActivityState = 'running' | 'done' | 'failed';
+
+/** Additive O7 live event: compact child tool activity for a task call. */
+export interface ChatStreamTaskActivityEvent {
+  readonly reply_id: string;
+  readonly task_id: string;
+  readonly activity_id: string;
+  readonly tool_name: ChatTaskActivityToolName;
+  readonly state: ChatStreamTaskActivityState;
+  readonly order: number;
+  readonly subagent_type?: string;
+  readonly description?: string;
+}
+
+function taskSubagentType(value: unknown): string | null {
+  return typeof value === 'string'
+    && value.length <= 64
+    && /^[a-z][a-z0-9_-]*$/.test(value)
+    ? value
+    : null;
+}
+
+function taskDescription(value: unknown): string | null {
+  return typeof value === 'string' && Array.from(value).length >= 1 && Array.from(value).length <= 200
+    ? value
+    : null;
+}
+
+export function parseTaskActivityStreamEvent(data: Record<string, unknown>): ChatStreamTaskActivityEvent | null {
+  const replyId = nonEmptyString(data.reply_id);
+  const taskId = nonEmptyString(data.task_id);
+  const activityId = data.activity_id;
+  const toolName = data.tool_name;
+  const state = data.state;
+  const order = data.order;
+  if (replyId === null || taskId === null || !isCanonicalUuid(activityId)) return null;
+  if (toolName !== 'query_wardrobe' && toolName !== 'get_weather') return null;
+  if (state !== 'running' && state !== 'done' && state !== 'failed') return null;
+  if (typeof order !== 'number' || !Number.isSafeInteger(order) || order < 0) return null;
+  const subagent = taskSubagentType(data.subagent_type);
+  const description = taskDescription(data.description);
+  return {
+    reply_id: replyId,
+    task_id: taskId,
+    activity_id: activityId,
+    tool_name: toolName,
+    state,
+    order,
+    ...(subagent === null ? {} : { subagent_type: subagent }),
+    ...(description === null ? {} : { description }),
+  };
 }
 
 /** Sent only after the terminal accepted visible pointer commit. */
@@ -1045,6 +1195,7 @@ export class ChatMessagesClient {
       if (!response.ok) throw await this.#failure(response);
       if (response.body === null) throw new Error('The reply stream response has no body');
       let done = false;
+      const reservedProposalCallIds = new Set<string>();
       await consumeEventStream<unknown>(
         response,
         controller,
@@ -1072,21 +1223,19 @@ export class ChatMessagesClient {
             } else if (event === 'tool') {
               if (typeof data.tool_call_id === 'string' && typeof data.name === 'string'
                 && (data.phase === 'start' || data.phase === 'end')) {
+                if (isReservedProposalToolName(data.name)) {
+                  reservedProposalCallIds.add(data.tool_call_id);
+                  return;
+                }
+                if (reservedProposalCallIds.has(data.tool_call_id)) return;
                 const images = data.phase === 'end' && data.ok === true
                   && data.name === 'show_wardrobe_images' && data.images !== undefined
                   ? parseImageActivityImages(data.images)
                   : null;
                 const isTaskStart = data.phase === 'start' && data.name === 'task';
-                const subagentType = isTaskStart
-                  && typeof data.subagent_type === 'string'
-                  && data.subagent_type.length <= 64
-                  && /^[a-z][a-z0-9_-]*$/.test(data.subagent_type)
-                  ? data.subagent_type
-                  : null;
+                const subagentType = isTaskStart ? taskSubagentType(data.subagent_type) : null;
                 const boundedTitle = (value: unknown): string | null => (
-                  isTaskStart && typeof value === 'string' && value.length >= 1 && value.length <= 200
-                    ? value
-                    : null
+                  isTaskStart ? taskDescription(value) : null
                 );
                 const title = boundedTitle(data.title);
                 const description = boundedTitle(data.description);
@@ -1102,6 +1251,9 @@ export class ChatMessagesClient {
                   ...(description === null ? {} : { description }),
                 });
               }
+            } else if (event === 'task_activity') {
+              const taskActivity = parseTaskActivityStreamEvent(data);
+              if (taskActivity !== null) options.onTaskActivity?.(taskActivity);
             } else if (event === 'done') {
               if (typeof data.reply_id === 'string' && typeof data.conversation_id === 'string'
                 && typeof data.status === 'string' && typeof data.view_checkpoint_id === 'string') {

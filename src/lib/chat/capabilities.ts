@@ -7,6 +7,11 @@
 //   message protocol;
 // - `checkpoint_memory: {version: 1, min_client_version: N}` is the durable
 //   memory capability gate.
+// - `structured_proposals: {version: 1, min_client_version: N}` is required:
+//   a new Client refuses an old fence-producing Agent instead of accepting
+//   fenced-JSON behavior.
+// - `task_activity: {version: 1, min_client_version: N}` is additive for the
+//   compact O7 child tool-activity rows; absence falls back to summary-only.
 //
 // A missing/malformed/wrong-protocol or wrong-version member, or a compiled
 // Client below any advertised minimum, keeps the honest update/unavailable
@@ -19,6 +24,8 @@
 export const TRY_ON_SELECTION_VERSION = 1;
 export const DURABLE_CHECKPOINT_VERSION = 1;
 export const CHECKPOINT_MEMORY_VERSION = 1;
+export const STRUCTURED_PROPOSALS_VERSION = 1;
+export const TASK_ACTIVITY_VERSION = 1;
 
 /** The wire protocol name the Agent advertises for accepted-checkpoint history. */
 export const DURABLE_CHECKPOINT_PROTOCOL = 'durable-checkpoint-v1';
@@ -35,6 +42,14 @@ export interface DurableCheckpointCapability {
 
 export interface CheckpointMemoryCapability {
   readonly version: typeof CHECKPOINT_MEMORY_VERSION;
+  readonly minClientVersion: number;
+}
+export interface StructuredProposalsCapability {
+  readonly version: typeof STRUCTURED_PROPOSALS_VERSION;
+  readonly minClientVersion: number;
+}
+export interface TaskActivityCapability {
+  readonly version: typeof TASK_ACTIVITY_VERSION;
   readonly minClientVersion: number;
 }
 
@@ -100,6 +115,38 @@ export function parseCheckpointMemoryCapability(body: unknown): CheckpointMemory
   return parseVersionedCapability(body.checkpoint_memory, CHECKPOINT_MEMORY_VERSION);
 }
 
+/** Parses `structured_proposals: {version: 1, min_client_version}` out of the body. */
+export function parseStructuredProposalsCapability(body: unknown): StructuredProposalsCapability | null {
+  if (!isRecord(body)) return null;
+  return parseVersionedCapability(body.structured_proposals, STRUCTURED_PROPOSALS_VERSION);
+}
+
+/** Parses the additive `task_activity: {version: 1, min_client_version}` capability. */
+export function parseTaskActivityCapability(body: unknown): TaskActivityCapability | null {
+  if (!isRecord(body)) return null;
+  return parseVersionedCapability(body.task_activity, TASK_ACTIVITY_VERSION);
+}
+
+function versionedCapabilityEnabled(
+  capability: { readonly minClientVersion: number } | null,
+  clientVersion: number,
+): boolean {
+  return capability !== null
+    && Number.isSafeInteger(clientVersion)
+    && clientVersion >= 0
+    && clientVersion >= capability.minClientVersion;
+}
+
+/** Positive structured_proposals capability, usable by this compiled Client. */
+export function structuredProposalsEnabled(body: unknown, clientVersion: number): boolean {
+  return versionedCapabilityEnabled(parseStructuredProposalsCapability(body), clientVersion);
+}
+
+/** Positive task_activity capability; absence means summary-only TaskCard fallback. */
+export function taskActivityEnabled(body: unknown, clientVersion: number): boolean {
+  return versionedCapabilityEnabled(parseTaskActivityCapability(body), clientVersion);
+}
+
 export interface AdvertisedProtocol {
   readonly protocol: typeof DURABLE_CHECKPOINT_PROTOCOL;
   readonly minClientVersion: number;
@@ -124,8 +171,14 @@ export function checkpointMemoryGate(body: unknown, clientVersion: number): Capa
   if (protocol === null) return 'unavailable';
   const durable = parseDurableCheckpointCapability(body);
   const memory = parseCheckpointMemoryCapability(body);
-  if (durable === null || memory === null) return 'unavailable';
+  const proposals = parseStructuredProposalsCapability(body);
+  if (durable === null || memory === null || proposals === null) return 'unavailable';
   if (!Number.isSafeInteger(clientVersion) || clientVersion < 0) return 'unavailable';
-  const required = Math.max(protocol.minClientVersion, durable.minClientVersion, memory.minClientVersion);
+  const required = Math.max(
+    protocol.minClientVersion,
+    durable.minClientVersion,
+    memory.minClientVersion,
+    proposals.minClientVersion,
+  );
   return clientVersion >= required ? 'enabled' : 'update-required';
 }

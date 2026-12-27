@@ -9,6 +9,8 @@ export const LAYER_CAPABILITIES = {
   min_client_version: 28,
   durable_checkpoint: { version: 1, min_client_version: 28 },
   checkpoint_memory: { version: 1, min_client_version: 28 },
+  structured_proposals: { version: 1, min_client_version: 28 },
+  task_activity: { version: 1, min_client_version: 28 },
   conversations: { version: 1, enabled: true },
   try_on_selection: { version: 1, min_client_version: 28 },
 };

@@ -44,6 +44,7 @@ import {
   userMessageTargetForReload,
   type EphemeralStreamActivity,
   type EphemeralStreamEvent,
+  type EphemeralTaskActivity,
 } from '../../lib/chat/messages';
 import {
   requestKeyForIntent,
@@ -51,6 +52,7 @@ import {
   type ChatIntentKind,
 } from '../../lib/chat/request-key-store';
 import { useChatSessionStore } from '../../store/chatSessionStore';
+import { useChatCapabilityStore } from '../../store/chatCapabilityStore';
 import type { VtoSelectionRequest } from '../../lib/chat/vto-selection';
 
 export interface StylistConversationClients {
@@ -330,6 +332,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
   } = options;
 
   const [state, setState] = useState<StylistConversationState>(INITIAL_STATE);
+  const taskActivityEnabled = useChatCapabilityStore((store) => store.taskActivityEnabled);
   const stateRef = useRef(state);
   const applyState = useCallback((updater: (previous: StylistConversationState) => StylistConversationState): void => {
     const previous = stateRef.current;
@@ -855,6 +858,51 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
                 return { ...previous, ephemeral: { ...base, tools, events: nextEvents } };
               });
             },
+            onTaskActivity: (event) => {
+              if (cancelled || !taskActivityEnabled) return;
+              applyState((previous) => {
+                const base = previous.ephemeral?.replyId === event.reply_id
+                  ? previous.ephemeral
+                  : {
+                      replyId: event.reply_id,
+                      text: '',
+                      tools: [],
+                      events: [] as readonly EphemeralStreamEvent[],
+                      taskActivities: [] as readonly EphemeralTaskActivity[],
+                    };
+                const current = base.taskActivities ?? [];
+                const index = current.findIndex((entry) => entry.activity_id === event.activity_id);
+                if (index >= 0) {
+                  const existing = current[index]!;
+                  const nextEntry: EphemeralTaskActivity = {
+                    ...existing,
+                    ...event,
+                    // A late duplicate running hint must not regress a terminal row.
+                    state: existing.state !== 'running' && event.state === 'running'
+                      ? existing.state
+                      : event.state,
+                  };
+                  const next = [...current];
+                  next[index] = nextEntry;
+                  return { ...previous, ephemeral: { ...base, taskActivities: next } };
+                }
+                const taskCount = current.filter((entry) => entry.task_id === event.task_id).length;
+                if (taskCount >= 16 || current.length >= 64) return previous;
+                const nextEntry: EphemeralTaskActivity = {
+                  task_id: event.task_id,
+                  activity_id: event.activity_id,
+                  tool_name: event.tool_name,
+                  state: event.state,
+                  order: event.order,
+                  ...(event.subagent_type === undefined ? {} : { subagent_type: event.subagent_type }),
+                  ...(event.description === undefined ? {} : { description: event.description }),
+                };
+                return {
+                  ...previous,
+                  ephemeral: { ...base, taskActivities: [...current, nextEntry] },
+                };
+              });
+            },
             onDone: () => {
               // `done` is only sent after the accepted visible pointer commit;
               // the accepted re-read after the stream ends is what is rendered.
@@ -893,7 +941,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
       cancelled = true;
       controller.abort();
     };
-  }, [activeReplyId, applyState, clients, loadHistory, state.streamNonce]);
+  }, [activeReplyId, applyState, clients, loadHistory, state.streamNonce, taskActivityEnabled]);
 
   useEffect(() => {
     onRunningChangeRef.current?.(isRunning);

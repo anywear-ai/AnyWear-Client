@@ -4,6 +4,7 @@ import { CLIENT_VERSION, CLIENT_VERSION_HEADER } from '../lib/client-version';
 import { conversationsEnabledFromCapabilities } from '../lib/chat/chat-session-api';
 import {
   checkpointMemoryGate as readCheckpointMemoryGate,
+  taskActivityEnabled as readTaskActivityEnabled,
   type CapabilityGate,
 } from '../lib/chat/capabilities';
 
@@ -33,6 +34,7 @@ export interface ChatCapabilityState {
   loading: boolean;
   conversationsEnabled: boolean;
   checkpointMemoryGate: CapabilityGate;
+  taskActivityEnabled: boolean;
   reset: () => void;
 }
 
@@ -41,11 +43,13 @@ export const useChatCapabilityStore = create<ChatCapabilityState>(() => ({
   loading: false,
   conversationsEnabled: false,
   checkpointMemoryGate: 'unavailable',
+  taskActivityEnabled: false,
   reset: () => setCapability({
     loaded: false,
     loading: false,
     conversationsEnabled: false,
     checkpointMemoryGate: 'unavailable',
+    taskActivityEnabled: false,
   }),
 }));
 
@@ -56,11 +60,13 @@ function setCapability(patch: Partial<ChatCapabilityState>): void {
 export interface ChatCapabilityRead {
   readonly conversationsEnabled: boolean;
   readonly checkpointMemoryGate: CapabilityGate;
+  readonly taskActivityEnabled: boolean;
 }
 
 const UNAVAILABLE: ChatCapabilityRead = {
   conversationsEnabled: false,
   checkpointMemoryGate: 'unavailable',
+  taskActivityEnabled: false,
 };
 
 let inFlight: Promise<boolean> | null = null;
@@ -85,6 +91,7 @@ async function readChatCapability(
     return {
       conversationsEnabled: conversationsEnabledFromCapabilities(body),
       checkpointMemoryGate: readCheckpointMemoryGate(body, CLIENT_VERSION),
+      taskActivityEnabled: readTaskActivityEnabled(body, CLIENT_VERSION),
     };
   } catch {
     return UNAVAILABLE;
@@ -116,6 +123,7 @@ export function refreshChatCapabilities(
       loading: false,
       conversationsEnabled: read.conversationsEnabled,
       checkpointMemoryGate: read.checkpointMemoryGate,
+      taskActivityEnabled: read.taskActivityEnabled,
     });
     return read.conversationsEnabled;
   });

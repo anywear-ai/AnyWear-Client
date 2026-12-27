@@ -442,6 +442,12 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     settleIntent(identity);
     const wasDraft = !hasConversationRef.current;
     hasConversationRef.current = true;
+    // The admission receipt is the durable boundary for a draft: persist the
+    // selected list-backed thread and clear the active draft BEFORE awaiting
+    // the accepted history read. If that read fails, is superseded, or the user
+    // reloads while it is in flight, reload must land on the thread rather than
+    // restoring the old draft identity with its request key already settled.
+    if (wasDraft) onAdmittedRef.current?.();
     // The receipt: keep the optimistic echo and the runtime's typing placeholder
     // until the accepted snapshot read lands. `loadHistory` installs the accepted
     // user/assistant messages (and clears ephemeral) in one state update; only
@@ -459,7 +465,6 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
             pendingAdmission: false,
           };
     });
-    if (loaded && wasDraft) onAdmittedRef.current?.();
   }, [applyState, clients, intentIdentity, loadHistory, threadId]);
 
   const handleEdit = useCallback(async (message: AppendMessage): Promise<void> => {

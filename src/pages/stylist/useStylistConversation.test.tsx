@@ -104,6 +104,9 @@ class FakeServer {
   snapshotReplacement: ChatMessageView[] | null = null;
   mismatchAtCursor: string | null = null;
   historyNotFound = false;
+  historyGate: ReturnType<typeof deferred<void>> | null = null;
+  historyError: { status: number; body: unknown } | null = null;
+  historyReads = 0;
   failAdmissions = 0;
   private sequence = 0;
   private receipts = new Map<string, { fingerprint: string; receipt: Receipt }>();
@@ -182,7 +185,10 @@ class FakeServer {
     this.calls.push({ path, method, body, key: headers.get('Idempotency-Key') });
 
     if (method === 'GET' && path === `/chat/threads/${this.conversationId}/history`) {
+      this.historyReads += 1;
       if (this.historyNotFound) return json({ error: 'not_found' }, 404);
+      if (this.historyError !== null) return json(this.historyError.body, this.historyError.status);
+      if (this.historyGate !== null) await this.historyGate.promise;
       const cursor = url.searchParams.get('cursor');
       if (cursor !== null && cursor === this.snapshotChangeAtCursor) {
         this.snapshotChangeAtCursor = null;
@@ -407,11 +413,12 @@ function DraftHarness({
   threadId,
   onResult,
   onAdmitted,
-}: HarnessProps & { readonly threadId: string; readonly onAdmitted: () => void }) {
+  isDraft = true,
+}: HarnessProps & { readonly threadId: string; readonly onAdmitted: () => void; readonly isDraft?: boolean }) {
   const clients = useMemo(() => clientsFor(server), [server]);
   const conversation = useStylistConversation({
     threadId,
-    isDraft: true,
+    isDraft,
     clients,
     imageInputAvailable: false,
     attachmentAdapter: null,
@@ -777,6 +784,127 @@ describe('#559 conversation host over the real pinned runtime', () => {
       expect(conversation().runtime.thread.getState().messages.some((message) => message.role === 'assistant')).toBe(true);
     });
     second.unmount();
+  });
+
+  it('persists the admitted list-backed thread at the receipt before history resolves, and keeps it when that read fails', async () => {
+    useChatLayerStore.getState().reset();
+    useChatLayerStore.getState().selectDraft();
+    const draftId = useChatLayerStore.getState().draftThreadId;
+    if (draftId === null) throw new Error('draft id was not minted');
+    const server = new FakeServer();
+    server.conversationId = draftId;
+    const gate = deferred();
+    server.historyGate = gate;
+    let latest: UseStylistConversationResult | null = null;
+    const admit = () => { useChatLayerStore.getState().admitDraft(draftId); };
+    const rendered = render(
+      <DraftHarness
+        server={server}
+        threadId={draftId}
+        onResult={(result) => { latest = result; }}
+        onAdmitted={admit}
+      />,
+    );
+    const conversation = (): UseStylistConversationResult => {
+      if (latest === null) throw new Error('the draft conversation did not render');
+      return latest;
+    };
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    conversation().runtime.thread.composer.setText('Receipt before history');
+    await act(async () => {
+      conversation().runtime.thread.composer.send();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(server.historyReads).toBe(1));
+
+    // At the receipt — with the accepted read still pending — the draft is
+    // already the persisted list-backed thread.
+    expect(useChatLayerStore.getState().selection).toEqual({ kind: 'thread', id: draftId });
+    expect(useChatLayerStore.getState().draftThreadId).toBeNull();
+    expect(useChatSessionStore.getState()).toMatchObject({ selectedThreadId: draftId, draftThreadId: null });
+    expect(JSON.parse(localStorage.getItem('anywear-chat:v5:issuer:subject') ?? '{}')).toMatchObject({
+      selectedThreadId: draftId,
+      draftThreadId: null,
+    });
+
+    gate.reject(new TypeError('network down'));
+    await waitFor(() => expect(conversation().failure.kind).not.toBe('none'));
+    expect(useChatLayerStore.getState().selection).toEqual({ kind: 'thread', id: draftId });
+    expect(useChatSessionStore.getState()).toMatchObject({ selectedThreadId: draftId, draftThreadId: null });
+    const firstPosts = server.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/messages'));
+    expect(firstPosts).toHaveLength(1);
+    expect(firstPosts[0]?.path).toBe(`/chat/threads/${draftId}/messages`);
+
+    // A reload lands on the persisted thread (isDraft=false), not the old draft.
+    rendered.unmount();
+    useChatLayerStore.getState().reset();
+    useChatSessionStore.getState().resetInMemory();
+    useChatSessionStore.getState().activateSubject('anywear-chat:v5:issuer:subject');
+    expect(useChatSessionStore.getState()).toMatchObject({ selectedThreadId: draftId, draftThreadId: null });
+    server.historyGate = null;
+    latest = null;
+    const reloaded = render(
+      <DraftHarness
+        server={server}
+        threadId={draftId}
+        isDraft={false}
+        onResult={(result) => { latest = result; }}
+        onAdmitted={admit}
+      />,
+    );
+    await waitFor(() => expect(conversation().runtime.thread.getState().messages
+      .some((message) => message.role === 'user')).toBe(true));
+    expect(server.historyReads).toBeGreaterThanOrEqual(2);
+    expect(server.calls.some((call) => call.method === 'GET'
+      && call.path === `/chat/threads/${draftId}/history`)).toBe(true);
+    expect(server.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/messages'))).toHaveLength(1);
+    reloaded.unmount();
+  });
+
+  it('keeps the admitted thread persisted when the first accepted history read is superseded', async () => {
+    useChatLayerStore.getState().reset();
+    useChatLayerStore.getState().selectDraft();
+    const draftId = useChatLayerStore.getState().draftThreadId;
+    if (draftId === null) throw new Error('draft id was not minted');
+    const server = new FakeServer();
+    server.conversationId = draftId;
+    const gate = deferred();
+    server.historyGate = gate;
+    let latest: UseStylistConversationResult | null = null;
+    const renderDraft = render(
+      <DraftHarness
+        server={server}
+        threadId={draftId}
+        onResult={(result) => { latest = result; }}
+        onAdmitted={() => { useChatLayerStore.getState().admitDraft(draftId); }}
+      />,
+    );
+    const conversation = (): UseStylistConversationResult => {
+      if (latest === null) throw new Error('the draft conversation did not render');
+      return latest;
+    };
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    conversation().runtime.thread.composer.setText('Superseded read question');
+    await act(async () => {
+      conversation().runtime.thread.composer.send();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(server.historyReads).toBe(1));
+    expect(useChatSessionStore.getState()).toMatchObject({ selectedThreadId: draftId, draftThreadId: null });
+    const acceptedIds = server.messages.map((message) => message.message_id);
+    expect(acceptedIds).toHaveLength(2);
+
+    // A newer accepted read supersedes the one handleNew started, while the
+    // old read is still held. Thread identity is already persisted.
+    conversation().refreshHistory();
+    await waitFor(() => expect(server.historyReads).toBeGreaterThanOrEqual(2));
+    gate.resolve();
+    await waitFor(() => expect(conversation().runtime.thread.getState().messages.map((message) => message.id))
+      .toEqual(acceptedIds));
+    expect(useChatLayerStore.getState().selection).toEqual({ kind: 'thread', id: draftId });
+    expect(useChatSessionStore.getState()).toMatchObject({ selectedThreadId: draftId, draftThreadId: null });
+    expect(server.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/messages'))).toHaveLength(1);
+    renderDraft.unmount();
   });
 
   it('switches accepted sibling branches locally while idle, then Reload targets the accepted user message', async () => {

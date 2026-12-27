@@ -669,6 +669,78 @@ describe('#559 conversation host over the real pinned runtime', () => {
       .toBe(false);
   });
 
+  it('keeps the newer accepted turn selected when the post-send read is superseded on an existing thread', async () => {
+    const server = new FakeServer();
+    server.messages = [
+      textView('u1', 'user', 'Existing question'),
+      textView('a1', 'assistant', 'Existing answer', { parent_id: 'u1', reply_id: 'r1', version: 2 }),
+    ];
+    server.defaultHeadId = 'a1';
+    const { conversation } = boot(server);
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    expect(conversation().runtime.thread.getState().messages.map((message) => message.id)).toEqual(['u1', 'a1']);
+    expect(server.historyReads).toBe(1);
+
+    const gate = deferred();
+    server.historyGate = gate;
+    conversation().runtime.thread.composer.setText('New accepted follow-up');
+    await act(async () => {
+      conversation().runtime.thread.composer.send();
+      await Promise.resolve();
+    });
+    // 2 = the initial read; the post-send accepted read is now held.
+    await waitFor(() => expect(server.historyReads).toBe(2));
+    conversation().refreshHistory();
+    await waitFor(() => expect(server.historyReads).toBe(3));
+    const acceptedIds = server.messages.map((message) => message.message_id);
+    const newHead = server.defaultHeadId;
+    expect(acceptedIds).toHaveLength(4);
+    expect(newHead).not.toBe('a1');
+    const during = conversation().runtime.thread.getState().messages;
+    expect(during.some((message) => message.id.startsWith('optimistic:'))).toBe(true);
+    expect(during.at(-1)?.role).toBe('assistant');
+
+    // Both reads now resume. The stale post-send read resolves false after a
+    // newer read took over; it must not reset selectedHeadId back to a1.
+    gate.resolve();
+    await waitFor(() => expect(conversation().runtime.thread.getState().messages.map((message) => message.id))
+      .toEqual(acceptedIds));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(conversation().runtime.thread.getState().messages.map((message) => message.id)).toEqual(acceptedIds);
+    expect(conversation().runtime.thread.getState().messages.at(-1)?.id).toBe(newHead);
+    expect(conversation().failure.kind).toBe('none');
+    expect(conversation().isRunning).toBe(true);
+    expect(conversation().runtime.thread.getState().messages
+      .some((message) => message.id.startsWith('optimistic:'))).toBe(false);
+  });
+
+  it('a genuine post-send accepted-read failure still removes the optimistic echo and restores the prior accepted branch', async () => {
+    const server = new FakeServer();
+    server.messages = [
+      textView('u1', 'user', 'Existing question'),
+      textView('a1', 'assistant', 'Existing answer', { parent_id: 'u1', reply_id: 'r1', version: 2 }),
+    ];
+    server.defaultHeadId = 'a1';
+    const { conversation } = boot(server);
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    const gate = deferred();
+    server.historyGate = gate;
+    conversation().runtime.thread.composer.setText('Uncertain follow-up');
+    await act(async () => {
+      conversation().runtime.thread.composer.send();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(server.historyReads).toBe(2));
+
+    gate.reject(new TypeError('network down'));
+    await waitFor(() => expect(conversation().failure.kind).not.toBe('none'));
+    expect(conversation().runtime.thread.getState().messages.map((message) => message.id)).toEqual(['u1', 'a1']);
+    expect(conversation().isRunning).toBe(false);
+    expect(conversation().runtime.thread.getState().messages
+      .some((message) => message.id.startsWith('optimistic:'))).toBe(false);
+    expect(conversation().failure.kind).toBe('disconnected');
+  });
+
   it('rehydrates the same active draft conversation UUID and pending request key after reload and replays one conversation only on explicit resend', async () => {
     const SUBJECT_KEY = 'anywear-chat:v5:issuer:subject';
     useChatLayerStore.getState().reset();

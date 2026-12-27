@@ -93,6 +93,26 @@ const INITIAL_STATE: StylistConversationState = {
 /** A snapshot reload is retried a bounded number of times before surfacing the honest failure. */
 const MAX_SNAPSHOT_RELOADS = 3;
 
+type HistoryLoadOutcome = 'loaded' | 'superseded' | 'missing' | 'snapshot_changed' | 'failed';
+
+const OPTIMISTIC_MESSAGE_PREFIX = 'optimistic:';
+
+/**
+ * A terminal history read (success or failure) ends the transient optimistic
+ * admission echo. In particular a newer read may supersede the post-send read:
+ * its terminal outcome settles the pending admission without any stale caller
+ * touching selectedHeadId or accepted messages.
+ */
+function settlePendingAdmission(previous: StylistConversationState): StylistConversationState {
+  if (!previous.pendingAdmission) return previous;
+  return {
+    ...previous,
+    messages: previous.messages.filter((entry) => !entry.message_id.startsWith(OPTIMISTIC_MESSAGE_PREFIX)),
+    selectedHeadId: previous.selectedHeadId?.startsWith(OPTIMISTIC_MESSAGE_PREFIX) ? null : previous.selectedHeadId,
+    pendingAdmission: false,
+  };
+}
+
 function sleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
 }
@@ -279,8 +299,13 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
    * snapshot revision: a different revision (or any `409 snapshot_changed`)
    * discards every collected page and reloads page 1, so two snapshots are
    * never rendered together. `default_head_id` is the accepted default leaf.
+   *
+   * Returns why the read ended: `loaded` means this read applied the accepted
+   * snapshot; `superseded` means a newer read generation owns the state and
+   * this caller must not alter it; `missing`, `snapshot_changed` and `failed`
+   * mean this read already recorded its own terminal failure state.
    */
-  const loadHistory = useCallback(async (loadOptions: { readonly resetSelection: boolean }): Promise<boolean> => {
+  const loadHistory = useCallback(async (loadOptions: { readonly resetSelection: boolean }): Promise<HistoryLoadOutcome> => {
     const generation = loadGeneration.current + 1;
     loadGeneration.current = generation;
     for (let attempt = 0; attempt <= MAX_SNAPSHOT_RELOADS; attempt += 1) {
@@ -293,7 +318,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
       try {
         for (;;) {
           const page: ChatMessagePage = await clients.messages.listHistoryPage(threadId, { cursor, limit: 100 });
-          if (generation !== loadGeneration.current) return false;
+          if (generation !== loadGeneration.current) return 'superseded';
           if (conversationId === null) {
             conversationId = page.conversation_id;
             viewCheckpointId = page.view_checkpoint_id;
@@ -311,7 +336,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
           cursor = page.next_cursor;
         }
       } catch (error) {
-        if (generation !== loadGeneration.current) return false;
+        if (generation !== loadGeneration.current) return 'superseded';
         if (error instanceof ChatSessionError && error.status === 409 && error.code === 'snapshot_changed') {
           reload = true;
         } else if (error instanceof ChatSessionError && error.status === 404) {
@@ -325,42 +350,47 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
               ephemeral: null,
               loaded: true,
               loading: false,
+              pendingAdmission: false,
             }));
-            return false;
+            return 'missing';
           }
           onMissingThreadRef.current?.();
-          applyState((previous) => ({ ...previous, loading: false, ephemeral: null }));
-          return false;
+          applyState((previous) => settlePendingAdmission({
+            ...previous,
+            loading: false,
+            ephemeral: null,
+          }));
+          return 'missing';
         } else {
-          applyState((previous) => ({
+          applyState((previous) => settlePendingAdmission({
             ...previous,
             loading: false,
             ephemeral: null,
             failure: failureFor(error),
           }));
-          return false;
+          return 'failed';
         }
       }
       if (reload) {
         if (attempt === MAX_SNAPSHOT_RELOADS) {
-          applyState((previous) => ({
+          applyState((previous) => settlePendingAdmission({
             ...previous,
             loading: false,
             ephemeral: null,
             failure: { kind: 'snapshot_changed' },
           }));
-          return false;
+          return 'snapshot_changed';
         }
         continue;
       }
       if (viewCheckpointId === null) {
-        applyState((previous) => ({
+        applyState((previous) => settlePendingAdmission({
           ...previous,
           loading: false,
           ephemeral: null,
           failure: { kind: 'failed' },
         }));
-        return false;
+        return 'failed';
       }
       applyState((previous) => {
         const stillExists = loadOptions.resetSelection
@@ -375,14 +405,15 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
           selectedHeadId: stillExists ? previous.selectedHeadId : defaultHeadId,
           loaded: true,
           loading: false,
+          pendingAdmission: false,
           ephemeral: null,
           streamNonce: previous.streamNonce + 1,
         };
       });
       hasConversationRef.current = true;
-      return true;
+      return 'loaded';
     }
-    return false;
+    return 'failed';
   }, [applyState, clients, threadId]);
 
   // Initial history load (a brand-new draft has no server conversation yet).
@@ -402,7 +433,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     const parentId = completedAssistantParent(stateRef.current.messages, message.parentId);
     const identity = intentIdentity('send', parentId, parts);
     const key = requestKeyForIntent(identity);
-    const optimisticId = `optimistic:${key}`;
+    const optimisticId = `${OPTIMISTIC_MESSAGE_PREFIX}${key}`;
     const optimistic: ChatMessageView = {
       message_id: optimisticId,
       parent_id: parentId,
@@ -453,17 +484,21 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     // user/assistant messages (and clears ephemeral) in one state update; only
     // then drop the temporary echo / pendingAdmission, so the assistant bubble
     // never disappears between optimistic and accepted history.
-    const loaded = await loadHistory({ resetSelection: true });
+    const requestGeneration = loadGeneration.current + 1;
+    const outcome = await loadHistory({ resetSelection: true });
+    if (outcome === 'loaded') return;
+    // A newer read owns the state now. Its own terminal handler settles the
+    // pending admission; a stale post-send load must not touch selectedHeadId,
+    // messages, defaultHeadId, ephemeral or any other newer state.
+    if (outcome === 'superseded' || loadGeneration.current !== requestGeneration) return;
     applyState((previous) => {
       const messages = previous.messages.filter((entry) => entry.message_id !== optimisticId);
-      return loaded
-        ? { ...previous, messages, pendingAdmission: false }
-        : {
-            ...previous,
-            messages,
-            selectedHeadId: previousSelected ?? previous.defaultHeadId,
-            pendingAdmission: false,
-          };
+      return {
+        ...previous,
+        messages,
+        selectedHeadId: previousSelected ?? previous.defaultHeadId,
+        pendingAdmission: false,
+      };
     });
   }, [applyState, clients, intentIdentity, loadHistory, threadId]);
 

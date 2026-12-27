@@ -158,6 +158,8 @@ test('real Complete result image load collapses originals, manual/keyboard expan
   let resultUrl: string | null = null;
   let holdResult = true;
   let releaseResult: (() => void) | null = null;
+  let holdOutcome = false;
+  let releaseOutcome: (() => void) | null = null;
 
   await context.route('https://signed.example.test/**', async (route) => {
     const url = route.request().url();
@@ -167,6 +169,9 @@ test('real Complete result image load collapses originals, manual/keyboard expan
     await route.fulfill({ status: 200, contentType: 'image/svg+xml', body: SVG });
   });
   await context.route(`**/vto/generations/${EFFECT}`, async (route) => {
+    if (holdOutcome) {
+      await new Promise<void>((resolve) => { releaseOutcome = resolve; });
+    }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -254,23 +259,52 @@ test('real Complete result image load collapses originals, manual/keyboard expan
 
   // Reload a Complete card: default collapsed only after its result actually loads;
   // no live-reload announcement, no persisted expansion, no signed URL in storage.
+  // The initial outcome read is held as well: the visible expanded preview must
+  // resolve immediately while the outcome re-read is still unresolved.
+  holdOutcome = true;
+  releaseOutcome = null;
   await page.reload();
+  await expect(page.locator('[data-slot="stylist-proposed-garment-tile"]')).toHaveCount(5);
+  await expect(previewImages(page)).toHaveCount(5);
+  expect(await page.evaluate(
+    () => (window as unknown as PreviewWindow).__garmentPreviewHarness.state.previewRequests,
+  )).toHaveLength(1);
+  await expect(page.locator('[data-slot="stylist-vto-result-image"]')).toHaveCount(0);
+  await expect(page.locator('[data-slot="stylist-proposed-garments-disclosure"]')).toHaveCount(0);
+  await expect.poll(() => releaseOutcome !== null).toBe(true);
+  holdOutcome = false;
+  releaseOutcome!();
+  releaseOutcome = null;
   await expect(page.locator('[data-slot="stylist-vto-result-image"]')).toBeVisible();
   await expect(page.locator('[data-slot="stylist-proposed-garments-disclosure"]'))
     .toHaveText('Show proposed garments (5)');
   await expect(page.locator('[data-slot="stylist-proposed-garments-region"]')).toHaveCount(0);
   await expect(page.locator('[data-slot="stylist-proposed-garments-status"]')).toHaveText('');
+  await page.waitForTimeout(60);
   expect(await page.evaluate(
     () => (window as unknown as PreviewWindow).__garmentPreviewHarness.state.previewRequests,
-  )).toEqual([]);
+  )).toHaveLength(1);
   expect(await storageDump(page)).not.toContain('signed.example.test');
   await expect(page.locator('body')).not.toContainText('signed.example.test');
 
-  // New page (fresh memory state): same default-collapsed Complete behavior and
-  // native Enter/Space disclosure with retained focus and hidden-out-of-tree tiles.
+  // New page (fresh memory state): expanded originals resolve while the new
+  // outcome re-read is pending, then default collapse after the result loads;
+  // manual Enter/Space expansion reuses the unexpired cache.
   const newPage = await context.newPage();
   await newPage.setViewportSize({ width: 390, height: 844 });
+  holdOutcome = true;
+  releaseOutcome = null;
   await newPage.goto('/browser/stylist-garment-preview-harness.html?mode=submitted&preview=all');
+  await expect(newPage.locator('[data-slot="stylist-proposed-garment-tile"]')).toHaveCount(5);
+  await expect(newPage.locator('[data-slot="stylist-proposed-garment-image"]')).toHaveCount(5);
+  expect(await newPage.evaluate(
+    () => (window as unknown as PreviewWindow).__garmentPreviewHarness.state.previewRequests,
+  )).toHaveLength(1);
+  await expect(newPage.locator('[data-slot="stylist-vto-result-image"]')).toHaveCount(0);
+  await expect.poll(() => releaseOutcome !== null).toBe(true);
+  holdOutcome = false;
+  releaseOutcome!();
+  releaseOutcome = null;
   await expect(newPage.locator('[data-slot="stylist-vto-result-image"]')).toBeVisible();
   const newDisclosure = newPage.locator('[data-slot="stylist-proposed-garments-disclosure"]');
   await expect(newDisclosure).toHaveText('Show proposed garments (5)');
@@ -280,6 +314,9 @@ test('real Complete result image load collapses originals, manual/keyboard expan
   await expect(newDisclosure).toHaveAttribute('aria-expanded', 'true');
   await expect(newPage.locator('[data-slot="stylist-proposed-garments-region"]')).toBeVisible();
   await expect(newPage.locator('[data-slot="stylist-proposed-garment-image"]')).toHaveCount(5);
+  expect(await newPage.evaluate(
+    () => (window as unknown as PreviewWindow).__garmentPreviewHarness.state.previewRequests,
+  )).toHaveLength(1);
   await expect(newDisclosure).toBeFocused();
   await newPage.keyboard.press('Space');
   await expect(newDisclosure).toHaveAttribute('aria-expanded', 'false');

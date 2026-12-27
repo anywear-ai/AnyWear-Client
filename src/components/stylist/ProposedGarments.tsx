@@ -29,8 +29,6 @@ export interface ProposedGarmentsProps {
   readonly items: readonly ChatActionPreviewItem[];
   /** Null until the same card has an accepted effect reference and an outcome reader. */
   readonly result: VtoOutcomeDisplaySnapshot | null;
-  /** A submitted card's outcome is not authoritative yet: wait before signing preview images. */
-  readonly awaitingResult?: boolean;
 }
 
 function accessibleName(index: number, total: number, name: string): string {
@@ -45,7 +43,7 @@ function accessibleName(index: number, total: number, name: string): string {
  * Originals stay expanded until this card actually displays its own loaded
  * Complete result image.
  */
-export default function ProposedGarments({ actionId, items, result, awaitingResult = false }: ProposedGarmentsProps) {
+export default function ProposedGarments({ actionId, items, result }: ProposedGarmentsProps) {
   const previewResolver = useChatImagePreviewResolver();
   const ownerEpoch = useChatSessionStore((state) => `${state.subjectKey ?? 'anonymous'}:${state.subjectEpoch}`);
   const scope = `${ownerEpoch}\u0000${actionId}`;
@@ -63,11 +61,6 @@ export default function ProposedGarments({ actionId, items, result, awaitingResu
   const resultImagePresent = result !== null && result.phase === 'complete' && result.imageUrl !== null;
   const resultLoaded = resultImagePresent && result.loaded;
   const resultImageError = resultImagePresent && result.error;
-  const resolutionBlocked = awaitingResult && (
-    result === null
-    || (result.phase === 'loading' && result.stateVersion === 0)
-    || (result.phase === 'complete' && result.imageUrl !== null && !result.loaded && !result.error)
-  );
 
   const [manual, setManual] = useState<{ readonly identity: string; readonly expanded: boolean } | null>(null);
   const manualValid = manual !== null
@@ -231,7 +224,7 @@ export default function ProposedGarments({ actionId, items, result, awaitingResu
   // Only a visible, expanded preview resolves. A default-collapsed Complete
   // card performs no request; collapsing aborts in-flight work.
   useEffect(() => {
-    if (!expanded || resolutionBlocked) return undefined;
+    if (!expanded) return undefined;
     let active = true;
     const missing = uniqueImageIds.filter((id) => (
       chatPreviewImageUrlCache.getImage(ownerEpoch, actionId, id) === undefined
@@ -245,12 +238,12 @@ export default function ProposedGarments({ actionId, items, result, awaitingResu
       active = false;
       abortAllRequests();
     };
-  }, [abortAllRequests, actionId, expanded, ownerEpoch, requestBatch, resolutionBlocked, scope, uniqueImageIds]);
+  }, [abortAllRequests, actionId, expanded, ownerEpoch, requestBatch, scope, uniqueImageIds]);
 
   // Visible/focus/online/visibility refreshes only missing/expired/failed ids;
   // valid unexpired URLs are never re-signed on focus or ordinary renders.
   useEffect(() => {
-    if (!expanded || resolutionBlocked) return undefined;
+    if (!expanded) return undefined;
     const refreshVisible = (): void => {
       if (document.visibilityState === 'hidden') return;
       const refreshIds = uniqueImageIds.filter((id) => (
@@ -272,7 +265,7 @@ export default function ProposedGarments({ actionId, items, result, awaitingResu
       window.removeEventListener('online', refreshVisible);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [actionId, expanded, ownerEpoch, requestBatch, resolutionBlocked, uniqueImageIds]);
+  }, [actionId, expanded, ownerEpoch, requestBatch, uniqueImageIds]);
 
   const onImageError = (imageId: string, failedUrl: string): void => {
     const cached = chatPreviewImageUrlCache.getImage(ownerEpoch, actionId, imageId);

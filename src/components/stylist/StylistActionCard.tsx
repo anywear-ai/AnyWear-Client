@@ -291,7 +291,6 @@ export default function StylistActionCard({
             actionId={actionId}
             items={acceptedPreview.items}
             result={currentResultDisplay}
-            awaitingResult={vtoEffectId !== null}
           />
         )}
 

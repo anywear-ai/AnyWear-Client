@@ -448,15 +448,18 @@ describe('#559 §6.1 submitted VTO outcome in the same card', () => {
     const resultImage = await screen.findByRole('img', { name: 'Virtual try-on result' });
     expect(screen.getByText('Navy jacket')).toBeVisible();
     expect(screen.queryByRole('button', { name: /proposed garments/i })).toBeNull();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(previewResolver).not.toHaveBeenCalled();
+    // The originals are visibly expanded while the result image has not loaded:
+    // they resolve immediately even though the Service outcome is Complete.
+    await waitFor(() => expect(previewResolver).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('img', { name: 'Proposed garment 1 of 2: Navy jacket' })).toBeVisible();
     fireEvent.load(resultImage);
     expect(await screen.findByRole('button', { name: 'Show proposed garments (2)' })).toBeVisible();
     expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toBeNull();
-    expect(previewResolver).not.toHaveBeenCalled();
+    // Collapse decided: no new preview signing occurs while hidden.
+    expect(previewResolver).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Show proposed garments (2)' }));
     expect(await screen.findByRole('img', { name: 'Proposed garment 1 of 2: Navy jacket' })).toBeVisible();
-    await waitFor(() => expect(previewResolver).toHaveBeenCalledTimes(1));
+    expect(previewResolver).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: 'Hide proposed garments (2)' })).toHaveAttribute('aria-expanded', 'true');
   });
 

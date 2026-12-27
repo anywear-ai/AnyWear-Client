@@ -6,6 +6,7 @@ import {
   ChatSessionError,
   parseAdmissionReceipt,
   parseHistoryPage,
+  parseImageActivityImages,
   parseMessageView,
   parseReplyView,
   parseStopReceipt,
@@ -174,6 +175,178 @@ describe('#559 checkpoint DTO parsing', () => {
     });
     expect(selection?.parts).toEqual([
       { type: 'selection_choice', kind: 'vto.start', payload: { outfit_id: 'outfit-1' } },
+    ]);
+  });
+
+  it('parses image_activity as a strict 1..4 owner-scoped reference descriptor', () => {
+    const image = {
+      image_id: '77777777-7777-4777-8777-777777777777',
+      item_id: '88888888-8888-4888-8888-888888888888',
+      name: 'Wool coat',
+    };
+    const parsed = (part: Record<string, unknown>) => parseMessageView({ ...MESSAGE_VIEW, parts: [part] })?.parts[0];
+    expect(parsed({ type: 'image_activity', images: [image] })).toEqual({
+      type: 'image_activity',
+      images: [image],
+    });
+    expect(parsed({
+      type: 'image_activity',
+      images: [
+        { ...image, image_id: '11111111-1111-4111-8111-111111111111' },
+        { ...image, image_id: '22222222-2222-4222-8222-222222222222' },
+        { ...image, image_id: '33333333-3333-4333-8333-333333333333' },
+        { ...image, image_id: '44444444-4444-4444-8444-444444444444' },
+      ],
+    })?.type).toBe('image_activity');
+    // Only the allowlisted three fields are copied; URLs/bytes never survive.
+    expect(parsed({
+      type: 'image_activity',
+      images: [{ ...image, name: 'x'.repeat(200), url: 'https://signed.test/secret', base64: 'AAAA' }],
+    })).toEqual({
+      type: 'image_activity',
+      images: [{ ...image, name: 'x'.repeat(200) }],
+    });
+
+    expect(parsed({ type: 'image_activity' })).toBeUndefined();
+    expect(parsed({ type: 'image_activity', images: [] })).toBeUndefined();
+    expect(parsed({ type: 'image_activity', images: [image, image, image, image, image] })).toBeUndefined();
+    expect(parsed({ type: 'image_activity', images: [{ ...image, image_id: 'not-a-uuid' }] })).toBeUndefined();
+    expect(parsed({
+      type: 'image_activity',
+      images: [{ ...image, item_id: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA' }],
+    })).toBeUndefined();
+    expect(parsed({ type: 'image_activity', images: [{ ...image, name: '' }] })).toBeUndefined();
+    expect(parsed({ type: 'image_activity', images: [{ ...image, name: 'x'.repeat(201) }] })).toBeUndefined();
+    // One malformed entry rejects the whole array; no partial fabrication.
+    expect(parseImageActivityImages([image, { ...image, name: 4 }])).toBeNull();
+    expect(parseImageActivityImages([image, null])).toBeNull();
+    expect(parseImageActivityImages('not-an-array')).toBeNull();
+  });
+
+  it('reads optional image refs only from successful show_wardrobe_images end tool frames', async () => {
+    const image = {
+      image_id: '77777777-7777-4777-8777-777777777777',
+      item_id: '88888888-8888-4888-8888-888888888888',
+      name: 'Wool coat',
+    };
+    const frame = (data: Record<string, unknown>): string => `event: tool\ndata: ${JSON.stringify({
+      reply_id: REPLY,
+      ...data,
+    })}\n\n`;
+    const frames = [
+      frame({ phase: 'start', tool_call_id: 'call-1', name: 'show_wardrobe_images', ok: null, images: [image] }),
+      frame({ phase: 'end', tool_call_id: 'call-1', name: 'show_wardrobe_images', ok: true, images: [{ ...image, url: 'https://signed.test/secret' }] }),
+      frame({ phase: 'end', tool_call_id: 'call-2', name: 'show_wardrobe_images', ok: false, images: [image] }),
+      frame({ phase: 'end', tool_call_id: 'call-3', name: 'query_wardrobe', ok: true, images: [image] }),
+      frame({ phase: 'end', tool_call_id: 'call-4', name: 'show_wardrobe_images', ok: true, images: [{ ...image, image_id: 'bad' }] }),
+      frame({ phase: 'end', tool_call_id: 'call-5', name: 'show_wardrobe_images', ok: true }),
+    ];
+    const encoder = new TextEncoder();
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream({
+      start(controller) {
+        for (const event of frames) controller.enqueue(encoder.encode(event));
+        controller.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({
+          reply_id: REPLY,
+          conversation_id: THREAD,
+          status: 'complete',
+          terminal: true,
+          view_checkpoint_id: 'cp-1',
+        })}\n\n`));
+        controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    const tools: unknown[] = [];
+    await messagesClient(fetchImpl).streamReply(REPLY, {
+      onSnapshot: () => undefined,
+      onStatus: () => undefined,
+      onDelta: () => undefined,
+      onTool: (event) => tools.push(event),
+      onDone: () => undefined,
+    });
+    expect(tools).toEqual([
+      { reply_id: REPLY, phase: 'start', tool_call_id: 'call-1', name: 'show_wardrobe_images', ok: null },
+      { reply_id: REPLY, phase: 'end', tool_call_id: 'call-1', name: 'show_wardrobe_images', ok: true, images: [image] },
+      { reply_id: REPLY, phase: 'end', tool_call_id: 'call-2', name: 'show_wardrobe_images', ok: false },
+      { reply_id: REPLY, phase: 'end', tool_call_id: 'call-3', name: 'query_wardrobe', ok: true },
+      { reply_id: REPLY, phase: 'end', tool_call_id: 'call-4', name: 'show_wardrobe_images', ok: true },
+      { reply_id: REPLY, phase: 'end', tool_call_id: 'call-5', name: 'show_wardrobe_images', ok: true },
+    ]);
+  });
+
+  it('reads bounded task start hints only from task start frames', async () => {
+    const frame = (data: Record<string, unknown>): string => `event: tool\ndata: ${JSON.stringify({
+      reply_id: REPLY,
+      ...data,
+    })}\n\n`;
+    const encoder = new TextEncoder();
+    const frames = [
+      frame({
+        phase: 'start',
+        tool_call_id: 'task-1',
+        name: 'task',
+        ok: null,
+        subagent_type: 'wardrobe_scout',
+        description: 'Find wardrobe facts',
+      }),
+      frame({
+        phase: 'start',
+        tool_call_id: 'task-2',
+        name: 'task',
+        ok: null,
+        subagent_type: 'Not Allowed!',
+        description: 'x'.repeat(201),
+      }),
+      frame({
+        phase: 'end',
+        tool_call_id: 'task-1',
+        name: 'task',
+        ok: true,
+        subagent_type: 'wardrobe_scout',
+        description: 'Find wardrobe facts',
+      }),
+      frame({
+        phase: 'start',
+        tool_call_id: 'tool-1',
+        name: 'query_wardrobe',
+        ok: null,
+        subagent_type: 'wardrobe_scout',
+        description: 'Not a task',
+      }),
+    ];
+    const fetchImpl = vi.fn(async () => new Response(new ReadableStream({
+      start(controller) {
+        for (const event of frames) controller.enqueue(encoder.encode(event));
+        controller.enqueue(encoder.encode(`event: done\ndata: ${JSON.stringify({
+          reply_id: REPLY,
+          conversation_id: THREAD,
+          status: 'complete',
+          terminal: true,
+          view_checkpoint_id: 'cp-1',
+        })}\n\n`));
+        controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    const tools: unknown[] = [];
+    await messagesClient(fetchImpl).streamReply(REPLY, {
+      onSnapshot: () => undefined,
+      onStatus: () => undefined,
+      onDelta: () => undefined,
+      onTool: (event) => tools.push(event),
+      onDone: () => undefined,
+    });
+    expect(tools).toEqual([
+      {
+        reply_id: REPLY,
+        phase: 'start',
+        tool_call_id: 'task-1',
+        name: 'task',
+        ok: null,
+        subagent_type: 'wardrobe_scout',
+        description: 'Find wardrobe facts',
+      },
+      { reply_id: REPLY, phase: 'start', tool_call_id: 'task-2', name: 'task', ok: null },
+      { reply_id: REPLY, phase: 'end', tool_call_id: 'task-1', name: 'task', ok: true },
+      { reply_id: REPLY, phase: 'start', tool_call_id: 'tool-1', name: 'query_wardrobe', ok: null },
     ]);
   });
 

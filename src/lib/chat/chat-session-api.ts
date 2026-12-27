@@ -28,6 +28,16 @@ export interface ChatImagePart {
   readonly height: number | null;
   readonly alt: string | null;
 }
+/** One owner-scoped image reference from a structured assistant image activity. */
+export interface ChatImageActivityImage {
+  readonly image_id: string;
+  readonly item_id: string;
+  readonly name: string;
+}
+export interface ChatImageActivityPart {
+  readonly type: 'image_activity';
+  readonly images: readonly ChatImageActivityImage[];
+}
 export interface ChatSelectionChoicePart {
   readonly type: 'selection_choice';
   readonly kind: 'vto.start';
@@ -93,6 +103,7 @@ export interface ChatToolResultPart {
 export type ChatMessagePart =
   | ChatTextPart
   | ChatImagePart
+  | ChatImageActivityPart
   | ChatSelectionChoicePart
   | ChatTaskCardPart
   | ChatActionPart
@@ -353,6 +364,34 @@ function parseImagePart(raw: Record<string, unknown>): ChatImagePart | null {
   };
 }
 
+const IMAGE_ACTIVITY_MAX_IMAGES = 4;
+const IMAGE_ACTIVITY_NAME_MAX = 200;
+
+/**
+ * Strict shared descriptor for accepted image_activity parts and successful
+ * show_wardrobe_images SSE end frames. Any malformed entry rejects the whole
+ * array so a partial/fabricated image list is never rendered.
+ */
+export function parseImageActivityImages(value: unknown): readonly ChatImageActivityImage[] | null {
+  if (!Array.isArray(value) || value.length < 1 || value.length > IMAGE_ACTIVITY_MAX_IMAGES) return null;
+  const images: ChatImageActivityImage[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) return null;
+    const imageId = entry.image_id;
+    const itemId = entry.item_id;
+    const name = entry.name;
+    if (!isCanonicalUuid(imageId) || !isCanonicalUuid(itemId)) return null;
+    if (typeof name !== 'string' || name.length < 1 || name.length > IMAGE_ACTIVITY_NAME_MAX) return null;
+    images.push({ image_id: imageId, item_id: itemId, name });
+  }
+  return images;
+}
+
+export function parseImageActivityPart(raw: Record<string, unknown>): ChatImageActivityPart | null {
+  const images = parseImageActivityImages(raw.images);
+  return images === null ? null : { type: 'image_activity', images };
+}
+
 function parseSelectionPart(raw: Record<string, unknown>): ChatSelectionChoicePart | null {
   if (raw.kind !== 'vto.start' || !isRecord(raw.payload)) return null;
   const payload = raw.payload;
@@ -472,6 +511,8 @@ export function parseMessagePart(value: unknown): ChatMessagePart | null {
       return typeof value.text === 'string' ? { type: 'text', text: value.text } : null;
     case 'image':
       return parseImagePart(value);
+    case 'image_activity':
+      return parseImageActivityPart(value);
     case 'selection_choice':
       return parseSelectionPart(value);
     case 'task_card':
@@ -808,6 +849,15 @@ export interface ChatStreamToolEvent {
   readonly tool_call_id: string;
   readonly name: string;
   readonly ok: boolean | null;
+  /**
+   * Present only on a successful show_wardrobe_images end frame. The same
+   * strict owner-scoped reference descriptor as the accepted image_activity.
+   */
+  readonly images?: readonly ChatImageActivityImage[];
+  /** Task-start hints only: same bounded identifier/title as the accepted task_card. */
+  readonly subagent_type?: string;
+  readonly title?: string;
+  readonly description?: string;
 }
 
 /** Sent only after the terminal accepted visible pointer commit. */
@@ -1022,12 +1072,34 @@ export class ChatMessagesClient {
             } else if (event === 'tool') {
               if (typeof data.tool_call_id === 'string' && typeof data.name === 'string'
                 && (data.phase === 'start' || data.phase === 'end')) {
+                const images = data.phase === 'end' && data.ok === true
+                  && data.name === 'show_wardrobe_images' && data.images !== undefined
+                  ? parseImageActivityImages(data.images)
+                  : null;
+                const isTaskStart = data.phase === 'start' && data.name === 'task';
+                const subagentType = isTaskStart
+                  && typeof data.subagent_type === 'string'
+                  && data.subagent_type.length <= 64
+                  && /^[a-z][a-z0-9_-]*$/.test(data.subagent_type)
+                  ? data.subagent_type
+                  : null;
+                const boundedTitle = (value: unknown): string | null => (
+                  isTaskStart && typeof value === 'string' && value.length >= 1 && value.length <= 200
+                    ? value
+                    : null
+                );
+                const title = boundedTitle(data.title);
+                const description = boundedTitle(data.description);
                 options.onTool({
                   reply_id: typeof data.reply_id === 'string' ? data.reply_id : '',
                   phase: data.phase,
                   tool_call_id: data.tool_call_id,
                   name: data.name,
                   ok: typeof data.ok === 'boolean' ? data.ok : null,
+                  ...(images === null ? {} : { images }),
+                  ...(subagentType === null ? {} : { subagent_type: subagentType }),
+                  ...(title === null ? {} : { title }),
+                  ...(description === null ? {} : { description }),
                 });
               }
             } else if (event === 'done') {

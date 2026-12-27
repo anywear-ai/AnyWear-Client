@@ -10,7 +10,8 @@ import {
 } from '../../lib/chat/actions-api';
 import type { ChatActionCost, ChatActionState } from '../../lib/chat/chat-session-api';
 import type { AllowServiceOutcome } from '../../lib/chat/service-allow';
-import { isCanonicalUuid } from '../../lib/chat/vto-selection';
+import { isCanonicalUuid, type VtoSelectionRequest } from '../../lib/chat/vto-selection';
+import StartVtoSelectionDialog from './StartVtoSelectionDialog';
 import { useStylistAction } from './stylist-action-context';
 import VtoOutcomePanel from './VtoOutcomePanel';
 
@@ -98,6 +99,9 @@ export default function StylistActionCard({
   const [busy, setBusy] = useState<'allow' | 'deny' | 'retry' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [selectionOpen, setSelectionOpen] = useState(false);
+  const [selectionBusy, setSelectionBusy] = useState(false);
+  const [selectionError, setSelectionError] = useState<string | null>(null);
   const actionable = !legacy && context.actionableMessageIds.has(sourceMessageId);
   const acceptedEffectId = agentEffectId ?? localEffectId;
   const vtoEffectId = acceptedEffectId !== null && isCanonicalUuid(acceptedEffectId)
@@ -135,7 +139,7 @@ export default function StylistActionCard({
   };
 
   const deny = async (): Promise<void> => {
-    if (legacy || busy !== null) return;
+    if (legacy || busy !== null || selectionBusy) return;
     setBusy('deny');
     setError(null);
     setNotice(null);
@@ -151,7 +155,7 @@ export default function StylistActionCard({
   };
 
   const allow = async (): Promise<void> => {
-    if (legacy || busy !== null) return;
+    if (legacy || busy !== null || selectionBusy) return;
     setBusy(state === 'open' ? 'allow' : 'retry');
     setError(null);
     setNotice(null);
@@ -227,14 +231,32 @@ export default function StylistActionCard({
     context.refreshHistory();
   };
 
+  const submitSelection = async (selection: VtoSelectionRequest): Promise<void> => {
+    if (selectionBusy || busy !== null) return;
+    setSelectionBusy(true);
+    setSelectionError(null);
+    try {
+      await context.sendSelectionChoice(selection, sourceMessageId);
+      setSelectionOpen(false);
+      context.refreshHistory();
+    } catch {
+      setSelectionError('That selection could not be sent. Try again.');
+    } finally {
+      setSelectionBusy(false);
+    }
+  };
+
   // A legacy card's `declined` state is only the non-actionable rendering
   // marker; never present it as a real user decision or offer any transition.
   const nonTerminal = !legacy && (state === 'open' || state === 'allow_intent' || state === 'unknown');
   const awaitingConfirmation = !legacy && (state === 'allow_intent' || state === 'unknown');
   const repairOnly = awaitingConfirmation && acceptedEffectId !== null;
   const costLabel = legacy || disclosedCost === null ? null : disclosedCost.label;
+  const canChangeSelection = !legacy && actionable && kind === 'vto.start'
+    && state === 'open' && context.selectionEnabled;
 
   return (
+    <>
     <Card
       size="sm"
       role="group"
@@ -343,7 +365,7 @@ export default function StylistActionCard({
             <Button
               type="button"
               size="sm"
-              disabled={busy !== null}
+              disabled={busy !== null || selectionBusy}
               data-slot="stylist-action-allow"
               onClick={() => { void allow(); }}
             >
@@ -353,12 +375,29 @@ export default function StylistActionCard({
               type="button"
               variant="outline"
               size="sm"
-              disabled={busy !== null}
+              disabled={busy !== null || selectionBusy}
               data-slot="stylist-action-deny"
               onClick={() => { void deny(); }}
             >
               {busy === 'deny' ? 'Denying…' : 'Deny'}
             </Button>
+            {canChangeSelection ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy !== null || selectionBusy}
+                aria-expanded={selectionOpen}
+                data-slot="stylist-action-change-selection"
+                onClick={() => {
+                  if (busy !== null || selectionBusy) return;
+                  setSelectionError(null);
+                  setSelectionOpen(true);
+                }}
+              >
+                Change selection
+              </Button>
+            ) : null}
             {busy === 'deny' ? <Spinner aria-hidden="true" className="size-4" /> : null}
           </div>
         ) : null}
@@ -369,7 +408,7 @@ export default function StylistActionCard({
               type="button"
               variant="outline"
               size="sm"
-              disabled={busy !== null}
+              disabled={busy !== null || selectionBusy}
               data-slot="stylist-action-retry"
               data-retry-kind={repairOnly ? 'repair-record' : 'same-key-allow'}
               onClick={() => { void allow(); }}
@@ -389,5 +428,19 @@ export default function StylistActionCard({
         )}
       </CardContent>
     </Card>
+    {selectionOpen && canChangeSelection ? (
+      <StartVtoSelectionDialog
+        open
+        onOpenChange={(next) => {
+          if ((selectionBusy || busy !== null) && !next) return;
+          setSelectionOpen(next);
+        }}
+        submitting={selectionBusy || busy !== null}
+        error={selectionError}
+        onSubmit={(selection) => { void submitSelection(selection); }}
+        onDirty={() => setSelectionError(null)}
+      />
+    ) : null}
+    </>
   );
 }

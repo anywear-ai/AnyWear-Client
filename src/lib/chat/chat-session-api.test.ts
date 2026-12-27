@@ -554,6 +554,72 @@ describe('#559 checkpoint DTO parsing', () => {
     expect(parsed(withoutEffect)).toMatchObject({ type: 'action', effect_id: null });
   });
 
+  it('parses #563 optional garment preview strictly, tolerantly drops only malformed previews and ignores ineligible kinds', () => {
+    const item = (n: number, image = n) => ({
+      item_id: `11111111-1111-4111-8111-${n.toString(16).padStart(12, '0')}`,
+      name: `Garment ${n}`,
+      image_id: `77777777-7777-4777-8777-${image.toString(16).padStart(12, '0')}`,
+    });
+    const vto = {
+      type: 'action',
+      action_id: 'action-preview',
+      kind: 'vto.start',
+      state: 'open',
+      disclosed_cost: { credits: 1, label: 'one daily AI credit' },
+      summary: 'Try on these pieces.',
+      legacy: false,
+      effect_id: null,
+    };
+    const parsed = (part: Record<string, unknown>) => (
+      parseMessageView({ ...MESSAGE_VIEW, parts: [part] })?.parts[0] as
+        | (Record<string, unknown> & { preview?: unknown })
+        | undefined
+    );
+    const preview = { items: [item(1), item(2, 3), item(3, 3)] };
+    expect(parsed({ ...vto, preview })?.preview).toEqual(preview);
+    const five = { items: Array.from({ length: 5 }, (_, index) => item(index + 1)) };
+    expect(parsed({ ...vto, preview: five })?.preview).toHaveProperty('items');
+    // 120 Unicode code points are allowed; 121 are not.
+    const longName = { items: [{ ...item(1), name: '🧥'.repeat(120) }] };
+    expect(parsed({ ...vto, preview: longName })?.preview).toHaveProperty('items');
+    expect(parsed({ ...vto, preview: { items: [{ ...item(1), name: '🧥'.repeat(121) }] } }))
+      .not.toHaveProperty('preview');
+    // Absence is normal old-card shape.
+    expect(parsed(vto)).not.toHaveProperty('preview');
+    // Every malformed/over-bound/unsupported preview drops only the preview.
+    const invalidPreviews: unknown[] = [
+      null,
+      'not-an-object',
+      [],
+      { items: [] },
+      { items: Array.from({ length: 6 }, (_, index) => item(index + 1)) },
+      { items: [item(1), item(1)] },
+      { items: [{ ...item(1), item_id: 'NOT-A-UUID' }] },
+      { items: [{ ...item(1), image_id: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA' }] },
+      { items: [{ ...item(1), name: '' }] },
+      { items: [{ ...item(1), name: '   ' }] },
+      { items: [{ ...item(1), name: 5 }] },
+      { items: [{ ...item(1), url: 'https://signed.example/secret' }] },
+      { items: [item(1)], url: 'https://signed.example/secret' },
+      { items: [item(1)], version: 1 },
+      { items: [{ ...item(1), mime: 'image/png' }] },
+      { items: [null] },
+      { items: [item(1)], state: 'open' },
+      { items: [{ ...item(1), item_id: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA' }] },
+    ];
+    for (const candidate of invalidPreviews) {
+      const action = parsed({ ...vto, preview: candidate });
+      expect(action?.type).toBe('action');
+      expect(action).not.toHaveProperty('preview');
+      expect(action).toMatchObject({ state: 'open', kind: 'vto.start', effect_id: null });
+    }
+    // Only new nonlegacy vto.start may carry the field.
+    expect(parsed({ ...vto, kind: 'wardrobe.add_item', preview })).not.toHaveProperty('preview');
+    expect(parsed({ ...vto, legacy: true, preview })).not.toHaveProperty('preview');
+    expect(parsed({ ...vto, state: 'submitted', effect_id: '77777777-7777-4777-8777-777777777777', preview })?.preview)
+      .toEqual(preview);
+  });
+
   it('parses a history page only with the accepted snapshot revision', () => {
     const page = parseHistoryPage({
       conversation_id: THREAD,

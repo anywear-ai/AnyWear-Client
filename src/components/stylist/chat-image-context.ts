@@ -1,13 +1,25 @@
 import { createContext, useContext } from 'react';
-import type { ChatImageUrlResolver } from '../../lib/chat/image-service';
+import type {
+  ChatImagePreviewUrlResolver,
+  ChatImageUrlResolver,
+} from '../../lib/chat/image-service';
 
 /** The page's chat-image Service client, shared by history hydration and the renderer. */
-export const ChatImageServiceContext = createContext<ChatImageUrlResolver | null>(null);
+export const ChatImageServiceContext = createContext<
+  ChatImageUrlResolver & Partial<ChatImagePreviewUrlResolver> | null
+>(null);
 
 export function useChatImageResolver(): ChatImageUrlResolver {
   const resolver = useContext(ChatImageServiceContext);
   if (resolver === null) throw new Error('The chat image renderer is missing its image Service provider');
   return resolver;
+}
+
+/** The preview-only rendition resolver on the same authenticated image client. */
+export function useChatImagePreviewResolver(): ChatImagePreviewUrlResolver | null {
+  const resolver = useContext(ChatImageServiceContext);
+  if (resolver === null || typeof resolver.resolvePreviewUrls !== 'function') return null;
+  return resolver as ChatImagePreviewUrlResolver;
 }
 
 /** The page-owned composer status the official `ComposerExtra` slot renders. */

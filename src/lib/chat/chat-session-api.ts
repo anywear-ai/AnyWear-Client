@@ -73,6 +73,14 @@ export interface ChatActionCost {
   readonly credits: number;
   readonly label: string;
 }
+export interface ChatActionPreviewItem {
+  readonly item_id: string;
+  readonly name: string;
+  readonly image_id: string;
+}
+export interface ChatActionPreview {
+  readonly items: readonly ChatActionPreviewItem[];
+}
 export interface ChatActionPart {
   readonly type: 'action';
   readonly action_id: string;
@@ -93,6 +101,12 @@ export interface ChatActionPart {
    * Service-owned outcome itself and never expects an outcome in this DTO.
    */
   readonly effect_id: string | null;
+  /**
+   * Optional immutable accepted proposal snapshot. Present only on new
+   * nonlegacy VTO cards; a malformed/over-bound preview is dropped whole and
+   * never changes the action's eligibility.
+   */
+  readonly preview?: ChatActionPreview;
 }
 export interface ChatToolCallPart {
   readonly type: 'tool_call';
@@ -500,6 +514,50 @@ function parseActionCost(value: unknown): ChatActionCost | null {
   return { credits: value.credits, label: value.label };
 }
 
+const ACTION_PREVIEW_MAX_ITEMS = 5;
+const ACTION_PREVIEW_MAX_NAME_CODE_POINTS = 120;
+const ACTION_PREVIEW_MAX_BYTES = 4_096;
+const ACTION_PREVIEW_ITEM_KEYS = ['item_id', 'name', 'image_id'] as const;
+
+/**
+ * Tolerant, all-or-nothing optional accepted preview parser. The scene is a
+ * closed allowlist: no URLs, object keys, MIME/dimensions, version/state,
+ * selector copy or other extra fields survive; an invalid item drops the whole
+ * preview while the action itself remains readable.
+ */
+export function parseActionPreview(value: unknown): ChatActionPreview | null {
+  if (!isRecord(value)) return null;
+  const previewKeys = Object.keys(value);
+  if (previewKeys.length !== 1 || previewKeys[0] !== 'items') return null;
+  const rawItems = value.items;
+  if (!Array.isArray(rawItems)
+    || rawItems.length < 1
+    || rawItems.length > ACTION_PREVIEW_MAX_ITEMS) return null;
+  try {
+    if (new TextEncoder().encode(JSON.stringify(value)).length > ACTION_PREVIEW_MAX_BYTES) return null;
+  } catch {
+    return null;
+  }
+  const items: ChatActionPreviewItem[] = [];
+  const seenItemIds = new Set<string>();
+  for (const rawItem of rawItems) {
+    if (!isRecord(rawItem)) return null;
+    const itemKeys = Object.keys(rawItem);
+    if (itemKeys.length !== ACTION_PREVIEW_ITEM_KEYS.length
+      || !ACTION_PREVIEW_ITEM_KEYS.every((key) => Object.hasOwn(rawItem, key))) return null;
+    const itemId = rawItem.item_id;
+    const imageId = rawItem.image_id;
+    const name = rawItem.name;
+    if (!isCanonicalUuid(itemId) || !isCanonicalUuid(imageId)) return null;
+    if (seenItemIds.has(itemId)) return null;
+    if (typeof name !== 'string' || name.trim() === ''
+      || Array.from(name).length > ACTION_PREVIEW_MAX_NAME_CODE_POINTS) return null;
+    seenItemIds.add(itemId);
+    items.push({ item_id: itemId, name, image_id: imageId });
+  }
+  return { items };
+}
+
 function parseActionPart(raw: Record<string, unknown>): ChatActionPart | null {
   const actionId = nonEmptyString(raw.action_id);
   if (actionId === null) return null;
@@ -512,6 +570,7 @@ function parseActionPart(raw: Record<string, unknown>): ChatActionPart | null {
     && isCanonicalUuid(raw.effect_id)
     ? raw.effect_id
     : null;
+  const preview = !legacy && raw.kind === 'vto.start' ? parseActionPreview(raw.preview) : null;
   return {
     type: 'action',
     action_id: actionId,
@@ -521,6 +580,7 @@ function parseActionPart(raw: Record<string, unknown>): ChatActionPart | null {
     summary: typeof raw.summary === 'string' ? raw.summary : '',
     legacy,
     effect_id: effectId,
+    ...(preview === null ? {} : { preview }),
   };
 }
 

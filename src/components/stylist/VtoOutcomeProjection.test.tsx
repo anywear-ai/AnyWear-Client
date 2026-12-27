@@ -6,7 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   AssistantRuntimeProvider,
   ExportedMessageRepository,
@@ -28,15 +28,17 @@ vi.mock('@/api/endpoints/wardrobe/wardrobe', () => ({
 import { getVtoGenerationsGenerationId } from '../../api/endpoints/vto/vto';
 import type { VtoStatusResponse } from '../../api/model';
 import StylistActionCard from './StylistActionCard';
+import { ChatImageServiceContext } from './chat-image-context';
 import { SessionAssistantMessage, SessionThread } from './SessionThread';
 import StylistTaskGroup from './StylistTaskCard';
 import { StylistActionContext, type StylistActionContextValue } from './stylist-action-context';
 import { StylistRunTruthContext } from './stylist-run-activity-context';
 import type { AgentActionsClient, AllowActionResult } from '../../lib/chat/actions-api';
 import type { AllowServiceExecutor, AllowServiceOutcome } from '../../lib/chat/service-allow';
-import type { ChatActionState, ChatMessageView } from '../../lib/chat/chat-session-api';
+import type { ChatActionPreview, ChatActionState, ChatMessageView } from '../../lib/chat/chat-session-api';
 import { toBranchableItems } from '../../lib/chat/messages';
 import { resetVtoOutcomeStoreForTests } from '../../lib/chat/vto-outcome-store';
+import { resetChatPreviewImageCacheLifecycleForTests } from '../../lib/chat/preview-image-url-cache';
 
 const THREAD = '11111111-1111-4111-8111-111111111111';
 const ASSISTANT = '22222222-2222-4222-8222-222222222222';
@@ -44,6 +46,20 @@ const ACTION = '55555555-5555-4555-8555-555555555555';
 const EFFECT = '77777777-7777-4777-8777-777777777777';
 const IMAGE = 'image-result-1';
 const SIGNED_URL = 'https://signed.example.test/vto-result?token=fresh-secret';
+const PREVIEW: ChatActionPreview = {
+  items: [
+    {
+      item_id: '11111111-1111-4111-8111-111111111111',
+      name: 'Navy jacket',
+      image_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    },
+    {
+      item_id: '22222222-2222-4222-8222-222222222222',
+      name: 'White shirt',
+      image_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    },
+  ],
+};
 const COST = { credits: 1, label: 'one daily AI credit' };
 const FROZEN = {
   method: 'POST' as const,
@@ -94,6 +110,7 @@ function setup(overrides: {
   effectId?: string | null;
   legacy?: boolean;
   actionable?: ReadonlySet<string>;
+  preview?: ChatActionPreview | null;
 } = {}) {
   const actions = {
     allow: vi.fn(),
@@ -110,21 +127,31 @@ function setup(overrides: {
     refreshHistory,
     actionableMessageIds: overrides.actionable ?? new Set([ASSISTANT]),
   };
+  const previewResolver = vi.fn(async (imageIds: readonly string[]) => new Map(
+    imageIds.map((imageId) => [imageId, {
+      status: 'ok' as const,
+      url: `https://signed.test/preview/${imageId}`,
+      rendition: 'thumb' as const,
+    }]),
+  ));
   render(
-    <StylistActionContext.Provider value={context}>
-      <StylistActionCard
-        actionId={ACTION}
-        kind={overrides.kind ?? 'vto.start'}
-        state={overrides.state ?? 'submitted'}
-        summary="Try on Weekend Casual."
-        disclosedCost={COST}
-        sourceMessageId={ASSISTANT}
-        legacy={overrides.legacy ?? false}
-        effectId={overrides.effectId === undefined ? EFFECT : overrides.effectId}
-      />
-    </StylistActionContext.Provider>,
+    <ChatImageServiceContext.Provider value={{ resolveUrls: vi.fn(), resolvePreviewUrls: previewResolver }}>
+      <StylistActionContext.Provider value={context}>
+        <StylistActionCard
+          actionId={ACTION}
+          kind={overrides.kind ?? 'vto.start'}
+          state={overrides.state ?? 'submitted'}
+          summary="Try on Weekend Casual."
+          disclosedCost={COST}
+          sourceMessageId={ASSISTANT}
+          legacy={overrides.legacy ?? false}
+          effectId={overrides.effectId === undefined ? EFFECT : overrides.effectId}
+          preview={overrides.preview ?? null}
+        />
+      </StylistActionContext.Provider>
+    </ChatImageServiceContext.Provider>,
   );
-  return { actions, serviceAllow, refreshHistory };
+  return { actions, serviceAllow, refreshHistory, previewResolver };
 }
 
 function outcome() {
@@ -137,12 +164,14 @@ function card() {
 
 beforeEach(() => {
   resetVtoOutcomeStoreForTests();
+  resetChatPreviewImageCacheLifecycleForTests();
   read.mockReset();
 });
 
 afterEach(() => {
   cleanup();
   resetVtoOutcomeStoreForTests();
+  resetChatPreviewImageCacheLifecycleForTests();
   vi.clearAllMocks();
 });
 
@@ -382,5 +411,88 @@ describe('#559 §6.1 submitted VTO outcome in the same card', () => {
     expect(actions.recordSubmitted).not.toHaveBeenCalled();
     expect(serviceAllow.execute).not.toHaveBeenCalled();
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the frozen #563 preview above cost/state/Allow on a new open VTO card and never on absent, legacy or wardrobe cards', async () => {
+    const open = setup({ state: 'open', effectId: null, preview: PREVIEW });
+    const preview = document.querySelector('[data-slot="stylist-proposed-garments"]');
+    const cost = document.querySelector('[data-slot="stylist-action-cost"]');
+    const allow = screen.getByRole('button', { name: 'Allow' });
+    expect(preview).not.toBeNull();
+    expect(cost).not.toBeNull();
+    expect(preview!.compareDocumentPosition(cost!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(preview!.compareDocumentPosition(allow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('Proposed garments')).toBeVisible();
+    expect(screen.getByText('Navy jacket')).toBeVisible();
+    await waitFor(() => expect(open.previewResolver).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('button', { name: /cancel|selection/i })).toBeNull();
+    cleanup();
+    resetVtoOutcomeStoreForTests();
+    resetChatPreviewImageCacheLifecycleForTests();
+
+    setup({ state: 'open', effectId: null });
+    expect(document.querySelector('[data-slot="stylist-proposed-garments"]')).toBeNull();
+    cleanup();
+    resetVtoOutcomeStoreForTests();
+    setup({ state: 'submitted', effectId: null, kind: 'wardrobe.add_item', preview: PREVIEW });
+    expect(document.querySelector('[data-slot="stylist-proposed-garments"]')).toBeNull();
+    cleanup();
+    resetVtoOutcomeStoreForTests();
+    setup({ state: 'declined', effectId: null, legacy: true, preview: PREVIEW });
+    expect(document.querySelector('[data-slot="stylist-proposed-garments"]')).toBeNull();
+  });
+
+  it('keeps #563 originals expanded until the Complete result <img> actually loads, then defaults collapsed and re-expands from cache', async () => {
+    read.mockResolvedValue(status('Complete', 2, { imageId: IMAGE, url: SIGNED_URL }));
+    const { previewResolver } = setup({ preview: PREVIEW });
+    const resultImage = await screen.findByRole('img', { name: 'Virtual try-on result' });
+    expect(screen.getByText('Navy jacket')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /proposed garments/i })).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(previewResolver).not.toHaveBeenCalled();
+    fireEvent.load(resultImage);
+    expect(await screen.findByRole('button', { name: 'Show proposed garments (2)' })).toBeVisible();
+    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toBeNull();
+    expect(previewResolver).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Show proposed garments (2)' }));
+    expect(await screen.findByRole('img', { name: 'Proposed garment 1 of 2: Navy jacket' })).toBeVisible();
+    await waitFor(() => expect(previewResolver).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('button', { name: 'Hide proposed garments (2)' })).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('uses the cached complete/naturalWidth path on mount and URL change for result collapse', async () => {
+    const complete = vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(true);
+    const naturalWidth = vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(120);
+    read.mockResolvedValue(status('Complete', 2, { imageId: IMAGE, url: SIGNED_URL }));
+    setup({ preview: PREVIEW });
+    expect(await screen.findByRole('button', { name: 'Show proposed garments (2)' })).toBeVisible();
+    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toBeNull();
+    complete.mockRestore();
+    naturalWidth.mockRestore();
+  });
+
+  it('restores originals on a result image load error with the existing safe Complete wording and collapses again after fresh success', async () => {
+    read.mockResolvedValue(status('Complete', 2, { imageId: IMAGE, url: SIGNED_URL }));
+    setup({ preview: PREVIEW });
+    const resultImage = await screen.findByRole('img', { name: 'Virtual try-on result' });
+    fireEvent.load(resultImage);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show proposed garments (2)' }));
+    expect(await screen.findByRole('img', { name: 'Proposed garment 1 of 2: Navy jacket' })).toBeVisible();
+    fireEvent.error(resultImage);
+    expect(await screen.findByText(/The try-on is complete, but its image is unavailable right now/)).toBeVisible();
+    expect(screen.getByRole('img', { name: 'Proposed garment 1 of 2: Navy jacket' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: /proposed garments/i })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/could not be completed|refund/i);
+    const freshUrl = 'https://signed.example.test/vto-result?token=renewed';
+    read.mockResolvedValue(status('Complete', 2, { imageId: IMAGE, url: freshUrl }));
+    fireEvent.focus(window);
+    const fresh = await waitFor(() => {
+      const image = screen.getByRole('img', { name: 'Virtual try-on result' });
+      expect(image).toHaveAttribute('src', freshUrl);
+      return image;
+    });
+    fireEvent.load(fresh);
+    expect(await screen.findByRole('button', { name: 'Show proposed garments (2)' })).toBeVisible();
+    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toBeNull();
   });
 });

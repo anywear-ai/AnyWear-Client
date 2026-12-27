@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -8,11 +8,18 @@ import {
   ActionApiError,
   type AllowActionResult,
 } from '../../lib/chat/actions-api';
-import type { ChatActionCost, ChatActionState } from '../../lib/chat/chat-session-api';
+import {
+  parseActionPreview,
+  type ChatActionCost,
+  type ChatActionPreview,
+  type ChatActionState,
+} from '../../lib/chat/chat-session-api';
 import type { AllowServiceOutcome } from '../../lib/chat/service-allow';
 import { isCanonicalUuid } from '../../lib/chat/canonical-uuid';
 import { useStylistAction } from './stylist-action-context';
+import ProposedGarments from './ProposedGarments';
 import VtoOutcomePanel from './VtoOutcomePanel';
+import type { VtoOutcomeDisplaySnapshot } from './VtoOutcomePanel';
 
 export interface StylistActionCardProps {
   readonly actionId: string;
@@ -27,6 +34,8 @@ export interface StylistActionCardProps {
   readonly legacy: boolean;
   /** The Agent's typed public VTO generation reference; null unless submitted VTO. */
   readonly effectId: string | null;
+  /** Optional immutable accepted proposed-garment snapshot; absent on old/legacy cards. */
+  readonly preview?: ChatActionPreview | null;
 }
 
 const STATE_LABEL: Record<ChatActionState, string> = {
@@ -91,6 +100,7 @@ export default function StylistActionCard({
   sourceMessageId,
   legacy,
   effectId: agentEffectId,
+  preview,
 }: StylistActionCardProps) {
   const context = useStylistAction();
   const [state, setState] = useState<ChatActionState>(durableState);
@@ -98,11 +108,30 @@ export default function StylistActionCard({
   const [busy, setBusy] = useState<'allow' | 'deny' | 'retry' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [resultDisplay, setResultDisplay] = useState<VtoOutcomeDisplaySnapshot | null>(null);
   const actionable = !legacy && context.actionableMessageIds.has(sourceMessageId);
   const acceptedEffectId = agentEffectId ?? localEffectId;
   const vtoEffectId = acceptedEffectId !== null && isCanonicalUuid(acceptedEffectId)
     ? acceptedEffectId
     : null;
+  const acceptedPreview = !legacy && kind === 'vto.start' ? parseActionPreview(preview) : null;
+  const currentResultDisplay = vtoEffectId !== null && resultDisplay?.effectId === vtoEffectId
+    ? resultDisplay
+    : null;
+  const onResultDisplayChange = useCallback((next: VtoOutcomeDisplaySnapshot): void => {
+    setResultDisplay((previous) => (
+      previous !== null
+      && previous.effectId === next.effectId
+      && previous.phase === next.phase
+      && previous.stateVersion === next.stateVersion
+      && previous.imageId === next.imageId
+      && previous.imageUrl === next.imageUrl
+      && previous.loaded === next.loaded
+      && previous.error === next.error
+        ? previous
+        : next
+    ));
+  }, []);
 
   // The accepted snapshot is the state authority; a reload/card transition
   // replaces the local mirror with its state. This is the documented
@@ -257,6 +286,15 @@ export default function StylistActionCard({
         )}
       </CardHeader>
       <CardContent className="flex min-w-0 flex-col gap-3">
+        {acceptedPreview === null ? null : (
+          <ProposedGarments
+            actionId={actionId}
+            items={acceptedPreview.items}
+            result={currentResultDisplay}
+            awaitingResult={vtoEffectId !== null}
+          />
+        )}
+
         {costLabel === null ? null : (
           <p className="text-sm" data-slot="stylist-action-cost">{costLabel}</p>
         )}
@@ -296,7 +334,7 @@ export default function StylistActionCard({
         ) : null}
 
         {!legacy && kind === 'vto.start' && vtoEffectId !== null ? (
-          <VtoOutcomePanel effectId={vtoEffectId} />
+          <VtoOutcomePanel effectId={vtoEffectId} onDisplayChange={onResultDisplayChange} />
         ) : null}
 
         {!legacy && state === 'submitted' && kind === 'wardrobe.add_item' ? (

@@ -27,7 +27,7 @@ import { cn } from '@/lib/utils';
 import { useAppMode } from '@/mobile/widthPolicy';
 import { registerChatLayerBack } from '@/mobile/overlayRegistry';
 import { COARSE_TARGET } from '@/mobile/touch';
-import { type ChatThreadListPage } from '../../lib/chat/chat-session-api';
+import { type ChatThreadListPage, type ChatThreadSummary } from '../../lib/chat/chat-session-api';
 import { refreshChatCapabilities, useChatCapabilityStore } from '../../store/chatCapabilityStore';
 import {
   CHAT_LAYER_MIN_WIDTH,
@@ -142,6 +142,26 @@ function PaneMessage({ title, children }: { readonly title: string; readonly chi
       {children}
     </div>
   );
+}
+
+/**
+ * The summary a just-admitted draft can show until the real detail read
+ * refreshes it. `chatThreadQueryKey` is seeded before the selection switches
+ * so the draft and thread branches render the same keyed SessionConversation
+ * instead of an intermediate "Loading this chat…" pane.
+ */
+function provisionalAdmittedThread(id: string): ChatThreadSummary {
+  const now = new Date().toISOString();
+  return {
+    thread_id: id,
+    title: 'New chat',
+    title_source: 'fallback',
+    title_version: 0,
+    created_at: now,
+    last_activity_at: now,
+    default_head_id: null,
+    latest_reply: null,
+  };
 }
 
 function subscribeViewportWidth(listener: () => void): () => void {
@@ -353,6 +373,10 @@ export default function StylistLayerHost() {
   const handleThreadAdmitted = useCallback((id: string) => {
     const layer = useChatLayerStore.getState();
     if (layer.selection?.kind !== 'draft' || layer.selection.id !== id) return;
+    const detailKey = chatThreadQueryKey(subjectKey, id);
+    if (queryClient.getQueryData<ChatThreadSummary>(detailKey)?.thread_id !== id) {
+      queryClient.setQueryData<ChatThreadSummary>(detailKey, provisionalAdmittedThread(id));
+    }
     layer.admitDraft(id);
     useChatSessionStore.getState().selectThread(id);
     void queryClient.invalidateQueries({ queryKey: chatThreadsQueryKey(subjectKey) });

@@ -24,6 +24,7 @@ import type {
   ChatTaskCardPart,
   ChatActionPart,
   ChatToolCallPart,
+  ChatImageActivityImage,
 } from './chat-session-api';
 
 export const ANYWEAR_IMAGE_DATA_PART = 'anywear.image';
@@ -141,6 +142,20 @@ function actionPart(part: ChatActionPart, messageId: string): ThreadMessageLikeP
 
 type ThreadMessageLikePart = Extract<ThreadMessageLike['content'], readonly unknown[]>[number];
 
+function imageActivityDataPart(images: readonly ChatImageActivityImage[]): ThreadMessageLikePart {
+  return {
+    type: 'data',
+    name: ANYWEAR_IMAGE_DATA_PART,
+    data: {
+      images: images.map((image) => ({
+        imageId: image.image_id,
+        itemId: image.item_id,
+        name: image.name,
+      })),
+    },
+  };
+}
+
 function toolCallPart(part: ChatToolCallPart): ThreadMessageLikePart {
   const args = part.args !== null && typeof part.args === 'object' && !Array.isArray(part.args)
     ? part.args as Record<string, unknown>
@@ -171,6 +186,8 @@ function singlePart(part: ChatMessagePart, messageId: string): ThreadMessageLike
           }],
         },
       };
+    case 'image_activity':
+      return imageActivityDataPart(part.images);
     case 'selection_choice':
       return {
         type: 'data',
@@ -224,57 +241,92 @@ export interface EphemeralToolActivity {
   readonly name: string;
   readonly done: boolean;
   readonly ok: boolean | null;
+  /** Validated owner-scoped refs from a successful show_wardrobe_images end frame. */
+  readonly images?: readonly ChatImageActivityImage[];
+  /** Bounded task-only start event hints (same identifier/title as task_card). */
+  readonly subagent_type?: string;
+  readonly title?: string;
+  readonly description?: string;
 }
+
+export type EphemeralStreamEvent =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'tool'; readonly tool: EphemeralToolActivity };
 
 export interface EphemeralStreamActivity {
   readonly replyId: string;
   readonly text: string;
   readonly tools: readonly EphemeralToolActivity[];
+  /**
+   * Arrival-ordered live events (text chunks and tool updates). Absent only on
+   * legacy synthetic fixtures, which fall back to tools-then-text.
+   */
+  readonly events?: readonly EphemeralStreamEvent[];
+}
+
+function ephemeralToolParts(tool: EphemeralToolActivity): ThreadMessageLikePart[] {
+  const parts: ThreadMessageLikePart[] = [];
+  if (tool.name === ANYWEAR_TASK_TOOL_NAME) {
+    // A streamed `task` tool event is the subagent starting/finishing. Keep it
+    // in its own titled task card instead of showing a transient generic
+    // "1 tool call" group that the accepted task_card would later replace.
+    // Start-event hints use the same bounded identifier/title as the accepted
+    // task_card, so the friendly name does not jump at settlement.
+    const key = `stream:${tool.tool_call_id}`;
+    const childId = `${key}:child`;
+    const childStatus = tool.done ? (tool.ok === false ? INCOMPLETE_ERROR : COMPLETE) : RUNNING;
+    const child = fromThreadMessageLike({
+      id: childId,
+      role: 'assistant',
+      content: [],
+      status: childStatus,
+      createdAt: MESSAGE_EPOCH,
+      metadata: { custom: {} },
+    }, childId, childStatus);
+    const args = {
+      title: tool.title ?? tool.description ?? 'Delegated task',
+      task_id: tool.tool_call_id,
+      ...(tool.subagent_type === undefined ? {} : { subagent_type: tool.subagent_type }),
+    };
+    parts.push({
+      type: 'tool-call',
+      toolCallId: key,
+      toolName: ANYWEAR_TASK_TOOL_NAME,
+      args,
+      argsText: JSON.stringify(args),
+      messages: [child],
+    } as unknown as ThreadMessageLikePart);
+    return parts;
+  }
+  parts.push({
+    type: 'tool-call',
+    toolCallId: `stream:${tool.tool_call_id}`,
+    toolName: tool.name,
+    args: {},
+    argsText: '{}',
+    ...(tool.done ? { result: tool.ok === false ? 'failed' : 'done', isError: tool.ok === false } : {}),
+  });
+  if (tool.images !== undefined && tool.images.length > 0) {
+    parts.push(imageActivityDataPart(tool.images));
+  }
+  return parts;
 }
 
 function ephemeralParts(activity: EphemeralStreamActivity | null | undefined, view: ChatMessageView): ThreadMessageLikePart[] {
   if (activity === null || activity === undefined) return [];
   if (view.message_id !== activity.replyId && view.reply_id !== activity.replyId) return [];
   const parts: ThreadMessageLikePart[] = [];
-  for (const tool of activity.tools) {
-    if (tool.name === ANYWEAR_TASK_TOOL_NAME) {
-      // A streamed `task` tool event is the subagent starting/finishing. Keep it
-      // in its own titled task card instead of showing a transient generic
-      // "1 tool call" group that the accepted task_card would later replace.
-      // The ephemeral event has no description; the card uses the same stable
-      // fallback name as any other task without a visible title.
-      const key = `stream:${tool.tool_call_id}`;
-      const childId = `${key}:child`;
-      const childStatus = tool.done ? (tool.ok === false ? INCOMPLETE_ERROR : COMPLETE) : RUNNING;
-      const child = fromThreadMessageLike({
-        id: childId,
-        role: 'assistant',
-        content: [],
-        status: childStatus,
-        createdAt: MESSAGE_EPOCH,
-        metadata: { custom: {} },
-      }, childId, childStatus);
-      const args = { title: 'Delegated task', task_id: tool.tool_call_id };
-      parts.push({
-        type: 'tool-call',
-        toolCallId: key,
-        toolName: ANYWEAR_TASK_TOOL_NAME,
-        args,
-        argsText: JSON.stringify(args),
-        messages: [child],
-      } as unknown as ThreadMessageLikePart);
-      continue;
+  const events: readonly EphemeralStreamEvent[] = activity.events ?? [
+    ...activity.tools.map((tool): EphemeralStreamEvent => ({ type: 'tool', tool })),
+    ...(activity.text === '' ? [] : [{ type: 'text' as const, text: activity.text }]),
+  ];
+  for (const event of events) {
+    if (event.type === 'text') {
+      if (event.text !== '') parts.push({ type: 'text', text: event.text });
+    } else {
+      parts.push(...ephemeralToolParts(event.tool));
     }
-    parts.push({
-      type: 'tool-call',
-      toolCallId: `stream:${tool.tool_call_id}`,
-      toolName: tool.name,
-      args: {},
-      argsText: '{}',
-      ...(tool.done ? { result: tool.ok === false ? 'failed' : 'done', isError: tool.ok === false } : {}),
-    });
   }
-  if (activity.text !== '') parts.push({ type: 'text', text: activity.text });
   return parts;
 }
 

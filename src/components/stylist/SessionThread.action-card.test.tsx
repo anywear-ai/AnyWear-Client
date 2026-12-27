@@ -6,10 +6,10 @@
 // reader expanding a generic tool group. A root read-only tool call keeps its
 // collapsed `group-tool` disclosure.
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   AssistantRuntimeProvider,
   ExportedMessageRepository,
@@ -19,12 +19,53 @@ import {
 
 import { SessionAssistantMessage, SessionThread } from './SessionThread';
 import StylistTaskGroup from './StylistTaskCard';
+import StylistImageDataRenderer from './StylistImageDataRenderer';
 import { StylistActionContext, type StylistActionContextValue } from './stylist-action-context';
 import { StylistRunTruthContext } from './stylist-run-activity-context';
 import type { AgentActionsClient } from '../../lib/chat/actions-api';
 import type { AllowServiceExecutor } from '../../lib/chat/service-allow';
 import { toBranchableItems, type ChatBranchableItem } from '../../lib/chat/messages';
 import type { ChatMessageView } from '../../lib/chat/chat-session-api';
+
+const selectionApi = vi.hoisted(() => {
+  const outfitId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const ok = <T,>(data: T) => ({ data, isLoading: false, isError: false, isFetching: false, refetch: vi.fn() });
+  return {
+    outfitId,
+    outfits: ok({
+      outfits: [{
+        id: outfitId,
+        userId: 'owner',
+        name: 'Weekend Casual',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        wearableItems: [
+          {
+            id: '11111111-1111-4111-8111-111111111111',
+            name: 'White Shirt',
+            category: 'Top',
+            images: [{ imageId: 'img-a', url: 'https://example.test/image' }],
+            archivedAt: null,
+          },
+          {
+            id: '22222222-2222-4222-8222-222222222222',
+            name: 'Blue Jeans',
+            category: 'Bottom',
+            images: [{ imageId: 'img-b', url: 'https://example.test/image' }],
+            archivedAt: null,
+          },
+        ],
+      }],
+    }),
+    active: ok([]),
+    archived: ok([]),
+  };
+});
+vi.mock('@/api/endpoints/outfits/outfits', () => ({ useGetOutfits: () => selectionApi.outfits }));
+vi.mock('@/api/endpoints/wardrobe/wardrobe', () => ({
+  useGetWardrobe: (params?: { archive_status?: string }) => (
+    params?.archive_status === 'archived' ? selectionApi.archived : selectionApi.active
+  ),
+}));
 
 const USER = '11111111-1111-4111-8111-111111111111';
 const ASSISTANT = '22222222-2222-4222-8222-222222222222';
@@ -122,6 +163,58 @@ function RuntimeConversation({
   );
 }
 
+function SelectionRuntimeConversation({
+  initialItems,
+  headId,
+  actionContext,
+}: {
+  readonly initialItems: readonly ChatBranchableItem[];
+  readonly headId: string;
+  readonly actionContext: StylistActionContextValue;
+}) {
+  const [items, setItems] = useState(initialItems);
+  const [head, setHead] = useState(headId);
+  const context = useMemo<StylistActionContextValue>(() => ({
+    ...actionContext,
+    sendSelectionChoice: async (selection, parentMessageId) => {
+      await actionContext.sendSelectionChoice(selection, parentMessageId);
+      const message: ChatMessageView = {
+        message_id: 'user-selection',
+        parent_id: ASSISTANT,
+        role: 'user',
+        status: 'complete',
+        parts: [{ type: 'selection_choice', kind: 'vto.start', payload: selection }],
+        version: 1,
+        reply_id: null,
+        created_at: '2026-12-22T11:01:00.000Z',
+        terminal_at: null,
+        error_code: null,
+      };
+      setItems((current) => [...current, ...toBranchableItems([message])]);
+      setHead('user-selection');
+    },
+  }), [actionContext]);
+  const adapter = useMemo<ExternalStoreAdapter>(() => ({
+    messageRepository: ExportedMessageRepository.fromBranchableArray(items, { headId: head }),
+    onNew: async () => undefined,
+    isRunning: false,
+  }), [items, head]);
+  const runtime = useExternalStoreRuntime(adapter);
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <StylistActionContext.Provider value={context}>
+        <StylistRunTruthContext.Provider value="live">
+          <StylistImageDataRenderer />
+          <SessionThread
+            autoFocus={false}
+            components={{ AssistantMessage: SessionAssistantMessage, TaskGroup: StylistTaskGroup }}
+          />
+        </StylistRunTruthContext.Provider>
+      </StylistActionContext.Provider>
+    </AssistantRuntimeProvider>
+  );
+}
+
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
@@ -183,5 +276,39 @@ describe('#559 Agent-owned action card in the real external-store thread', () =>
     // The ordinary tool group still opens only when the reader opens it.
     fireEvent.click(screen.getAllByRole('button', { name: '1 tool call' })[0]!);
     expect(await screen.findByText(/query_wardrobe/)).toBeInTheDocument();
+  });
+
+  it('Change selection opens the real chooser, sends the typed selection, and shows the new Try-on selection user message', async () => {
+    const items = toBranchableItems(storedConversation());
+    const sendSelectionChoice = vi.fn(async () => undefined);
+    const context: StylistActionContextValue = {
+      conversationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      actions: {
+        allow: vi.fn(),
+        deny: vi.fn(),
+        reportUnknown: vi.fn(),
+        recordSubmitted: vi.fn(),
+      } as unknown as AgentActionsClient,
+      serviceAllow: { execute: vi.fn() } as unknown as AllowServiceExecutor,
+      refreshHistory: vi.fn(),
+      selectionEnabled: true,
+      sendSelectionChoice,
+      actionableMessageIds: new Set([USER, ASSISTANT]),
+    };
+    render(<SelectionRuntimeConversation initialItems={items} headId={ASSISTANT} actionContext={context} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change selection' }));
+    expect(await screen.findByRole('group', { name: 'Change try-on selection' })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('radio', { name: 'Weekend Casual, 2 garments' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Update selection' }));
+    await waitFor(() => expect(sendSelectionChoice).toHaveBeenCalledWith(
+      { mode: 'outfit', outfit_id: selectionApi.outfitId },
+      ASSISTANT,
+    ));
+    await waitFor(() => expect(document.querySelector('[data-slot="anywear-selection-choice"]'))
+      .toHaveTextContent('Try-on selection · saved Outfit'));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Change try-on selection' })).toBeNull());
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument();
   });
 });

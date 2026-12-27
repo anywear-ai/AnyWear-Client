@@ -34,7 +34,7 @@ import type { ChatMessagesClient, ChatStreamOutcome } from '../../lib/chat/chat-
 import type { AgentActionsClient } from '../../lib/chat/actions-api';
 import type { ChatImageService } from '../../lib/chat/image-service';
 import type { AllowServiceExecutor } from '../../lib/chat/service-allow';
-import { failureFor, type ChatFailure } from '../../lib/chat/failure';
+import { blocksSend, failureFor, type ChatFailure } from '../../lib/chat/failure';
 import {
   applyReplyView,
   completedAssistantParent,
@@ -43,6 +43,7 @@ import {
   userMessageTargetForEdit,
   userMessageTargetForReload,
   type EphemeralStreamActivity,
+  type EphemeralStreamEvent,
 } from '../../lib/chat/messages';
 import {
   requestKeyForIntent,
@@ -322,6 +323,9 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
   const hasConversationRef = useRef(!options.isDraft);
   const viewAliasesRef = useRef<MessageViewAliases>(createMessageViewAliases());
   const loadGeneration = useRef(0);
+  const pendingStopRef = useRef(false);
+  const admittedReplyIdRef = useRef<string | null>(null);
+  const stopInFlightRef = useRef(false);
   const onMissingThreadRef = useRef(options.onMissingThread);
   const onAdmittedRef = useRef(options.onAdmitted);
   const onRunningChangeRef = useRef(options.onRunningChange);
@@ -443,6 +447,13 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
         }));
         return 'failed';
       }
+      const head = defaultHeadId === null
+        ? undefined
+        : collected.find((message) => message.message_id === defaultHeadId);
+      const terminalFailure: ChatFailure | null = head?.role === 'assistant'
+        && (head.status === 'failed' || head.status === 'expired')
+        ? { kind: 'failed' }
+        : null;
       applyState((previous) => {
         const previousSelected = previous.selectedHeadId;
         const previousSelectedAcceptedId = previousSelected === null || previous.pendingAdmission
@@ -462,6 +473,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
           pendingAdmission: false,
           ephemeral: null,
           streamNonce: previous.streamNonce + 1,
+          ...(terminalFailure === null ? {} : { failure: terminalFailure }),
         };
       });
       hasConversationRef.current = true;
@@ -479,7 +491,38 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     void loadHistory({ resetSelection: true });
   }, [applyState, loadHistory]);
 
+  const requestStop = useCallback(async (replyId: string): Promise<void> => {
+    if (stopInFlightRef.current) return;
+    stopInFlightRef.current = true;
+    applyState((previous) => ({ ...previous, stopState: 'stopping' }));
+    try {
+      // Stop POST first; only the server's terminal answer ends the local read.
+      // Stop never cancels an accepted Service effect.
+      const receipt = await clients.messages.stopReply(replyId);
+      applyState((previous) => {
+        const merged = applyReplyView(previous.messages, {
+          reply_id: receipt.reply_id,
+          conversation_id: receipt.conversation_id,
+          message: receipt.message,
+        });
+        return {
+          ...previous,
+          messages: merged.applied ? merged.messages : previous.messages,
+          stopState: 'idle',
+          failure: { kind: 'none' },
+        };
+      });
+      await loadHistory({ resetSelection: false });
+    } catch (error) {
+      applyState((previous) => ({ ...previous, stopState: 'failed', failure: failureFor(error) }));
+    } finally {
+      stopInFlightRef.current = false;
+    }
+  }, [applyState, clients, loadHistory]);
+
   const handleNew = useCallback(async (message: AppendMessage): Promise<void> => {
+    pendingStopRef.current = false;
+    admittedReplyIdRef.current = null;
     const parts = partsFromAppend(message);
     const previousSelected = stateRef.current.selectedHeadId;
     // Only an accepted complete assistant message is a completed-memory
@@ -519,13 +562,17 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     try {
       const receipt = await withTransportRetry(() => clients.messages.postMessage(threadId, { parentId, parts }, key));
       rememberMessageViewAlias(viewAliasesRef.current, receipt.user_message_id, optimisticId);
+      admittedReplyIdRef.current = receipt.reply_id;
     } catch (error) {
+      pendingStopRef.current = false;
+      admittedReplyIdRef.current = null;
       if (settlesRequestKey(error)) settleIntent(identity);
       applyState((previous) => ({
         ...previous,
         messages: previous.messages.filter((entry) => entry.message_id !== optimisticId),
         selectedHeadId: previousSelected ?? previous.defaultHeadId,
         pendingAdmission: false,
+        stopState: 'idle',
         failure: failureFor(error),
       }));
       throw asNotSent(error);
@@ -539,6 +586,13 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     // reloads while it is in flight, reload must land on the thread rather than
     // restoring the old draft identity with its request key already settled.
     if (wasDraft) onAdmittedRef.current?.();
+    if (pendingStopRef.current) {
+      // Stop was clicked before the receipt named the reply. The receipt is the
+      // first point a durable Stop POST can be addressed, so send it now.
+      pendingStopRef.current = false;
+      const replyId = admittedReplyIdRef.current;
+      if (replyId !== null) await requestStop(replyId);
+    }
     // The receipt: keep the optimistic echo and the runtime's typing placeholder
     // until the accepted snapshot read lands. `loadHistory` installs the accepted
     // user/assistant messages (and clears ephemeral) in one state update; only
@@ -560,7 +614,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
         pendingAdmission: false,
       };
     });
-  }, [applyState, clients, intentIdentity, loadHistory, threadId]);
+  }, [applyState, clients, intentIdentity, loadHistory, requestStop, threadId]);
 
   const handleEdit = useCallback(async (message: AppendMessage): Promise<void> => {
     const sourceId = message.sourceId;
@@ -620,30 +674,21 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
 
   const handleCancel = useCallback(async (): Promise<void> => {
     const active = findActiveReply(stateRef.current.messages);
-    if (active === null) return;
-    applyState((previous) => ({ ...previous, stopState: 'stopping' }));
-    try {
-      // Stop POST first; only the server's terminal answer ends the local read.
-      // Stop never cancels an accepted Service effect.
-      const receipt = await clients.messages.stopReply(active.replyId);
-      applyState((previous) => {
-        const merged = applyReplyView(previous.messages, {
-          reply_id: receipt.reply_id,
-          conversation_id: receipt.conversation_id,
-          message: receipt.message,
-        });
-        return {
-          ...previous,
-          messages: merged.applied ? merged.messages : previous.messages,
-          stopState: 'idle',
-          failure: { kind: 'none' },
-        };
-      });
-      await loadHistory({ resetSelection: false });
-    } catch (error) {
-      applyState((previous) => ({ ...previous, stopState: 'failed', failure: failureFor(error) }));
+    if (active !== null) {
+      await requestStop(active.replyId);
+      return;
     }
-  }, [applyState, clients, loadHistory]);
+    if (!stateRef.current.pendingAdmission) return;
+    const admittedReplyId = admittedReplyIdRef.current;
+    if (admittedReplyId !== null) {
+      await requestStop(admittedReplyId);
+      return;
+    }
+    // The receipt has not named a reply yet. Queue one explicit Stop; handleNew
+    // sends it immediately after the receipt and clears it on a definite refusal.
+    pendingStopRef.current = true;
+    applyState((previous) => ({ ...previous, stopState: 'stopping' }));
+  }, [applyState, requestStop]);
 
   const sendSelectionChoice = useCallback(async (
     selection: VtoSelectionRequest,
@@ -734,10 +779,18 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
               applyState((previous) => {
                 const base = previous.ephemeral?.replyId === event.reply_id
                   ? previous.ephemeral
-                  : { replyId: event.reply_id, text: '', tools: [] };
+                  : { replyId: event.reply_id, text: '', tools: [], events: [] };
+                const events: readonly EphemeralStreamEvent[] = base.events ?? [
+                  ...base.tools.map((tool): EphemeralStreamEvent => ({ type: 'tool', tool })),
+                  ...(base.text === '' ? [] : [{ type: 'text' as const, text: base.text }]),
+                ];
+                const last = events.at(-1);
+                const nextEvents: readonly EphemeralStreamEvent[] = last?.type === 'text'
+                  ? [...events.slice(0, -1), { type: 'text', text: last.text + event.text }]
+                  : [...events, { type: 'text', text: event.text }];
                 return {
                   ...previous,
-                  ephemeral: { ...base, text: base.text + event.text },
+                  ephemeral: { ...base, text: base.text + event.text, events: nextEvents },
                 };
               });
             },
@@ -746,18 +799,42 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
               applyState((previous) => {
                 const base = previous.ephemeral?.replyId === event.reply_id
                   ? previous.ephemeral
-                  : { replyId: event.reply_id, text: '', tools: [] };
+                  : { replyId: event.reply_id, text: '', tools: [], events: [] };
+                const events: readonly EphemeralStreamEvent[] = base.events ?? [
+                  ...base.tools.map((tool): EphemeralStreamEvent => ({ type: 'tool', tool })),
+                  ...(base.text === '' ? [] : [{ type: 'text' as const, text: base.text }]),
+                ];
                 const tools = [...base.tools];
                 const index = tools.findIndex((tool) => tool.tool_call_id === event.tool_call_id);
+                const existing = index >= 0 ? tools[index] : undefined;
                 const nextTool = {
                   tool_call_id: event.tool_call_id,
                   name: event.name,
                   done: event.phase === 'end',
                   ok: event.phase === 'end' ? event.ok : null,
+                  ...(event.images === undefined ? {} : { images: event.images }),
+                  ...(event.subagent_type !== undefined
+                    ? { subagent_type: event.subagent_type }
+                    : existing?.subagent_type === undefined ? {} : { subagent_type: existing.subagent_type }),
+                  ...(event.title !== undefined
+                    ? { title: event.title }
+                    : existing?.title === undefined ? {} : { title: existing.title }),
+                  ...(event.description !== undefined
+                    ? { description: event.description }
+                    : existing?.description === undefined ? {} : { description: existing.description }),
                 };
                 if (index >= 0) tools[index] = nextTool;
                 else tools.push(nextTool);
-                return { ...previous, ephemeral: { ...base, tools } };
+                let replaced = false;
+                const nextEvents = events.map((entry): EphemeralStreamEvent => {
+                  if (entry.type === 'tool' && entry.tool.tool_call_id === event.tool_call_id) {
+                    replaced = true;
+                    return { type: 'tool', tool: nextTool };
+                  }
+                  return entry;
+                });
+                if (!replaced) nextEvents.push({ type: 'tool', tool: nextTool });
+                return { ...previous, ephemeral: { ...base, tools, events: nextEvents } };
               });
             },
             onDone: () => {
@@ -836,8 +913,9 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     const next: ExternalStoreAdapter = {
       messageRepository,
       setMessages,
+      isLoading: state.loading && hasConversationRef.current,
       isRunning,
-      isSendDisabled: state.loading,
+      isSendDisabled: state.loading || blocksSend(state.failure),
       onNew: handleNew,
       onEdit: handleEdit,
       onReload: handleReload,
@@ -865,6 +943,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     isRunning,
     messageRepository,
     setMessages,
+    state.failure,
     state.loading,
     suggestions,
   ]);

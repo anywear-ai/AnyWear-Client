@@ -142,8 +142,15 @@ class FakeServer {
     this.enqueue('delta', { reply_id: replyId, text });
   }
 
-  tool(replyId: string, phase: 'start' | 'end', name: string, toolCallId = 'call-1', ok: boolean | null = null): void {
-    this.enqueue('tool', { reply_id: replyId, phase, tool_call_id: toolCallId, name, ok });
+  tool(
+    replyId: string,
+    phase: 'start' | 'end',
+    name: string,
+    toolCallId = 'call-1',
+    ok: boolean | null = null,
+    extra: Record<string, unknown> = {},
+  ): void {
+    this.enqueue('tool', { reply_id: replyId, phase, tool_call_id: toolCallId, name, ok, ...extra });
   }
 
   status(replyId: string, status: string, terminal: boolean): void {
@@ -568,6 +575,84 @@ describe('#559 conversation host over the real pinned runtime', () => {
     expect(conversation().runtime.thread.getState().messages.at(-1)?.status).toEqual({ type: 'complete', reason: 'stop' });
     expect(conversation().runtime.thread.getState().messages.at(-1)?.content)
       .toEqual([{ type: 'text', text: 'Committed' }]);
+  });
+
+  it('keeps ephemeral text/tool arrival order and task start title/description before accepted settlement', async () => {
+    const server = new FakeServer();
+    server.messages = [
+      textView('u1', 'user', 'Hello'),
+      view({
+        message_id: 'a1',
+        role: 'assistant',
+        parent_id: 'u1',
+        status: 'running',
+        reply_id: 'r1',
+        version: 1,
+        parts: [],
+      }),
+    ];
+    server.defaultHeadId = 'a1';
+    const { conversation } = boot(server);
+    await waitFor(() => expect(server.stream).not.toBeNull());
+    const content = () => conversation().runtime.thread.getState().messages.at(-1)?.content as readonly Record<string, unknown>[] | undefined;
+
+    act(() => {
+      server.delta('r1', 'Before tool.');
+      server.tool('r1', 'start', 'task', 'call-task', null, {
+        subagent_type: 'wardrobe_scout',
+        description: 'Find wardrobe facts',
+      });
+    });
+    await waitFor(() => expect(content()?.map((part) => part.type)).toEqual(['text', 'tool-call']));
+    expect(content()?.[0]).toEqual({ type: 'text', text: 'Before tool.' });
+    expect(content()?.[1]).toMatchObject({
+      type: 'tool-call',
+      toolName: 'task',
+      toolCallId: 'stream:call-task',
+      args: {
+        title: 'Find wardrobe facts',
+        task_id: 'call-task',
+        subagent_type: 'wardrobe_scout',
+      },
+    });
+
+    act(() => {
+      server.delta('r1', ' After tool.');
+      server.tool('r1', 'start', 'query_wardrobe', 'call-weather', null);
+    });
+    await waitFor(() => expect(content()?.map((part) => part.type))
+      .toEqual(['text', 'tool-call', 'text', 'tool-call']));
+    expect(content()?.[2]).toEqual({ type: 'text', text: ' After tool.' });
+    expect(content()?.[3]).toMatchObject({ type: 'tool-call', toolName: 'query_wardrobe' });
+
+    const target = server.messages.at(-1);
+    if (target === undefined) throw new Error('the running reply was not found');
+    server.setMessage({
+      ...target,
+      parts: [
+        { type: 'text', text: 'Before tool. After tool.' },
+        {
+          type: 'task_card',
+          task_id: 'call-task',
+          title: 'Find wardrobe facts',
+          subagent_type: 'wardrobe_scout',
+          state: 'done',
+          children: [{ role: 'assistant', text: 'Two coats.', state: 'done' }],
+        },
+      ],
+    });
+    act(() => { server.completeReply(); });
+    await waitFor(() => expect(conversation().isRunning).toBe(false));
+    await waitFor(() => expect(content()?.map((part) => part.type)).toEqual(['text', 'tool-call']));
+    expect(content()?.[1]).toMatchObject({
+      type: 'tool-call',
+      toolName: 'task',
+      args: {
+        title: 'Find wardrobe facts',
+        task_id: 'call-task',
+        subagent_type: 'wardrobe_scout',
+      },
+    });
   });
 
   it('shows an optimistic echo then replaces it without duplication on the admission receipt', async () => {
@@ -1141,7 +1226,24 @@ describe('#559 conversation host over the real pinned runtime', () => {
     const server = new FakeServer();
     server.messages = [
       textView('u1', 'user', 'Question'),
-      textView('a1', 'assistant', 'Partial', { parent_id: 'u1', reply_id: 'r1', status: 'running', version: 2 }),
+      view({
+        message_id: 'a1',
+        role: 'assistant',
+        parent_id: 'u1',
+        reply_id: 'r1',
+        status: 'running',
+        version: 2,
+        parts: [
+          { type: 'text', text: 'Partial answer' },
+          {
+            type: 'tool_call',
+            tool_call_id: 'partial-call',
+            name: 'query_wardrobe',
+            args: { tag: 'rain' },
+            args_truncated: false,
+          },
+        ],
+      }),
     ];
     server.defaultHeadId = 'a1';
     server.stopGate = deferred();
@@ -1155,6 +1257,11 @@ describe('#559 conversation host over the real pinned runtime', () => {
     expect(server.stream?.aborted).toBe(false);
     expect(conversation().isRunning).toBe(true);
     expect(conversation().stopState).toBe('stopping');
+    expect(conversation().runtime.thread.getState().messages.at(-1)?.content)
+      .toEqual(expect.arrayContaining([
+        { type: 'text', text: 'Partial answer' },
+        expect.objectContaining({ type: 'tool-call', toolName: 'query_wardrobe' }),
+      ]));
 
     await act(async () => {
       server.stopGate?.resolve();
@@ -1164,7 +1271,75 @@ describe('#559 conversation host over the real pinned runtime', () => {
     await waitFor(() => expect(server.stream?.aborted).toBe(true));
     expect(conversation().runtime.thread.getState().messages.at(-1)?.status)
       .toEqual({ type: 'incomplete', reason: 'cancelled' });
+    expect(conversation().runtime.thread.getState().messages.at(-1)?.content)
+      .toEqual(expect.arrayContaining([
+        { type: 'text', text: 'Partial answer' },
+        expect.objectContaining({ type: 'tool-call', toolName: 'query_wardrobe' }),
+      ]));
     expect(server.calls.some((call) => call.path.includes('/vto/') || call.path.includes('/wardrobe/'))).toBe(false);
+  });
+
+  it('queues Stop during a gated admission and POSTs it to the reply id from the receipt', async () => {
+    const server = new FakeServer();
+    server.postGate = deferred();
+    const { conversation } = boot(server);
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    conversation().runtime.thread.composer.setText('Stop before receipt');
+    await act(async () => {
+      conversation().runtime.thread.composer.send();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(server.calls.some((call) => call.method === 'POST' && call.key !== null)).toBe(true));
+    expect(conversation().isRunning).toBe(true);
+
+    act(() => { conversation().runtime.thread.cancelRun(); });
+    await waitFor(() => expect(conversation().stopState).toBe('stopping'));
+    expect(server.calls.some((call) => call.method === 'POST' && call.path.endsWith('/stop'))).toBe(false);
+    expect(server.stream).toBeNull();
+
+    await act(async () => {
+      server.postGate?.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(server.calls.some((call) => call.method === 'POST' && call.path.endsWith('/stop'))).toBe(true));
+    const assistant = server.messages.at(-1);
+    if (assistant === undefined || assistant.reply_id === null) throw new Error('the admitted reply was not found');
+    const stopCalls = server.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/stop'));
+    expect(stopCalls).toHaveLength(1);
+    expect(stopCalls[0]?.path).toBe(`/chat/replies/${assistant.reply_id}/stop`);
+    await waitFor(() => expect(conversation().isRunning).toBe(false));
+    await waitFor(() => expect(conversation().stopState).toBe('idle'));
+    const tail = conversation().runtime.thread.getState().messages.at(-1);
+    expect(tail?.role).toBe('assistant');
+    expect(tail?.status).toEqual({ type: 'incomplete', reason: 'cancelled' });
+    expect(server.streamRequests).toBe(0);
+  });
+
+  it('clears a queued Stop when the admission fails and never sends Stop for nothing', async () => {
+    const server = new FakeServer();
+    server.postGate = deferred();
+    server.postError = { status: 400, body: { error: 'invalid_request' } };
+    const { conversation } = boot(server);
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    conversation().runtime.thread.composer.setText('Refused while stopping');
+    await act(async () => {
+      conversation().runtime.thread.composer.send();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(server.calls.some((call) => call.method === 'POST' && call.key !== null)).toBe(true));
+    act(() => { conversation().runtime.thread.cancelRun(); });
+    await waitFor(() => expect(conversation().stopState).toBe('stopping'));
+    expect(server.calls.some((call) => call.method === 'POST' && call.path.endsWith('/stop'))).toBe(false);
+
+    await act(async () => {
+      server.postGate?.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(conversation().failure.kind).toBe('invalid'));
+    expect(conversation().isRunning).toBe(false);
+    expect(conversation().stopState).toBe('idle');
+    expect(server.calls.some((call) => call.method === 'POST' && call.path.endsWith('/stop'))).toBe(false);
+    expect(conversation().runtime.thread.getState().messages).toEqual([]);
   });
 
   it('Edits the accepted user message sourceId into a new sibling branch, retaining the old branch', async () => {
@@ -1266,5 +1441,80 @@ describe('#559 conversation host over the real pinned runtime', () => {
     await waitFor(() => expect(onMissing).toHaveBeenCalledTimes(1));
     expect(conversation().runtime.thread.getState().messages).toEqual([]);
     expect(conversation().failure).toEqual({ kind: 'none' });
+  });
+
+  it('reports the initial existing-thread history read as loading until the accepted snapshot arrives', async () => {
+    const server = initialState();
+    const gate = deferred();
+    server.historyGate = gate;
+    const { conversation } = boot(server);
+    await waitFor(() => expect(server.historyReads).toBe(1));
+    expect(conversation().loaded).toBe(false);
+    expect(conversation().runtime.thread.getState().isLoading).toBe(true);
+    expect(conversation().runtime.thread.getState().messages).toEqual([]);
+
+    gate.resolve();
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    expect(conversation().runtime.thread.getState().isLoading).toBe(false);
+    expect(conversation().runtime.thread.getState().messages.map((message) => message.id).slice(0, 2))
+      .toEqual(['u1', 'a2']);
+  });
+
+  it('surfaces failed and expired accepted replies through the reply-failure banner state', async () => {
+    for (const status of ['failed', 'expired'] as const) {
+      const server = new FakeServer();
+      server.messages = [
+        textView('u1', 'user', 'Question'),
+        view({
+          message_id: 'a1',
+          role: 'assistant',
+          parent_id: 'u1',
+          status,
+          parts: [{ type: 'text', text: 'Partial answer before failure' }],
+          reply_id: 'r1',
+          version: 2,
+        }),
+      ];
+      server.defaultHeadId = 'a1';
+      const { rendered, conversation } = boot(server);
+      await waitFor(() => expect(conversation().loaded).toBe(true));
+      expect(conversation().failure).toEqual({ kind: 'failed' });
+      expect(conversation().runtime.thread.getState().messages.at(-1)?.status)
+        .toEqual({ type: 'incomplete', reason: 'error' });
+      expect(conversation().runtime.thread.getState().isSendDisabled).toBe(false);
+      rendered.unmount();
+    }
+  });
+
+  it('disables send for a hard client-version refusal while ordinary send failures remain retryable', async () => {
+    const server = initialState();
+    const { conversation } = boot(server);
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    server.postError = {
+      status: 400,
+      body: {
+        error: 'CLIENT_VERSION_UNSUPPORTED',
+        minimum_client_version: 29,
+        received_client_version: 28,
+      },
+    };
+    conversation().runtime.thread.composer.setText('Blocked by the version floor');
+    await act(async () => {
+      conversation().runtime.thread.composer.send();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(conversation().failure).toMatchObject({ kind: 'refusal' }));
+    expect(conversation().runtime.thread.getState().isSendDisabled).toBe(true);
+
+    server.postError = { status: 400, body: { error: 'invalid_request' } };
+    conversation().clearFailure();
+    await waitFor(() => expect(conversation().runtime.thread.getState().isSendDisabled).toBe(false));
+    conversation().runtime.thread.composer.setText('Ordinary retry');
+    await act(async () => {
+      conversation().runtime.thread.composer.send();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(conversation().failure).toMatchObject({ kind: 'invalid' }));
+    expect(conversation().runtime.thread.getState().isSendDisabled).toBe(false);
   });
 });

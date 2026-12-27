@@ -115,6 +115,57 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
     });
   });
 
+  it('maps an accepted image_activity after its tool_call/tool_result as native anywear.image data', () => {
+    const images = [
+      { image_id: '77777777-7777-4777-8777-777777777777', item_id: '11111111-1111-4111-8111-111111111111', name: 'Wool coat' },
+      { image_id: '88888888-8888-4888-8888-888888888888', item_id: '22222222-2222-4222-8222-222222222222', name: 'Leather boots' },
+      { image_id: '99999999-9999-4999-8999-999999999999', item_id: '33333333-3333-4333-8333-333333333333', name: 'Silk scarf' },
+      { image_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', item_id: '44444444-4444-4444-8444-444444444444', name: 'Cotton shirt' },
+    ];
+    const content = toThreadMessageLike(base({
+      parts: [
+        { type: 'text', text: 'Here are four pieces from your wardrobe.' },
+        {
+          type: 'tool_call',
+          tool_call_id: 'call-images',
+          name: 'show_wardrobe_images',
+          args: { limit: 4 },
+          args_truncated: false,
+        },
+        {
+          type: 'tool_result',
+          tool_call_id: 'call-images',
+          name: 'show_wardrobe_images',
+          text: '{"ok":true,"value":{"images":[]}}',
+          state: 'done',
+        },
+        { type: 'image_activity', images },
+        { type: 'text', text: 'Wear them together.' },
+      ],
+    })).content as readonly Record<string, unknown>[];
+    expect(content.map((part) => part.type)).toEqual(['text', 'tool-call', 'data', 'text']);
+    expect(content[1]).toMatchObject({
+      type: 'tool-call',
+      toolName: 'show_wardrobe_images',
+      toolCallId: 'call-images',
+      result: '{"ok":true,"value":{"images":[]}}',
+    });
+    expect(content[2]).toEqual({
+      type: 'data',
+      name: ANYWEAR_IMAGE_DATA_PART,
+      data: {
+        images: [
+          { imageId: images[0]!.image_id, itemId: images[0]!.item_id, name: 'Wool coat' },
+          { imageId: images[1]!.image_id, itemId: images[1]!.item_id, name: 'Leather boots' },
+          { imageId: images[2]!.image_id, itemId: images[2]!.item_id, name: 'Silk scarf' },
+          { imageId: images[3]!.image_id, itemId: images[3]!.item_id, name: 'Cotton shirt' },
+        ],
+      },
+    });
+    expect(content[3]).toEqual({ type: 'text', text: 'Wear them together.' });
+    expect(JSON.stringify(content)).not.toContain('https://');
+  });
+
   it('passes the optional bounded subagent_type into the task tool-call args', () => {
     const like = toThreadMessageLike(base({
       parts: [{
@@ -268,6 +319,123 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
     expect(accepted[1]!.parts).toEqual([{ type: 'text', text: 'Committed' }]);
     const other = toBranchableItems(accepted, { replyId: 'other', text: 'leak', tools: [] });
     expect(JSON.stringify(other[1]!.message.content)).not.toContain('leak');
+  });
+
+  it('renders streamed show_wardrobe_images refs after their completed tool-call and replaces them without loss on accepted history', () => {
+    const images = [
+      { image_id: '77777777-7777-4777-8777-777777777777', item_id: '11111111-1111-4111-8111-111111111111', name: 'Wool coat' },
+      { image_id: '88888888-8888-4888-8888-888888888888', item_id: '22222222-2222-4222-8222-222222222222', name: 'Leather boots' },
+    ];
+    const accepted = base({ message_id: 'a1', status: 'running', parts: [] });
+    const items = toBranchableItems([accepted], {
+      replyId: 'a1',
+      text: '',
+      tools: [
+        { tool_call_id: 'weather', name: 'get_weather', done: true, ok: true },
+        { tool_call_id: 'images', name: 'show_wardrobe_images', done: true, ok: true, images },
+        { tool_call_id: 'wardrobe', name: 'query_wardrobe', done: false, ok: null },
+      ],
+    });
+    const streamed = items[0]!.message.content as readonly Record<string, unknown>[];
+    expect(streamed.map((part) => part.type)).toEqual(['tool-call', 'tool-call', 'data', 'tool-call']);
+    expect(streamed[1]).toMatchObject({
+      type: 'tool-call',
+      toolName: 'show_wardrobe_images',
+      toolCallId: 'stream:images',
+      result: 'done',
+    });
+    expect(streamed[2]).toEqual({
+      type: 'data',
+      name: ANYWEAR_IMAGE_DATA_PART,
+      data: {
+        images: [
+          { imageId: images[0]!.image_id, itemId: images[0]!.item_id, name: 'Wool coat' },
+          { imageId: images[1]!.image_id, itemId: images[1]!.item_id, name: 'Leather boots' },
+        ],
+      },
+    });
+    expect(streamed[3]).toMatchObject({
+      type: 'tool-call',
+      toolName: 'query_wardrobe',
+      toolCallId: 'stream:wardrobe',
+    });
+    expect(JSON.stringify(streamed)).not.toContain('https://');
+
+    const acceptedView = base({
+      message_id: 'a1',
+      status: 'complete',
+      parts: [
+        {
+          type: 'tool_call',
+          tool_call_id: 'images',
+          name: 'show_wardrobe_images',
+          args: {},
+          args_truncated: false,
+        },
+        {
+          type: 'tool_result',
+          tool_call_id: 'images',
+          name: 'show_wardrobe_images',
+          text: '{"ok":true}',
+          state: 'done',
+        },
+        { type: 'image_activity', images },
+      ],
+    });
+    const hydrated = toThreadMessageLike(acceptedView).content as readonly Record<string, unknown>[];
+    expect(hydrated.map((part) => part.type)).toEqual(['tool-call', 'data']);
+    expect(hydrated.filter((part) => part.type === 'data')).toHaveLength(1);
+    expect(hydrated[1]).toMatchObject({
+      type: 'data',
+      name: ANYWEAR_IMAGE_DATA_PART,
+      data: { images: [{ imageId: images[0]!.image_id }, { imageId: images[1]!.image_id }] },
+    });
+  });
+
+  it('renders ephemeral text and tools in arrival order and uses task start description/subagent hints', () => {
+    const accepted = base({ message_id: 'a1', status: 'running', parts: [] });
+    const items = toBranchableItems([accepted], {
+      replyId: 'a1',
+      text: 'Before tool. After tool.',
+      tools: [
+        { tool_call_id: 'task-1', name: 'task', done: false, ok: null, subagent_type: 'wardrobe_scout', description: 'Find wardrobe facts' },
+        { tool_call_id: 'weather', name: 'get_weather', done: false, ok: null },
+      ],
+      events: [
+        { type: 'text', text: 'Before tool.' },
+        {
+          type: 'tool',
+          tool: {
+            tool_call_id: 'task-1',
+            name: 'task',
+            done: false,
+            ok: null,
+            subagent_type: 'wardrobe_scout',
+            description: 'Find wardrobe facts',
+          },
+        },
+        { type: 'text', text: ' After tool.' },
+        {
+          type: 'tool',
+          tool: { tool_call_id: 'weather', name: 'get_weather', done: false, ok: null },
+        },
+      ],
+    });
+    const content = items[0]!.message.content as readonly Record<string, unknown>[];
+    expect(content.map((part) => part.type)).toEqual(['text', 'tool-call', 'text', 'tool-call']);
+    expect(content[0]).toEqual({ type: 'text', text: 'Before tool.' });
+    expect(content[1]).toMatchObject({
+      type: 'tool-call',
+      toolName: 'task',
+      toolCallId: 'stream:task-1',
+      args: {
+        title: 'Find wardrobe facts',
+        task_id: 'task-1',
+        subagent_type: 'wardrobe_scout',
+      },
+    });
+    expect(content[2]).toEqual({ type: 'text', text: ' After tool.' });
+    expect(content[3]).toMatchObject({ type: 'tool-call', toolName: 'get_weather' });
   });
 
   it('applies a committed reply snapshot unless it is older than the loaded one', () => {

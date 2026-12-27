@@ -97,6 +97,56 @@ type HistoryLoadOutcome = 'loaded' | 'superseded' | 'missing' | 'snapshot_change
 
 const OPTIMISTIC_MESSAGE_PREFIX = 'optimistic:';
 
+interface MessageViewAliases {
+  readonly acceptedToView: Map<string, string>;
+  readonly viewToAccepted: Map<string, string>;
+}
+
+function createMessageViewAliases(): MessageViewAliases {
+  return { acceptedToView: new Map(), viewToAccepted: new Map() };
+}
+
+/**
+ * The optimistic echo is keyed by its stable request key, while the receipt and
+ * every accepted snapshot name the same user turn by the server-minted id.
+ * Remember the first view id for that accepted id so the pinned runtime can
+ * reconcile the existing user bubble in place instead of unmounting it. A full
+ * reload is a fresh mount and naturally uses the accepted ids.
+ */
+function rememberMessageViewAlias(
+  aliases: MessageViewAliases,
+  acceptedId: string,
+  viewId: string,
+): void {
+  if (acceptedId === '' || acceptedId === viewId) return;
+  if (aliases.acceptedToView.has(acceptedId)) return;
+  aliases.acceptedToView.set(acceptedId, viewId);
+  aliases.viewToAccepted.set(viewId, acceptedId);
+}
+
+function viewIdForAcceptedId(aliases: MessageViewAliases, acceptedId: string): string {
+  return aliases.acceptedToView.get(acceptedId) ?? acceptedId;
+}
+
+function acceptedIdForViewId(aliases: MessageViewAliases, viewId: string): string {
+  return aliases.viewToAccepted.get(viewId) ?? viewId;
+}
+
+/** Project accepted history onto stable view ids and parent links for branchable items. */
+function withMessageViewAliases(
+  messages: readonly ChatMessageView[],
+  aliases: MessageViewAliases,
+): readonly ChatMessageView[] {
+  return messages.map((message) => {
+    const messageId = viewIdForAcceptedId(aliases, message.message_id);
+    const parentId = message.parent_id === null
+      ? null
+      : viewIdForAcceptedId(aliases, message.parent_id);
+    if (messageId === message.message_id && parentId === message.parent_id) return message;
+    return { ...message, message_id: messageId, parent_id: parentId };
+  });
+}
+
 /**
  * A terminal history read (success or failure) ends the transient optimistic
  * admission echo. In particular a newer read may supersede the post-send read:
@@ -270,6 +320,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
   }, []);
 
   const hasConversationRef = useRef(!options.isDraft);
+  const viewAliasesRef = useRef<MessageViewAliases>(createMessageViewAliases());
   const loadGeneration = useRef(0);
   const onMissingThreadRef = useRef(options.onMissingThread);
   const onAdmittedRef = useRef(options.onAdmitted);
@@ -393,16 +444,19 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
         return 'failed';
       }
       applyState((previous) => {
-        const stillExists = loadOptions.resetSelection
-          ? false
-          : previous.selectedHeadId !== null
-            && collected.some((message) => message.message_id === previous.selectedHeadId);
+        const previousSelected = previous.selectedHeadId;
+        const previousSelectedAcceptedId = previousSelected === null || previous.pendingAdmission
+          ? previousSelected
+          : acceptedIdForViewId(viewAliasesRef.current, previousSelected);
+        const stillExists = !loadOptions.resetSelection
+          && previousSelectedAcceptedId !== null
+          && collected.some((message) => message.message_id === previousSelectedAcceptedId);
         return {
           ...previous,
           messages: collected,
           viewCheckpointId,
           defaultHeadId,
-          selectedHeadId: stillExists ? previous.selectedHeadId : defaultHeadId,
+          selectedHeadId: stillExists ? previousSelected : defaultHeadId,
           loaded: true,
           loading: false,
           pendingAdmission: false,
@@ -430,7 +484,12 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     const previousSelected = stateRef.current.selectedHeadId;
     // Only an accepted complete assistant message is a completed-memory
     // checkpoint; anything else is an explicit root send from the baseline.
-    const parentId = completedAssistantParent(stateRef.current.messages, message.parentId);
+    const parentId = completedAssistantParent(
+      stateRef.current.messages,
+      message.parentId === null || message.parentId === undefined
+        ? message.parentId
+        : acceptedIdForViewId(viewAliasesRef.current, message.parentId),
+    );
     const identity = intentIdentity('send', parentId, parts);
     const key = requestKeyForIntent(identity);
     const optimisticId = `${OPTIMISTIC_MESSAGE_PREFIX}${key}`;
@@ -458,7 +517,8 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
       ephemeral: null,
     }));
     try {
-      await withTransportRetry(() => clients.messages.postMessage(threadId, { parentId, parts }, key));
+      const receipt = await withTransportRetry(() => clients.messages.postMessage(threadId, { parentId, parts }, key));
+      rememberMessageViewAlias(viewAliasesRef.current, receipt.user_message_id, optimisticId);
     } catch (error) {
       if (settlesRequestKey(error)) settleIntent(identity);
       applyState((previous) => ({
@@ -505,7 +565,10 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
   const handleEdit = useCallback(async (message: AppendMessage): Promise<void> => {
     const sourceId = message.sourceId;
     if (typeof sourceId !== 'string' || sourceId === '') throw new Error('Edit is missing its source message');
-    const target = userMessageTargetForEdit(stateRef.current.messages, sourceId);
+    const target = userMessageTargetForEdit(
+      stateRef.current.messages,
+      acceptedIdForViewId(viewAliasesRef.current, sourceId),
+    );
     if (target === null) {
       applyState((previous) => ({ ...previous, failure: { kind: 'failed' } }));
       throw new Error('Edit target is not an accepted user message');
@@ -530,7 +593,10 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     config: { readonly sourceId?: string | null },
   ): Promise<void> => {
     void parentId;
-    const target = userMessageTargetForReload(stateRef.current.messages, config.sourceId);
+    const sourceId = config.sourceId === null || config.sourceId === undefined
+      ? config.sourceId
+      : acceptedIdForViewId(viewAliasesRef.current, config.sourceId);
+    const target = userMessageTargetForReload(stateRef.current.messages, sourceId);
     if (target === null) {
       applyState((previous) => ({ ...previous, failure: { kind: 'failed' } }));
       return;
@@ -587,7 +653,10 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
       ? { outfit_id: selection.outfit_id }
       : { wearable_item_ids: [...selection.wearable_item_ids] };
     const parts: ChatMessagePart[] = [{ type: 'selection_choice', kind: 'vto.start', payload }];
-    const parentId = completedAssistantParent(stateRef.current.messages, parentMessageId);
+    const parentId = completedAssistantParent(
+      stateRef.current.messages,
+      acceptedIdForViewId(viewAliasesRef.current, parentMessageId),
+    );
     const identity = intentIdentity('send', parentId, parts);
     const key = requestKeyForIntent(identity);
     try {
@@ -735,14 +804,24 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     onRunningChangeRef.current?.(isRunning);
   }, [isRunning]);
 
-  const items = useMemo<readonly { message: ThreadMessageLike; parentId: string | null }[]>(
-    () => toBranchableItems(state.messages, state.ephemeral),
-    [state.messages, state.ephemeral],
+  const viewMessages = useMemo(
+    () => withMessageViewAliases(state.messages, viewAliasesRef.current),
+    [state.messages],
   );
-  const selectedHeadId = state.selectedHeadId !== null
-    && items.some((item) => item.message.id === state.selectedHeadId)
-    ? state.selectedHeadId
-    : state.defaultHeadId;
+  const items = useMemo<readonly { message: ThreadMessageLike; parentId: string | null }[]>(
+    () => toBranchableItems(viewMessages, state.ephemeral),
+    [viewMessages, state.ephemeral],
+  );
+  const selectedViewCandidate = state.selectedHeadId === null
+    ? null
+    : viewIdForAcceptedId(viewAliasesRef.current, state.selectedHeadId);
+  const defaultViewHeadId = state.defaultHeadId === null
+    ? null
+    : viewIdForAcceptedId(viewAliasesRef.current, state.defaultHeadId);
+  const selectedHeadId = selectedViewCandidate !== null
+    && items.some((item) => item.message.id === selectedViewCandidate)
+    ? selectedViewCandidate
+    : defaultViewHeadId;
   const messageRepository = useMemo(
     () => ExportedMessageRepository.fromBranchableArray(items, {
       headId: selectedHeadId ?? undefined,

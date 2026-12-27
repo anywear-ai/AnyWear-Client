@@ -17,6 +17,10 @@ interface DraftFrameSample {
   readonly indicator: boolean;
   readonly text: string;
   readonly nonEmpty: boolean;
+  readonly lastUserId: string | null;
+  readonly userNodeKey: number | null;
+  readonly userText: string;
+  readonly userNonEmpty: boolean;
 }
 
 type DraftSampleWindow = Window & { __draftSamples: DraftFrameSample[] };
@@ -24,6 +28,8 @@ type DraftSampleWindow = Window & { __draftSamples: DraftFrameSample[] };
 async function installSampler(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const samples: DraftFrameSample[] = [];
+    const userNodes = new WeakMap<Element, number>();
+    let nextUserNodeKey = 1;
     (window as unknown as DraftSampleWindow).__draftSamples = samples;
     const tick = (): void => {
       const roots = Array.from(
@@ -32,17 +38,87 @@ async function installSampler(page: Page): Promise<void> {
       const last = roots.at(-1);
       const text = (last?.textContent ?? '').replaceAll('●', '').trim();
       const indicator = Boolean(last?.querySelector('[data-slot="aui_assistant-message-indicator"]'));
+      const userRoots = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-slot="aui_user-message-root"]'),
+      );
+      const lastUser = userRoots.at(-1);
+      let userNodeKey: number | null = null;
+      if (lastUser !== undefined) {
+        const existing = userNodes.get(lastUser);
+        if (existing === undefined) {
+          userNodeKey = nextUserNodeKey;
+          nextUserNodeKey += 1;
+          userNodes.set(lastUser, userNodeKey);
+        } else {
+          userNodeKey = existing;
+        }
+      }
+      const userText = (lastUser?.querySelector('.aui-user-message-content')?.textContent ?? '').trim();
       samples.push({
         count: document.querySelectorAll('[data-message-id]').length,
         lastAssistantId: last?.getAttribute('data-message-id') ?? null,
         indicator,
         text: text.slice(0, 120),
         nonEmpty: indicator || text.length > 0,
+        lastUserId: lastUser?.getAttribute('data-message-id') ?? null,
+        userNodeKey,
+        userText: userText.slice(0, 120),
+        userNonEmpty: userText.length > 0,
       });
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
   });
+}
+
+function assertUserMessageStayedMounted(
+  samples: readonly DraftFrameSample[],
+  initialUserIds: ReadonlySet<string>,
+  requireOptimisticViewId = true,
+): void {
+  let seen = false;
+  let firstViewId: string | null = null;
+  let firstNodeKey: number | null = null;
+  let textSeen = false;
+  let firstFailure: DraftFrameSample | null = null;
+  let reason = '';
+  for (const sample of samples) {
+    const isNew = sample.lastUserId !== null && !initialUserIds.has(sample.lastUserId);
+    if (!seen) {
+      if (isNew) {
+        seen = true;
+        firstViewId = sample.lastUserId;
+        firstNodeKey = sample.userNodeKey;
+      }
+      continue;
+    }
+    if (!isNew || sample.lastUserId !== firstViewId) {
+      firstFailure = sample;
+      reason = `the user bubble view id changed from ${firstViewId} to ${sample.lastUserId}`;
+      break;
+    }
+    if (sample.userNodeKey === null || sample.userNodeKey !== firstNodeKey) {
+      firstFailure = sample;
+      reason = `the user bubble DOM node was replaced (${firstNodeKey} -> ${sample.userNodeKey})`;
+      break;
+    }
+    if (!sample.userNonEmpty) {
+      firstFailure = sample;
+      reason = 'the user bubble rendered empty';
+      break;
+    }
+    if (sample.userText.length > 0) textSeen = true;
+    if (textSeen && sample.userText.length === 0) {
+      firstFailure = sample;
+      reason = 'the user message text was cleared';
+      break;
+    }
+  }
+  expect(seen, 'the user bubble was observed').toBe(true);
+  if (requireOptimisticViewId) {
+    expect(firstViewId?.startsWith('optimistic:'), `stable view id was ${firstViewId}`).toBe(true);
+  }
+  expect(firstFailure, `${reason}: ${JSON.stringify(firstFailure)} (total=${samples.length})`).toBeNull();
 }
 
 function assertAssistantStayedVisible(samples: readonly DraftFrameSample[], initialAssistantIds: ReadonlySet<string>): void {
@@ -117,7 +193,7 @@ async function typeAndSend(page: Page, composer: ReturnType<Page['getByRole']>, 
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
 }
 
-async function openThreadAfterReload(page: Page, threadId: string): Promise<void> {
+async function openThreadAfterReload(page: Page, threadId: string, expectedUserText: string): Promise<void> {
   await page.getByRole('button', { name: 'Ask Stylist', exact: true }).click();
   const composer = page.getByRole('textbox', { name: 'Message input', exact: true });
   await expect(composer).toBeVisible({ timeout: 8_000 });
@@ -129,6 +205,7 @@ async function openThreadAfterReload(page: Page, threadId: string): Promise<void
   // Restored pending reply streams to its accepted terminal text.
   await expect(page.getByText(/Here is the new recommendation for your wardrobe/)).toBeVisible({ timeout: 8_000 });
   await expect(page.locator('[data-slot="aui_assistant-message-indicator"]')).toHaveCount(0, { timeout: 8_000 });
+  await expect(page.locator('[data-slot="aui_user-message-root"]').last()).toContainText(expectedUserText);
 }
 
 async function expectSecondSendUsesSameConversation(page: Page, threadId: string): Promise<void> {
@@ -205,6 +282,7 @@ test('draft first send persists the list-backed thread at the receipt, keeps the
   await page.waitForTimeout(250);
   const samples = await page.evaluate(() => (window as unknown as DraftSampleWindow).__draftSamples);
   assertAssistantStayedVisible(samples, new Set());
+  assertUserMessageStayedMounted(samples, new Set());
 });
 
 test('reload during the gated accepted history read lands on the thread and subsequent send uses the same conversation', async ({ page }, testInfo) => {
@@ -229,12 +307,13 @@ test('reload during the gated accepted history read lands on the thread and subs
   // controls are ungated; the fake-server state persists via its test-only
   // sessionStorage record.
   await page.reload();
-  await openThreadAfterReload(page, draftId);
+  await openThreadAfterReload(page, draftId, 'Send, then reload while history is slow');
   expect(await page.evaluate(() => window.__draftHandoffHarness.state.conversationId)).toBe(draftId);
   await screenshot(page, testInfo, '06-reloaded-on-thread');
   await page.waitForTimeout(250);
   const reloadSamples = await page.evaluate(() => (window as unknown as DraftSampleWindow).__draftSamples);
   assertAssistantStayedVisible(reloadSamples, new Set());
+  assertUserMessageStayedMounted(reloadSamples, new Set(), false);
   await expectSecondSendUsesSameConversation(page, draftId);
 });
 
@@ -258,10 +337,11 @@ test('a failed accepted history read still persists the thread; reload loads tha
   await screenshot(page, testInfo, '07-history-read-failed-thread-still-selected');
 
   await page.reload();
-  await openThreadAfterReload(page, draftId);
+  await openThreadAfterReload(page, draftId, 'Send, then the history read fails');
   await screenshot(page, testInfo, '08-reloaded-after-history-failure');
   await page.waitForTimeout(250);
   const reloadSamples = await page.evaluate(() => (window as unknown as DraftSampleWindow).__draftSamples);
   assertAssistantStayedVisible(reloadSamples, new Set());
+  assertUserMessageStayedMounted(reloadSamples, new Set(), false);
   await expectSecondSendUsesSameConversation(page, draftId);
 });

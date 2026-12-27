@@ -100,6 +100,7 @@ describe('ChatSessionBridge — subject activation and the exact capability gate
     expect(JSON.parse(localStorage.getItem(v5Key) ?? '{}')).toEqual({
       thinkingVisible: false,
       selectedThreadId: null,
+      draftThreadId: null,
     });
     expect(JSON.stringify(localStorage.getItem(v5Key))).not.toContain('snapshot');
     expect(JSON.stringify(localStorage.getItem(v5Key))).not.toContain(THREAD);

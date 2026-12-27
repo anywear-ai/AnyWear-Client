@@ -222,6 +222,7 @@ export default function StylistLayerHost() {
   const viewportWidth = useSyncExternalStore(subscribeViewportWidth, readViewportWidth, readViewportWidth);
   const subjectKey = useChatSessionStore((state) => state.subjectKey);
   const persistedSelected = useChatSessionStore((state) => state.selectedThreadId);
+  const persistedDraftThreadId = useChatSessionStore((state) => state.draftThreadId);
   const isPhone = useAppMode() === 'phone';
   const isPhoneRef = useRef(isPhone);
   useEffect(() => {
@@ -244,7 +245,7 @@ export default function StylistLayerHost() {
 
   const detailId = selection?.kind === 'thread'
     ? selection.id
-    : selection === null && missingThreadId === null
+    : selection === null && missingThreadId === null && persistedDraftThreadId === null
       ? persistedSelected
       : null;
   const detailQuery = useChatThreadDetail(subjectKey, detailId, everOpened);
@@ -253,6 +254,13 @@ export default function StylistLayerHost() {
   useEffect(() => {
     if (!everOpened) return;
     if (selection !== null || missingThreadId !== null) return;
+    // The active unsaved draft owns its UUID across reload. Restore it before
+    // looking at the persisted list-backed selection, the first listed thread
+    // or a fresh draft: its pending request key is filed under this UUID.
+    if (persistedDraftThreadId !== null) {
+      useChatLayerStore.getState().selectDraft(persistedDraftThreadId);
+      return;
+    }
     if (persistedSelected !== null) {
       if (detailQuery.isError) {
         if (isNotFound(detailQuery.error)) {
@@ -280,7 +288,7 @@ export default function StylistLayerHost() {
       }
     }
   }, [
-    everOpened, selection, missingThreadId, persistedSelected,
+    everOpened, selection, missingThreadId, persistedSelected, persistedDraftThreadId,
     detailQuery.isError, detailQuery.error, detailQuery.data, listQuery.isPending,
     listQuery.isError, listQuery.data, threads, queryClient, subjectKey,
   ]);

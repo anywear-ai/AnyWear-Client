@@ -10,10 +10,16 @@ import {
 export { CHAT_LEGACY_STORAGE_KEY, CHAT_V4_STORAGE_PREFIX, CHAT_V5_STORAGE_PREFIX };
 
 // The #517 per-subject chat-session preference record: one key per Cognito
-// access-token issuer + subject. It persists ONLY the reasoning preference and
-// the last list-backed selection. There is no transcript, branch, run pointer,
-// action state, image URL or draft in it: the server rows and the runtime own
-// those, and drafts live in memory only (`chatLayerStore.ts`).
+// access-token issuer + subject. It persists ONLY the reasoning preference,
+// the last list-backed selection, and the active unsaved draft's conversation
+// UUID. There is no message/composer text, transcript, branch, run pointer,
+// action state, image URL, credential or request key in this record: the
+// request key is bounded separately by `request-key-store.ts`, keyed by this
+// same subject. The draft UUID lets a reload re-open and re-select the same
+// draft after a lost first-send response; that store entry already holds the
+// pending key for the same `conversation_id`.
+// Stored value at `chatStorageKeyFor(subject)`:
+//   { thinkingVisible: boolean, selectedThreadId: UUID|null, draftThreadId: UUID|null }
 
 /** The conversation id shape the Agent accepts (lowercase UUID). */
 export const THREAD_ID_PATTERN = /^[0-9a-f-]{36}$/;
@@ -21,6 +27,8 @@ export const THREAD_ID_PATTERN = /^[0-9a-f-]{36}$/;
 export interface ChatSessionPersisted {
   thinkingVisible: boolean;
   selectedThreadId: string | null;
+  /** The active unsaved draft's conversation UUID; null when a list-backed thread is active. */
+  draftThreadId: string | null;
 }
 
 export interface ChatSessionStoreState extends ChatSessionPersisted {
@@ -30,6 +38,8 @@ export interface ChatSessionStoreState extends ChatSessionPersisted {
   subjectEpoch: number;
   activateSubject: (key: string | null) => void;
   selectThread: (id: string | null) => void;
+  /** Persists the active draft conversation UUID (never message text or the request key). */
+  selectDraft: (id: string | null) => void;
   removeThread: (id: string) => void;
   toggleThinking: () => void;
   /** Clears the in-memory subject state without touching storage. */
@@ -50,6 +60,7 @@ export function sanitizeChatSessionPersisted(value: unknown): ChatSessionPersist
   return {
     thinkingVisible: typeof source.thinkingVisible === 'boolean' ? source.thinkingVisible : true,
     selectedThreadId: isThreadId(source.selectedThreadId) ? source.selectedThreadId : null,
+    draftThreadId: isThreadId(source.draftThreadId) ? source.draftThreadId : null,
   };
 }
 
@@ -81,7 +92,7 @@ function upgradeFromV4(key: string): ChatSessionPersisted | null {
     // Storage may be unavailable; nothing was adopted either.
   }
   if (thinkingVisible === null) return null;
-  return { thinkingVisible, selectedThreadId: null };
+  return { thinkingVisible, selectedThreadId: null, draftThreadId: null };
 }
 
 function writeStoredSession(key: string | null, state: ChatSessionPersisted): void {
@@ -90,6 +101,7 @@ function writeStoredSession(key: string | null, state: ChatSessionPersisted): vo
     localStorage.setItem(key, JSON.stringify({
       thinkingVisible: state.thinkingVisible,
       selectedThreadId: state.selectedThreadId,
+      draftThreadId: state.draftThreadId,
     }));
   } catch {
     // Storage may be unavailable or full; the in-memory state stays correct.
@@ -137,8 +149,14 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
 
   selectThread: (id) => {
     const valid = isThreadId(id) ? id : null;
-    set({ selectedThreadId: valid });
-    writeNow(get, { selectedThreadId: valid });
+    set({ selectedThreadId: valid, draftThreadId: null });
+    writeNow(get, { selectedThreadId: valid, draftThreadId: null });
+  },
+
+  selectDraft: (id) => {
+    const valid = isThreadId(id) ? id : null;
+    set({ draftThreadId: valid });
+    writeNow(get, { draftThreadId: valid });
   },
 
   removeThread: (id) => {

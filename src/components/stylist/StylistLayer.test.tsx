@@ -80,3 +80,84 @@ describe('StylistLayerHost — checkpoint_memory capability gate', () => {
     expect(await screen.findByRole('button', { name: /Ask Stylist/ })).toBeInTheDocument();
   });
 });
+
+describe('StylistLayerHost — restored active draft selection', () => {
+  const SUBJECT_KEY = 'anywear-chat:v5:issuer:subject';
+  const DRAFT = '33333333-3333-4333-8333-333333333333';
+  const OTHER_THREAD = '44444444-4444-4444-8444-444444444444';
+  const OTHER_SUMMARY = {
+    thread_id: OTHER_THREAD,
+    title: 'Another conversation',
+    title_source: 'auto',
+    title_version: 1,
+    created_at: '2026-12-26T15:00:00.000Z',
+    last_activity_at: '2026-12-26T15:00:00.000Z',
+    default_head_id: null,
+    latest_reply: null,
+  };
+
+  function enableLayer() {
+    useChatCapabilityStore.setState({
+      loaded: true,
+      loading: false,
+      conversationsEnabled: true,
+      checkpointMemoryGate: 'enabled',
+    });
+  }
+
+  function stubThreadList() {
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/chat/threads')) return json({ threads: [OTHER_SUMMARY], next_cursor: null });
+      if (url.includes('/chat/actions/open-summaries')) return json({ open: [] });
+      return json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  it('restores and selects the persisted active draft when persistedSelected is null and the list has other threads', async () => {
+    localStorage.setItem(SUBJECT_KEY, JSON.stringify({
+      thinkingVisible: true,
+      selectedThreadId: null,
+      draftThreadId: DRAFT,
+    }));
+    useChatSessionStore.getState().activateSubject(SUBJECT_KEY);
+    enableLayer();
+    const fetchMock = stubThreadList();
+    renderHost();
+
+    fireEvent.click(screen.getByRole('button', { name: /Ask Stylist/ }));
+    await vi.waitFor(() => {
+      expect(useChatLayerStore.getState().selection).toEqual({ kind: 'draft', id: DRAFT });
+    });
+    expect(useChatLayerStore.getState().draftThreadId).toBe(DRAFT);
+    expect(useChatSessionStore.getState().draftThreadId).toBe(DRAFT);
+    expect(useChatSessionStore.getState().selectedThreadId).toBeNull();
+    // The listed thread was not made the selection.
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/chat/threads?'))).toBe(true));
+    expect(useChatLayerStore.getState().selection).not.toEqual({ kind: 'thread', id: OTHER_THREAD });
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes(`/chat/threads/${OTHER_THREAD}`))).toBe(false);
+  });
+
+  it('prefers the persisted active draft over a persisted list-backed selection after reload', async () => {
+    localStorage.setItem(SUBJECT_KEY, JSON.stringify({
+      thinkingVisible: true,
+      selectedThreadId: OTHER_THREAD,
+      draftThreadId: DRAFT,
+    }));
+    useChatSessionStore.getState().activateSubject(SUBJECT_KEY);
+    enableLayer();
+    const fetchMock = stubThreadList();
+    renderHost();
+
+    fireEvent.click(screen.getByRole('button', { name: /Ask Stylist/ }));
+    await vi.waitFor(() => {
+      expect(useChatLayerStore.getState().selection).toEqual({ kind: 'draft', id: DRAFT });
+    });
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes(`/chat/threads/${OTHER_THREAD}`))).toBe(false);
+    // The prior list-backed reference remains the fallback record only while the
+    // active draft owns the selection; no thread detail was loaded or mutated.
+    expect(useChatSessionStore.getState().selectedThreadId).toBe(OTHER_THREAD);
+  });
+});

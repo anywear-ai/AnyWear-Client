@@ -26,6 +26,8 @@ import { AgentActionsClient } from '../../lib/chat/actions-api';
 import { ChatImageService } from '../../lib/chat/image-service';
 import { AllowServiceExecutor } from '../../lib/chat/service-allow';
 import { useChatSessionStore } from '../../store/chatSessionStore';
+import { useChatLayerStore } from '../../store/chatLayerStore';
+import { requestKeyStorageKey } from '../../lib/chat/request-key-store';
 import {
   useStylistConversation,
   type UseStylistConversationResult,
@@ -84,6 +86,8 @@ interface StreamState {
 
 /** A tiny scripted Agent that speaks the accepted-checkpoint wire contract. */
 class FakeServer {
+  /** Conversation id used in history paths and response envelopes (a draft UUID works too). */
+  conversationId = THREAD;
   messages: ChatMessageView[] = [];
   defaultHeadId: string | null = null;
   viewCheckpointId = 'cp-1';
@@ -159,7 +163,7 @@ class FakeServer {
     this.bump();
     this.enqueue('done', {
       reply_id: replyId,
-      conversation_id: THREAD,
+      conversation_id: this.conversationId,
       status,
       terminal: true,
       view_checkpoint_id: this.viewCheckpointId,
@@ -177,7 +181,7 @@ class FakeServer {
     const body = rawBody === null ? null : JSON.parse(rawBody) as Record<string, unknown>;
     this.calls.push({ path, method, body, key: headers.get('Idempotency-Key') });
 
-    if (method === 'GET' && path === `/chat/threads/${THREAD}/history`) {
+    if (method === 'GET' && path === `/chat/threads/${this.conversationId}/history`) {
       if (this.historyNotFound) return json({ error: 'not_found' }, 404);
       const cursor = url.searchParams.get('cursor');
       if (cursor !== null && cursor === this.snapshotChangeAtCursor) {
@@ -197,7 +201,7 @@ class FakeServer {
       const slice = this.messages.slice(start, start + this.pageSize);
       const end = start + slice.length;
       return json({
-        conversation_id: THREAD,
+        conversation_id: this.conversationId,
         view_checkpoint_id: this.viewCheckpointId,
         default_head_id: this.defaultHeadId,
         messages: slice,
@@ -247,7 +251,7 @@ class FakeServer {
       const assistantId = this.next('assistant');
       const replyId = assistantId;
       const receipt: Receipt = {
-        conversation_id: THREAD,
+        conversation_id: this.conversationId,
         turn_id: this.next('turn'),
         user_message_id: userId,
         reply_id: replyId,
@@ -298,7 +302,7 @@ class FakeServer {
       this.bump();
       return json({
         reply_id: replyId,
-        conversation_id: THREAD,
+        conversation_id: this.conversationId,
         status: 'cancelled',
         terminal: true,
         cancelled: true,
@@ -332,7 +336,7 @@ class FakeServer {
         }
       }
       controller.enqueue(new TextEncoder().encode(
-        `event: snapshot\ndata: ${JSON.stringify({ reply_id: replyId, conversation_id: THREAD, message: target })}\n\n`,
+        `event: snapshot\ndata: ${JSON.stringify({ reply_id: replyId, conversation_id: this.conversationId, message: target })}\n\n`,
       ));
       return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     }
@@ -385,6 +389,34 @@ function Harness({ server, onResult, onMissingThread }: HarnessProps) {
     attachmentAdapter: null,
     suggestions: [],
     ...(onMissingThread === undefined ? {} : { onMissingThread }),
+  });
+  onResult(conversation);
+  return (
+    <AssistantRuntimeProvider runtime={conversation.runtime}>
+      <ThreadPrimitive.Root>
+        <ThreadPrimitive.Viewport>
+          <ThreadPrimitive.Messages>{() => <BranchMessage />}</ThreadPrimitive.Messages>
+        </ThreadPrimitive.Viewport>
+      </ThreadPrimitive.Root>
+    </AssistantRuntimeProvider>
+  );
+}
+
+function DraftHarness({
+  server,
+  threadId,
+  onResult,
+  onAdmitted,
+}: HarnessProps & { readonly threadId: string; readonly onAdmitted: () => void }) {
+  const clients = useMemo(() => clientsFor(server), [server]);
+  const conversation = useStylistConversation({
+    threadId,
+    isDraft: true,
+    clients,
+    imageInputAvailable: false,
+    attachmentAdapter: null,
+    suggestions: [],
+    onAdmitted,
   });
   onResult(conversation);
   return (
@@ -628,6 +660,123 @@ describe('#559 conversation host over the real pinned runtime', () => {
     expect(messages.some((entry) => entry.id.startsWith('optimistic:'))).toBe(false);
     expect(messages.some((entry) => entry.content.some((part) => part.type === 'text' && part.text === 'Keep this draft')))
       .toBe(false);
+  });
+
+  it('rehydrates the same active draft conversation UUID and pending request key after reload and replays one conversation only on explicit resend', async () => {
+    const SUBJECT_KEY = 'anywear-chat:v5:issuer:subject';
+    useChatLayerStore.getState().reset();
+    useChatLayerStore.getState().selectDraft();
+    const draftId = useChatLayerStore.getState().draftThreadId;
+    if (draftId === null) throw new Error('draft id was not minted');
+    expect(useChatLayerStore.getState().selection).toEqual({ kind: 'draft', id: draftId });
+    expect(useChatSessionStore.getState().draftThreadId).toBe(draftId);
+
+    const server = new FakeServer();
+    server.conversationId = draftId;
+    let latest: UseStylistConversationResult | null = null;
+    const admit = () => { useChatLayerStore.getState().admitDraft(draftId); };
+    const first = render(
+      <DraftHarness
+        server={server}
+        threadId={draftId}
+        onResult={(result) => { latest = result; }}
+        onAdmitted={admit}
+      />,
+    );
+    const conversation = (): UseStylistConversationResult => {
+      if (latest === null) throw new Error('the draft conversation did not render');
+      return latest;
+    };
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    expect(server.calls.some((call) => call.method === 'GET')).toBe(false);
+
+    server.failAdmissions = 3;
+    conversation().runtime.thread.composer.setText('Lost first draft message');
+    await act(async () => {
+      conversation().runtime.thread.composer.send();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(conversation().failure.kind).toBe('disconnected'), { timeout: 5000 });
+    const failedPosts = server.calls.filter((call) => call.method === 'POST');
+    expect(failedPosts.length).toBe(3);
+    const failedKey = failedPosts[0]?.key;
+    expect(failedKey).not.toBeNull();
+    expect(failedPosts.every((call) => call.key === failedKey)).toBe(true);
+    expect(failedPosts.every((call) => call.path === `/chat/threads/${draftId}/messages`)).toBe(true);
+    // The server admitted the first attempt, but every response was lost.
+    expect(server.messages.filter((message) => message.role === 'user')).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem(SUBJECT_KEY) ?? '{}')).toMatchObject({ draftThreadId: draftId });
+    const pending = JSON.parse(localStorage.getItem(requestKeyStorageKey(SUBJECT_KEY)) ?? '{}') as {
+      intents?: { request_key?: string; conversation_id?: string }[];
+    };
+    expect(pending.intents?.some((entry) => entry.request_key === failedKey
+      && entry.conversation_id === draftId)).toBe(true);
+    expect(localStorage.getItem(SUBJECT_KEY)).not.toContain('Lost first draft message');
+    expect(localStorage.getItem(requestKeyStorageKey(SUBJECT_KEY))).not.toContain('Lost first draft message');
+
+    // Reload: unmount and drop both in-memory stores, then rehydrate from the
+    // per-subject record only. The active draft UUID must be the same one.
+    first.unmount();
+    useChatLayerStore.getState().reset();
+    useChatSessionStore.getState().resetInMemory();
+    useChatSessionStore.getState().activateSubject(SUBJECT_KEY);
+    expect(useChatSessionStore.getState().draftThreadId).toBe(draftId);
+    expect(useChatLayerStore.getState().selection).toBeNull();
+    useChatLayerStore.getState().selectDraft(useChatSessionStore.getState().draftThreadId ?? undefined);
+    expect(useChatLayerStore.getState().selection).toEqual({ kind: 'draft', id: draftId });
+
+    // Remount the draft at the restored conversation id. Reload must not send.
+    const postsBeforeMount = server.calls.filter((call) => call.method === 'POST').length;
+    latest = null;
+    const second = render(
+      <DraftHarness
+        server={server}
+        threadId={draftId}
+        onResult={(result) => { latest = result; }}
+        onAdmitted={admit}
+      />,
+    );
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(server.calls.filter((call) => call.method === 'POST').length).toBe(postsBeforeMount);
+    expect(conversation().runtime.thread.getState().messages).toHaveLength(0);
+    expect(server.calls.some((call) => call.method === 'GET' && call.path.endsWith('/history'))).toBe(false);
+
+    // The explicit resend types the same intent again: same conversation id,
+    // same Idempotency-Key, and the duplicate receipt creates no new turn.
+    conversation().runtime.thread.composer.setText('Lost first draft message');
+    await act(async () => {
+      conversation().runtime.thread.composer.send();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(server.stream).not.toBeNull());
+    const allPosts = server.calls.filter((call) => call.method === 'POST');
+    expect(allPosts.length).toBe(4);
+    expect(allPosts[3]?.key).toBe(failedKey);
+    expect(allPosts[3]?.path).toBe(`/chat/threads/${draftId}/messages`);
+    expect(server.messages.filter((message) => message.role === 'user')).toHaveLength(1);
+
+    // onAdmitted → admitDraft transitions the identity to the now-list-backed
+    // thread and removes the active draft record, not the selected thread.
+    await waitFor(() => {
+      expect(useChatLayerStore.getState().selection).toEqual({ kind: 'thread', id: draftId });
+    });
+    expect(useChatLayerStore.getState().draftThreadId).toBeNull();
+    expect(useChatSessionStore.getState()).toMatchObject({
+      selectedThreadId: draftId,
+      draftThreadId: null,
+    });
+    expect(JSON.parse(localStorage.getItem(SUBJECT_KEY) ?? '{}')).toMatchObject({
+      selectedThreadId: draftId,
+      draftThreadId: null,
+    });
+    await waitFor(() => {
+      expect(conversation().runtime.thread.getState().messages.filter((message) => message.role === 'user')).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(conversation().runtime.thread.getState().messages.some((message) => message.role === 'assistant')).toBe(true);
+    });
+    second.unmount();
   });
 
   it('switches accepted sibling branches locally while idle, then Reload targets the accepted user message', async () => {

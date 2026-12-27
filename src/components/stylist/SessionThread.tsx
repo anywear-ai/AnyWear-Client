@@ -664,7 +664,7 @@ const SessionAssistantMessageContent: FC = () => {
       data-slot="aui_assistant-message-content"
       className="text-foreground px-2 leading-relaxed wrap-break-word"
     >
-      <MessagePrimitive.GroupedParts groupBy={taskAwareGroupBy}>
+      <MessagePrimitive.GroupedParts groupBy={taskAwareGroupBy} indicator="always">
         {({ part, children }) => {
           switch (part.type) {
             case "group-chainOfThought":

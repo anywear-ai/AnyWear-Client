@@ -442,15 +442,24 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     settleIntent(identity);
     const wasDraft = !hasConversationRef.current;
     hasConversationRef.current = true;
-    // The receipt: drop the temporary echo and rebuild from the accepted snapshot.
-    applyState((previous) => ({
-      ...previous,
-      messages: previous.messages.filter((entry) => entry.message_id !== optimisticId),
-      selectedHeadId: null,
-      pendingAdmission: false,
-    }));
-    if (wasDraft) onAdmittedRef.current?.();
-    await loadHistory({ resetSelection: true });
+    // The receipt: keep the optimistic echo and the runtime's typing placeholder
+    // until the accepted snapshot read lands. `loadHistory` installs the accepted
+    // user/assistant messages (and clears ephemeral) in one state update; only
+    // then drop the temporary echo / pendingAdmission, so the assistant bubble
+    // never disappears between optimistic and accepted history.
+    const loaded = await loadHistory({ resetSelection: true });
+    applyState((previous) => {
+      const messages = previous.messages.filter((entry) => entry.message_id !== optimisticId);
+      return loaded
+        ? { ...previous, messages, pendingAdmission: false }
+        : {
+            ...previous,
+            messages,
+            selectedHeadId: previousSelected ?? previous.defaultHeadId,
+            pendingAdmission: false,
+          };
+    });
+    if (loaded && wasDraft) onAdmittedRef.current?.();
   }, [applyState, clients, intentIdentity, loadHistory, threadId]);
 
   const handleEdit = useCallback(async (message: AppendMessage): Promise<void> => {
@@ -660,7 +669,10 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
         }
         if (cancelled) return;
         if (outcome === 'done') {
-          applyState((previous) => ({ ...previous, ephemeral: null }));
+          // `loadHistory` applies the accepted terminal message and clears the
+          // ephemeral text in the same state update. Keep the streamed text on
+          // screen meanwhile: clearing it before the accepted read is exactly
+          // the terminal handoff flash.
           await loadHistory({ resetSelection: false });
           return;
         }

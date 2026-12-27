@@ -18,6 +18,10 @@ interface FrameSample {
   readonly indicator: boolean;
   readonly text: string;
   readonly nonEmpty: boolean;
+  readonly lastUserId: string | null;
+  readonly userNodeKey: number | null;
+  readonly userText: string;
+  readonly userNonEmpty: boolean;
 }
 
 interface FlashHarnessWindow {
@@ -40,6 +44,8 @@ const INITIAL_ASSISTANT_IDS = new Set(['a-1', 'a-2', 'a-3', 'a-4', 'a-5', 'a-6']
 async function installSampler(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const samples: FrameSample[] = [];
+    const userNodes = new WeakMap<Element, number>();
+    let nextUserNodeKey = 1;
     (window as unknown as FlashWindow).__flashSamples = samples;
     const tick = (): void => {
       const roots = Array.from(
@@ -49,6 +55,22 @@ async function installSampler(page: Page): Promise<void> {
       const text = (last?.textContent ?? '').replaceAll('●', '').trim();
       const indicator = last?.querySelector('[data-slot="aui_assistant-message-indicator"]') !== null
         && last?.querySelector('[data-slot="aui_assistant-message-indicator"]') !== undefined;
+      const userRoots = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-slot="aui_user-message-root"]'),
+      );
+      const lastUser = userRoots.at(-1);
+      let userNodeKey: number | null = null;
+      if (lastUser !== undefined) {
+        const existing = userNodes.get(lastUser);
+        if (existing === undefined) {
+          userNodeKey = nextUserNodeKey;
+          nextUserNodeKey += 1;
+          userNodes.set(lastUser, userNodeKey);
+        } else {
+          userNodeKey = existing;
+        }
+      }
+      const userText = (lastUser?.querySelector('.aui-user-message-content')?.textContent ?? '').trim();
       samples.push({
         t: Math.round(performance.now()),
         count: document.querySelectorAll('[data-message-id]').length,
@@ -56,11 +78,67 @@ async function installSampler(page: Page): Promise<void> {
         indicator,
         text: text.slice(0, 120),
         nonEmpty: indicator || text.length > 0,
+        lastUserId: lastUser?.getAttribute('data-message-id') ?? null,
+        userNodeKey,
+        userText: userText.slice(0, 120),
+        userNonEmpty: userText.length > 0,
       });
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
   });
+}
+
+function assertUserMessageStayedMounted(
+  samples: readonly FrameSample[],
+  initialUserIds: ReadonlySet<string>,
+): string {
+  let seen = false;
+  let firstViewId: string | null = null;
+  let firstNodeKey: number | null = null;
+  let textSeen = false;
+  let firstFailure: FrameSample | null = null;
+  let reason = '';
+  for (const sample of samples) {
+    const isNew = sample.lastUserId !== null && !initialUserIds.has(sample.lastUserId);
+    if (!seen) {
+      if (isNew) {
+        seen = true;
+        firstViewId = sample.lastUserId;
+        firstNodeKey = sample.userNodeKey;
+      }
+      continue;
+    }
+    if (!isNew || sample.lastUserId !== firstViewId) {
+      firstFailure = sample;
+      reason = `the user bubble view id changed from ${firstViewId} to ${sample.lastUserId}`;
+      break;
+    }
+    if (sample.userNodeKey === null || sample.userNodeKey !== firstNodeKey) {
+      firstFailure = sample;
+      reason = `the user bubble DOM node was replaced (${firstNodeKey} -> ${sample.userNodeKey})`;
+      break;
+    }
+    if (!sample.userNonEmpty) {
+      firstFailure = sample;
+      reason = 'the user bubble rendered empty';
+      break;
+    }
+    if (sample.userText.length > 0) textSeen = true;
+    if (textSeen && sample.userText.length === 0) {
+      firstFailure = sample;
+      reason = 'the user message text was cleared';
+      break;
+    }
+  }
+  expect(seen, 'the new user bubble was observed').toBe(true);
+  expect(firstViewId?.startsWith('optimistic:'), `stable view id was ${firstViewId}`).toBe(true);
+  expect(
+    firstFailure,
+    `${reason}: ${JSON.stringify(firstFailure)} (first=${firstViewId}, total=${samples.length})`,
+  ).toBeNull();
+  if (firstViewId === null) throw new Error('the new user bubble had no view id');
+  return firstViewId;
 }
 
 function assertAssistantStayedVisible(samples: readonly FrameSample[]): void {
@@ -169,6 +247,7 @@ async function runFlashScenario(page: Page, testInfo: TestInfo, width: number, h
     () => (window as unknown as FlashWindow).__flashSamples,
   );
   assertAssistantStayedVisible(samples);
+  assertUserMessageStayedMounted(samples, new Set(['u-1', 'u-2', 'u-3', 'u-4', 'u-5', 'u-6']));
   const requestsBeforeReload = await page.evaluate(
     () => (window as unknown as FlashWindow).__flashHarness.state.requests,
   );
@@ -181,12 +260,18 @@ async function runFlashScenario(page: Page, testInfo: TestInfo, width: number, h
   await expect(page.locator('[data-message-id]')).toHaveCount(14);
   const reloadedAssistant = page.locator('[data-slot="aui_assistant-message-root"][data-message-id="a-7"]');
   await expect(reloadedAssistant).toContainText('Answer 7', { timeout: 8_000 });
+  await expect(page.locator('[data-slot="aui_user-message-root"][data-message-id="u-7"]'))
+    .toContainText('What should I wear this evening?');
   await screenshot(page, testInfo, '07-after-reload');
   await page.waitForTimeout(250);
   const reloadSamples = await page.evaluate(
     () => (window as unknown as FlashWindow).__flashSamples,
   );
   assertAssistantStayedVisible(reloadSamples);
+  // A full reload is a fresh mount; the accepted user message must still show
+  // under its accepted server id.
+  await expect(page.locator('[data-slot="aui_user-message-root"][data-message-id="u-7"]'))
+    .toContainText('What should I wear this evening?');
 
   const requests = await page.evaluate(
     () => (window as unknown as FlashWindow).__flashHarness.state.requests,

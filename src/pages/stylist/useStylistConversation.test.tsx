@@ -583,7 +583,8 @@ describe('#559 conversation host over the real pinned runtime', () => {
     });
     await waitFor(() => expect(server.calls.some((call) => call.method === 'POST' && call.key !== null)).toBe(true));
     const optimistic = conversation().runtime.thread.getState().messages;
-    expect(optimistic.some((entry) => entry.id.startsWith('optimistic:'))).toBe(true);
+    const optimisticUserId = optimistic.find((entry) => entry.id.startsWith('optimistic:'))?.id;
+    expect(optimisticUserId).toBeDefined();
     expect(optimistic.some((entry) => entry.role === 'user' && entry.content
       .some((part) => part.type === 'text' && part.text === 'Fresh question'))).toBe(true);
     expect(conversation().isRunning).toBe(true);
@@ -594,10 +595,9 @@ describe('#559 conversation host over the real pinned runtime', () => {
       await Promise.resolve();
     });
     await waitFor(() => expect(server.stream).not.toBeNull());
-    await waitFor(() => expect(conversation().runtime.thread.getState().messages
-      .some((entry) => entry.id.startsWith('optimistic:'))).toBe(false));
     const after = conversation().runtime.thread.getState().messages;
     expect(after.filter((entry) => entry.role === 'user')).toHaveLength(1);
+    expect(after.find((entry) => entry.role === 'user')?.id).toBe(optimisticUserId);
     expect(after.at(-1)?.role).toBe('assistant');
     expect(after.at(-1)?.status).toEqual({ type: 'running' });
     expect(server.calls.filter((call) => call.method === 'POST').every((call) => call.key !== null)).toBe(true);
@@ -669,6 +669,98 @@ describe('#559 conversation host over the real pinned runtime', () => {
       .toBe(false);
   });
 
+  it('keeps the optimistic user view id while handlers and parent links use accepted ids', async () => {
+    const server = new FakeServer();
+    server.messages = [
+      textView('u1', 'user', 'Existing question'),
+      textView('a1', 'assistant', 'Existing answer', { parent_id: 'u1', reply_id: 'r1', version: 2 }),
+    ];
+    server.defaultHeadId = 'a1';
+    const { conversation } = boot(server);
+    await waitFor(() => expect(conversation().loaded).toBe(true));
+    conversation().runtime.thread.composer.setText('Carry the same view id');
+    await act(async () => {
+      conversation().runtime.thread.composer.send();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(server.stream).not.toBeNull());
+    const optimisticUserId = conversation().runtime.thread.getState().messages
+      .find((message) => message.id.startsWith('optimistic:'))?.id;
+    if (optimisticUserId === undefined) throw new Error('the optimistic user id was not observed');
+    const acceptedUser = server.messages.at(-2);
+    const acceptedAssistant = server.messages.at(-1);
+    if (acceptedUser === undefined || acceptedAssistant === undefined) throw new Error('the accepted turn is missing');
+    expect(acceptedUser.message_id).not.toBe(optimisticUserId);
+
+    // The view repository keeps the optimistic user id as the stable branch
+    // parent for the accepted assistant (and still exposes accepted ids to
+    // handlers such as action-card actionability).
+    const exportedAssistant = conversation().runtime.thread.export().messages
+      .find((item) => item.message.id === acceptedAssistant.message_id);
+    expect(exportedAssistant?.parentId).toBe(optimisticUserId);
+    expect(conversation().actionableMessageIds.has(acceptedUser.message_id)).toBe(true);
+    expect(conversation().actionableMessageIds.has(optimisticUserId)).toBe(false);
+
+    await act(async () => {
+      server.completeReply();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(conversation().isRunning).toBe(false));
+    const settledViewIds = ['u1', 'a1', optimisticUserId, acceptedAssistant.message_id];
+    await waitFor(() => expect(conversation().runtime.thread.getState().messages.map((message) => message.id))
+      .toEqual(settledViewIds));
+
+    // A later accepted snapshot replacement keeps the same view id and parent
+    // links, without duplicating the user message under its server id.
+    const reads = server.historyReads;
+    conversation().refreshHistory();
+    await waitFor(() => expect(server.historyReads).toBeGreaterThan(reads));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(conversation().runtime.thread.getState().messages.map((message) => message.id))
+      .toEqual(settledViewIds);
+
+    // Runtime Reload receives the same aliased user view id; the handler must
+    // target the accepted user id on the wire.
+    const streamRequestsBeforeReload = server.streamRequests;
+    await act(async () => {
+      conversation().runtime.thread.startRun({ parentId: optimisticUserId, sourceId: optimisticUserId });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(server.calls.some((call) => call.method === 'POST'
+      && call.path.endsWith(`/messages/${acceptedUser.message_id}/reload`))).toBe(true));
+    await waitFor(() => expect(server.streamRequests).toBeGreaterThan(streamRequestsBeforeReload));
+    await act(async () => {
+      server.completeReply();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(conversation().isRunning).toBe(false));
+
+    // Runtime Edit receives the aliased view id. The handler must target the
+    // accepted user id on the wire.
+    const streamRequestsBeforeEdit = server.streamRequests;
+    await act(async () => {
+      conversation().runtime.thread.append({
+        role: 'user',
+        content: [{ type: 'text', text: 'Edited through the alias' }],
+        parentId: null,
+        sourceId: optimisticUserId,
+        runConfig: undefined,
+        createdAt: new Date(),
+        metadata: { custom: {} },
+      });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(server.calls.some((call) => call.method === 'POST'
+      && call.path.endsWith(`/messages/${acceptedUser.message_id}/edit`))).toBe(true));
+    await waitFor(() => expect(server.streamRequests).toBeGreaterThan(streamRequestsBeforeEdit));
+    await act(async () => {
+      server.completeReply();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(conversation().isRunning).toBe(false));
+    expect(conversation().failure.kind).toBe('none');
+  });
+
   it('keeps the newer accepted turn selected when the post-send read is superseded on an existing thread', async () => {
     const server = new FakeServer();
     server.messages = [
@@ -697,21 +789,24 @@ describe('#559 conversation host over the real pinned runtime', () => {
     expect(acceptedIds).toHaveLength(4);
     expect(newHead).not.toBe('a1');
     const during = conversation().runtime.thread.getState().messages;
-    expect(during.some((message) => message.id.startsWith('optimistic:'))).toBe(true);
+    const optimisticUserId = during.find((message) => message.id.startsWith('optimistic:'))?.id;
+    expect(optimisticUserId).toBeDefined();
     expect(during.at(-1)?.role).toBe('assistant');
+    const sentUserId = server.messages.at(-2)?.message_id;
+    const expectedViewIds = acceptedIds.map((id) => id === sentUserId ? optimisticUserId : id);
 
     // Both reads now resume. The stale post-send read resolves false after a
     // newer read took over; it must not reset selectedHeadId back to a1.
     gate.resolve();
     await waitFor(() => expect(conversation().runtime.thread.getState().messages.map((message) => message.id))
-      .toEqual(acceptedIds));
+      .toEqual(expectedViewIds));
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(conversation().runtime.thread.getState().messages.map((message) => message.id)).toEqual(acceptedIds);
+    expect(conversation().runtime.thread.getState().messages.map((message) => message.id)).toEqual(expectedViewIds);
     expect(conversation().runtime.thread.getState().messages.at(-1)?.id).toBe(newHead);
     expect(conversation().failure.kind).toBe('none');
     expect(conversation().isRunning).toBe(true);
-    expect(conversation().runtime.thread.getState().messages
-      .some((message) => message.id.startsWith('optimistic:'))).toBe(false);
+    expect(conversation().runtime.thread.getState().messages.filter((message) => message.role === 'user').at(-1)?.id)
+      .toBe(optimisticUserId);
   });
 
   it('a genuine post-send accepted-read failure still removes the optimistic echo and restores the prior accepted branch', async () => {
@@ -965,6 +1060,12 @@ describe('#559 conversation host over the real pinned runtime', () => {
     expect(useChatSessionStore.getState()).toMatchObject({ selectedThreadId: draftId, draftThreadId: null });
     const acceptedIds = server.messages.map((message) => message.message_id);
     expect(acceptedIds).toHaveLength(2);
+    const optimisticUserId = conversation().runtime.thread.getState().messages
+      .find((message) => message.id.startsWith('optimistic:'))?.id;
+    expect(optimisticUserId).toBeDefined();
+    const expectedViewIds = acceptedIds.map((id, index) => (
+      server.messages[index]?.role === 'user' ? optimisticUserId : id
+    ));
 
     // A newer accepted read supersedes the one handleNew started, while the
     // old read is still held. Thread identity is already persisted.
@@ -972,7 +1073,7 @@ describe('#559 conversation host over the real pinned runtime', () => {
     await waitFor(() => expect(server.historyReads).toBeGreaterThanOrEqual(2));
     gate.resolve();
     await waitFor(() => expect(conversation().runtime.thread.getState().messages.map((message) => message.id))
-      .toEqual(acceptedIds));
+      .toEqual(expectedViewIds));
     expect(useChatLayerStore.getState().selection).toEqual({ kind: 'thread', id: draftId });
     expect(useChatSessionStore.getState()).toMatchObject({ selectedThreadId: draftId, draftThreadId: null });
     expect(server.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/messages'))).toHaveLength(1);

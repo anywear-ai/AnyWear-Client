@@ -167,6 +167,46 @@ describe('the chat image Service client', () => {
     expect(resolved.get('id-20')).toEqual({ status: 'ok', url: 'https://signed.test/id-20' });
   });
 
+  it('resolves previews thumb → display → original on the same authenticated transport and keeps per-id availability', async () => {
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      void url;
+      void init;
+      return jsonResponse({
+        items: [
+          { imageId: 'a', status: 'ok', urls: { thumb: 'https://signed.test/a-thumb', display: 'https://signed.test/a-display', original: 'https://signed.test/a-original' } },
+          { imageId: 'b', status: 'ok', urls: { thumb: '', display: 'https://signed.test/b-display', original: 'https://signed.test/b-original' } },
+          { imageId: 'c', status: 'ok', urls: { original: 'https://signed.test/c-original' } },
+          { imageId: 'd', status: 'ok', urls: { thumb: null, display: null, original: null } },
+          { imageId: 'e', status: 'unavailable' },
+        ],
+      });
+    });
+    const api = service(fetchMock);
+    const controller = new AbortController();
+    const resolved = await api.resolvePreviewUrls(['a', 'b', 'c', 'd', 'e', 'a'], { signal: controller.signal });
+
+    expect(resolved.get('a')).toEqual({ status: 'ok', url: 'https://signed.test/a-thumb', rendition: 'thumb' });
+    expect(resolved.get('b')).toEqual({ status: 'ok', url: 'https://signed.test/b-display', rendition: 'display' });
+    expect(resolved.get('c')).toEqual({ status: 'ok', url: 'https://signed.test/c-original', rendition: 'original' });
+    expect(resolved.get('d')).toEqual({ status: 'unavailable' });
+    expect(resolved.get('e')).toEqual({ status: 'unavailable' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://service.test/images/urls');
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer access-token');
+    expect(new Headers(init.headers).get('x-anywear-client-version')).toBe('21');
+    expect(init.signal).toBe(controller.signal);
+    expect(JSON.parse(String(init.body))).toEqual({ imageIds: ['a', 'b', 'c', 'd', 'e'] });
+    // Existing general display-first resolution is unchanged.
+    const ordinary = await api.resolveUrls(['a']);
+    expect(ordinary.get('a')).toEqual({ status: 'ok', url: 'https://signed.test/a-display' });
+  });
+
+  it('preview resolution returns explicit unavailable on transport failure', async () => {
+    const api = service(vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    expect((await api.resolvePreviewUrls(['a'])).get('a')).toEqual({ status: 'unavailable' });
+  });
+
   it('returns the explicit unavailable state when signing itself fails or the service errors', async () => {
     const api = service(vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
     expect((await api.resolveUrls(['a'])).get('a')).toEqual({ status: 'unavailable' });

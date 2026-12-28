@@ -1,5 +1,6 @@
 import { queryClient } from '../queryClient';
 import { clearChatImageUrlCache } from './image-url-cache';
+import { clearChatPreviewImageUrlCache } from './preview-image-url-cache';
 import {
   CHAT_V4_STORAGE_PREFIX,
   CHAT_V5_STORAGE_PREFIX,
@@ -33,6 +34,7 @@ export function resetChatSessionState(): void {
   useChatCapabilityStore.getState().reset();
   resetChatCapabilityRead();
   clearChatImageUrlCache();
+  clearChatPreviewImageUrlCache();
   queryClient.removeQueries({ predicate: isChatQuery });
   void queryClient.cancelQueries({ predicate: isChatQuery }).catch(() => undefined);
 }
@@ -80,5 +82,6 @@ export function clearChatRecordsForTests(): void {
   useChatCapabilityStore.getState().reset();
   resetChatCapabilityRead();
   clearChatImageUrlCache();
+  clearChatPreviewImageUrlCache();
   queryClient.removeQueries({ predicate: isChatQuery });
 }

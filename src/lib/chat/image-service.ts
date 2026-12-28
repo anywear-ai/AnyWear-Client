@@ -34,8 +34,15 @@ export type ChatImageUrlResolution =
   | { readonly status: 'ok'; readonly url: string }
   | { readonly status: 'unavailable' };
 
+export type ChatImagePreviewRendition = 'thumb' | 'display' | 'original';
+export type ChatImagePreviewUrlResolution =
+  | { readonly status: 'ok'; readonly url: string; readonly rendition: ChatImagePreviewRendition }
+  | { readonly status: 'unavailable' };
+export type ChatImagePreviewUrlLookup = ReadonlyMap<string, ChatImagePreviewUrlResolution>;
+
 /** The default response when an image cannot be signed or is not owned. */
 export const IMAGE_UNAVAILABLE: ChatImageUrlResolution = { status: 'unavailable' };
+export const PREVIEW_IMAGE_UNAVAILABLE: ChatImagePreviewUrlResolution = { status: 'unavailable' };
 
 export type ChatImageErrorCode =
   | 'image_quota_exceeded'
@@ -140,6 +147,12 @@ export interface ChatImageApi {
 export interface ChatImageUrlResolver {
   resolveUrls(imageIds: readonly string[], options?: { readonly signal?: AbortSignal }): Promise<ChatImageUrlLookup>;
 }
+export interface ChatImagePreviewUrlResolver {
+  resolvePreviewUrls(
+    imageIds: readonly string[],
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<ChatImagePreviewUrlLookup>;
+}
 
 export interface ChatImageServiceConfig {
   readonly baseUrl: string;
@@ -165,6 +178,24 @@ function displayUrlOf(item: ImageUrlsBatchResponse['items'][number]): string | n
   if (!isRecord(urls)) return null;
   for (const candidate of [urls.display, urls.original, urls.thumb]) {
     if (typeof candidate === 'string' && candidate.length > 0) return candidate;
+  }
+  return null;
+}
+
+function previewUrlOf(item: ImageUrlsBatchResponse['items'][number]): {
+  readonly url: string;
+  readonly rendition: ChatImagePreviewRendition;
+} | null {
+  if (item.status !== 'ok') return null;
+  const urls = item.urls;
+  if (!isRecord(urls)) return null;
+  const candidates: readonly (readonly [ChatImagePreviewRendition, unknown])[] = [
+    ['thumb', urls.thumb],
+    ['display', urls.display],
+    ['original', urls.original],
+  ];
+  for (const [rendition, candidate] of candidates) {
+    if (typeof candidate === 'string' && candidate.length > 0) return { url: candidate, rendition };
   }
   return null;
 }
@@ -306,6 +337,48 @@ export class ChatImageService implements ChatImageApi {
         }
       } catch {
         // A signing failure is an explicit unavailable state at the renderer.
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Preview-specific rendition-aware resolution on the same owner transport.
+   * Prefers thumb -> display -> original per id; existing display-first
+   * `resolveUrls` behavior for general chat images is unchanged.
+   */
+  async resolvePreviewUrls(
+    imageIds: readonly string[],
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<ChatImagePreviewUrlLookup> {
+    const unique = [...new Set(imageIds.filter((id) => typeof id === 'string' && id.length > 0))];
+    const result = new Map<string, ChatImagePreviewUrlResolution>();
+    for (const id of unique) result.set(id, PREVIEW_IMAGE_UNAVAILABLE);
+    for (let index = 0; index < unique.length; index += MAX_URL_IDS_PER_REQUEST) {
+      const chunk = unique.slice(index, index + MAX_URL_IDS_PER_REQUEST);
+      try {
+        const response = await this.#fetch(this.#url('/images/urls'), {
+          method: 'POST',
+          headers: await this.#headers({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ imageIds: chunk }),
+          signal: options.signal,
+        });
+        if (!response.ok) continue;
+        const parsed: unknown = await response.json();
+        if (!isRecord(parsed) || !Array.isArray(parsed.items)) continue;
+        for (const raw of parsed.items) {
+          const item = raw as ImageUrlsBatchResponseItemsItem;
+          if (!isRecord(item) || typeof item.imageId !== 'string' || !chunk.includes(item.imageId)) continue;
+          const resolved = previewUrlOf(item);
+          result.set(
+            item.imageId,
+            resolved === null
+              ? PREVIEW_IMAGE_UNAVAILABLE
+              : { status: 'ok', url: resolved.url, rendition: resolved.rendition },
+          );
+        }
+      } catch {
+        // A signing failure is an explicit unavailable state at the preview.
       }
     }
     return result;

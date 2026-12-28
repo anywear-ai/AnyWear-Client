@@ -5,7 +5,7 @@ import type { ToolCallMessagePartComponent } from '@assistant-ui/react';
 import { ToolFallback } from '@/components/assistant-ui/elements/tool-fallback.aui';
 import { ANYWEAR_ACTION_TOOL_NAME } from '../../lib/chat/messages';
 import { isActionState } from '../../lib/chat/actions-api';
-import type { ChatActionCost } from '../../lib/chat/chat-session-api';
+import { parseActionPreview, type ChatActionCost } from '../../lib/chat/chat-session-api';
 import { isReservedProposalToolName } from '../../lib/chat/structured-proposals';
 import StylistActionCard from './StylistActionCard';
 
@@ -67,6 +67,8 @@ const StylistToolCall: ToolCallMessagePartComponent = (props) => {
       && typeof summary === 'string'
       && (rawCost === null || disclosedCost !== null)
     ) {
+      const legacy = args.legacy === true;
+      const preview = !legacy && kind === 'vto.start' ? parseActionPreview(args.preview) : null;
       return (
         <StylistActionCard
           actionId={actionId}
@@ -75,8 +77,9 @@ const StylistToolCall: ToolCallMessagePartComponent = (props) => {
           summary={summary}
           disclosedCost={disclosedCost}
           sourceMessageId={sourceMessageId}
-          legacy={args.legacy === true}
+          legacy={legacy}
           effectId={textArg(args, 'effect_id')}
+          preview={preview}
         />
       );
     }

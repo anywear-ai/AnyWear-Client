@@ -252,6 +252,31 @@ describe('#559 message → ThreadMessageLike pure conversion', () => {
     });
   });
 
+  it('#563 maps only the accepted frozen preview snapshot into action tool args', () => {
+    const preview = {
+      items: [
+        { item_id: '11111111-1111-4111-8111-111111111111', name: 'Navy jacket', image_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+        { item_id: '22222222-2222-4222-8222-222222222222', name: 'White shirt', image_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' },
+      ],
+    };
+    const like = toThreadMessageLike(base({
+      parts: [{
+        type: 'action',
+        action_id: ACTION,
+        kind: 'vto.start',
+        state: 'open',
+        disclosed_cost: { credits: 1, label: 'one daily AI credit' },
+        summary: 'Try the look.',
+        legacy: false,
+        effect_id: null,
+        preview,
+      }],
+    }));
+    const part = (like.content as readonly Record<string, unknown>[])[0]!;
+    expect(part).toMatchObject({ type: 'tool-call', toolName: ANYWEAR_ACTION_TOOL_NAME, args: { preview } });
+    expect(JSON.stringify(part)).not.toContain('signed.example');
+  });
+
   it('maps root tool call/results in order and attaches a bounded result to its matching call', () => {
     const like = toThreadMessageLike(base({
       parts: [

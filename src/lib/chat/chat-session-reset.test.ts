@@ -6,6 +6,7 @@ vi.mock('aws-amplify/auth', () => ({ fetchAuthSession: vi.fn() }));
 import { fetchAuthSession } from 'aws-amplify/auth';
 import { resetChatSessionState, activateChatSubjectFromSession, CHAT_QUERY_ROOT } from './chat-session-reset';
 import { chatImageUrlCache } from './image-url-cache';
+import { chatPreviewImageUrlCache } from './preview-image-url-cache';
 import { queryClient } from '../queryClient';
 import { useChatLayerStore } from '../../store/chatLayerStore';
 import { CHAT_LEGACY_STORAGE_KEY, useChatSessionStore } from '../../store/chatSessionStore';
@@ -45,6 +46,14 @@ describe('the single chat-session reset boundary', () => {
     });
     useChatCapabilityStore.setState({ loaded: true, conversationsEnabled: true });
     chatImageUrlCache.set('image-1', 'https://signed.example/image');
+    chatPreviewImageUrlCache.set(
+      'anywear-chat:v5:issuer:subject:1',
+      'action-1',
+      'image-1',
+      'thumb',
+      'https://signed.example/preview',
+      chatPreviewImageUrlCache.now(),
+    );
     queryClient.setQueryData([CHAT_QUERY_ROOT, 'threads', 'anywear-chat:v5:issuer:subject'], { pages: [] });
     queryClient.setQueryData(['unrelated'], 1);
 
@@ -64,6 +73,7 @@ describe('the single chat-session reset boundary', () => {
     expect(useChatLayerStore.getState().desktopMaximized).toBe(false);
     expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(false);
     expect(chatImageUrlCache.size).toBe(0);
+    expect(chatPreviewImageUrlCache.size).toBe(0);
     expect(queryClient.getQueryData([CHAT_QUERY_ROOT, 'threads', 'anywear-chat:v5:issuer:subject'])).toBeUndefined();
     expect(queryClient.getQueryData(['unrelated'])).toBe(1);
   });

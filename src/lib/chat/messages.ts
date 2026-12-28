@@ -143,6 +143,15 @@ function actionPart(part: ChatActionPart, messageId: string): ThreadMessageLikeP
     source_message_id: messageId,
     legacy: part.legacy,
     effect_id: part.effect_id,
+    ...(part.preview === undefined ? {} : {
+      preview: {
+        items: part.preview.items.map((item) => ({
+          item_id: item.item_id,
+          name: item.name,
+          image_id: item.image_id,
+        })),
+      },
+    }),
   };
   return {
     type: 'tool-call',

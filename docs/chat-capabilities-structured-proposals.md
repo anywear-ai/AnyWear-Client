@@ -45,6 +45,22 @@ terminal, Stop, disconnect, crash, timeout and reload clear that overlay; the
 accepted artifact then supplies the same rows by `task_id`/`activity_id`.
 No arguments, results, child reasoning or full transcript are carried.
 
-Public Stop and SSE semantics are unchanged. The Agent owns the contract's A2
-cross-replica Stop control and durable marker; this Client adds no durable
-marker or new terminal status.
+Public Stop and SSE semantics are unchanged. The accepted Meta #429 A2
+cross-replica Stop design is Agent-owned: `chat.reply_attempts` gains two
+nullable opaque official-saver checkpoint pointers, `claim_checkpoint_id` and
+`candidate_checkpoint_id`. The claim stores the exact claimed checkpoint `Q`
+through guarded official publication and pointer CAS; a running attempt may
+register only an official root checkpoint whose guarded official lineage is
+from `Q`, using status/token/deadline and previous-candidate CAS. Any replica
+can Stop from the shared row fence, and promotion follows deterministic
+precedence: captured non-null candidate `C` → exact immutable claim `Q` as an
+empty claimed cancelled view when `C` is null → the existing pending/Q-null
+fallback at the current accepted pointer when both are null; it never picks a
+newer accepted pointer. There is no delayed or stop-binding/tag-child marker,
+metadata tag/scan gate, or `config.metadata` mechanism.
+
+A2 and its Agent schema 9 are **not implemented in this Client tuple**. They
+remain pending separate implementation/readiness and Infra/deployment gates,
+including new exact-9 readiness, writer drain/gate before migration, and
+pointer-race/crash qualification. This Client adds no pointer DDL, marker,
+schema change or new terminal status, and does not claim A2 live.

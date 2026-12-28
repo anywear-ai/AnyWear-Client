@@ -29,6 +29,14 @@ export interface ProposedGarmentsProps {
   readonly items: readonly ChatActionPreviewItem[];
   /** Null until the same card has an accepted effect reference and an outcome reader. */
   readonly result: VtoOutcomeDisplaySnapshot | null;
+  /**
+   * True when the accepted effect appeared after this card was already mounted
+   * (the live allow/retry path), so its first loaded Complete result is a live
+   * success even when the first outcome read is already Complete. Reload/history
+   * cards mount with the accepted effect and pass false; a pending outcome that
+   * later completes still announces through the normal pending path.
+   */
+  readonly liveResultEligible?: boolean;
 }
 
 function accessibleName(index: number, total: number, name: string): string {
@@ -43,7 +51,12 @@ function accessibleName(index: number, total: number, name: string): string {
  * Originals stay expanded until this card actually displays its own loaded
  * Complete result image.
  */
-export default function ProposedGarments({ actionId, items, result }: ProposedGarmentsProps) {
+export default function ProposedGarments({
+  actionId,
+  items,
+  result,
+  liveResultEligible = true,
+}: ProposedGarmentsProps) {
   const previewResolver = useChatImagePreviewResolver();
   const ownerEpoch = useChatSessionStore((state) => `${state.subjectKey ?? 'anonymous'}:${state.subjectEpoch}`);
   const scope = `${ownerEpoch}\u0000${actionId}`;
@@ -113,7 +126,8 @@ export default function ProposedGarments({ actionId, items, result }: ProposedGa
     if (resultLoaded && resultIdentity !== null) {
       const changedResult = nextLive.lastLoadedIdentity !== null
         && nextLive.lastLoadedIdentity !== resultIdentity;
-      const shouldAnnounce = (nextLive.pending || changedResult)
+      const firstLiveResult = nextLive.lastLoadedIdentity === null && liveResultEligible;
+      const shouldAnnounce = (nextLive.pending || changedResult || firstLiveResult)
         && nextLive.announcedIdentity !== resultIdentity;
       if (nextLive.pending || nextLive.lastLoadedIdentity !== resultIdentity || shouldAnnounce) {
         nextLive = {
@@ -319,13 +333,15 @@ export default function ProposedGarments({ actionId, items, result }: ProposedGa
           </button>
         ) : null}
       </div>
-      {expanded ? (
-        <div
-          id={regionId}
-          data-slot="stylist-proposed-garments-region"
-          aria-busy={loading}
-          className="flex min-w-0 flex-col gap-2"
-        >
+      <div
+        id={regionId}
+        data-slot="stylist-proposed-garments-region"
+        aria-busy={loading}
+        hidden={collapsed}
+        className={collapsed ? 'hidden' : 'flex min-w-0 flex-col gap-2'}
+      >
+        {expanded ? (
+          <>
           <div
             data-slot="stylist-proposed-garments-grid"
             className="grid min-w-0 grid-cols-2 gap-2 min-[380px]:grid-cols-3 lg:grid-cols-5"
@@ -399,8 +415,9 @@ export default function ProposedGarments({ actionId, items, result }: ProposedGa
               </Button>
             </div>
           ) : null}
-        </div>
-      ) : null}
+          </>
+        ) : null}
+      </div>
       <p
         role="status"
         aria-live="polite"

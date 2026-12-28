@@ -4,6 +4,7 @@ import {
   ChatMessagesClient,
   ChatSessionClient,
   ChatSessionError,
+  clipGarmentPreviewName,
   parseAdmissionReceipt,
   parseHistoryPage,
   parseImageActivityImages,
@@ -618,6 +619,90 @@ describe('#559 checkpoint DTO parsing', () => {
     expect(parsed({ ...vto, legacy: true, preview })).not.toHaveProperty('preview');
     expect(parsed({ ...vto, state: 'submitted', effect_id: '77777777-7777-4777-8777-777777777777', preview })?.preview)
       .toEqual(preview);
+  });
+
+  it('mirrors Agent garmentDisplayName cleaning, fallback and 120-code-point ellipsis clipping for preview names', () => {
+    const vto = {
+      type: 'action',
+      action_id: 'action-preview-name',
+      kind: 'vto.start',
+      state: 'open',
+      disclosed_cost: { credits: 1, label: 'one daily AI credit' },
+      summary: 'Try on these pieces.',
+      legacy: false,
+      effect_id: null,
+    };
+    const item = (name: unknown) => ({
+      item_id: '11111111-1111-4111-8111-111111111111',
+      name,
+      image_id: '77777777-7777-4777-8777-777777777777',
+    });
+    const parsedName = (name: unknown) => {
+      const action = parseMessageView({ ...MESSAGE_VIEW, parts: [{ ...vto, preview: { items: [item(name)] } }] })
+        ?.parts[0] as (Record<string, unknown> & { preview?: unknown }) | undefined;
+      expect(action?.type).toBe('action');
+      return action?.preview !== undefined;
+    };
+
+    expect(clipGarmentPreviewName(null)).toBe('Wardrobe item');
+    expect(clipGarmentPreviewName('')).toBe('Wardrobe item');
+    expect(clipGarmentPreviewName(' \t\n ')).toBe('Wardrobe item');
+    expect(clipGarmentPreviewName('  Navy\t\tjacket\u0000\nWhite ')).toBe('Navy jacket White');
+    expect(clipGarmentPreviewName('🧥'.repeat(121))).toBe(`${'🧥'.repeat(119)}…`);
+    expect(Array.from(clipGarmentPreviewName('🧥'.repeat(130)))).toHaveLength(120);
+
+    // Exactly sanitized, canonical fallback and already-clipped names are accepted.
+    for (const name of [
+      'Navy jacket',
+      'Wardrobe item',
+      '🧥'.repeat(120),
+      `${'🧥'.repeat(119)}…`,
+      clipGarmentPreviewName('  Navy\t\tjacket\u0000\nWhite '),
+    ]) {
+      expect(clipGarmentPreviewName(name)).toBe(name);
+      expect(parsedName(name)).toBe(true);
+    }
+
+    // Raw whitespace, control/DEL, fallback-only and raw overlong values are not
+    // yet sanitized: the whole preview drops (the action stays readable), and
+    // the clean/fallback/clipped value is accepted exactly as Agent stores it.
+    const unsanitized = [
+      '',
+      '   ',
+      '\n\t',
+      '\u0000',
+      ' Navy jacket',
+      'Navy jacket ',
+      'Navy  jacket',
+      'Navy\tjacket',
+      'Navy\njacket',
+      'Navy\u001fjacket',
+      'Navy\u007fjacket',
+      'Navy\u00a0jacket',
+      'Navy\u2003jacket',
+      'Navy\u3000jacket',
+      'x'.repeat(121),
+      '🧥'.repeat(121),
+    ];
+    for (const name of unsanitized) {
+      expect(parsedName(name)).toBe(false);
+      const canonical = clipGarmentPreviewName(name);
+      expect(canonical).not.toBe(name);
+      expect(parsedName(canonical)).toBe(true);
+    }
+
+    // One unsanitized name drops the complete optional preview, never just
+    // that one item, while retaining the action's state and authority fields.
+    const mixed = parseMessageView({
+      ...MESSAGE_VIEW,
+      parts: [{
+        ...vto,
+        preview: { items: [item('Navy jacket'), { ...item('  Navy  jacket'), item_id: '11111111-1111-4111-8111-222222222222' }] },
+      }],
+    })?.parts[0] as (Record<string, unknown> & { preview?: unknown }) | undefined;
+    expect(mixed?.type).toBe('action');
+    expect(mixed).not.toHaveProperty('preview');
+    expect(mixed).toMatchObject({ state: 'open', kind: 'vto.start', effect_id: null });
   });
 
   it('parses a history page only with the accepted snapshot revision', () => {

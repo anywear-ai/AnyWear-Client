@@ -454,7 +454,7 @@ describe('#559 §6.1 submitted VTO outcome in the same card', () => {
     expect(await screen.findByRole('img', { name: 'Proposed garment 1 of 2: Navy jacket' })).toBeVisible();
     fireEvent.load(resultImage);
     expect(await screen.findByRole('button', { name: 'Show proposed garments (2)' })).toBeVisible();
-    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toBeNull();
+    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toHaveAttribute('hidden');
     // Collapse decided: no new preview signing occurs while hidden.
     expect(previewResolver).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Show proposed garments (2)' }));
@@ -469,7 +469,7 @@ describe('#559 §6.1 submitted VTO outcome in the same card', () => {
     read.mockResolvedValue(status('Complete', 2, { imageId: IMAGE, url: SIGNED_URL }));
     setup({ preview: PREVIEW });
     expect(await screen.findByRole('button', { name: 'Show proposed garments (2)' })).toBeVisible();
-    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toBeNull();
+    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toHaveAttribute('hidden');
     complete.mockRestore();
     naturalWidth.mockRestore();
   });
@@ -496,6 +496,22 @@ describe('#559 §6.1 submitted VTO outcome in the same card', () => {
     });
     fireEvent.load(fresh);
     expect(await screen.findByRole('button', { name: 'Show proposed garments (2)' })).toBeVisible();
-    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toBeNull();
+    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toHaveAttribute('hidden');
+  });
+
+  it('announces exactly once when a live Allow first outcome is already Complete with a loaded result image', async () => {
+    read.mockResolvedValue(status('Complete', 2, { imageId: IMAGE, url: SIGNED_URL }));
+    const { actions, serviceAllow } = setup({ state: 'open', effectId: null, preview: PREVIEW });
+    actions.allow.mockResolvedValue(allowed());
+    serviceAllow.execute.mockResolvedValue({ kind: 'accepted', effectId: EFFECT } satisfies AllowServiceOutcome);
+    actions.recordSubmitted.mockResolvedValue({ ...transition('submitted'), effect_id: EFFECT });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    const resultImage = await screen.findByRole('img', { name: 'Virtual try-on result' });
+    expect(screen.queryByText(/Try-on result loaded/)).toBeNull();
+    fireEvent.load(resultImage);
+    expect(await screen.findByRole('button', { name: 'Show proposed garments (2)' })).toBeVisible();
+    expect(screen.getAllByText('Try-on result loaded. Proposed garments collapsed.')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-slot="stylist-proposed-garments-status"]')).toHaveLength(1);
   });
 });

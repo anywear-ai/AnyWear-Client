@@ -114,6 +114,9 @@ export default function StylistActionCard({
   const vtoEffectId = acceptedEffectId !== null && isCanonicalUuid(acceptedEffectId)
     ? acceptedEffectId
     : null;
+  // Reload/history cards already carry the accepted effect on first mount.
+  // A card that gains its effect while mounted is the live Allow/retry path.
+  const [effectPresentAtMount] = useState(() => vtoEffectId !== null);
   const acceptedPreview = !legacy && kind === 'vto.start' ? parseActionPreview(preview) : null;
   const currentResultDisplay = vtoEffectId !== null && resultDisplay?.effectId === vtoEffectId
     ? resultDisplay
@@ -291,6 +294,7 @@ export default function StylistActionCard({
             actionId={actionId}
             items={acceptedPreview.items}
             result={currentResultDisplay}
+            liveResultEligible={!effectPresentAtMount}
           />
         )}
 

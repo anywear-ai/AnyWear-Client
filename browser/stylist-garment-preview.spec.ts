@@ -218,7 +218,11 @@ test('real Complete result image load collapses originals, manual/keyboard expan
   const disclosure = page.locator('[data-slot="stylist-proposed-garments-disclosure"]');
   await expect(disclosure).toHaveText('Show proposed garments (5)');
   await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
-  await expect(page.locator('[data-slot="stylist-proposed-garments-region"]')).toHaveCount(0);
+  const collapsedRegionId = await disclosure.getAttribute('aria-controls');
+  await expect(page.locator(`#${collapsedRegionId}`)).toHaveCount(1);
+  await expect(page.locator(`#${collapsedRegionId}`)).toBeHidden();
+  await expect(page.locator('[data-slot="stylist-proposed-garments-region"]')).toHaveCount(1);
+  await expect(page.locator('[data-slot="stylist-proposed-garments-region"]')).toBeHidden();
   await expect(page.locator('[data-slot="stylist-proposed-garments-status"]'))
     .toHaveText('Try-on result loaded. Proposed garments collapsed.');
   await expect(page.locator('[data-slot="stylist-proposed-garments-status"]')).toHaveAttribute('aria-live', 'polite');
@@ -255,10 +259,15 @@ test('real Complete result image load collapses originals, manual/keyboard expan
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(resultImage).toHaveAttribute('data-image-id', 'result-2');
   await expect(disclosure).toHaveText('Show proposed garments (5)');
-  await expect(page.locator('[data-slot="stylist-proposed-garments-region"]')).toHaveCount(0);
+  await expect(page.locator('[data-slot="stylist-proposed-garments-region"]')).toHaveCount(1);
+  await expect(page.locator('[data-slot="stylist-proposed-garments-region"]')).toBeHidden();
 
   // Reload a Complete card: default collapsed only after its result actually loads;
   // no live-reload announcement, no persisted expansion, no signed URL in storage.
+  // This is reload-style: the submitted card mounts with its accepted effect
+  // already present, so its first Complete read is not a live loaded result.
+  // The live Allow path whose first read is already Complete is covered by the
+  // ActionCard regression in VtoOutcomeProjection.test.tsx and announces once.
   // The initial outcome read is held as well: the visible expanded preview must
   // resolve immediately while the outcome re-read is still unresolved.
   holdOutcome = true;
@@ -278,7 +287,8 @@ test('real Complete result image load collapses originals, manual/keyboard expan
   await expect(page.locator('[data-slot="stylist-vto-result-image"]')).toBeVisible();
   await expect(page.locator('[data-slot="stylist-proposed-garments-disclosure"]'))
     .toHaveText('Show proposed garments (5)');
-  await expect(page.locator('[data-slot="stylist-proposed-garments-region"]')).toHaveCount(0);
+  await expect(page.locator('[data-slot="stylist-proposed-garments-region"]')).toHaveCount(1);
+  await expect(page.locator('[data-slot="stylist-proposed-garments-region"]')).toBeHidden();
   await expect(page.locator('[data-slot="stylist-proposed-garments-status"]')).toHaveText('');
   await page.waitForTimeout(60);
   expect(await page.evaluate(
@@ -308,6 +318,9 @@ test('real Complete result image load collapses originals, manual/keyboard expan
   await expect(newPage.locator('[data-slot="stylist-vto-result-image"]')).toBeVisible();
   const newDisclosure = newPage.locator('[data-slot="stylist-proposed-garments-disclosure"]');
   await expect(newDisclosure).toHaveText('Show proposed garments (5)');
+  const newRegionId = await newDisclosure.getAttribute('aria-controls');
+  await expect(newPage.locator(`#${newRegionId}`)).toHaveCount(1);
+  await expect(newPage.locator(`#${newRegionId}`)).toBeHidden();
   await newDisclosure.focus();
   await expect(newDisclosure).toBeFocused();
   await newPage.keyboard.press('Enter');
@@ -320,7 +333,8 @@ test('real Complete result image load collapses originals, manual/keyboard expan
   await expect(newDisclosure).toBeFocused();
   await newPage.keyboard.press('Space');
   await expect(newDisclosure).toHaveAttribute('aria-expanded', 'false');
-  await expect(newPage.locator('[data-slot="stylist-proposed-garments-region"]')).toHaveCount(0);
+  await expect(newPage.locator('[data-slot="stylist-proposed-garments-region"]')).toHaveCount(1);
+  await expect(newPage.locator('[data-slot="stylist-proposed-garments-region"]')).toBeHidden();
   await expect(newPage.locator('[data-slot="stylist-proposed-garment-image"]')).toHaveCount(0);
   await expect(newDisclosure).toBeFocused();
   expect(await storageDump(newPage)).not.toContain('signed.example.test');

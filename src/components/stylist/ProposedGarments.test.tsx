@@ -77,6 +77,7 @@ function renderPreview(options: {
   readonly actionId?: string;
   readonly result?: VtoOutcomeDisplaySnapshot | null;
   readonly resolver?: ReturnType<typeof defaultResolver>;
+  readonly liveResultEligible?: boolean;
 } = {}) {
   const resolver = options.resolver ?? defaultResolver();
   const view = render(
@@ -87,6 +88,7 @@ function renderPreview(options: {
         actionId={options.actionId ?? ACTION}
         items={options.items ?? ITEMS}
         result={options.result ?? null}
+        liveResultEligible={options.liveResultEligible}
       />
     </ChatImageServiceContext.Provider>,
   );
@@ -94,6 +96,7 @@ function renderPreview(options: {
     readonly items?: readonly ChatActionPreviewItem[];
     readonly actionId?: string;
     readonly result?: VtoOutcomeDisplaySnapshot | null;
+    readonly liveResultEligible?: boolean;
   }): void => {
     view.rerender(
       <ChatImageServiceContext.Provider
@@ -103,6 +106,7 @@ function renderPreview(options: {
           actionId={next.actionId ?? options.actionId ?? ACTION}
           items={next.items ?? options.items ?? ITEMS}
           result={next.result === undefined ? (options.result ?? null) : next.result}
+          liveResultEligible={next.liveResultEligible ?? options.liveResultEligible}
         />
       </ChatImageServiceContext.Provider>,
     );
@@ -188,22 +192,30 @@ describe('#563 Proposed garments', () => {
     const { rerenderPreview } = renderPreview({ result: result(), resolver });
     await act(async () => { await Promise.resolve(); });
     expect(resolver).not.toHaveBeenCalled();
-    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toBeNull();
+    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toHaveAttribute('hidden');
     expect(document.querySelectorAll('[data-slot="stylist-proposed-garment-tile"]')).toHaveLength(0);
     const show = screen.getByRole('button', { name: 'Show proposed garments (3)' });
     expect(show).toHaveAttribute('aria-expanded', 'false');
     expect(show.tagName).toBe('BUTTON');
     const controls = show.getAttribute('aria-controls');
     expect(controls).not.toBeNull();
+    const collapsedTarget = document.getElementById(controls!);
+    expect(collapsedTarget).not.toBeNull();
+    expect(collapsedTarget).toHaveAttribute('data-slot', 'stylist-proposed-garments-region');
+    expect(collapsedTarget).toHaveAttribute('hidden');
+    expect(collapsedTarget).not.toBeVisible();
+    expect(screen.queryByRole('img', { name: 'Proposed garment 1 of 3: Navy jacket' })).toBeNull();
     fireEvent.click(show);
     const region = document.querySelector('[data-slot="stylist-proposed-garments-region"]');
     expect(region).toHaveAttribute('id', controls);
+    expect(region).not.toHaveAttribute('hidden');
+    expect(region).toBeVisible();
     expect(await screen.findByRole('img', { name: 'Proposed garment 1 of 3: Navy jacket' })).toBeVisible();
     expect(resolver).toHaveBeenCalledTimes(1);
     const hide = screen.getByRole('button', { name: 'Hide proposed garments (3)' });
     expect(hide).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(hide);
-    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toBeNull();
+    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toHaveAttribute('hidden');
     expect(screen.queryByRole('img', { name: 'Proposed garment 1 of 3: Navy jacket' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Show proposed garments (3)' }));
     expect(await screen.findByRole('img', { name: 'Proposed garment 1 of 3: Navy jacket' })).toBeVisible();
@@ -223,7 +235,7 @@ describe('#563 Proposed garments', () => {
 
     rerenderPreview({ result: result({ imageUrl: 'https://signed.test/result?token=1' }) });
     expect(screen.getByRole('button', { name: 'Show proposed garments (3)' })).toBeVisible();
-    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toBeNull();
+    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toHaveAttribute('hidden');
     fireEvent.click(screen.getByRole('button', { name: 'Show proposed garments (3)' }));
     expect(await screen.findByRole('img', { name: 'Proposed garment 1 of 3: Navy jacket' })).toBeVisible();
     // Same logical result with a renewed URL and transient reload keeps manual expansion.
@@ -236,7 +248,7 @@ describe('#563 Proposed garments', () => {
     // A new logical result resets to the default collapsed state.
     rerenderPreview({ result: result({ stateVersion: 3, imageId: 'result-image-2', imageUrl: 'https://signed.test/result?token=3' }) });
     expect(screen.getByRole('button', { name: 'Show proposed garments (3)' })).toBeVisible();
-    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toBeNull();
+    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toHaveAttribute('hidden');
   });
 
   it('restores originals on result image error/loss and later fresh success collapses again', async () => {
@@ -249,7 +261,7 @@ describe('#563 Proposed garments', () => {
     expect(screen.getByRole('img', { name: 'Proposed garment 1 of 3: Navy jacket' })).toBeVisible();
     rerenderPreview({ result: result({ loaded: true, error: false }) });
     expect(screen.getByRole('button', { name: 'Show proposed garments (3)' })).toBeVisible();
-    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toBeNull();
+    expect(document.querySelector('[data-slot="stylist-proposed-garments-region"]')).toHaveAttribute('hidden');
   });
 
   it('announces live success once, stays silent on a reload-style already-loaded result, and never creates per-tile live regions', async () => {
@@ -266,10 +278,26 @@ describe('#563 Proposed garments', () => {
     cleanup();
     resetChatPreviewImageCacheLifecycleForTests();
 
-    renderPreview({ result: result(), resolver: defaultResolver() });
-    // Reload/history starts already in Complete+loaded: reload render supplies no live announcement.
+    renderPreview({ result: result(), resolver: defaultResolver(), liveResultEligible: false });
+    // Reload/history mounts with the accepted effect already present: no live announcement.
     expect(screen.queryByText(/Try-on result loaded/)).toBeNull();
     expect(document.querySelectorAll('[role="status"]')).toHaveLength(1);
+
+    cleanup();
+    resetChatPreviewImageCacheLifecycleForTests();
+    // A card that gained its effect while mounted (live Allow/retry path) can
+    // receive Complete+URL on its first outcome read: the loaded image still
+    // announces exactly once and same-result renewal does not repeat it.
+    const direct = renderPreview({ result: result(), resolver: defaultResolver(), liveResultEligible: true });
+    expect(screen.getByText('Try-on result loaded. Proposed garments collapsed.')).toBeInTheDocument();
+    expect(document.querySelectorAll('[role="status"]')).toHaveLength(1);
+    direct.rerenderPreview({
+      result: result({ imageUrl: 'https://signed.test/result?token=renewed', loaded: false }),
+    });
+    direct.rerenderPreview({
+      result: result({ imageUrl: 'https://signed.test/result?token=renewed', loaded: true }),
+    });
+    expect(screen.getAllByText('Try-on result loaded. Proposed garments collapsed.')).toHaveLength(1);
   });
 
   it('tries one forced re-sign after an image error, then shows unavailable and Retry only the failed ID', async () => {

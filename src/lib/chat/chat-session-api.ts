@@ -518,6 +518,42 @@ const ACTION_PREVIEW_MAX_ITEMS = 5;
 const ACTION_PREVIEW_MAX_NAME_CODE_POINTS = 120;
 const ACTION_PREVIEW_MAX_BYTES = 4_096;
 const ACTION_PREVIEW_ITEM_KEYS = ['item_id', 'name', 'image_id'] as const;
+const UNTITLED_GARMENT = 'Wardrobe item';
+
+function cleanGarmentDisplayText(value: string): string {
+  let cleaned = '';
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 32 || code === 127 || /\s/.test(char)) {
+      if (!cleaned.endsWith(' ')) cleaned += ' ';
+    } else {
+      cleaned += char;
+    }
+  }
+  return cleaned.trim();
+}
+
+/** Mirrors Agent `garmentDisplayName`: collapse control/whitespace runs, trim, and fall back. */
+function garmentDisplayName(value: string | null): string {
+  if (value === null) return UNTITLED_GARMENT;
+  const cleaned = cleanGarmentDisplayText(value);
+  return cleaned === '' ? UNTITLED_GARMENT : cleaned;
+}
+
+/** Mirrors Agent `clipGarmentPreviewName`: clean/fallback, then clip to 120 code points with `…`. */
+export function clipGarmentPreviewName(value: string | null): string {
+  const display = garmentDisplayName(value);
+  const points = Array.from(display);
+  if (points.length <= ACTION_PREVIEW_MAX_NAME_CODE_POINTS) return display;
+  return `${points.slice(0, ACTION_PREVIEW_MAX_NAME_CODE_POINTS - 1).join('')}…`;
+}
+
+function isSanitizedGarmentPreviewName(value: string): boolean {
+  const points = Array.from(value);
+  return points.length >= 1
+    && points.length <= ACTION_PREVIEW_MAX_NAME_CODE_POINTS
+    && clipGarmentPreviewName(value) === value;
+}
 
 /**
  * Tolerant, all-or-nothing optional accepted preview parser. The scene is a
@@ -550,8 +586,7 @@ export function parseActionPreview(value: unknown): ChatActionPreview | null {
     const name = rawItem.name;
     if (!isCanonicalUuid(itemId) || !isCanonicalUuid(imageId)) return null;
     if (seenItemIds.has(itemId)) return null;
-    if (typeof name !== 'string' || name.trim() === ''
-      || Array.from(name).length > ACTION_PREVIEW_MAX_NAME_CODE_POINTS) return null;
+    if (typeof name !== 'string' || !isSanitizedGarmentPreviewName(name)) return null;
     seenItemIds.add(itemId);
     items.push({ item_id: itemId, name, image_id: imageId });
   }

@@ -550,9 +550,11 @@ test('grip is a >=24px full-height zone with computed emphasis, focus ring, Chat
   expect(rest.width).toBeGreaterThan(0);
   expect(rest.height).toBeGreaterThan(0);
   await grip.hover();
-  await expect.poll(async () => (await handleStyle()).height).toBeGreaterThan(rest.height);
+  await expect.poll(async () => (await handleStyle()).height).toBeGreaterThanOrEqual(56);
+  await expect.poll(async () => (await handleStyle()).width).toBeGreaterThanOrEqual(8);
   const hover = await handleStyle();
   expect(hover.width).toBeGreaterThan(rest.width);
+  expect(hover.height).toBeGreaterThan(rest.height);
   expect(hover.backgroundColor).not.toBe(rest.backgroundColor);
 
   await page.mouse.move(5, 5);
@@ -569,6 +571,8 @@ test('grip is a >=24px full-height zone with computed emphasis, focus ring, Chat
     if (focusedGrip) break;
   }
   expect(focusedGrip, 'keyboard Tab reaches the grip').toBe(true);
+  await expect.poll(async () => (await handleStyle()).height).toBeGreaterThanOrEqual(64);
+  await expect.poll(async () => (await handleStyle()).width).toBeGreaterThanOrEqual(10);
   const focused = await handleStyle();
   expect(focused.height).toBeGreaterThan(rest.height);
   expect(focused.width).toBeGreaterThan(rest.width);
@@ -581,10 +585,12 @@ test('grip is a >=24px full-height zone with computed emphasis, focus ring, Chat
   await page.mouse.move(dragBox.x + dragBox.width / 2, dragBox.y + dragBox.height / 2);
   await page.mouse.down();
   await page.mouse.move(dragBox.x + dragBox.width / 2 - 80, dragBox.y + dragBox.height / 2);
+  await expect(grip).toHaveAttribute('data-dragging', 'true');
+  await expect.poll(async () => (await handleStyle()).height).toBeGreaterThanOrEqual(80);
+  await expect.poll(async () => (await handleStyle()).width).toBeGreaterThanOrEqual(10);
   const dragging = await handleStyle();
   expect(dragging.height).toBeGreaterThan(focused.height);
   expect(dragging.width).toBeGreaterThanOrEqual(focused.width);
-  expect(await grip.getAttribute('data-dragging')).toBe('true');
   await page.mouse.up();
   await expect(grip).toHaveAttribute('data-dragging', 'false');
   const afterDrag = await currentWidth();

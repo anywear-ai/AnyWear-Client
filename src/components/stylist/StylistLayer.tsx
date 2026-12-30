@@ -5,6 +5,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
@@ -256,7 +257,33 @@ export default function StylistLayerHost() {
   const conversationHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const lastConversationFocusRef = useRef<string | null>(null);
   const dragRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
   const suppressPillFocusRef = useRef(false);
+
+  const endDrag = useCallback((pointerId?: number, captureTarget?: Element | null) => {
+    const drag = dragRef.current;
+    if (drag === null) return;
+    if (pointerId !== undefined && drag.pointerId !== pointerId) return;
+    dragRef.current = null;
+    setDragging(false);
+    if (captureTarget !== null && captureTarget !== undefined) {
+      try {
+        captureTarget.releasePointerCapture(drag.pointerId);
+      } catch {
+        // Already released or unsupported (jsdom).
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onBlur = () => { endDrag(); };
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      // Keep the last valid clamped width already written by pointer moves.
+      dragRef.current = null;
+    };
+  }, [endDrag]);
 
   const listQuery = useChatThreadList(subjectKey, everOpened);
   const threads = useMemo(() => flattenThreadPages(listQuery.data), [listQuery.data]);
@@ -371,7 +398,14 @@ export default function StylistLayerHost() {
 
   const handleThreadAdmitted = useCallback((id: string) => {
     const layer = useChatLayerStore.getState();
-    if (layer.selection?.kind !== 'draft' || layer.selection.id !== id) return;
+    if (layer.selection?.kind !== 'draft' || layer.selection.id !== id || layer.draftThreadId !== id) {
+      // A late admission from an abandoned draft must never reselect the old
+      // thread, overwrite the fresh draft pointer or paint into the fresh
+      // draft. Its server-admitted row may still appear from the authoritative
+      // directory refresh.
+      void queryClient.invalidateQueries({ queryKey: chatThreadsQueryKey(subjectKey) });
+      return;
+    }
     const detailKey = chatThreadQueryKey(subjectKey, id);
     if (queryClient.getQueryData<ChatThreadSummary>(detailKey)?.thread_id !== id) {
       queryClient.setQueryData<ChatThreadSummary>(detailKey, provisionalAdmittedThread(id));
@@ -676,16 +710,21 @@ export default function StylistLayerHost() {
 
   const layerSummoned = phase === 'summoned';
   const maxWidth = chatLayerMaxWidth(viewportWidth);
-  const appliedWidth = desktopMaximized ? maxWidth : clampChatLayerWidth(desktopWidth, viewportWidth);
+  const appliedWidth = clampChatLayerWidth(desktopWidth, viewportWidth);
+  const desktopNormal = !isPhone && !desktopMaximized;
   const updateDesktopWidth = (nextWidth: number) => {
     useChatLayerStore.getState().setDesktopWidth(clampChatLayerWidth(Math.round(nextWidth), viewportWidth));
   };
   const layerStyle = !layerSummoned
     ? { display: 'none' as const }
-    : isPhone ? undefined : { width: `${appliedWidth}px` };
+    : desktopNormal ? { width: `${appliedWidth}px` } : undefined;
   const className = cn(
-    'bg-background ring-foreground/10 fixed inset-x-0 top-[4dvh] bottom-0 z-40 flex min-h-0 flex-col overflow-hidden rounded-t-xl pb-[env(safe-area-inset-bottom)] shadow-lg ring-1',
-    'md:inset-x-auto md:top-4 md:right-4 md:bottom-4 md:left-auto md:w-[min(800px,calc(100vw-32px))] md:rounded-xl',
+    'bg-background fixed z-40 flex min-h-0 flex-col overflow-hidden',
+    isPhone
+      ? 'inset-x-0 top-[4dvh] bottom-0 rounded-t-xl pb-[env(safe-area-inset-bottom)] shadow-lg ring-1 ring-foreground/10'
+      : desktopMaximized
+        ? 'inset-0 rounded-none'
+        : 'top-4 right-4 bottom-4 left-auto rounded-xl shadow-lg ring-1 ring-foreground/10',
   );
 
   return (
@@ -706,6 +745,7 @@ export default function StylistLayerHost() {
       {everOpened ? (
         <section
           ref={layerRef}
+          id="stylist-layer"
           data-slot="stylist-layer"
           data-state={phase}
           aria-label="Stylist"
@@ -713,18 +753,20 @@ export default function StylistLayerHost() {
           style={layerStyle}
           className={className}
         >
-          {!isPhone && !desktopMaximized ? (
+          {desktopNormal ? (
             <div
               role="separator"
               aria-orientation="vertical"
               aria-label="Resize Stylist window"
+              aria-controls="stylist-layer"
               aria-valuemin={CHAT_LAYER_MIN_WIDTH}
               aria-valuemax={maxWidth}
               aria-valuenow={appliedWidth}
               aria-valuetext={`${appliedWidth} pixels`}
               tabIndex={0}
               data-slot="stylist-resize-grip"
-              className="focus-visible:ring-ring absolute inset-y-0 left-0 z-20 flex w-3 cursor-col-resize touch-none items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-inset"
+              data-dragging={dragging ? 'true' : 'false'}
+              className="group focus-visible:ring-ring absolute inset-y-0 left-0 z-20 flex w-6 cursor-col-resize touch-none items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-inset"
               onPointerDown={(event) => {
                 if (event.button !== 0 || event.isPrimary === false) return;
                 event.preventDefault();
@@ -733,6 +775,7 @@ export default function StylistLayerHost() {
                   startX: event.clientX,
                   startWidth: appliedWidth,
                 };
+                setDragging(true);
                 try {
                   event.currentTarget.setPointerCapture(event.pointerId);
                 } catch {
@@ -749,16 +792,13 @@ export default function StylistLayerHost() {
                 if (next !== appliedWidth) updateDesktopWidth(next);
               }}
               onPointerUp={(event) => {
-                if (dragRef.current?.pointerId !== event.pointerId) return;
-                dragRef.current = null;
-                try {
-                  event.currentTarget.releasePointerCapture(event.pointerId);
-                } catch {
-                  // Already released or unsupported (jsdom).
-                }
+                endDrag(event.pointerId, event.currentTarget);
               }}
               onPointerCancel={(event) => {
-                if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
+                endDrag(event.pointerId);
+              }}
+              onLostPointerCapture={(event) => {
+                endDrag(event.pointerId);
               }}
               onKeyDown={(event) => {
                 let next: number | null = null;
@@ -771,10 +811,22 @@ export default function StylistLayerHost() {
                 updateDesktopWidth(next);
               }}
             >
-              <span aria-hidden="true" className="bg-muted-foreground/40 h-16 w-1.5 rounded-full transition-colors" />
+              <span
+                aria-hidden="true"
+                data-slot="stylist-resize-handle"
+                className={cn(
+                  'block rounded-full transition-[height,width,background-color] duration-150 ease-out motion-reduce:transition-none',
+                  dragging
+                    ? 'bg-foreground/80 h-20 w-2.5'
+                    : 'bg-muted-foreground/40 group-hover:bg-muted-foreground/75 group-focus-visible:bg-foreground/75 h-10 w-1 group-hover:h-14 group-hover:w-2 group-focus-visible:h-16 group-focus-visible:w-2.5',
+                )}
+              />
             </div>
           ) : null}
-          <header data-slot="stylist-layer-header" className="flex shrink-0 flex-col gap-1 border-b px-3 py-2">
+          <header
+            data-slot="stylist-layer-header"
+            className={cn('flex shrink-0 flex-col gap-1 border-b px-3 py-2', desktopNormal && 'pl-6')}
+          >
             <div className="flex min-w-0 items-center gap-1">
               <div className="flex min-w-0 flex-1 items-center gap-1.5">
                 <SparklesIcon aria-hidden="true" className="size-4 shrink-0" />
@@ -811,8 +863,8 @@ export default function StylistLayerHost() {
                     <ChevronDownIcon aria-hidden="true" />
                   </LayerIconButton>
                   <LayerIconButton
-                    label="Dismiss"
-                    onClick={() => useChatLayerStore.getState().dismiss()}
+                    label="Close Stylist"
+                    onClick={() => useChatLayerStore.getState().close()}
                   >
                     <XIcon aria-hidden="true" />
                   </LayerIconButton>
@@ -837,8 +889,8 @@ export default function StylistLayerHost() {
                     <MinusIcon aria-hidden="true" />
                   </LayerIconButton>
                   <LayerIconButton
-                    label="Dismiss"
-                    onClick={() => useChatLayerStore.getState().dismiss()}
+                    label="Close Stylist"
+                    onClick={() => useChatLayerStore.getState().close()}
                   >
                     <XIcon aria-hidden="true" />
                   </LayerIconButton>
@@ -856,7 +908,7 @@ export default function StylistLayerHost() {
             <p
               role="status"
               data-slot="stylist-notice"
-              className="shrink-0 border-b px-3 py-2 text-xs"
+              className={cn('shrink-0 border-b px-3 py-2 text-xs', desktopNormal && 'pl-6')}
             >
               {notice}
             </p>
@@ -867,6 +919,7 @@ export default function StylistLayerHost() {
               data-slot="stylist-history-surface"
               className={cn(
                 'min-h-0 w-full min-w-0 flex-col md:flex md:w-[272px] md:shrink-0 md:border-r',
+                desktopNormal && 'pl-6',
                 historyOpen ? 'flex' : 'hidden',
               )}
             >

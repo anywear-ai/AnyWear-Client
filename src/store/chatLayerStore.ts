@@ -15,12 +15,12 @@ export type ChatLayerPhase = 'closed' | 'summoned' | 'minimized';
 
 /** Desktop-only window bounds (ADR-0053 §resize/maximize). */
 export const CHAT_LAYER_MIN_WIDTH = 640;
-export const CHAT_LAYER_MAX_WIDTH = 1120;
+export const CHAT_LAYER_MAX_WIDTH = 1280;
 export const CHAT_LAYER_DEFAULT_WIDTH = 800;
 
 /** The computed desktop upper bound at a viewport width. */
 export function chatLayerMaxWidth(viewportWidth: number): number {
-  return Math.max(CHAT_LAYER_MIN_WIDTH, Math.min(CHAT_LAYER_MAX_WIDTH, viewportWidth - 32 - 240));
+  return Math.max(CHAT_LAYER_MIN_WIDTH, Math.min(CHAT_LAYER_MAX_WIDTH, viewportWidth - 160));
 }
 
 /** Clamp a chosen normal width into the current viewport's allowed range. */
@@ -63,6 +63,8 @@ export interface ChatLayerState {
   summon: () => void;
   minimize: () => void;
   dismiss: () => void;
+  /** End the UI session: prepare a fresh draft while keeping server work and geometry. */
+  close: () => void;
   setHistoryOpen: (open: boolean) => void;
   selectThread: (id: string) => void;
   /** Select a draft, optionally restoring the persisted UUID instead of minting one. */
@@ -120,6 +122,32 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
     set({ phase: 'closed', historyOpen: false, cleanupOpen: false, renamingThreadId: null, openMenuThreadId: null });
   },
 
+  close: () => {
+    const state = get();
+    const freshDraftId = mintDraftId();
+    const composerDrafts = { ...state.composerDrafts };
+    // Only the abandoned unsaved draft's text is discarded. The UUID is
+    // replaced and unreachable, so its text can never be restored; drafts for
+    // saved conversations (including a saved conversation selected at Close)
+    // remain keyed by their thread id.
+    if (state.draftThreadId !== null) delete composerDrafts[state.draftThreadId];
+    if (state.selection?.kind === 'draft') delete composerDrafts[state.selection.id];
+    set({
+      phase: 'closed',
+      historyOpen: false,
+      selection: { kind: 'draft', id: freshDraftId },
+      missingThreadId: null,
+      draftThreadId: freshDraftId,
+      composerDrafts,
+      runningByThread: {},
+      cleanupOpen: false,
+      renamingThreadId: null,
+      openMenuThreadId: null,
+      notice: null,
+    });
+    useChatSessionStore.getState().selectFreshDraft(freshDraftId);
+  },
+
   setHistoryOpen: (open) => {
     set({ historyOpen: open });
     if (open) set({ cleanupOpen: false });
@@ -156,17 +184,18 @@ export const useChatLayerStore = create<ChatLayerState>((set, get) => ({
 
   admitDraft: (id) => {
     const state = get();
-    const wasSelectedDraft = state.selection?.kind === 'draft' && state.selection.id === id;
+    // A late admission from an abandoned draft must not mutate anything: after
+    // Close or a selection change its UUID is no longer the selected draft or
+    // the active draft pointer.
+    if (state.selection?.kind !== 'draft' || state.selection.id !== id || state.draftThreadId !== id) return;
     set({
-      selection: wasSelectedDraft
-        ? { kind: 'thread', id }
-        : state.selection,
-      draftThreadId: state.draftThreadId === id ? null : state.draftThreadId,
+      selection: { kind: 'thread', id },
+      draftThreadId: null,
       missingThreadId: state.missingThreadId === id ? null : state.missingThreadId,
     });
     // It is a list-backed thread now: selection persists as that thread and
     // the active-draft record is cleared.
-    if (wasSelectedDraft) useChatSessionStore.getState().selectThread(id);
+    useChatSessionStore.getState().selectThread(id);
   },
 
   markMissing: (id) => {

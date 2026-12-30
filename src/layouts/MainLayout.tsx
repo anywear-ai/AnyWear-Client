@@ -46,7 +46,10 @@ export default function MainLayout() {
   const appMode = useAppMode();
   const conversationsEnabled = useChatCapabilityStore((state) => state.conversationsEnabled);
   const layerPhase = useChatLayerStore((state) => state.phase);
-  const inertWorkbench = conversationsEnabled && appMode === 'phone' && layerPhase === 'summoned';
+  const layerMaximized = useChatLayerStore((state) => state.desktopMaximized);
+  const inertWorkbench = conversationsEnabled
+    && layerPhase === 'summoned'
+    && (appMode === 'phone' || layerMaximized);
   const pathname = normalizePathname(location.pathname);
   const isPhone = isPhonePresentation(pathname, appMode);
   const routeRegionRef = useRef<HTMLDivElement>(null);

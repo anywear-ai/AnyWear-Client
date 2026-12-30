@@ -128,6 +128,38 @@ describe('the single chat-session reset boundary', () => {
     expect(useChatCapabilityStore.getState().conversationsEnabled).toBe(false);
   });
 
+  it('clears a Close-created draft pointer, composer drafts and geometry on the reset boundary', () => {
+    const key = 'anywear-chat:v5:issuer:subject';
+    useChatSessionStore.getState().activateSubject(key);
+    useChatSessionStore.getState().selectThread('11111111-1111-4111-8111-111111111111');
+    useChatLayerStore.setState({ desktopWidth: 1200, desktopMaximized: true });
+    useChatLayerStore.getState().selectDraft();
+    const abandonedDraft = useChatLayerStore.getState().draftThreadId;
+    if (abandonedDraft === null) throw new Error('draft was not minted');
+    useChatLayerStore.getState().setComposerDraft(abandonedDraft, 'scratch');
+    useChatLayerStore.getState().close();
+    expect(useChatSessionStore.getState().draftThreadId).not.toBeNull();
+    expect(useChatSessionStore.getState().selectedThreadId).toBeNull();
+
+    resetChatSessionState();
+
+    expect(useChatSessionStore.getState()).toMatchObject({
+      selectedThreadId: null,
+      draftThreadId: null,
+      subjectKey: null,
+    });
+    expect(useChatLayerStore.getState()).toMatchObject({
+      phase: 'closed',
+      everOpened: false,
+      selection: null,
+      draftThreadId: null,
+      composerDrafts: {},
+      desktopWidth: 800,
+      desktopMaximized: false,
+    });
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
   it('does not let a capability read that resolves after reset repopulate the old subject state', async () => {
     vi.mocked(fetchAuthSession).mockResolvedValue({
       tokens: { accessToken: { toString: () => 'token' } },

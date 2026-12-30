@@ -67,6 +67,65 @@ describe('active draft conversation identity across reload', () => {
     expect(useChatSessionStore.getState().draftThreadId).toBe(useChatLayerStore.getState().draftThreadId);
   });
 
+  it('Close persists a fresh draft and null selection, preserves saved drafts, and restores the fresh draft after reload', () => {
+    useChatLayerStore.getState().selectThread(OTHER_THREAD);
+    useChatLayerStore.getState().setComposerDraft(OTHER_THREAD, 'saved conversation draft');
+    useChatLayerStore.getState().selectDraft();
+    const abandonedDraft = useChatLayerStore.getState().draftThreadId;
+    if (abandonedDraft === null) throw new Error('draft was not minted');
+    useChatLayerStore.getState().setComposerDraft(abandonedDraft, 'abandoned scratch text');
+
+    useChatLayerStore.getState().close();
+    const freshDraft = useChatLayerStore.getState().draftThreadId;
+    if (freshDraft === null) throw new Error('fresh draft was not minted');
+    expect(freshDraft).not.toBe(abandonedDraft);
+    expect(freshDraft).toMatch(/^[0-9a-f-]{36}$/);
+    expect(useChatLayerStore.getState().selection).toEqual({ kind: 'draft', id: freshDraft });
+    expect(useChatLayerStore.getState().composerDrafts).toEqual({
+      [OTHER_THREAD]: 'saved conversation draft',
+    });
+    expect(JSON.parse(localStorage.getItem(SUBJECT) ?? '{}')).toEqual({
+      thinkingVisible: true,
+      selectedThreadId: null,
+      draftThreadId: freshDraft,
+    });
+    expect(localStorage.getItem(SUBJECT)).not.toContain('saved conversation draft');
+    expect(localStorage.getItem(SUBJECT)).not.toContain('abandoned scratch text');
+
+    // Reload drops the in-memory layer state; the per-subject record restores
+    // exactly the fresh Close-created draft, not the old selection or draft.
+    useChatLayerStore.getState().reset();
+    useChatSessionStore.getState().resetInMemory();
+    useChatSessionStore.getState().activateSubject(SUBJECT);
+    expect(useChatSessionStore.getState()).toMatchObject({
+      selectedThreadId: null,
+      draftThreadId: freshDraft,
+    });
+    useChatLayerStore.getState().selectDraft(useChatSessionStore.getState().draftThreadId ?? undefined);
+    expect(useChatLayerStore.getState().selection).toEqual({ kind: 'draft', id: freshDraft });
+  });
+
+  it('Minimize and hide preserve the previous selection pointer across reload', () => {
+    useChatLayerStore.getState().selectThread(OTHER_THREAD);
+    useChatLayerStore.getState().summon();
+    useChatLayerStore.getState().minimize();
+    expect(useChatLayerStore.getState().selection).toEqual({ kind: 'thread', id: OTHER_THREAD });
+    useChatLayerStore.getState().dismiss();
+    expect(useChatLayerStore.getState().selection).toEqual({ kind: 'thread', id: OTHER_THREAD });
+    expect(useChatSessionStore.getState()).toMatchObject({
+      selectedThreadId: OTHER_THREAD,
+      draftThreadId: null,
+    });
+
+    useChatLayerStore.getState().reset();
+    useChatSessionStore.getState().resetInMemory();
+    useChatSessionStore.getState().activateSubject(SUBJECT);
+    expect(useChatSessionStore.getState()).toMatchObject({
+      selectedThreadId: OTHER_THREAD,
+      draftThreadId: null,
+    });
+  });
+
   it('is per subject, clears on a thread selection, and clears both identity and pending material on the chat reset boundary', () => {
     useChatLayerStore.getState().selectDraft(DRAFT);
     useChatSessionStore.getState().activateSubject(OTHER_SUBJECT);

@@ -40,6 +40,11 @@ export interface ChatSessionStoreState extends ChatSessionPersisted {
   selectThread: (id: string | null) => void;
   /** Persists the active draft conversation UUID (never message text or the request key). */
   selectDraft: (id: string | null) => void;
+  /**
+   * Ends a UI session atomically: clears the list-backed selection and writes
+   * the fresh unsaved draft UUID in the same three-field v5 record.
+   */
+  selectFreshDraft: (id: string) => void;
   removeThread: (id: string) => void;
   toggleThinking: () => void;
   /** Clears the in-memory subject state without touching storage. */
@@ -157,6 +162,12 @@ export const useChatSessionStore = create<ChatSessionStoreState>((set, get) => (
     const valid = isThreadId(id) ? id : null;
     set({ draftThreadId: valid });
     writeNow(get, { draftThreadId: valid });
+  },
+
+  selectFreshDraft: (id) => {
+    const valid = isThreadId(id) ? id : null;
+    set({ selectedThreadId: null, draftThreadId: valid });
+    writeNow(get, { selectedThreadId: null, draftThreadId: valid });
   },
 
   removeThread: (id) => {

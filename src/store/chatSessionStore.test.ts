@@ -139,6 +139,27 @@ describe('per-subject chat-session record', () => {
     });
   });
 
+  it('selectFreshDraft atomically clears selectedThreadId and writes the fresh draft in the same three-field record', () => {
+    const key = 'anywear-chat:v5:issuer:subject';
+    useChatSessionStore.getState().activateSubject(key);
+    useChatSessionStore.getState().selectThread(THREAD_A);
+    useChatSessionStore.getState().selectFreshDraft(THREAD_B);
+
+    expect(useChatSessionStore.getState()).toMatchObject({
+      thinkingVisible: true,
+      selectedThreadId: null,
+      draftThreadId: THREAD_B,
+      subjectKey: key,
+    });
+    expect(stored(key)).toEqual({
+      thinkingVisible: true,
+      selectedThreadId: null,
+      draftThreadId: THREAD_B,
+    });
+    expect(Object.keys(stored(key))).toEqual(['thinkingVisible', 'selectedThreadId', 'draftThreadId']);
+    expect(useChatSessionStore.getState().subjectKey).toBe(key);
+  });
+
   it('clears every per-subject record and leaves unrelated storage alone', () => {
     localStorage.setItem('anywear-chat:v5:issuer:subject', '{}');
     localStorage.setItem('anywear-chat:v4:issuer:subject', '{}');

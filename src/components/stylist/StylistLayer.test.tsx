@@ -13,6 +13,7 @@ import { useChatLayerStore } from '../../store/chatLayerStore';
 import { useChatCapabilityStore } from '../../store/chatCapabilityStore';
 import { useChatSessionStore } from '../../store/chatSessionStore';
 import { checkpointMemoryGate } from '../../lib/chat/capabilities';
+import { setTestViewportWidth } from '../../test/viewport';
 
 function json(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -44,6 +45,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setTestViewportWidth(1024);
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -180,5 +182,216 @@ describe('StylistLayerHost — restored active draft selection', () => {
     // The prior list-backed reference remains the fallback record only while the
     // active draft owns the selection; no thread detail was loaded or mutated.
     expect(useChatSessionStore.getState().selectedThreadId).toBe(OTHER_THREAD);
+  });
+});
+
+describe('StylistLayerHost — Close, Maximize/Restore and resize controls', () => {
+  const SUBJECT_KEY = 'anywear-chat:v5:issuer:subject';
+  const THREAD = '11111111-1111-4111-8111-111111111111';
+  const SUMMARY = {
+    thread_id: THREAD,
+    title: 'Saved conversation',
+    title_source: 'auto',
+    title_version: 1,
+    created_at: '2026-12-26T15:00:00.000Z',
+    last_activity_at: '2026-12-26T15:00:00.000Z',
+    default_head_id: null,
+    latest_reply: null,
+  };
+
+  function enableLayer() {
+    useChatCapabilityStore.setState({
+      loaded: true,
+      loading: false,
+      conversationsEnabled: true,
+      checkpointMemoryGate: 'enabled',
+    });
+  }
+
+  function stubLayerNetwork() {
+    const calls: Array<{ url: string; method: string }> = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      calls.push({ url, method });
+      if (url.includes('/chat/threads?')) return json({ threads: [SUMMARY], next_cursor: null });
+      if (url.includes(`/chat/threads/${THREAD}/history`)) {
+        return json({
+          conversation_id: THREAD,
+          view_checkpoint_id: 'checkpoint-empty',
+          default_head_id: null,
+          messages: [],
+          next_cursor: null,
+        });
+      }
+      if (url.endsWith(`/chat/threads/${THREAD}`)) return json({ thread: SUMMARY });
+      if (url.includes('/chat/deletions')) return json({ deletions: [], next_cursor: null });
+      if (url.includes('/chat/actions/open-summaries')) return json({ open: [] });
+      return json({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return { calls, fetchMock };
+  }
+
+  it('Close Stylist ends the session with a fresh draft, clears scratch text only and sends no DELETE/Stop/cancel', async () => {
+    enableLayer();
+    const { calls } = stubLayerNetwork();
+    useChatSessionStore.getState().activateSubject(SUBJECT_KEY);
+    renderHost();
+    fireEvent.click(screen.getByRole('button', { name: /Ask Stylist/ }));
+    await vi.waitFor(() => {
+      expect(useChatLayerStore.getState().selection).toEqual({ kind: 'thread', id: THREAD });
+    });
+    act(() => {
+      useChatLayerStore.getState().setComposerDraft(THREAD, 'keep this saved text');
+      useChatLayerStore.getState().selectDraft();
+    });
+    const abandoned = useChatLayerStore.getState().draftThreadId;
+    if (abandoned === null) throw new Error('draft was not minted');
+    act(() => {
+      useChatLayerStore.getState().setComposerDraft(abandoned, 'discard this scratch text');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close Stylist' }));
+
+    const fresh = useChatLayerStore.getState().draftThreadId;
+    expect(fresh).not.toBe(abandoned);
+    expect(fresh).not.toBe(THREAD);
+    expect(useChatLayerStore.getState()).toMatchObject({
+      phase: 'closed',
+      selection: { kind: 'draft', id: fresh },
+      draftThreadId: fresh,
+      composerDrafts: { [THREAD]: 'keep this saved text' },
+    });
+    expect(useChatSessionStore.getState()).toMatchObject({
+      selectedThreadId: null,
+      draftThreadId: fresh,
+    });
+    expect(JSON.parse(localStorage.getItem(SUBJECT_KEY) ?? '{}')).toEqual({
+      thinkingVisible: true,
+      selectedThreadId: null,
+      draftThreadId: fresh,
+    });
+    expect(await screen.findByRole('button', { name: /Ask Stylist/ })).toBeInTheDocument();
+    expect(calls.some((call) => call.method === 'DELETE')).toBe(false);
+    expect(calls.some((call) => /\/stop|\/cancel/i.test(call.url))).toBe(false);
+  });
+
+  it('toggles desktop Maximize/Restore with the exact names, pressed state, viewport class and retained focus', async () => {
+    setTestViewportWidth(1440);
+    enableLayer();
+    stubLayerNetwork();
+    renderHost();
+    fireEvent.click(screen.getByRole('button', { name: /Ask Stylist/ }));
+    const layer = await screen.findByRole('region', { name: 'Stylist' });
+    await vi.waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Maximize Stylist window' })).toBeInTheDocument();
+    });
+
+    const maximize = screen.getByRole('button', { name: 'Maximize Stylist window' });
+    expect(maximize).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('separator', { name: 'Resize Stylist window' })).toBeInTheDocument();
+    expect(layer.style.width).toBe('800px');
+    expect(layer).not.toHaveAttribute('role');
+    expect(layer).not.toHaveAttribute('aria-modal');
+
+    maximize.focus();
+    fireEvent.click(maximize);
+    const restore = screen.getByRole('button', { name: 'Restore Stylist window' });
+    expect(restore).toHaveAttribute('aria-pressed', 'true');
+    expect(restore).toHaveFocus();
+    expect(layer.style.width).toBe('');
+    expect(layer.className).toContain('inset-0');
+    expect(layer.className).toContain('rounded-none');
+    expect(layer.className).not.toContain('shadow-lg');
+    expect(layer.className).not.toContain('ring-1');
+    expect(screen.queryByRole('separator', { name: 'Resize Stylist window' })).toBeNull();
+
+    fireEvent.click(restore);
+    const maximizedAgain = screen.getByRole('button', { name: 'Maximize Stylist window' });
+    expect(maximizedAgain).toHaveAttribute('aria-pressed', 'false');
+    expect(maximizedAgain).toHaveFocus();
+    expect(layer.style.width).toBe('800px');
+    expect(screen.getByRole('separator', { name: 'Resize Stylist window' })).toBeInTheDocument();
+  });
+
+  it('renders the phone layer without maximize or grip and still separates Close from Minimize', async () => {
+    setTestViewportWidth(390);
+    enableLayer();
+    stubLayerNetwork();
+    renderHost();
+    fireEvent.click(screen.getByRole('button', { name: /Ask Stylist/ }));
+    await screen.findByRole('button', { name: 'Close Stylist' });
+    expect(screen.queryByRole('button', { name: 'Maximize Stylist window' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Restore Stylist window' })).toBeNull();
+    expect(screen.queryByRole('separator', { name: 'Resize Stylist window' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Minimize' })).toBeInTheDocument();
+
+    act(() => { useChatLayerStore.getState().selectDraft(); });
+    const abandoned = useChatLayerStore.getState().draftThreadId;
+    if (abandoned === null) throw new Error('draft was not minted');
+    act(() => {
+      useChatLayerStore.getState().setComposerDraft(abandoned, 'phone scratch text');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Close Stylist' }));
+    expect(useChatLayerStore.getState().phase).toBe('closed');
+    expect(useChatLayerStore.getState().draftThreadId).not.toBe(abandoned);
+    expect(useChatLayerStore.getState().composerDrafts).toEqual({});
+    expect(await screen.findByRole('button', { name: /Ask Stylist/ })).toBeInTheDocument();
+  });
+
+  it('Escape with focus inside the desktop layer hides to the launcher while preserving the session and text', async () => {
+    enableLayer();
+    stubLayerNetwork();
+    renderHost();
+    fireEvent.click(screen.getByRole('button', { name: /Ask Stylist/ }));
+    await vi.waitFor(() => {
+      expect(useChatLayerStore.getState().selection).toEqual({ kind: 'thread', id: THREAD });
+    });
+    await screen.findByRole('textbox', { name: 'Message input' });
+    act(() => {
+      useChatLayerStore.getState().setComposerDraft(THREAD, 'preserved on escape');
+    });
+
+    const minimize = screen.getByRole('button', { name: 'Minimize' });
+    minimize.focus();
+    fireEvent.keyDown(window, { key: 'Escape' });
+
+    expect(useChatLayerStore.getState()).toMatchObject({
+      phase: 'closed',
+      selection: { kind: 'thread', id: THREAD },
+      composerDrafts: { [THREAD]: 'preserved on escape' },
+    });
+    expect(useChatSessionStore.getState().selectedThreadId).toBe(THREAD);
+    expect(useChatLayerStore.getState().draftThreadId).toBeNull();
+    expect(await screen.findByRole('button', { name: /Ask Stylist/ })).toBeInTheDocument();
+  });
+
+  it('drags live with clamped values, cleans up on pointer cancel, and keeps the last width on unmount', async () => {
+    setTestViewportWidth(1440);
+    useChatLayerStore.getState().setDesktopWidth(800);
+    enableLayer();
+    stubLayerNetwork();
+    const rendered = renderHost();
+    fireEvent.click(screen.getByRole('button', { name: /Ask Stylist/ }));
+    const grip = await screen.findByRole('separator', { name: 'Resize Stylist window' });
+
+    fireEvent.pointerDown(grip, { button: 0, isPrimary: true, pointerId: 7, clientX: 1000 });
+    expect(grip).toHaveAttribute('data-dragging', 'true');
+    fireEvent.pointerMove(grip, { pointerId: 7, clientX: 900 });
+    expect(useChatLayerStore.getState().desktopWidth).toBe(900);
+    expect(grip).toHaveAttribute('aria-valuenow', '900');
+
+    fireEvent.pointerCancel(grip, { pointerId: 7 });
+    expect(grip).toHaveAttribute('data-dragging', 'false');
+    fireEvent.pointerMove(grip, { pointerId: 7, clientX: 700 });
+    expect(useChatLayerStore.getState().desktopWidth).toBe(900);
+
+    fireEvent.pointerDown(grip, { button: 0, isPrimary: true, pointerId: 8, clientX: 900 });
+    fireEvent.pointerMove(grip, { pointerId: 8, clientX: 800 });
+    expect(useChatLayerStore.getState().desktopWidth).toBe(1000);
+    rendered.unmount();
+    expect(useChatLayerStore.getState().desktopWidth).toBe(1000);
+    expect(useChatLayerStore.getState().phase).toBe('summoned');
   });
 });

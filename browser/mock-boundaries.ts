@@ -34,17 +34,7 @@ export function expectOnlyMockedCalls(page: Page) {
 
 /** The Agent's exact `GET /chat/capabilities` body with image input available (#500). */
 export const CHAT_CAPABILITIES = {
-  image_input: {
-    available: true,
-    types: ['image/jpeg', 'image/png', 'image/webp'],
-    max_bytes: 10485760,
-    min_side_px: 64,
-    max_side_px: 8192,
-    max_pixels: 50000000,
-    max_images_per_message: 4,
-    vision_model_configured: true,
-  },
-  image_output: { max_images_per_message: 4 },
+  image_input: { available: true },
 };
 
 /** Answers the signed-in shell's capability read (image capabilities only by default). */

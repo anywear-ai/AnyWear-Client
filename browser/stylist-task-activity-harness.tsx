@@ -308,7 +308,6 @@ async function fakeFetch(input: RequestInfo | URL, init: RequestInit = {}): Prom
       ...(CAPABILITY_MISSING ? {} : { task_activity: { version: 1, min_client_version: 28 } }),
       conversations: { version: 1, enabled: true },
       image_input: { available: false },
-      image_output: { max_images_per_message: 4 },
     });
   }
   if (method === 'GET' && path === `/chat/threads/${THREAD}/history`) {

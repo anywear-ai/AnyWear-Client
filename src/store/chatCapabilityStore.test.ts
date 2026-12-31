@@ -11,7 +11,7 @@ import {
   useChatCapabilityStore,
 } from './chatCapabilityStore';
 
-const BASE = { image_input: { available: false }, image_output: { max_images_per_message: 4 } };
+const BASE = { image_input: { available: false } };
 const enabled = { ...BASE, conversations: { version: 1, enabled: true } };
 const disabled = { ...BASE, conversations: { version: 1, enabled: false } };
 

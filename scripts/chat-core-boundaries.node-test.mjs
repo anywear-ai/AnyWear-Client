@@ -219,7 +219,6 @@ test('[c4] accepted-checkpoint REST/SSE routes and the capability gates exist; l
   assert.ok(!capabilities.includes('parseDurableMessagesCapability'));
   const imageService = read(join(sourceRoot, 'lib/chat/image-service.ts'));
   assert.ok(imageService.includes('body.image_input'));
-  assert.ok(imageService.includes('body.image_output'));
   assert.ok(!imageService.includes('native_thread_tree'));
   assert.ok(!imageService.includes('parseNativeThreadTreeCapability'));
   assert.equal(JSON.parse(read(join(root, 'client-version.json'))).client_version, 28);

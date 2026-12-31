@@ -23,7 +23,6 @@ function json(body: unknown, status = 200): Response {
 
 const ENABLED = {
   image_input: { available: false },
-  image_output: { max_images_per_message: 4 },
   conversations: { version: 1, enabled: true },
   native_thread_tree: { version: 1, min_client_version: 25 },
 };

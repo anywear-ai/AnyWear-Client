@@ -87,7 +87,7 @@ jobs:
   # This edge is failure ordering, not an input: the packaged Windows smoke runs
   # after the unit tests so a configuration regression fails the fast job before a
   # Windows runner builds and launches the app. It still consumes no unit-test
-  # output. `AnyWear-Meta`'s `pipeline_stages.md` records it — "`check.yml` calls it
+  # output. `AnyWear-Meta`'s `pipeline-stages.md` records it — "`check.yml` calls it
   # after the unit tests" — so removing this `needs:` would falsify a recorded
   # architecture fact. The desktop build itself runs inside `build.yml` on both
   # platforms.

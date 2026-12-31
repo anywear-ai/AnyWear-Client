@@ -1063,7 +1063,7 @@ function packagingEntryViolations(document) {
   for (const job of workflow.jobs) {
     if (job.environment !== undefined) {
       const declared = job.environment.value === '' ? 'environment:' : `environment: ${job.environment.value}`;
-      violations.push(violation(file, job.environment.number, `job \`${job.id}\` declares \`${declared}\`; the packaging entry holds no GitHub Environment, so no job may declare one — the Client workflow census is authoritative in pipeline_stages.md § Protected entry points`));
+      violations.push(violation(file, job.environment.number, `job \`${job.id}\` declares \`${declared}\`; the packaging entry holds no GitHub Environment, so no job may declare one — the Client workflow census is authoritative in pipeline-stages.md § Protected entry points`));
     }
   }
 

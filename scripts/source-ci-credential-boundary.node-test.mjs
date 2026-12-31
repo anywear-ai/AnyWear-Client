@@ -920,7 +920,7 @@ test('#294: a job-level environment in the packaging entry is rejected', async (
     '    environment: production\n',
   ));
   assert.deepEqual(validateSourceCiCredentialBoundary(inline.workflows), [
-    `client-release.yml:${lineOf(inline.text, '    environment: production')} job \`preflight\` declares \`environment: production\`; the packaging entry holds no GitHub Environment, so no job may declare one — the Client workflow census is authoritative in pipeline_stages.md § Protected entry points`,
+    `client-release.yml:${lineOf(inline.text, '    environment: production')} job \`preflight\` declares \`environment: production\`; the packaging entry holds no GitHub Environment, so no job may declare one — the Client workflow census is authoritative in pipeline-stages.md § Protected entry points`,
   ]);
 
   const block = await splicedSigningWorkflow((text) => insertAfter(
@@ -929,7 +929,7 @@ test('#294: a job-level environment in the packaging entry is rejected', async (
     '    environment:\n      name: beta\n',
   ));
   assert.deepEqual(validateSourceCiCredentialBoundary(block.workflows), [
-    `client-release.yml:${lineOf(block.text, '    environment:')} job \`preflight\` declares \`environment:\`; the packaging entry holds no GitHub Environment, so no job may declare one — the Client workflow census is authoritative in pipeline_stages.md § Protected entry points`,
+    `client-release.yml:${lineOf(block.text, '    environment:')} job \`preflight\` declares \`environment:\`; the packaging entry holds no GitHub Environment, so no job may declare one — the Client workflow census is authoritative in pipeline-stages.md § Protected entry points`,
   ]);
 });
 
@@ -1152,7 +1152,7 @@ test('#322: the packaging-entry boundary refuses the same constructs in the Beta
     'client-beta-apk.yml',
   );
   assert.deepEqual(validateSourceCiCredentialBoundary(environment.workflows), [
-    `client-beta-apk.yml:${lineOf(environment.text, '    environment: production')} job \`package-beta-apk\` declares \`environment: production\`; the packaging entry holds no GitHub Environment, so no job may declare one — the Client workflow census is authoritative in pipeline_stages.md § Protected entry points`,
+    `client-beta-apk.yml:${lineOf(environment.text, '    environment: production')} job \`package-beta-apk\` declares \`environment: production\`; the packaging entry holds no GitHub Environment, so no job may declare one — the Client workflow census is authoritative in pipeline-stages.md § Protected entry points`,
   ]);
 
   const cloudAction = await splicedSigningWorkflow(

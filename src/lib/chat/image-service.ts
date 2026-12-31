@@ -5,10 +5,6 @@ import type {
   PostImagesUploadUrl200,
   PostImagesUploadUrlBody,
 } from '../../api/model';
-import {
-  parseCheckpointMemoryCapability,
-  type CheckpointMemoryCapability,
-} from './capabilities';
 
 // The framework-free Service client for the four chat image routes (#500).
 //
@@ -70,28 +66,14 @@ export const UNSUPPORTED_IMAGE_MESSAGE = 'Unsupported image type. Attach a JPEG,
 /** The bounded capability JSON from `GET /chat/capabilities`. */
 export interface ChatImageCapabilities {
   readonly available: boolean;
-  readonly types: readonly string[];
-  readonly maxBytes: number;
-  readonly minSidePx: number;
-  readonly maxSidePx: number;
-  readonly maxPixels: number;
-  readonly maxImagesPerMessage: number;
-  readonly visionModelConfigured: boolean;
 }
 
 export interface ChatCapabilities {
   readonly imageInput: ChatImageCapabilities;
-  readonly imageOutput: { readonly maxImagesPerMessage: number };
-  /** The #559 accepted-checkpoint memory capability, or null when not advertised. */
-  readonly checkpointMemory: CheckpointMemoryCapability | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function finiteNumber(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
 /**
@@ -99,29 +81,10 @@ function finiteNumber(value: unknown, fallback: number): number {
  * the unavailable state, never a silently enabled attachment control.
  */
 export function parseChatCapabilities(body: unknown): ChatCapabilities | null {
-  if (!isRecord(body) || !isRecord(body.image_input) || !isRecord(body.image_output)) return null;
+  if (!isRecord(body) || !isRecord(body.image_input)) return null;
   const input = body.image_input;
   if (typeof input.available !== 'boolean') return null;
-  const types = Array.isArray(input.types)
-    ? input.types.filter((type): type is string => typeof type === 'string')
-    : [];
-  const output = body.image_output;
-  return {
-    imageInput: {
-      available: input.available,
-      types,
-      maxBytes: finiteNumber(input.max_bytes, 10_485_760),
-      minSidePx: finiteNumber(input.min_side_px, 64),
-      maxSidePx: finiteNumber(input.max_side_px, 8_192),
-      maxPixels: finiteNumber(input.max_pixels, 50_000_000),
-      maxImagesPerMessage: finiteNumber(input.max_images_per_message, 4),
-      visionModelConfigured: input.vision_model_configured === true,
-    },
-    imageOutput: {
-      maxImagesPerMessage: finiteNumber(output.max_images_per_message, 4),
-    },
-    checkpointMemory: parseCheckpointMemoryCapability(body),
-  };
+  return { imageInput: { available: input.available } };
 }
 
 /** The result of one `POST /images/urls` call, keyed by imageId. */

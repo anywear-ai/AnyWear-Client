@@ -222,33 +222,49 @@ describe('the chat image Service client', () => {
     expect(JSON.stringify(localStorage)).not.toContain('secret-capability');
   });
 
-  it('reads GET /chat/capabilities with the bearer token and parses the bounded shape', async () => {
+  it('reads GET /chat/capabilities with the bearer token and parses the minimal image gate', async () => {
     const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
       void url;
       void init;
-      return jsonResponse({
-        image_input: {
-          available: true, types: ['image/jpeg', 'image/png', 'image/webp'], max_bytes: 10485760,
-          min_side_px: 64, max_side_px: 8192, max_pixels: 50000000, max_images_per_message: 4,
-          vision_model_configured: true,
-        },
-        image_output: { max_images_per_message: 4 },
-      });
+      return jsonResponse({ image_input: { available: true } });
     });
     const api = service(fetchMock);
     const capabilities = await api.capabilities();
     expect(fetchMock.mock.calls[0][0]).toBe('http://service.test/chat/capabilities');
+    expect(fetchMock.mock.calls[0][1].headers).toBeInstanceOf(Headers);
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('authorization')).toBe('Bearer access-token');
     expect(capabilities?.imageInput.available).toBe(true);
-    expect(capabilities?.imageInput.maxImagesPerMessage).toBe(4);
-    expect(capabilities?.imageOutput.maxImagesPerMessage).toBe(4);
+    expect(capabilities).toEqual({ imageInput: { available: true } });
+    expect(Object.keys(capabilities ?? {})).toEqual(['imageInput']);
+    expect(Object.keys(capabilities?.imageInput ?? {})).toEqual(['available']);
+  });
+
+  it('ignores unknown capability members at the top level and inside image_input', () => {
+    const parsed = parseChatCapabilities({
+      image_input: { available: true, future_limit: 4 },
+      future_capability: { version: 1, min_client_version: 1 },
+    });
+    expect(parsed).toEqual({ imageInput: { available: true } });
+    expect(Object.keys(parsed ?? {})).toEqual(['imageInput']);
+    expect(Object.keys(parsed?.imageInput ?? {})).toEqual(['available']);
   });
 
   it('treats an unavailable or malformed capability read as not available', async () => {
-    expect(parseChatCapabilities({ image_input: { available: false }, image_output: {} })).toMatchObject({
+    expect(parseChatCapabilities({ image_input: { available: false } })).toEqual({
       imageInput: { available: false },
     });
+    expect(parseChatCapabilities({ image_input: { available: 'true' } })).toBeNull();
+    expect(parseChatCapabilities({ image_input: { available: 1 } })).toBeNull();
+    expect(parseChatCapabilities({ image_input: {} })).toBeNull();
+    expect(parseChatCapabilities({ image_input: null })).toBeNull();
+    expect(parseChatCapabilities({ image_input: 'yes' })).toBeNull();
+    expect(parseChatCapabilities({})).toBeNull();
     expect(parseChatCapabilities({ nope: true })).toBeNull();
     const api = service(vi.fn(async () => jsonResponse({ error: 'not_found' }, 404)));
     expect(await api.capabilities()).toBeNull();
+    const failedTransport = service(vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    expect(await failedTransport.capabilities()).toBeNull();
+    const invalidJson = service(vi.fn(async () => new Response('not-json', { status: 200 })));
+    expect(await invalidJson.capabilities()).toBeNull();
   });
 });

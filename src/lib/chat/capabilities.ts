@@ -17,8 +17,8 @@
 // Client below any advertised minimum, keeps the honest update/unavailable
 // state. There is no old transcript reader and no `durable_messages` fallback.
 //
-// The existing `image_input` / `image_output` members are parsed by
-// `parseChatCapabilities` in image-service.ts and remain required there.
+// The surviving `image_input` member is parsed by `parseChatCapabilities` in
+// image-service.ts and remains required there.
 
 /** The only contract versions this Client understands. */
 export const DURABLE_CHECKPOINT_VERSION = 1;
@@ -101,11 +101,6 @@ function versionedCapabilityEnabled(
     && Number.isSafeInteger(clientVersion)
     && clientVersion >= 0
     && clientVersion >= capability.minClientVersion;
-}
-
-/** Positive structured_proposals capability, usable by this compiled Client. */
-export function structuredProposalsEnabled(body: unknown, clientVersion: number): boolean {
-  return versionedCapabilityEnabled(parseStructuredProposalsCapability(body), clientVersion);
 }
 
 /** Positive task_activity capability; absence means summary-only TaskCard fallback. */

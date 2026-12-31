@@ -35,17 +35,7 @@ const CAPABILITIES = {
   structured_proposals: { version: 1, min_client_version: 28 },
   task_activity: { version: 1, min_client_version: 28 },
   conversations: { version: 1, enabled: true },
-  image_input: {
-    available: true,
-    types: ['image/jpeg', 'image/png', 'image/webp'],
-    max_bytes: 10485760,
-    min_side_px: 64,
-    max_side_px: 8192,
-    max_pixels: 50000000,
-    max_images_per_message: 4,
-    vision_model_configured: true,
-  },
-  image_output: { max_images_per_message: 4 },
+  image_input: { available: true },
 };
 
 function json(body: unknown, status = 200): Response {

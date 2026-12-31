@@ -12,7 +12,6 @@ import {
   parseDurableCheckpointProtocol,
   parseStructuredProposalsCapability,
   parseTaskActivityCapability,
-  structuredProposalsEnabled,
   STRUCTURED_PROPOSALS_VERSION,
   TASK_ACTIVITY_VERSION,
   taskActivityEnabled,
@@ -29,17 +28,7 @@ const CAPABILITIES = {
   structured_proposals: { version: 1, min_client_version: 28 },
   task_activity: { version: 1, min_client_version: 28 },
   conversations: { version: 1, enabled: true },
-  image_input: {
-    available: true,
-    types: ['image/jpeg', 'image/png', 'image/webp'],
-    max_bytes: 10485760,
-    min_side_px: 64,
-    max_side_px: 8192,
-    max_pixels: 50000000,
-    max_images_per_message: 4,
-    vision_model_configured: true,
-  },
-  image_output: { max_images_per_message: 4 },
+  image_input: { available: true },
 } as const;
 
 describe('#559 checkpoint-memory capability gates', () => {
@@ -73,13 +62,10 @@ describe('#559 checkpoint-memory capability gates', () => {
   });
 
   it('requires structured_proposals for the new Client and treats task_activity additively', () => {
-    expect(structuredProposalsEnabled(CAPABILITIES, 28)).toBe(true);
-    expect(structuredProposalsEnabled(CAPABILITIES, 27)).toBe(false);
-    expect(structuredProposalsEnabled({ ...CAPABILITIES, structured_proposals: undefined }, 28)).toBe(false);
-    expect(structuredProposalsEnabled({ ...CAPABILITIES, structured_proposals: { version: 2, min_client_version: 28 } }, 28)).toBe(false);
-    expect(structuredProposalsEnabled({ ...CAPABILITIES, structured_proposals: { version: 1, min_client_version: '28' } }, 28)).toBe(false);
     expect(checkpointMemoryGate({ ...CAPABILITIES, structured_proposals: undefined }, 28)).toBe('unavailable');
     expect(checkpointMemoryGate({ ...CAPABILITIES, structured_proposals: { version: 2, min_client_version: 28 } }, 28))
+      .toBe('unavailable');
+    expect(checkpointMemoryGate({ ...CAPABILITIES, structured_proposals: { version: 1, min_client_version: '28' } }, 28))
       .toBe('unavailable');
 
     expect(taskActivityEnabled(CAPABILITIES, 28)).toBe(true);
@@ -116,18 +102,12 @@ describe('#559 checkpoint-memory capability gates', () => {
     expect(checkpointMemoryGate(undefined, 28)).toBe('unavailable');
   });
 
-  it('parses the image capability document and its checkpoint_memory member', () => {
+  it('parses the minimal image capability document', () => {
     const parsed = parseChatCapabilities(CAPABILITIES);
-    expect(parsed?.imageInput.available).toBe(true);
-    expect(parsed?.imageOutput.maxImagesPerMessage).toBe(4);
-    expect(parsed?.checkpointMemory).toEqual({ version: 1, minClientVersion: 28 });
+    expect(parsed).toEqual({ imageInput: { available: true } });
+    expect(Object.keys(parsed ?? {})).toEqual(['imageInput']);
+    expect(Object.keys(parsed?.imageInput ?? {})).toEqual(['available']);
     expect(parseChatCapabilities({ ...CAPABILITIES, image_input: {} })).toBeNull();
-    const legacy = parseChatCapabilities({
-      ...CAPABILITIES,
-      checkpoint_memory: undefined,
-      durable_messages: { version: 1, min_client_version: 26 },
-    });
-    expect(legacy?.checkpointMemory).toBeNull();
   });
 
   it('ignores the removed selection capability member and exposes no selection-enabling field', () => {
@@ -135,7 +115,7 @@ describe('#559 checkpoint-memory capability gates', () => {
     const body = { ...CAPABILITIES, [removedMember]: { version: 1, min_client_version: 0 } };
     const parsed = parseChatCapabilities(body);
     expect(parsed).not.toBeNull();
-    expect(Object.keys(parsed ?? {}).sort()).toEqual(['checkpointMemory', 'imageInput', 'imageOutput']);
+    expect(Object.keys(parsed ?? {})).toEqual(['imageInput']);
     expect(parsed?.imageInput.available).toBe(true);
     expect(checkpointMemoryGate(body, 28)).toBe('enabled');
   });

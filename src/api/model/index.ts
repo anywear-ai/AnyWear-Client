@@ -5,8 +5,6 @@
  * OpenAPI spec version: 1.0.0
  */
 
-export * from './cleanupOperationValidationError';
-export * from './cleanupOperationValidationErrorError';
 export * from './confirmChatAttachmentResponse';
 export * from './deleteOutfitsId409';
 export * from './deleteOutfitsId409Details';
@@ -34,7 +32,6 @@ export * from './deleteWardrobeItemsItemId409';
 export * from './deleteWardrobeItemsItemId502';
 export * from './deleteWardrobeItemsItemId502Details';
 export * from './deleteWardrobeItemsItemId502Error';
-export * from './getCleanupOperationsOperationIdState200';
 export * from './getFittingRooms200';
 export * from './getFittingRooms200FittingRoomsItem';
 export * from './getFittingRoomsFittingRoomId200';
@@ -108,18 +105,6 @@ export * from './patchWardrobeItemsId409Error';
 export * from './patchWardrobeItemsIdBody';
 export * from './patchWardrobeItemsIdBodyImagesItem';
 export * from './patchWardrobeItemsIdBodyStyleAttributes';
-export * from './postCleanupOperationsAcknowledge200';
-export * from './postCleanupOperationsAcknowledgeBody';
-export * from './postCleanupOperationsAcknowledgeBodyProductResult';
-export * from './postCleanupOperationsAcknowledgeBodyResourceRefsItem';
-export * from './postCleanupOperationsAcknowledgeBodyResourceRefsItemKind';
-export * from './postCleanupOperationsAcknowledgeBodyScopeState';
-export * from './postCleanupOperationsAcknowledgeBodyTeardownResult';
-export * from './postCleanupOperationsOwnerBinding200';
-export * from './postCleanupOperationsOwnerBindingBody';
-export * from './postCleanupOperationsRegister200';
-export * from './postCleanupOperationsRegister201';
-export * from './postCleanupOperationsRegisterBody';
 export * from './postFittingRooms201';
 export * from './postFittingRoomsBody';
 export * from './postFittingRoomsFittingRoomIdItems200';

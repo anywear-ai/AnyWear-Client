@@ -48,7 +48,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/AnyWear-Service-API
-          ref: e6aeab3eede8dd3fb17e51a97c389c433949e98b
+          ref: 82b9d0f2dc8e94dadb1fc00a72b3776aacb252e6
           path: api
           token: ${{ steps.generate-token.outputs.token }}
           persist-credentials: false

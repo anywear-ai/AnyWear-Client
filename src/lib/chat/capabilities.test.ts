@@ -32,10 +32,10 @@ const CAPABILITIES = {
 } as const;
 
 describe('#559 checkpoint-memory capability gates', () => {
-  it('ships client_version 28 and compiles the same value into the build constant', () => {
+  it('ships client_version 29 and compiles the same value into the build constant', () => {
     expect(clientVersion.schema_version).toBe(1);
-    expect(clientVersion.client_version).toBe(28);
-    expect(CLIENT_VERSION).toBe(28);
+    expect(clientVersion.client_version).toBe(29);
+    expect(CLIENT_VERSION).toBe(29);
     expect(DURABLE_CHECKPOINT_VERSION).toBe(1);
     expect(CHECKPOINT_MEMORY_VERSION).toBe(1);
     expect(STRUCTURED_PROPOSALS_VERSION).toBe(1);

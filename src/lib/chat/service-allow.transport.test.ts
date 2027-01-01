@@ -104,7 +104,7 @@ describe('#559 Allow transport opt-out', () => {
     expect(seen[1]).toEqual(seen[0]);
     expect(seen[0]).toMatchObject({
       key: 'allow-key-1',
-      version: '28',
+      version: '29',
       authorization: 'Bearer current-owner-bearer',
       data: { outfit_id: OUTFIT },
     });
@@ -146,7 +146,7 @@ describe('#559 Allow transport opt-out', () => {
     expect(seen[1]).toEqual(seen[0]);
     expect(seen[0]).toMatchObject({
       key: 'allow-key-2',
-      version: '28',
+      version: '29',
       authorization: 'Bearer current-owner-bearer',
       data: { source_image_id: SOURCE_IMAGE },
     });

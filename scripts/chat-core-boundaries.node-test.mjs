@@ -221,7 +221,7 @@ test('[c4] accepted-checkpoint REST/SSE routes and the capability gates exist; l
   assert.ok(imageService.includes('body.image_input'));
   assert.ok(!imageService.includes('native_thread_tree'));
   assert.ok(!imageService.includes('parseNativeThreadTreeCapability'));
-  assert.equal(JSON.parse(read(join(root, 'client-version.json'))).client_version, 28);
+  assert.equal(JSON.parse(read(join(root, 'client-version.json'))).client_version, 29);
 
   for (const file of liveSourceFiles) {
     const code = codeText(file);

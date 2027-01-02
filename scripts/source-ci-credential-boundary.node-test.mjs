@@ -24,9 +24,11 @@ import {
   signingSecretSites,
   signingSites,
   signingWorkflows,
+  siteRepositorySlug,
   sourceCiCredentialBoundary,
   sourceCiCredentialBoundaryWith,
   specificationRepositorySlug,
+  tokenSiteKey,
   tokenSiteWith,
   tokenSites,
   validateSourceCiCredentialBoundary,
@@ -38,12 +40,23 @@ const gitmodulesPath = new URL('.gitmodules', repositoryRoot);
 const workflowFiles = ['build.yml', 'test.yml', 'browser.yml', 'check.yml', 'client-beta-apk.yml', 'client-release.yml', 'release.yml', 'tauri-smoke.yml'];
 const tokenActionOf = (site) => `${sourceCiCredentialBoundary.tokenAction.repository}@${site.ref}`;
 
-// The revision the specification checkout must pin, read from the `api` submodule's
-// own checkout rather than from a literal a submodule bump can leave behind.
-let cachedRevision;
-async function specificationGitlink() {
-  cachedRevision ??= readSubmoduleRevision(repositoryRoot, sourceCiCredentialBoundary.specificationPath);
-  return cachedRevision;
+// The revision each specification checkout must pin. The Service revision is read
+// from the `api` submodule's own checkout rather than from a literal a bump can
+// leave behind. Stage B replaces the Agent placeholder with the `agent-api` gitlink
+// once the published AnyWear-Agent-API commit is added; the closed path, repository
+// and token binding for that site is already checked here.
+const pendingAgentApiRevision = '0'.repeat(40);
+let cachedRevisions;
+async function specificationRevisions() {
+  cachedRevisions ??= {
+    api: await readSubmoduleRevision(repositoryRoot, 'api'),
+    'agent-api': pendingAgentApiRevision,
+  };
+  return cachedRevisions;
+}
+
+async function specificationGitlink(path = 'api') {
+  return (await specificationRevisions())[path];
 }
 
 /** The checked-in workflows, parsed fresh so one case cannot leak state into another. */
@@ -52,10 +65,15 @@ async function repositoryWorkflows() {
   for (const file of workflowFiles) {
     documents.push(parseWorkflow(await readFile(new URL(file, workflowsDirectory), 'utf8'), file));
   }
+  const submoduleRepositories = parseGitmodules(await readFile(gitmodulesPath, 'utf8'));
+  // Stage B adds the `agent-api` gitlink and its `.gitmodules` entry. The
+  // validator already requires both contract submodules, so the Stage A fixture
+  // supplies the entry the pinned commit will add.
+  submoduleRepositories.set('agent-api', 'anywear-ai/AnyWear-Agent-API');
   return {
     documents,
-    submoduleRepositories: parseGitmodules(await readFile(gitmodulesPath, 'utf8')),
-    specificationRevision: await specificationGitlink(),
+    submoduleRepositories,
+    specificationRevisions: await specificationRevisions(),
   };
 }
 
@@ -70,18 +88,23 @@ function documentOf(documents, file) {
   return document;
 }
 
-function tokenStepOf(documents, file) {
-  const site = tokenSites.find((candidate) => candidate.workflow === file);
-  assert.ok(site, `expected a token site in ${file}`);
-  const step = documentOf(documents, file).steps
-    .find((candidate) => candidate.uses.startsWith('actions/create-github-app-token@') && candidate.job === site.job);
-  assert.ok(step, `expected an App-token step in ${file}`);
+function tokenSiteOf(repository) {
+  const site = tokenSites.find((candidate) => candidate.repository === repository);
+  assert.ok(site, `expected a token site for ${repository}`);
+  return site;
+}
+
+function tokenStepOf(documents, repository) {
+  const site = tokenSiteOf(repository);
+  const step = documentOf(documents, site.workflow).steps
+    .find((candidate) => candidate.uses.startsWith('actions/create-github-app-token@') && candidate.job === site.job && candidate.id === site.step);
+  assert.ok(step, `expected the App-token step ${site.step} in ${site.workflow}`);
   return step;
 }
 
-function specificationCheckoutOf(documents, file) {
-  const step = documentOf(documents, file).steps.find((candidate) => candidate.uses === 'actions/checkout@v4' && candidate.with?.has('repository'));
-  assert.ok(step, `expected a specification checkout in ${file}`);
+function specificationCheckoutOf(documents, path = 'api') {
+  const step = documentOf(documents, 'build.yml').steps.find((candidate) => candidate.uses === 'actions/checkout@v4' && candidate.with?.get('path') === path);
+  assert.ok(step, `expected the ${path} specification checkout in build.yml`);
   return step;
 }
 
@@ -228,34 +251,37 @@ test('#278: job-level write permissions are confined to their named sites', asyn
   assert.equal(jobPermissionSites['release.yml:handoff'], undefined, 'the Client handoff holds no write permission');
 });
 
-test('exactly two App-token steps reach exactly one repository and one permission each', async () => {
-  const { documents, specificationRevision } = await repositoryWorkflows();
+test('exactly three App-token steps reach exactly one repository and one permission each', async () => {
+  const { documents, specificationRevisions } = await repositoryWorkflows();
   const steps = documents.flatMap((document) => document.steps);
   const tokenSteps = steps.filter((step) => step.uses.startsWith('actions/create-github-app-token@'));
   const specificationCheckouts = steps.filter((step) => step.uses === 'actions/checkout@v4' && step.with?.has('repository'));
 
+  assert.equal(tokenSteps.length, 3);
   assert.deepEqual(
-    tokenSteps.map((step) => `${step.file}:${step.job}`),
-    tokenSites.map((site) => `${site.workflow}:${site.job}`),
-    'one credential-bearing step per token site, in the job that site names',
+    tokenSteps.map((step) => `${step.file}:${step.job}:${step.id}`),
+    tokenSites.map(tokenSiteKey),
+    'one credential-bearing step per workflow/job/step site',
   );
   for (const site of tokenSites) {
-    const step = tokenSteps.find((candidate) => `${candidate.file}:${candidate.job}` === `${site.workflow}:${site.job}`);
-    assert.deepEqual(Object.fromEntries(step.with), tokenSiteWith(site), `${site.workflow} must pass exactly its site's inputs`);
+    const step = tokenSteps.find((candidate) => `${candidate.file}:${candidate.job}:${candidate.id}` === tokenSiteKey(site));
+    assert.deepEqual(Object.fromEntries(step.with), tokenSiteWith(site), `${tokenSiteKey(site)} must pass exactly its site's inputs`);
     assert.equal(step.uses, tokenActionOf(site));
   }
 
-  assert.equal(specificationCheckouts.length, 1);
-  const checkout = specificationCheckouts[0];
-  const sourceCi = tokenSites.find((site) => site.readsSpecification);
-  const sourceCiToken = tokenSteps.find((step) => step.file === sourceCi.workflow);
-  assert.equal(checkout.file, 'build.yml');
-  assert.equal(checkout.job, sourceCi.job);
-  assert.equal(checkout.with.get('repository'), specificationRepositorySlug());
-  assert.equal(checkout.with.get('ref'), specificationRevision);
-  assert.equal(checkout.with.get('path'), sourceCiCredentialBoundary.specificationPath);
-  assert.equal(checkout.with.get('token'), `\${{ steps.${sourceCiToken.id}.outputs.token }}`);
-  assert.equal(checkout.with.get('persist-credentials'), 'false');
+  assert.equal(specificationCheckouts.length, 2);
+  for (const site of tokenSites.filter((candidate) => candidate.path !== null)) {
+    const checkout = specificationCheckouts.find((candidate) => candidate.with.get('path') === site.path);
+    assert.ok(checkout, `expected the ${site.path} specification checkout`);
+    const sourceCiToken = tokenSteps.find((step) => step.file === site.workflow && step.job === site.job && step.id === site.step);
+    assert.equal(checkout.file, 'build.yml');
+    assert.equal(checkout.job, site.job);
+    assert.equal(checkout.with.get('repository'), siteRepositorySlug(site));
+    assert.equal(checkout.with.get('ref'), specificationRevisions[site.path]);
+    assert.equal(checkout.with.get('path'), site.path);
+    assert.equal(checkout.with.get('token'), `\${{ steps.${sourceCiToken.id}.outputs.token }}`);
+    assert.equal(checkout.with.get('persist-credentials'), 'false');
+  }
 });
 
 test('every job that does not read the specification holds no credential', async () => {
@@ -295,7 +321,7 @@ test('rejects an App-token action that is not pinned to an immutable commit', as
       'actions/create-github-app-token@fee1f7d',
     ]) {
       const workflows = await repositoryWorkflows();
-      tokenStepOf(workflows.documents, site.workflow).uses = uses;
+      tokenStepOf(workflows.documents, site.repository).uses = uses;
       assert.throws(
         () => assertWithinBoundary(workflows),
         new RegExp(`App-token step must be pinned to actions/create-github-app-token@${site.ref}`),
@@ -307,15 +333,21 @@ test('rejects an App-token action that is not pinned to an immutable commit', as
 
 test('rejects an allowlist that names any repository but the one its site names', async () => {
   const cases = [
-    ['build.yml', 'AnyWear-Client,AnyWear-Service-API', /requests `AnyWear-Client`; the build\.yml allowlist is exactly `AnyWear-Service-API`/],
-    ['build.yml', 'anywear-ai/AnyWear-Service-API', /requests `anywear-ai\/AnyWear-Service-API`; the build\.yml allowlist is exactly `AnyWear-Service-API`/],
-    ['build.yml', 'AnyWear-Service-API,AnyWear-Service', /requests `AnyWear-Service`; the build\.yml allowlist is exactly `AnyWear-Service-API`/],
-    ['release.yml', 'AnyWear-E2E', /requests `AnyWear-E2E`; the release\.yml allowlist is exactly `AnyWear-Infra`/],
-    ['release.yml', 'AnyWear-Service-API', /requests `AnyWear-Service-API`; the release\.yml allowlist is exactly `AnyWear-Infra`/],
+    ['AnyWear-Service-API', 'AnyWear-Client,AnyWear-Service-API', /requests `AnyWear-Client`; the build\.yml allowlist is exactly `AnyWear-Service-API`/],
+    ['AnyWear-Service-API', 'anywear-ai/AnyWear-Service-API', /requests `anywear-ai\/AnyWear-Service-API`; the build\.yml allowlist is exactly `AnyWear-Service-API`/],
+    ['AnyWear-Service-API', 'AnyWear-Service-API,AnyWear-Service', /requests `AnyWear-Service`; the build\.yml allowlist is exactly `AnyWear-Service-API`/],
+    ['AnyWear-Service-API', 'AnyWear-Service-API,AnyWear-Agent-API', /requests `AnyWear-Agent-API`; the build\.yml allowlist is exactly `AnyWear-Service-API`/],
+    ['AnyWear-Service-API', 'AnyWear-Agent', /requests `AnyWear-Agent`; the build\.yml allowlist is exactly `AnyWear-Service-API`/],
+    ['AnyWear-Agent-API', 'AnyWear-Agent-API,AnyWear-Service-API', /requests `AnyWear-Service-API`; the build\.yml allowlist is exactly `AnyWear-Agent-API`/],
+    ['AnyWear-Agent-API', 'AnyWear-Agent', /requests `AnyWear-Agent`; the build\.yml allowlist is exactly `AnyWear-Agent-API`/],
+    ['AnyWear-Agent-API', 'AnyWear-Agent-API,AnyWear-Agent', /requests `AnyWear-Agent`; the build\.yml allowlist is exactly `AnyWear-Agent-API`/],
+    ['AnyWear-Agent-API', 'anywear-ai/AnyWear-Agent-API', /requests `anywear-ai\/AnyWear-Agent-API`; the build\.yml allowlist is exactly `AnyWear-Agent-API`/],
+    ['AnyWear-Infra', 'AnyWear-E2E', /requests `AnyWear-E2E`; the release\.yml allowlist is exactly `AnyWear-Infra`/],
+    ['AnyWear-Infra', 'AnyWear-Service-API', /requests `AnyWear-Service-API`; the release\.yml allowlist is exactly `AnyWear-Infra`/],
   ];
-  for (const [file, repositories, expected] of cases) {
+  for (const [repository, repositories, expected] of cases) {
     const workflows = await repositoryWorkflows();
-    tokenStepOf(workflows.documents, file).with.set('repositories', repositories);
+    tokenStepOf(workflows.documents, repository).with.set('repositories', repositories);
     assert.throws(() => assertWithinBoundary(workflows), expected, `expected \`repositories: ${repositories}\` to be rejected`);
   }
 });
@@ -323,7 +355,7 @@ test('rejects an allowlist that names any repository but the one its site names'
 test('rejects an App-token step that drops the allowlist entirely', async () => {
   for (const site of tokenSites) {
     const workflows = await repositoryWorkflows();
-    tokenStepOf(workflows.documents, site.workflow).with.delete('repositories');
+    tokenStepOf(workflows.documents, site.repository).with.delete('repositories');
     assert.throws(
       () => assertWithinBoundary(workflows),
       new RegExp(`App-token step must set \`repositories: ${site.repository}\`, found nothing`),
@@ -333,30 +365,32 @@ test('rejects an App-token step that drops the allowlist entirely', async () => 
 });
 
 test('rejects every permission beyond the one its site requests', async () => {
-  for (const [file, key, value, expected] of [
-    ['build.yml', 'permission-contents', 'write', /must request `permission-contents: read`, found `permission-contents: write`/],
-    ['build.yml', 'permission-actions', 'read', /passes `permission-actions`, which is not one of the token site's boundary inputs/],
-    ['build.yml', 'permission-attestations', 'read', /must request only `permission-contents`, found permission-contents, permission-attestations/],
-    ['build.yml', 'permission-metadata', 'read', /must request only `permission-contents`, found permission-contents, permission-metadata/],
-    ['build.yml', 'permission-pull-requests', 'write', /must request only `permission-contents`, found permission-contents, permission-pull-requests/],
-    ['build.yml', 'permission-workflows', 'write', /must request only `permission-contents`, found permission-contents, permission-workflows/],
-    ['release.yml', 'permission-actions', 'read', /must request `permission-actions: write`, found `permission-actions: read`/],
-    ['release.yml', 'permission-contents', 'read', /must request only `permission-actions`, found permission-actions, permission-contents/],
-    ['release.yml', 'permission-contents', 'write', /must request only `permission-actions`, found permission-actions, permission-contents/],
-    ['release.yml', 'permission-workflows', 'write', /must request only `permission-actions`, found permission-actions, permission-workflows/],
+  for (const [repository, key, value, expected] of [
+    ['AnyWear-Service-API', 'permission-contents', 'write', /must request `permission-contents: read`, found `permission-contents: write`/],
+    ['AnyWear-Agent-API', 'permission-contents', 'write', /must request `permission-contents: read`, found `permission-contents: write`/],
+    ['AnyWear-Agent-API', 'permission-actions', 'read', /passes `permission-actions`, which is not one of the token site's boundary inputs/],
+    ['AnyWear-Service-API', 'permission-attestations', 'read', /must request only `permission-contents`, found permission-contents, permission-attestations/],
+    ['AnyWear-Agent-API', 'permission-metadata', 'read', /must request only `permission-contents`, found permission-contents, permission-metadata/],
+    ['AnyWear-Service-API', 'permission-pull-requests', 'write', /must request only `permission-contents`, found permission-contents, permission-pull-requests/],
+    ['AnyWear-Agent-API', 'permission-workflows', 'write', /must request only `permission-contents`, found permission-contents, permission-workflows/],
+    ['AnyWear-Infra', 'permission-actions', 'read', /must request `permission-actions: write`, found `permission-actions: read`/],
+    ['AnyWear-Infra', 'permission-contents', 'read', /must request only `permission-actions`, found permission-actions, permission-contents/],
+    ['AnyWear-Infra', 'permission-contents', 'write', /must request only `permission-actions`, found permission-actions, permission-contents/],
+    ['AnyWear-Infra', 'permission-workflows', 'write', /must request only `permission-actions`, found permission-actions, permission-workflows/],
   ]) {
     const workflows = await repositoryWorkflows();
-    tokenStepOf(workflows.documents, file).with.set(key, value);
-    assert.throws(() => assertWithinBoundary(workflows), expected, `expected \`${key}: ${value}\` in ${file} to be rejected`);
+    tokenStepOf(workflows.documents, repository).with.set(key, value);
+    assert.throws(() => assertWithinBoundary(workflows), expected, `expected \`${key}: ${value}\` in ${repository} to be rejected`);
   }
 
-  for (const [file, key, expected] of [
-    ['build.yml', 'permission-contents', /must request only `permission-contents`, found no permission input/],
-    ['release.yml', 'permission-actions', /must request only `permission-actions`, found no permission input/],
+  for (const [repository, key, expected] of [
+    ['AnyWear-Service-API', 'permission-contents', /must request only `permission-contents`, found no permission input/],
+    ['AnyWear-Agent-API', 'permission-contents', /must request only `permission-contents`, found no permission input/],
+    ['AnyWear-Infra', 'permission-actions', /must request only `permission-actions`, found no permission input/],
   ]) {
     const workflows = await repositoryWorkflows();
-    tokenStepOf(workflows.documents, file).with.delete(key);
-    assert.throws(() => assertWithinBoundary(workflows), expected, `expected ${file} without ${key} to be rejected`);
+    tokenStepOf(workflows.documents, repository).with.delete(key);
+    assert.throws(() => assertWithinBoundary(workflows), expected, `expected ${repository} without ${key} to be rejected`);
   }
 });
 
@@ -369,7 +403,7 @@ test('rejects a substituted App ID or a secret outside the boundary on a token s
   ]) {
     for (const site of tokenSites) {
       const workflows = await repositoryWorkflows();
-      tokenStepOf(workflows.documents, site.workflow).with.set(key, value);
+      tokenStepOf(workflows.documents, site.repository).with.set(key, value);
       assert.throws(() => assertWithinBoundary(workflows), expected, `expected \`${key}: ${value}\` in ${site.workflow} to be rejected`);
     }
   }
@@ -382,37 +416,69 @@ test('rejects a specification checkout that widens or loses its credential', asy
     [(step) => step.with.set('token', '${{ steps.other.outputs.token }}'), /no App-token step declares that id/],
     [(step) => step.with.set('persist-credentials', 'true'), /must set `persist-credentials: false`/],
   ]) {
-    const workflows = await repositoryWorkflows();
-    mutate(specificationCheckoutOf(workflows.documents, 'build.yml'));
-    assert.throws(() => assertWithinBoundary(workflows), expected);
+    for (const path of ['api', 'agent-api']) {
+      const workflows = await repositoryWorkflows();
+      mutate(specificationCheckoutOf(workflows.documents, path));
+      assert.throws(() => assertWithinBoundary(workflows), expected, `expected ${path} to be rejected`);
+    }
   }
 });
 
 test('rejects a specification checkout that is not pinned to the recorded revision', async () => {
-  const { specificationRevision } = await repositoryWorkflows();
-  for (const [ref, expected] of [
-    ['main', /must pin its revision by full commit, found `ref: main`/],
-    [specificationRevision.slice(0, 7), new RegExp(`must pin its revision by full commit, found \`ref: ${specificationRevision.slice(0, 7)}\``)],
-    ['0'.repeat(40), /pins `0{40}`, but the `api` submodule is checked out at/],
-  ]) {
-    const workflows = await repositoryWorkflows();
-    specificationCheckoutOf(workflows.documents, 'build.yml').with.set('ref', ref);
-    assert.throws(() => assertWithinBoundary(workflows), expected, `expected \`ref: ${ref}\` to be rejected`);
-  }
+  const revisions = await specificationRevisions();
+  for (const path of ['api', 'agent-api']) {
+    const revision = revisions[path];
+    const wrong = revision === '0'.repeat(40) ? 'f'.repeat(40) : '0'.repeat(40);
+    for (const [ref, expected] of [
+      ['main', /must pin its revision by full commit, found `ref: main`/],
+      [revision.slice(0, 7), new RegExp(`must pin its revision by full commit, found \`ref: ${revision.slice(0, 7)}\``)],
+      [wrong, new RegExp(`pins \`${wrong}\`, but the \`${path}\` submodule is checked out at`)],
+    ]) {
+      const workflows = await repositoryWorkflows();
+      specificationCheckoutOf(workflows.documents, path).with.set('ref', ref);
+      assert.throws(() => assertWithinBoundary(workflows), expected, `expected \`ref: ${ref}\` on ${path} to be rejected`);
+    }
 
-  const workflows = await repositoryWorkflows();
-  specificationCheckoutOf(workflows.documents, 'build.yml').with.delete('ref');
-  assert.throws(() => assertWithinBoundary(workflows), /must pin its revision by full commit, found `ref: nothing`/);
+    const workflows = await repositoryWorkflows();
+    specificationCheckoutOf(workflows.documents, path).with.delete('ref');
+    assert.throws(() => assertWithinBoundary(workflows), /must pin its revision by full commit, found `ref: nothing`/);
+  }
+});
+
+test('rejects a specification checkout with no expected gitlink instead of skipping its pin', async () => {
+  const { documents, submoduleRepositories, specificationRevisions } = await repositoryWorkflows();
+  const violations = validateSourceCiCredentialBoundary({
+    documents,
+    submoduleRepositories,
+    specificationRevisions: { 'agent-api': specificationRevisions['agent-api'] },
+  });
+  assert.ok(
+    violations.some((message) => message.includes('no expected gitlink was supplied for `api`; its specification checkout cannot be verified against the index')),
+    violations.join('\n'),
+  );
+  assert.equal(
+    violations.some((message) => message.includes('no expected gitlink was supplied for `agent-api`')),
+    false,
+    'the site whose expected gitlink was supplied stays verifiable',
+  );
 });
 
 test('rejects a specification checkout that drifts from the submodule it stands in for', async () => {
   // The workflow literal and the submodule pointer must agree; a bump to one alone
   // is what this catches, and neither value is a literal in this test.
   const { documents, submoduleRepositories } = await repositoryWorkflows();
-  const bumped = '1'.repeat(40);
-  const violations = validateSourceCiCredentialBoundary({ documents, submoduleRepositories, specificationRevision: bumped });
-  assert.equal(violations.length, 1);
-  assert.match(violations[0], new RegExp('build\\.yml:47 specification checkout pins `[0-9a-f]{40}`, but the `api` submodule is checked out at `1{40}`'));
+  const revisions = await specificationRevisions();
+  for (const path of ['api', 'agent-api']) {
+    const bumped = revisions[path] === '1'.repeat(40) ? '2'.repeat(40) : '1'.repeat(40);
+    const violations = validateSourceCiCredentialBoundary({
+      documents,
+      submoduleRepositories,
+      specificationRevisions: { ...revisions, [path]: bumped },
+    });
+    assert.equal(violations.length, 1, violations.join('\n'));
+    const checkout = specificationCheckoutOf(documents, path);
+    assert.match(violations[0], new RegExp(`build\\.yml:${checkout.number} specification checkout pins \`[0-9a-f]{40}\`, but the \`${path}\` submodule is checked out at \`${bumped}\``));
+  }
 
   const initialized = await specificationGitlink();
   assert.match(initialized, /^[0-9a-f]{40}$/, 'the api submodule must be initialised for this suite to check the pin');
@@ -422,26 +488,30 @@ test('rejects a checkout that names another repository or hardcodes an owner', a
   // The owner-relative expression is the only accepted form. The second entry is the
   // right repository under a hardcoded owner, which works on one side of the transfer
   // and breaks on the other, so it fails here just like a wrong repository name.
-  for (const [repository, expected] of [
-    ['anywear-ai/AnyWear-Service', /checkout fetches `anywear-ai\/AnyWear-Service`, which is not `\$\{\{ github\.repository_owner \}\}\/AnyWear-Service-API`/],
-    ['git-malu/AnyWear-Service-API', /checkout fetches `git-malu\/AnyWear-Service-API`, which is not `\$\{\{ github\.repository_owner \}\}\/AnyWear-Service-API`/],
+  for (const [path, repository] of [
+    ['api', 'anywear-ai/AnyWear-Service'],
+    ['api', 'git-malu/AnyWear-Service-API'],
+    ['agent-api', 'anywear-ai/AnyWear-Service-API'],
+    ['agent-api', 'git-malu/AnyWear-Agent-API'],
+    ['agent-api', 'anywear-ai/AnyWear-Agent'],
   ]) {
+    const expected = new RegExp(`checkout fetches \`${repository.replaceAll('/', '\\/')}\`, which is not \`\\$\\{\\{ github\\.repository_owner \\}\\}\\/${tokenSiteOf(path === 'api' ? 'AnyWear-Service-API' : 'AnyWear-Agent-API').repository.replaceAll('-', '\\-')}\``);
     const workflows = await repositoryWorkflows();
-    specificationCheckoutOf(workflows.documents, 'build.yml').with.set('repository', repository);
-    assert.throws(() => assertWithinBoundary(workflows), expected, `expected \`repository: ${repository}\` to be rejected`);
+    specificationCheckoutOf(workflows.documents, path).with.set('repository', repository);
+    assert.throws(() => assertWithinBoundary(workflows), expected, `expected \`repository: ${repository}\` at ${path} to be rejected`);
   }
 });
 
 test('rejects a specification checkout that lands somewhere other than the submodule path', async () => {
   const workflows = await repositoryWorkflows();
-  specificationCheckoutOf(workflows.documents, 'build.yml').with.set('path', 'spec');
-  assert.throws(() => assertWithinBoundary(workflows), /must use `path: api`, found `path: spec`/);
+  specificationCheckoutOf(workflows.documents, 'api').with.set('path', 'spec');
+  assert.throws(() => assertWithinBoundary(workflows), /must use one of the specification paths \(`api` and `agent-api`\), found `path: spec`/);
 });
 
 test('rejects a Client checkout that takes a credential or fetches submodules', async () => {
   for (const [mutate, expected] of [
     [(step) => step.with.set('token', '${{ steps.generate-token.outputs.token }}'), /Client checkout must use the default credential/],
-    [(step) => step.with.set('submodules', 'recursive'), /Client checkout must not fetch submodules; the specification checkout reads `anywear-ai\/AnyWear-Service-API` with the App token/],
+    [(step) => step.with.set('submodules', 'recursive'), /Client checkout must not fetch submodules; the specification checkouts read `AnyWear-Service-API`, `AnyWear-Agent-API` with the App tokens/],
     [(step) => step.with.set('path', 'spec'), /Client checkout must not set `path`/],
   ]) {
     const workflows = await repositoryWorkflows();
@@ -455,7 +525,7 @@ test('rejects a Client checkout that takes a credential or fetches submodules', 
   rustCheckout.with.set('submodules', 'true');
   assert.throws(
     () => assertWithinBoundary(workflows),
-    /build\.yml:105 the Client checkout must not fetch submodules/,
+    /build\.yml:129 the Client checkout must not fetch submodules/,
     'a job that reads no repository content must not fetch submodules under any spelling',
   );
 });
@@ -467,7 +537,7 @@ test('rejects a checkout that fetches repository content by submodules rather th
     .with.set('submodules', 'recursive');
   assert.throws(
     () => assertWithinBoundary(workflows),
-    /test\.yml:19 the Client checkout must not fetch submodules; the specification checkout reads `anywear-ai\/AnyWear-Service-API` with the App token/,
+    /test\.yml:19 the Client checkout must not fetch submodules; the specification checkouts read `AnyWear-Service-API`, `AnyWear-Agent-API` with the App tokens/,
   );
 });
 
@@ -547,35 +617,71 @@ test('rejects a workflow that does not declare read-only contents permission', a
 });
 
 test('rejects a specification origin or submodule that the allowlist does not name', async () => {
-  const { documents, specificationRevision } = await repositoryWorkflows();
+  const { documents, specificationRevisions } = await repositoryWorkflows();
   const renamed = validateSourceCiCredentialBoundary({
     documents,
-    submoduleRepositories: new Map([['api', 'anywear-ai/AnyWear-Service']]),
-    specificationRevision,
+    submoduleRepositories: new Map([
+      ['api', 'anywear-ai/AnyWear-Service'],
+      ['agent-api', 'anywear-ai/AnyWear-Agent-API'],
+    ]),
+    specificationRevisions,
   });
-  assert.match(renamed.join('\n'), /`api` points at `anywear-ai\/AnyWear-Service`, and the allowlist names `AnyWear-Service-API`/);
+  assert.match(renamed.join('\n'), /`api` points at `anywear-ai\/AnyWear-Service`; it must point at `anywear-ai\/AnyWear-Service-API`/);
+
+  const renamedAgent = validateSourceCiCredentialBoundary({
+    documents,
+    submoduleRepositories: new Map([
+      ['api', 'anywear-ai/AnyWear-Service-API'],
+      ['agent-api', 'anywear-ai/AnyWear-Agent'],
+    ]),
+    specificationRevisions,
+  });
+  assert.match(renamedAgent.join('\n'), /`agent-api` points at `anywear-ai\/AnyWear-Agent`; it must point at `anywear-ai\/AnyWear-Agent-API`/);
+
+  const wrongOwner = validateSourceCiCredentialBoundary({
+    documents,
+    submoduleRepositories: new Map([
+      ['api', 'git-malu/AnyWear-Service-API'],
+      ['agent-api', 'anywear-ai/AnyWear-Agent-API'],
+    ]),
+    specificationRevisions,
+  });
+  assert.match(wrongOwner.join('\n'), /`api` points at `git-malu\/AnyWear-Service-API`; it must point at `anywear-ai\/AnyWear-Service-API`/);
 
   const extra = validateSourceCiCredentialBoundary({
     documents,
-    submoduleRepositories: new Map([['api', 'anywear-ai/AnyWear-Service-API'], ['extra', 'anywear-ai/AnyWear-E2E']]),
-    specificationRevision,
+    submoduleRepositories: new Map([
+      ['api', 'anywear-ai/AnyWear-Service-API'],
+      ['agent-api', 'anywear-ai/AnyWear-Agent-API'],
+      ['extra', 'anywear-ai/AnyWear-E2E'],
+    ]),
+    specificationRevisions,
   });
   assert.match(extra.join('\n'), /submodule `extra` points at `anywear-ai\/AnyWear-E2E`, which no checkout in the boundary fetches/);
 
   const absent = validateSourceCiCredentialBoundary({
     documents,
     submoduleRepositories: new Map(),
-    specificationRevision,
+    specificationRevisions,
   });
   assert.match(absent.join('\n'), /`\.gitmodules` declares no `api` submodule/);
+  assert.match(absent.join('\n'), /`\.gitmodules` declares no `agent-api` submodule/);
+
+  const missingAgent = validateSourceCiCredentialBoundary({
+    documents,
+    submoduleRepositories: new Map([['api', 'anywear-ai/AnyWear-Service-API']]),
+    specificationRevisions,
+  });
+  assert.match(missingAgent.join('\n'), /`\.gitmodules` declares no `agent-api` submodule/);
+  assert.doesNotMatch(missingAgent.join('\n'), /declares no `api` submodule/);
 });
 
-test('rejects the boundary credential on any step but the two token sites and the specification checkout', async () => {
+test('rejects the boundary credential on any step but the three token sites and the specification checkouts', async () => {
   for (const [file, mutate, expected] of [
-    ['browser.yml', (document) => document.steps.find((step) => step.uses === 'pnpm/action-setup@v6').with.set('token', '${{ secrets.APP_PRIVATE_KEY }}'), /browser\.yml:30 step reads `secrets\.APP_PRIVATE_KEY`; only the two token sites \(build\.yml:build, release\.yml:handoff\) and the specification checkout carry that credential/],
-    ['test.yml', (document) => document.steps.find((step) => step.uses === 'actions/setup-node@v4').with.set('auth-token', '${{ secrets.APP_PRIVATE_KEY }}'), /test\.yml:25 step reads `secrets\.APP_PRIVATE_KEY`; only the two token sites/],
-    ['build.yml', (document) => document.steps.find((step) => step.job === 'rust-check' && step.uses === 'actions/checkout@v4').with.set('token', '${{ secrets.APP_PRIVATE_KEY }}'), /build\.yml:105/],
-    ['release.yml', (document) => document.steps.find((step) => step.job === 'build' && step.uses === 'actions/upload-artifact@v4').with.set('name', '${{ secrets.APP_PRIVATE_KEY }}'), /release\.yml:\d+ step reads `secrets\.APP_PRIVATE_KEY`; only the two token sites/],
+    ['browser.yml', (document) => document.steps.find((step) => step.uses === 'pnpm/action-setup@v6').with.set('token', '${{ secrets.APP_PRIVATE_KEY }}'), /browser\.yml:30 step reads `secrets\.APP_PRIVATE_KEY`; only the three token sites \(build\.yml:build:generate-token, build\.yml:build:generate-agent-api-token, release\.yml:handoff:infra-token\) and the specification checkouts carry that credential/],
+    ['test.yml', (document) => document.steps.find((step) => step.uses === 'actions/setup-node@v4').with.set('auth-token', '${{ secrets.APP_PRIVATE_KEY }}'), /test\.yml:25 step reads `secrets\.APP_PRIVATE_KEY`; only the three token sites/],
+    ['build.yml', (document) => document.steps.find((step) => step.job === 'rust-check' && step.uses === 'actions/checkout@v4').with.set('token', '${{ secrets.APP_PRIVATE_KEY }}'), /build\.yml:129/],
+    ['release.yml', (document) => document.steps.find((step) => step.job === 'build' && step.uses === 'actions/upload-artifact@v4').with.set('name', '${{ secrets.APP_PRIVATE_KEY }}'), /release\.yml:\d+ step reads `secrets\.APP_PRIVATE_KEY`; only the three token sites/],
   ]) {
     const workflows = await repositoryWorkflows();
     mutate(documentOf(workflows.documents, file));
@@ -592,12 +698,14 @@ test('rejects the boundary credential on any step but the two token sites and th
 
 test('rejects a specification checkout that reads the secret directly or fetches submodules', async () => {
   for (const [mutate, expected] of [
-    [(step) => step.with.set('extra-token', '${{ secrets.APP_PRIVATE_KEY }}'), /build\.yml:47 specification checkout reads `secrets\.APP_PRIVATE_KEY` directly/],
-    [(step) => step.with.set('submodules', 'recursive'), /build\.yml:47 specification checkout must not fetch submodules; found `submodules: recursive`/],
+    [(step) => step.with.set('extra-token', '${{ secrets.APP_PRIVATE_KEY }}'), /specification checkout reads `secrets\.APP_PRIVATE_KEY` directly/],
+    [(step) => step.with.set('submodules', 'recursive'), /specification checkout must not fetch submodules; found `submodules: recursive`/],
   ]) {
-    const workflows = await repositoryWorkflows();
-    mutate(specificationCheckoutOf(workflows.documents, 'build.yml'));
-    assert.throws(() => assertWithinBoundary(workflows), expected);
+    for (const path of ['api', 'agent-api']) {
+      const workflows = await repositoryWorkflows();
+      mutate(specificationCheckoutOf(workflows.documents, path));
+      assert.throws(() => assertWithinBoundary(workflows), expected, `expected ${path} to be rejected`);
+    }
   }
 });
 
@@ -619,15 +727,23 @@ test('fails closed when the credential surface is emptied or a call resolves els
   );
 });
 
-test('the boundary names the two token sites, each one repository and one permission', async () => {
+test('the boundary names the three token sites, each one repository and one permission', async () => {
   const submoduleRepositories = parseGitmodules(await readFile(gitmodulesPath, 'utf8'));
+  // Stage B adds the `agent-api` entry once the published commit is pinned; the
+  // validator fixture supplies it until then.
   assert.deepEqual([...submoduleRepositories], [['api', 'anywear-ai/AnyWear-Service-API']]);
   assert.equal(sourceCiCredentialBoundary.specificationRepository, 'AnyWear-Service-API');
   assert.equal(sourceCiCredentialBoundary.specificationPath, 'api');
+  assert.deepEqual(sourceCiCredentialBoundary.specificationSites.map((site) => `${site.path}:${site.repository}`), [
+    'api:AnyWear-Service-API',
+    'agent-api:AnyWear-Agent-API',
+  ]);
   // The checkout names the owner-relative form; a named owner still resolves the
   // same repository, which is what `.gitmodules` records.
   assert.equal(specificationRepositorySlug(), '${{ github.repository_owner }}/AnyWear-Service-API');
   assert.equal(specificationRepositorySlug('anywear-ai'), 'anywear-ai/AnyWear-Service-API');
+  assert.equal(siteRepositorySlug(tokenSiteOf('AnyWear-Agent-API')), '${{ github.repository_owner }}/AnyWear-Agent-API');
+  assert.equal(siteRepositorySlug(tokenSiteOf('AnyWear-Agent-API'), 'anywear-ai'), 'anywear-ai/AnyWear-Agent-API');
   assert.deepEqual(sourceCiCredentialBoundaryWith, {
     'app-id': '${{ vars.APP_ID }}',
     'private-key': '${{ secrets.APP_PRIVATE_KEY }}',
@@ -639,21 +755,39 @@ test('the boundary names the two token sites, each one repository and one permis
     {
       workflow: 'build.yml',
       job: 'build',
+      step: 'generate-token',
       ref: 'fee1f7d63c2ff003460e3d139729b119787bc349',
       version: 'v2.2.2',
       repository: 'AnyWear-Service-API',
       permissions: { contents: 'read' },
-      readsSpecification: true,
+      path: 'api',
+    },
+    {
+      workflow: 'build.yml',
+      job: 'build',
+      step: 'generate-agent-api-token',
+      ref: 'fee1f7d63c2ff003460e3d139729b119787bc349',
+      version: 'v2.2.2',
+      repository: 'AnyWear-Agent-API',
+      permissions: { contents: 'read' },
+      path: 'agent-api',
     },
     {
       workflow: 'release.yml',
       job: 'handoff',
+      step: 'infra-token',
       ref: '64ab729a6294000f5aa4a4bc0b73d1f32bc45510',
       version: 'v3.3.0',
       repository: 'AnyWear-Infra',
       permissions: { actions: 'write' },
-      readsSpecification: false,
+      path: null,
     },
+  ]);
+  assert.equal(tokenSites.length, 3);
+  assert.deepEqual(tokenSites.map(tokenSiteKey), [
+    'build.yml:build:generate-token',
+    'build.yml:build:generate-agent-api-token',
+    'release.yml:handoff:infra-token',
   ]);
   assert.deepEqual(tokenSites.map(tokenSiteWith), [
     {
@@ -661,6 +795,13 @@ test('the boundary names the two token sites, each one repository and one permis
       'private-key': '${{ secrets.APP_PRIVATE_KEY }}',
       owner: '${{ github.repository_owner }}',
       repositories: 'AnyWear-Service-API',
+      'permission-contents': 'read',
+    },
+    {
+      'app-id': '${{ vars.APP_ID }}',
+      'private-key': '${{ secrets.APP_PRIVATE_KEY }}',
+      owner: '${{ github.repository_owner }}',
+      repositories: 'AnyWear-Agent-API',
       'permission-contents': 'read',
     },
     {
@@ -689,7 +830,7 @@ test('the Client publication path adds one token, in handoff, and its checkouts 
   }
 });
 
-test('a token step outside the two sites is rejected, so no other job can mint one', async () => {
+test('a token step outside the three sites is rejected, so no other job can mint one', async () => {
   // The build, verify and check jobs are the dangerous ones: each could start an
   // Infra run if it minted a token of its own, and only `handoff` may.
   for (const [file, job] of [['release.yml', 'verify'], ['release.yml', 'build'], ['build.yml', 'rust-check'], ['check.yml', 'test']]) {
@@ -706,18 +847,178 @@ test('a token step outside the two sites is rejected, so no other job can mint o
     });
     assert.throws(
       () => assertWithinBoundary(workflows),
-      new RegExp(`App-token step is in \`${file}:${job}\`, which is not one of the two token sites`),
+      new RegExp(`App-token step \\\`Extra token\\\` \\(id \\\`extra\\\`\\) is in \\\`${file}:${job}\\\`, which is not one of the three token sites`),
       `expected a token in ${file}:${job} to be rejected`,
     );
   }
 
-  // Removing one of the two sites must fail, not quietly narrow the boundary.
+  // Removing one of the three sites must fail, not quietly narrow the boundary.
   const workflows = await repositoryWorkflows();
   const release = documentOf(workflows.documents, 'release.yml');
   release.steps = release.steps.filter((step) => step.job !== 'handoff');
   assert.throws(
     () => assertWithinBoundary(workflows),
-    /no App-token step was found in `release\.yml:handoff`; the release\.yml token site is unverified/,
+    /no App-token step was found at `release\.yml:handoff:infra-token`; the release\.yml token site is unverified/,
+  );
+});
+
+test('token sites are keyed by workflow, job and step id, so duplicates and step swaps are refused', async () => {
+  // Duplicating a valid site's step id in the same job must not pass as one site.
+  const duplicated = await repositoryWorkflows();
+  const serviceStep = tokenStepOf(duplicated.documents, 'AnyWear-Service-API');
+  documentOf(duplicated.documents, 'build.yml').steps.push({
+    ...serviceStep,
+    number: 999,
+    name: 'Second Service token',
+    with: new Map(serviceStep.with),
+  });
+  assert.throws(
+    () => assertWithinBoundary(duplicated),
+    /build\.yml:999 `build\.yml:build:generate-token` declares more than one App-token step; each token site mints exactly one token/,
+  );
+
+  // The right job with the wrong step id is not a site: its checkout loses its
+  // token binding and the site it claimed is reported missing.
+  const renamed = await repositoryWorkflows();
+  tokenStepOf(renamed.documents, 'AnyWear-Agent-API').id = 'extra-agent-api-token';
+  assert.throws(
+    () => assertWithinBoundary(renamed),
+    /App-token step `Generate Agent API specification token` \(id `extra-agent-api-token`\) is in `build\.yml:build`, which is not one of the three token sites/,
+  );
+  const renamedViolations = validateSourceCiCredentialBoundary(renamed);
+  assert.ok(renamedViolations.some((message) => message.includes('no App-token step was found at `build.yml:build:generate-agent-api-token`')));
+  assert.ok(renamedViolations.some((message) => message.includes('no App-token step declares that id')));
+
+  // An admitted token step id in another job is still outside its site.
+  const moved = await repositoryWorkflows();
+  const handoffStep = tokenStepOf(moved.documents, 'AnyWear-Infra');
+  documentOf(moved.documents, 'build.yml').steps.push({
+    ...handoffStep,
+    file: 'build.yml',
+    job: 'build',
+    number: 999,
+  });
+  assert.throws(
+    () => assertWithinBoundary(moved),
+    /App-token step `Mint the AnyWear-Infra dispatch token` \(id `infra-token`\) is in `build\.yml:build`, which is not one of the three token sites/,
+  );
+});
+
+test('rejects missing, extra, duplicate and swapped specification checkouts', async () => {
+  for (const [path, repository] of [['api', 'AnyWear-Service-API'], ['agent-api', 'AnyWear-Agent-API']]) {
+    const missing = await repositoryWorkflows();
+    const document = documentOf(missing.documents, 'build.yml');
+    document.steps = document.steps.filter((step) => step.with?.get('path') !== path);
+    const violations = validateSourceCiCredentialBoundary(missing);
+    assert.ok(
+      violations.some((message) => message.includes(`build.yml:1 no specification checkout was found for \`${path}\`; build.yml:build must check \`${repository}\` out at the exact gitlink with its own App token`)),
+      violations.join('\n'),
+    );
+  }
+
+  const extra = await repositoryWorkflows();
+  const extraCheckout = specificationCheckoutOf(extra.documents, 'agent-api');
+  documentOf(extra.documents, 'build.yml').steps.push({
+    ...extraCheckout,
+    number: 999,
+    name: 'Extra checkout',
+    with: new Map([...extraCheckout.with, ['path', 'extra']]),
+  });
+  assert.throws(
+    () => assertWithinBoundary(extra),
+    /build\.yml:999 a checkout of another repository must use one of the specification paths \(`api` and `agent-api`\), found `path: extra`/,
+  );
+
+  const duplicate = await repositoryWorkflows();
+  const serviceCheckout = specificationCheckoutOf(duplicate.documents, 'api');
+  documentOf(duplicate.documents, 'build.yml').steps.push({
+    ...serviceCheckout,
+    number: 999,
+    name: 'Second API checkout',
+    with: new Map(serviceCheckout.with),
+  });
+  assert.throws(
+    () => assertWithinBoundary(duplicate),
+    /build\.yml:999 `api` is checked out more than once; each specification path has exactly one pinned checkout/,
+  );
+
+  // Swapping the repositories keeps each token on its own step, so only the
+  // repository binding reports the swap.
+  const swappedRepositories = await repositoryWorkflows();
+  const apiCheckout = specificationCheckoutOf(swappedRepositories.documents, 'api');
+  const agentCheckout = specificationCheckoutOf(swappedRepositories.documents, 'agent-api');
+  const apiRepository = apiCheckout.with.get('repository');
+  apiCheckout.with.set('repository', agentCheckout.with.get('repository'));
+  agentCheckout.with.set('repository', apiRepository);
+  const repositoryViolations = validateSourceCiCredentialBoundary(swappedRepositories);
+  assert.ok(
+    repositoryViolations.some((message) => message.includes('checkout fetches `${{ github.repository_owner }}/AnyWear-Agent-API`, which is not `${{ github.repository_owner }}/AnyWear-Service-API`')),
+    repositoryViolations.join('\n'),
+  );
+  assert.ok(
+    repositoryViolations.some((message) => message.includes('checkout fetches `${{ github.repository_owner }}/AnyWear-Service-API`, which is not `${{ github.repository_owner }}/AnyWear-Agent-API`')),
+    repositoryViolations.join('\n'),
+  );
+
+  // Swapping the token outputs between the two checkouts binds each to the other
+  // site's step and fails even though both step ids exist in the same job.
+  const swappedTokens = await repositoryWorkflows();
+  const apiTokenCheckout = specificationCheckoutOf(swappedTokens.documents, 'api');
+  const agentTokenCheckout = specificationCheckoutOf(swappedTokens.documents, 'agent-api');
+  const apiToken = apiTokenCheckout.with.get('token');
+  apiTokenCheckout.with.set('token', agentTokenCheckout.with.get('token'));
+  agentTokenCheckout.with.set('token', apiToken);
+  const tokenViolations = validateSourceCiCredentialBoundary(swappedTokens);
+  assert.ok(
+    tokenViolations.some((message) => message.includes('the `api` checkout must read `steps.generate-token.outputs.token`, found `${{ steps.generate-agent-api-token.outputs.token }}`')),
+    tokenViolations.join('\n'),
+  );
+  assert.ok(
+    tokenViolations.some((message) => message.includes('the `agent-api` checkout must read `steps.generate-agent-api-token.outputs.token`, found `${{ steps.generate-token.outputs.token }}`')),
+    tokenViolations.join('\n'),
+  );
+
+  // Swapping the revisions binds each checkout to the other submodule's gitlink.
+  const swappedRefs = await repositoryWorkflows();
+  const apiRefCheckout = specificationCheckoutOf(swappedRefs.documents, 'api');
+  const agentRefCheckout = specificationCheckoutOf(swappedRefs.documents, 'agent-api');
+  const apiRef = apiRefCheckout.with.get('ref');
+  const agentRef = agentRefCheckout.with.get('ref');
+  apiRefCheckout.with.set('ref', agentRef);
+  agentRefCheckout.with.set('ref', apiRef);
+  const refViolations = validateSourceCiCredentialBoundary(swappedRefs);
+  assert.ok(
+    refViolations.some((message) => message.includes(`pins \`${agentRef}\`, but the \`api\` submodule is checked out at \`${apiRef}\``)),
+    refViolations.join('\n'),
+  );
+  assert.ok(
+    refViolations.some((message) => message.includes(`pins \`${apiRef}\`, but the \`agent-api\` submodule is checked out at \`${agentRef}\``)),
+    refViolations.join('\n'),
+  );
+});
+
+test('rejects a reference to the AnyWear-Agent source repository and allows the published AnyWear-Agent-API contract', async () => {
+  const workflows = await repositoryWorkflows();
+  const buildText = await readFile(new URL('build.yml', workflowsDirectory), 'utf8');
+  const documentsWith = (comment) => workflows.documents.map((document) => (document.workflow.file === 'build.yml'
+    ? parseWorkflow(buildText.replace('name: Build\n', `name: Build\n${comment}\n`), 'build.yml')
+    : document));
+
+  const rejected = validateSourceCiCredentialBoundary({
+    ...workflows,
+    documents: documentsWith('# AnyWear-Agent source is never read'),
+  });
+  assert.ok(
+    rejected.some((message) => message.includes('build.yml:2 `# AnyWear-Agent source is never read` references the Agent source repository `AnyWear-Agent`; Client CI reads only the published contract from `AnyWear-Agent-API` and holds no Agent source access')),
+    rejected.join('\n'),
+  );
+
+  assert.deepEqual(
+    validateSourceCiCredentialBoundary({
+      ...workflows,
+      documents: documentsWith('# Reads AnyWear-Agent-API only'),
+    }),
+    [],
   );
 });
 
@@ -782,7 +1083,7 @@ test('the pinned App-token action accepts every input each token site passes', a
   // release handoff uses the v3 line and passes `app-id`, which that pin still
   // declares and accepts.
   assert.equal(sourceCi.version, 'v2.2.2');
-  assert.equal(tokenSites[1].version, 'v3.3.0');
+  assert.equal(tokenSiteOf('AnyWear-Infra').version, 'v3.3.0');
 });
 
 test('the submodule revision comes from the index gitlink, not a literal', async () => {
@@ -1208,7 +1509,7 @@ test('#294: the packaging-entry assertions are keyed to the packaging workflows,
   const violations = validateSourceCiCredentialBoundary({
     documents: [parseWorkflow(foreign, 'release.yml')],
     submoduleRepositories: parseGitmodules(await readFile(gitmodulesPath, 'utf8')),
-    specificationRevision: await specificationGitlink(),
+    specificationRevisions: await specificationRevisions(),
   });
   const packaging = violations.filter((message) => /declares `environment: |a cloud-credential action \(|passes `with: .*, a cloud-credential input|a role-shaped variable|whose name cannot be resolved|names `arn:aws|runs `[a-z]+` in its `run:` body/.test(message));
   assert.deepEqual(packaging, [], 'the packaging-entry rules must not govern a workflow outside the two packaging entries');

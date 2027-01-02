@@ -6,8 +6,8 @@ on:
       APP_PRIVATE_KEY:
         required: true
 
-# Read-only source checkout. The App token minted below is the only credential
-# this workflow holds beyond the workflow's own `GITHUB_TOKEN`.
+# Read-only source checkout. The two App tokens minted below are the only
+# credentials this workflow holds beyond the workflow's own `GITHUB_TOKEN`.
 permissions:
   contents: read
 
@@ -24,10 +24,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # The published OpenAPI specification is the only thing Client source CI
-      # reads from a private repository, and generating the API client is the
-      # only step that reads it. Actions are pinned by commit so the
-      # credential-bearing step cannot change under this workflow.
+      # The published Service and Agent OpenAPI specifications are the only
+      # things Client source CI reads from private repositories, and code
+      # generation is the only step that reads them. Actions are pinned by
+      # commit so the credential-bearing steps cannot change under this workflow.
       - name: Generate API specification token
         id: generate-token
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
@@ -51,6 +51,34 @@ jobs:
           ref: 82b9d0f2dc8e94dadb1fc00a72b3776aacb252e6
           path: api
           token: ${{ steps.generate-token.outputs.token }}
+          persist-credentials: false
+
+      # The Agent contract is a second private repository with its own token,
+      # minted separately so neither token can reach the other repository. It is
+      # pinned by the same immutable action commit.
+      - name: Generate Agent API specification token
+        id: generate-agent-api-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          # One repository, named explicitly. Without `repositories` the action
+          # mints a token for every repository the App installation grants.
+          repositories: AnyWear-Agent-API
+          # Reading that one repository is the whole requirement.
+          permission-contents: read
+
+      # The Agent specification revision is the Client `agent-api` submodule
+      # gitlink. The placeholder below is replaced with that published commit
+      # when the contract is published; the path and token binding do not change.
+      - name: Checkout Agent API specification
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/AnyWear-Agent-API
+          ref: 0000000000000000000000000000000000000000
+          path: agent-api
+          token: ${{ steps.generate-agent-api-token.outputs.token }}
           persist-credentials: false
 
       - name: Setup Node
@@ -79,11 +107,7 @@ jobs:
         run: pnpm run orval
 
       - name: Check codegen consistency
-        run: |
-          git diff --exit-code || {
-            echo "::error::Generated code is out of date. Run 'pnpm run orval' locally and commit the changes."
-            exit 1
-          }
+        run: node scripts/assert-generated-api.mjs
 
       - name: Build
         env:

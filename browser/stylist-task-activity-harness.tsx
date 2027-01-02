@@ -327,20 +327,21 @@ async function fakeFetch(input: RequestInfo | URL, init: RequestInit = {}): Prom
     sequence += 1;
     const userId = `u-${sequence}`;
     const assistantId = `a-${sequence}`;
+    const replyId = `reply-${sequence}`;
     state.messages = [
       ...state.messages,
       view(userId, 'user', '', body.parent_id ?? null, { parts: body.parts ?? [] }),
-      view(assistantId, 'assistant', '', userId, { status: 'pending', reply_id: assistantId, parts: [] }),
+      view(assistantId, 'assistant', '', userId, { status: 'pending', reply_id: replyId, parts: [] }),
     ];
     state.defaultHeadId = assistantId;
-    state.pending = { replyId: assistantId, assistantId, userId };
+    state.pending = { replyId, assistantId, userId };
     bump();
     return json({
       conversation_id: THREAD,
       turn_id: `turn-${sequence}`,
       user_message_id: userId,
       assistant_message_id: assistantId,
-      reply_id: assistantId,
+      reply_id: replyId,
       duplicate: false,
     }, 201);
   }

@@ -155,6 +155,7 @@ let historyRelease: (() => void)[] = [];
 let holdDetail = false;
 let detailRelease: (() => void)[] = [];
 let historyFailureStatus: number | null = null;
+let directComplete = false;
 
 function sendEvent(
   controller: ReadableStreamDefaultController<Uint8Array>,
@@ -281,15 +282,31 @@ async function fakeFetch(input: RequestInfo | URL, init: RequestInit = {}): Prom
     state.sequence += 1;
     const userId = `u-${state.sequence}`;
     const assistantId = `a-${state.sequence}`;
+    const replyId = `reply-${state.sequence}`;
     state.messages = [
       ...state.messages,
       view(userId, 'user', '', body.parent_id ?? null, { parts: body.parts ?? [] }),
-      view(assistantId, 'assistant', '', userId, { status: 'pending', reply_id: assistantId, parts: [] }),
+      view(assistantId, 'assistant', '', userId, { status: 'pending', reply_id: replyId, parts: [] }),
     ];
     state.defaultHeadId = assistantId;
-    state.pending = { replyId: assistantId, assistantId, userId };
+    state.pending = { replyId, assistantId, userId };
     state.admitted = true;
     bump();
+    if (directComplete) {
+      state.messages = state.messages.map((message) => (
+        message.message_id === assistantId
+          ? {
+              ...message,
+              status: 'complete',
+              parts: [{ type: 'text', text: FINAL_TEXT }],
+              terminal_at: '2026-12-22T11:00:05.000Z',
+              version: message.version + 1,
+            }
+          : message
+      ));
+      state.pending = null;
+      bump();
+    }
     saveServerState();
     if (holdAdmission) await new Promise<void>((resolve) => { admissionRelease.push(resolve); });
     return json({
@@ -297,7 +314,7 @@ async function fakeFetch(input: RequestInfo | URL, init: RequestInit = {}): Prom
       turn_id: `turn-${state.sequence}`,
       user_message_id: userId,
       assistant_message_id: assistantId,
-      reply_id: assistantId,
+      reply_id: replyId,
       duplicate: false,
     }, 201);
   }
@@ -340,6 +357,7 @@ declare global {
       releaseDetail: () => void;
       detailPendingCount: () => number;
       setHistoryFailure: (status: number | null) => void;
+      setDirectComplete: (value: boolean) => void;
       queryDataFor: (id: string) => unknown;
     };
   }
@@ -374,6 +392,7 @@ window.__draftHandoffHarness = {
   },
   detailPendingCount: () => detailRelease.length,
   setHistoryFailure: (status) => { historyFailureStatus = status; },
+  setDirectComplete: (value) => { directComplete = value; },
   queryDataFor: (id) => queryClient.getQueryData(['chat-session', 'thread', SUBJECT_KEY, id]),
 };
 

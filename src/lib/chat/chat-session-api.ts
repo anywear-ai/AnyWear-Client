@@ -14,6 +14,19 @@ import { useClientVersionRefusalStore } from '../../store/clientVersionRefusalSt
 import { consumeEventStream } from '../sse';
 import { isCanonicalUuid } from './canonical-uuid';
 import { isReservedProposalToolName } from './structured-proposals';
+import type {
+  DeleteThreadResponse as AgentDeleteThreadResponse,
+  DeletionCleanup as AgentDeletionCleanup,
+  DeletionCleanupState,
+  DeletionPage as AgentDeletionPage,
+  DeletionReceipt as AgentDeletionReceipt,
+  LatestReply as AgentLatestReply,
+  ListChatDeletionsParams,
+  ListChatThreadsParams,
+  RenameThreadRequest,
+  ThreadPage as AgentThreadPage,
+  ThreadSummary as AgentThreadSummary,
+} from '../../api/agent/model';
 
 export type ChatAssistantStatus = 'pending' | 'running' | 'complete' | 'failed' | 'cancelled' | 'expired';
 
@@ -160,28 +173,30 @@ export interface ChatStopReceipt {
   readonly message: ChatMessageView;
 }
 
-export interface ChatLatestReply {
-  readonly reply_id: string;
-  readonly assistant_message_id: string;
+/**
+ * The Agent DTO's latest-reply shape with the Client's normalized string status
+ * and terminal flag. The wire DTO's closed status union is narrower than the
+ * parser, which keeps its existing tolerance for additive status values.
+ */
+export type ChatLatestReply = Readonly<Omit<NonNullable<AgentLatestReply>, 'status' | 'terminal'>> & {
   readonly status: string;
   readonly terminal: boolean;
-}
+};
 
-export interface ChatThreadSummary {
-  readonly thread_id: string;
+/**
+ * The Agent `ThreadSummary` DTO with the Client's normalized view fields: a
+ * missing title becomes the existing `New chat` text and an unknown/missing
+ * `title_source` becomes `auto`. Every other field is the generated DTO's.
+ */
+export type ChatThreadSummary = Readonly<Omit<AgentThreadSummary, 'title' | 'title_source' | 'latest_reply'>> & {
   readonly title: string;
   readonly title_source: 'auto' | 'fallback' | 'manual';
-  readonly title_version: number;
-  readonly created_at: string;
-  readonly last_activity_at: string;
-  readonly default_head_id: string | null;
   readonly latest_reply: ChatLatestReply | null;
-}
+};
 
-export interface ChatThreadListPage {
+export type ChatThreadListPage = Readonly<Omit<AgentThreadPage, 'threads'>> & {
   readonly threads: readonly ChatThreadSummary[];
-  readonly next_cursor: string | null;
-}
+};
 
 /**
  * One page of the accepted snapshot. `view_checkpoint_id` is the snapshot
@@ -205,32 +220,25 @@ export interface ChatAdmissionReceipt {
   readonly duplicate: boolean;
 }
 
-export type ChatCleanupState = 'pending_cleanup' | 'failed' | 'complete';
+export type ChatCleanupState = DeletionCleanupState;
 
-export interface ChatDeletionCleanup {
+/** The Agent `DeletionCleanup` DTO, keeping the parser's tolerant state string. */
+export type ChatDeletionCleanup = Readonly<Omit<AgentDeletionCleanup, 'state'>> & {
   readonly state: string;
-  readonly retryable: boolean;
-  readonly next_retry_at: string | null;
-}
+};
 
-export interface ChatDeletionReceipt {
-  readonly thread_id: string;
-  readonly deleted_at: string;
+export type ChatDeletionReceipt = Readonly<Omit<AgentDeletionReceipt, 'cleanup'>> & {
   readonly cleanup: ChatDeletionCleanup;
-}
+};
 
-export interface ChatDeletionListPage {
+export type ChatDeletionListPage = Readonly<Omit<AgentDeletionPage, 'deletions'>> & {
   readonly deletions: readonly ChatDeletionReceipt[];
-  readonly next_cursor: string | null;
-}
+};
 
-export interface ChatDeleteThreadResponse {
-  readonly thread_id: string;
-  readonly deleted: boolean;
-  readonly deleted_at: string;
+export type ChatDeleteThreadResponse = Readonly<Omit<AgentDeleteThreadResponse, 'outcome' | 'cleanup'>> & {
   readonly outcome: string;
   readonly cleanup: ChatDeletionCleanup;
-}
+};
 
 /** One refused or unreadable session call. */
 export class ChatSessionError extends Error {
@@ -868,11 +876,13 @@ export class ChatSessionClient {
     readonly cursor?: string | null;
     readonly signal?: AbortSignal;
   } = {}): Promise<ChatThreadListPage> {
-    const query = new URLSearchParams();
-    query.set('limit', String(options.limit ?? 50));
+    const params: ListChatThreadsParams = { limit: String(options.limit ?? 50) };
     if (options.cursor !== null && options.cursor !== undefined && options.cursor !== '') {
-      query.set('cursor', options.cursor);
+      params.cursor = options.cursor;
     }
+    const query = new URLSearchParams();
+    if (params.limit !== undefined) query.set('limit', params.limit);
+    if (params.cursor !== undefined) query.set('cursor', params.cursor);
     const response = await this.#fetch(this.#url(`/chat/threads?${query.toString()}`), {
       method: 'GET',
       headers: await this.#headers(),
@@ -902,10 +912,11 @@ export class ChatSessionClient {
     expectedTitleVersion: number,
     options: { readonly signal?: AbortSignal } = {},
   ): Promise<ChatThreadSummary> {
+    const request: RenameThreadRequest = { title, expected_title_version: expectedTitleVersion };
     const response = await this.#fetch(this.#url(`/chat/threads/${encodeURIComponent(threadId)}`), {
       method: 'PATCH',
       headers: await this.#headers({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ title, expected_title_version: expectedTitleVersion }),
+      body: JSON.stringify(request),
       signal: options.signal,
     });
     if (!response.ok) throw await this.#failure(response);
@@ -934,11 +945,13 @@ export class ChatSessionClient {
     readonly after?: string | null;
     readonly signal?: AbortSignal;
   } = {}): Promise<ChatDeletionListPage> {
-    const query = new URLSearchParams();
-    query.set('limit', String(options.limit ?? 50));
+    const params: ListChatDeletionsParams = { limit: String(options.limit ?? 50) };
     if (options.after !== null && options.after !== undefined && options.after !== '') {
-      query.set('after', options.after);
+      params.after = options.after;
     }
+    const query = new URLSearchParams();
+    if (params.limit !== undefined) query.set('limit', params.limit);
+    if (params.after !== undefined) query.set('after', params.after);
     const response = await this.#fetch(this.#url(`/chat/deletions?${query.toString()}`), {
       method: 'GET',
       headers: await this.#headers(),

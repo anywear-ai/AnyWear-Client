@@ -43,7 +43,7 @@ Ensure you have the following installed:
 - `pnpm tauri dev` - Run the Tauri Desktop application
 - `pnpm build` - Compile TypeScript and build the Vite project for production
 - `pnpm tsc --noEmit` - Run strictly type checking (no emit)
-- `pnpm orval` - Regenerate the API client from the OpenAPI spec. **Must be run after any changes to `api/anywear_openapi.yaml`.**
+- `pnpm orval` - Regenerate the Service and Agent API clients from their OpenAPI specs. **Must be run after any changes to `api/anywear_openapi.yaml` or `agent-api/anywear_agent_openapi.yaml`.**
 
 ### Testing
 - `pnpm test` - Run tests in watch mode
@@ -96,22 +96,23 @@ release's committed notes live under [`docs/client-release-notes/`](docs/client-
 
 ### CI credentials
 
-See the [CI credentials](docs/source-ci-credentials.md) note for the two App
-credentials the workflows hold — the source-CI specification token and the
-`AnyWear-Infra` handoff token — the repositories each may reach, the nine
-repository-scoped signing secrets (the four `ANDROID_*` names are read by both
-packaging workflows, the other five by one job each), and what happens when one is
-unavailable.
+See the [CI credentials](docs/source-ci-credentials.md) note for the three App
+credentials the workflows hold — the two source-CI specification tokens (Service API
+and Agent API) and the `AnyWear-Infra` handoff token — the repositories each may
+reach, the nine repository-scoped signing secrets (the four `ANDROID_*` names are
+read by both packaging workflows, the other five by one job each), and what happens
+when one is unavailable.
 
 ## 🏗️ Project Structure
 
-- `src/api/`: API integration layer. Includes auto-generated models and endpoints from Orval, and a custom Axios instance (`custom-instance.ts`).
+- `src/api/`: API integration layer. Includes auto-generated Service models and endpoints from Orval, the Agent target under `src/api/agent/`, and a custom Axios instance (`custom-instance.ts`).
 - `src/components/`: Reusable, generic UI components (buttons, modals, inputs).
 - `src/layouts/`: Global wrapper components (e.g., `AuthLayout`, `MainLayout`).
 - `src/pages/`: Route-specific page components (grouped by feature).
 - `src/store/`: Zustand state management stores (e.g., `authStore.ts`).
 - `src-tauri/`: Rust backend specifically for Tauri desktop/mobile system bindings.
-- `api/`: Git submodule containing the single-source-of-truth OpenAPI spec.
+- `api/`: Git submodule containing the published Service OpenAPI spec.
+- `agent-api/`: Git submodule containing the published Agent OpenAPI spec.
 
 ## 🔗 Related Repositories
 

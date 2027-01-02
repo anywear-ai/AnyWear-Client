@@ -1,13 +1,14 @@
 # CI credentials
 
-Client CI holds two GitHub App installation tokens beyond each workflow's own
-`GITHUB_TOKEN`. Each is minted once, in one job, for exactly one repository and one
-permission:
+Client CI holds three GitHub App installation tokens beyond each workflow's own
+`GITHUB_TOKEN`. Each is minted once, by one step in one job, for exactly one
+repository and one permission:
 
 | Token site | Repository | Permission | What it is for |
 | --- | --- | --- | --- |
-| `build.yml` → `build` | `AnyWear-Service-API` | `contents: read` | Fetches the published OpenAPI specification the generated client comes from |
-| `release.yml` → `handoff` | `AnyWear-Infra` | `actions: write` | Dispatches `mutate.yml` (`operation=publish-client`) and reads the created run back |
+| `build.yml` → `build` → `generate-token` | `AnyWear-Service-API` | `contents: read` | Fetches the published Service OpenAPI specification the generated Service client comes from |
+| `build.yml` → `build` → `generate-agent-api-token` | `AnyWear-Agent-API` | `contents: read` | Fetches the published Agent OpenAPI specification the generated Agent client comes from |
+| `release.yml` → `handoff` → `infra-token` | `AnyWear-Infra` | `actions: write` | Dispatches `mutate.yml` (`operation=publish-client`) and reads the created run back |
 
 The two packaging entries add nine repository-scoped signing secrets — private key
 material and the passwords and alias that accompany it — and no external GitHub App
@@ -21,33 +22,42 @@ unavailable.
 
 Generating the API client is the only step in Client source CI that reads content
 from a private repository. `build.yml` runs `pnpm run orval`, which reads
-`./api/anywear_openapi.yaml` (`orval.config.ts`), and then fails on
-`git diff --exit-code` when the committed generated client does not match that
-specification.
+`./api/anywear_openapi.yaml` and `./agent-api/anywear_agent_openapi.yaml`
+(`orval.config.ts`), and then fails when any committed generated file under
+`src/api/endpoints`, `src/api/model`, `src/api/agent/endpoints` or
+`src/api/agent/model` is modified, deleted or newly generated but uncommitted.
 
-`.gitmodules` declares `api` at `https://github.com/anywear-ai/AnyWear-Service-API.git`,
-which is private, so the default checkout credential cannot read it. The `build` job
-therefore checks the specification out separately, with the App token:
+`.gitmodules` declares `api` at
+`https://github.com/anywear-ai/AnyWear-Service-API.git` and `agent-api` at
+`https://github.com/anywear-ai/AnyWear-Agent-API.git`. Both repositories are
+private, so the default checkout credential cannot read them. The `build` job
+therefore checks each specification out separately, with its own App token:
 
 | Step | What it does |
 | --- | --- |
 | `Checkout` | The Client repository, with the default `GITHUB_TOKEN`, no submodules |
-| `Generate API specification token` | Mints the App token, scoped to one repository and one permission |
+| `Generate API specification token` | Mints the Service App token, scoped to `AnyWear-Service-API` and `contents: read` |
 | `Checkout API specification` | Fetches `${{ github.repository_owner }}/AnyWear-Service-API` at the full commit SHA its own `ref:` pins, into `api/`; `.gitmodules` supplies only `path` and `url` and cannot carry a commit, so the revision comes from the workflow, not from that file |
+| `Generate Agent API specification token` | Mints the Agent App token, scoped to `AnyWear-Agent-API` and `contents: read` |
+| `Checkout Agent API specification` | Fetches `${{ github.repository_owner }}/AnyWear-Agent-API` at the full commit SHA its own `ref:` pins, into `agent-api/`; the same `ref:`-not-`.gitmodules` rule applies |
 
 `rust-check`, `test` and `browser` read no repository content: `cargo check` compiles
 `src-tauri`, `pnpm run test:run` and `pnpm run test:browser` read the committed
-generated client under `src/api/`, and the browser scenarios mock the Service, image
-and identity boundaries. Those three jobs hold no App credential and fetch no
-submodules, so they cannot leak one.
+generated clients under `src/api/` and `src/api/agent/`, and the browser scenarios
+mock the Service, image and identity boundaries. Those three jobs hold no App
+credential and fetch no submodules, so they cannot leak one.
 
 ## The boundary
 
-The source-CI token step requests:
+Each source-CI token step requests its own repository only:
 
-- `repositories: AnyWear-Service-API` — an explicit allowlist, resolved against
+- `repositories: AnyWear-Service-API` (step `generate-token`) and
+  `repositories: AnyWear-Agent-API` (step `generate-agent-api-token`) — two separate
+  single-repository allowlists, resolved against
   `owner: ${{ github.repository_owner }}`. Without `repositories`, the action mints a
-  token that reaches **every** repository the App installation grants.
+  token that reaches **every** repository the App installation grants. A combined
+  list is refused; neither step may name `AnyWear-Agent`, the Agent source
+  repository.
 - `permission-contents: read` — the only permission asked for. Contents read covers
   `git fetch` of that repository and nothing else. No Actions, Attestations, Pull
   requests or write grant is requested.
@@ -65,13 +75,14 @@ as closed, because an input the allowlist does not name can widen the installati
 token beyond what the review saw.
 
 Both owner-bearing values in the source-CI path are relative: the token step resolves
-`repositories: AnyWear-Service-API` against `owner: ${{ github.repository_owner }}`,
-and the specification checkout names
-`${{ github.repository_owner }}/AnyWear-Service-API`. A run therefore fetches the
+the bare repository name against `owner: ${{ github.repository_owner }}`, and each
+specification checkout names
+`${{ github.repository_owner }}/<repository>`. A run therefore fetches each
 specification from whichever account owns this repository at the time, before and
-after it moves to `anywear-ai`; only `.gitmodules` names the durable new owner.
+after it moves to `anywear-ai`; only `.gitmodules` names the durable `anywear-ai`
+owner.
 
-The source-CI site is pinned to
+Both source-CI token steps are pinned to
 `actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349` (v2.2.2)
 and the handoff site to
 `actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510` (v3.3.0).
@@ -80,21 +91,38 @@ step can change under its workflow. The v3 line of the action still declares and
 accepts `app-id` (deprecated in favour of `client-id`), which is why the handoff
 site reuses `vars.APP_ID` instead of needing a second repository variable.
 
-`scripts/source-ci-credential-boundary.mjs` holds both allowlists and validates the
-workflows against them. `scripts/source-ci-credential-boundary.node-test.mjs` runs
-the validator on the checked-in workflows and on mutated copies that widen either
-credential; it pins both sites, so a token step in any other job fails the suite and
-so does removing one of the two. Both run in `pnpm run test:run`; no network, App
-installation or Service call is involved, apart from each pinned action's own
-published metadata.
+`scripts/source-ci-credential-boundary.mjs` holds all three allowlists, each keyed
+by its workflow, job and token-step `id`, and validates the workflows against them.
+`scripts/source-ci-credential-boundary.node-test.mjs` runs the validator on the
+checked-in workflows and on mutated copies that widen or rebind a credential. It
+pins all three sites, so a token step in any other job or with any other step id
+fails the suite, and so does removing one of the three. Both run in
+`pnpm run test:run`.
 
-The specification checkout pins its revision by full commit, so it fetches exactly the
-revision that commit names. The node test reads the `api` gitlink from the index with
+The closed rules bind each specification path through its repository, its exact
+gitlink and its exact token step:
+
+- `path` selects the site (`api` or `agent-api`); the site fixes the repository,
+  the expected full-commit gitlink and the token step output the checkout must
+  read through `steps.<id>.outputs.token`.
+- A missing checkout, an extra checkout with another path, a duplicate checkout of
+  one path, or a swap of paths, repositories, revisions or token outputs fails.
+- A combined `repositories` list, any write permission, recursive submodules, a
+  checkout or Client checkout with `persist-credentials` other than `false`, a
+  hardcoded owner in a checkout `repository:`, and any reference to
+  `AnyWear-Agent` (the published contract is `AnyWear-Agent-API`) fails.
+- `.gitmodules` may contain exactly `api` and `agent-api`, each at the durable
+  `anywear-ai` owner and pointing at its own repository.
+
+Each specification checkout pins its revision by full commit, so it fetches exactly
+the revision that commit names. The node test reads each gitlink from the index with
 `readSubmoduleRevision` and compares the workflow's `ref` literal against it, so a
 submodule bump that leaves the workflow literal behind fails this suite. `build.yml`'s
 own `Check codegen consistency` step is what catches a specification revision the
-committed generated client does not match: `pnpm run orval` regenerates the client and
-`git diff --exit-code` fails when the result differs.
+committed generated client does not match: `pnpm run orval` regenerates both clients
+and `scripts/assert-generated-api.mjs` fails when `git status --porcelain
+--untracked-files=all` reports any modified, deleted or untracked file under the
+four generated roots. The script's own node test proves all three drift forms.
 
 The Beta Client handoff chain, `.github/workflows/release.yml`, holds no AWS
 credential in any of its three jobs. `build` and `verify` use a plain
@@ -102,9 +130,10 @@ credential in any of its three jobs. `build` and `verify` use a plain
 read grant; `handoff` checks the repository out the same way and mints the one App
 token above. No job declares an `environment:`, an `id-token:` or a role, so the
 publication's AWS principal belongs entirely to `AnyWear-Infra`. The checkout
-rules in this note — the full-commit specification pin, the `api` path, the
-generated token, the default credential everywhere else — still describe
-`build.yml` only, because it is the only site that checks another repository out.
+rules in this note — the full-commit specification pins, the `api` and `agent-api`
+paths, the generated tokens, the default credential everywhere else — still
+describe `build.yml` only, because it is the only workflow that checks contract
+repositories out.
 
 ## Signing secrets
 
@@ -225,10 +254,11 @@ and `client-beta-apk.yml`. They are keyed to those two because that is the close
 census the signing table describes; the web handoff entry `release.yml` happens to
 hold no cloud principal either, since the write moved into `AnyWear-Infra`.
 
-`tokenSites` stays at exactly two: the tagged binary publication mints no App
-token, dispatches nothing and runs no cloud CLI. `preflight` references no secret at
-all, so a missing signing credential cannot fail it; each platform job checks its
-own names as its first step and fails closed with
+`tokenSites` stays at exactly three: the two `build.yml` specification tokens and the
+`release.yml` handoff token. The tagged binary publication mints no App token,
+dispatches nothing and runs no cloud CLI. `preflight` references no secret at all,
+so a missing signing credential cannot fail it; each platform job checks its own
+names as its first step and fails closed with
 `::error::<SECRET_NAME> is not configured; a <platform> release artifact cannot be produced`
 before compiling. The declared set is not a secret either: `client-release-platforms.json`
 at the tagged revision is its single source, `preflight` reads it once, and a
@@ -261,23 +291,23 @@ step in them uses one.
 
 ## When a credential is unavailable
 
-Both token sites read the same repository secret, `APP_PRIVATE_KEY`, which resolves
+All three token sites read the same repository secret, `APP_PRIVATE_KEY`, which resolves
 to an empty value on events that do not receive repository secrets:
 
 - **Fork pull requests.** `pull_request` workflows from a fork run with a read-only
-  `GITHUB_TOKEN` and no secrets. `Generate API specification token` fails with
-  `[@octokit/auth-app] privateKey option is required`, before any API call or
-  checkout of the specification.
+  `GITHUB_TOKEN` and no secrets. The first token step, `Generate API specification
+  token`, fails with `[@octokit/auth-app] privateKey option is required`, before any
+  API call or checkout of either specification.
 - **Dependabot pull requests.** For the same reason, unless the secret is explicitly
   made available to Dependabot.
 - **A repository or organisation without the secret configured**, including a fresh
   clone of this repository into another account.
 
 Those paths fail loudly at the token step. They are not worked around: the private
-specification cannot be fetched with the default credential, `pnpm run orval` cannot
-run without it, and handing untrusted source a wider credential to make CI pass is
+specifications cannot be fetched with the default credential, `pnpm run orval` cannot
+run without them, and handing untrusted source a wider credential to make CI pass is
 exactly what this boundary prevents. To run the Client checks on such a revision, run
-them locally where the submodule is already initialised.
+them locally where both submodules are already initialised.
 
 The handoff site fails the same way: a run whose `APP_PRIVATE_KEY` is empty fails at
 `Mint the AnyWear-Infra dispatch token` and never reaches the dispatch, so a Client
@@ -300,10 +330,13 @@ not granted — so the request above is a subset of whatever the installation ho
 What that does **not** establish is the installation's own repository selection and
 permission set, and therefore the residual excess, if any, on repositories these
 workflows no longer name. To check it in the GitHub UI, read the App's installation
-under the organisation's settings and compare its repository selection with the two
+under the organisation's settings and compare its repository selection with the three
 repositories named above. One installation fact is evidenced from CI itself: the
 trusted `main` run on `7b92ace` minted a token and fetched the private
 `AnyWear-Service-API` revision successfully, so the installation covers that
-repository. The `handoff` site's new target has not been exercised yet: this change
-dispatches nothing, so its first merge is what proves the installation also covers
-`AnyWear-Infra` with `actions: write`.
+repository. The `AnyWear-Agent-API` token and checkout are new and have not been
+exercised by a trusted run yet, so the first merge that reaches them proves the
+installation covers `AnyWear-Agent-API` with `contents: read`. The `handoff` site's
+new target has not been exercised yet either: this change dispatches nothing, so its
+first merge is what proves the installation also covers `AnyWear-Infra` with
+`actions: write`.

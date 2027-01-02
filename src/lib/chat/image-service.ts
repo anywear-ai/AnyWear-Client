@@ -5,6 +5,7 @@ import type {
   PostImagesUploadUrl200,
   PostImagesUploadUrlBody,
 } from '../../api/model';
+import type { ImageInputCapability } from '../../api/agent/model';
 
 // The framework-free Service client for the four chat image routes (#500).
 //
@@ -63,10 +64,8 @@ export const UPLOAD_EXPIRED_MESSAGE = 'Upload expired. Remove this image and try
 export const UPLOAD_FAILED_MESSAGE = 'Upload failed. Check your connection and try again.';
 export const UNSUPPORTED_IMAGE_MESSAGE = 'Unsupported image type. Attach a JPEG, PNG or WebP image.';
 
-/** The bounded capability JSON from `GET /chat/capabilities`. */
-export interface ChatImageCapabilities {
-  readonly available: boolean;
-}
+/** The Agent DTO's `image_input` member; `parseChatCapabilities` narrows it defensively. */
+export type ChatImageCapabilities = Readonly<ImageInputCapability>;
 
 export interface ChatCapabilities {
   readonly imageInput: ChatImageCapabilities;

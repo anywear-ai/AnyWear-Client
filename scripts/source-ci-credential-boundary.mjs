@@ -1,17 +1,18 @@
 // Contract and validator for the Client CI credential boundary.
 //
-// Client CI holds two GitHub App installation tokens, each minted once, in one
-// job, for exactly one repository and one permission:
+// Client CI holds exactly three GitHub App installation tokens, each minted
+// once, in one job, by one step, for exactly one repository and one permission:
 //
-//   build.yml:build      AnyWear-Service-API  contents: read   the OpenAPI spec
-//   release.yml:handoff  AnyWear-Infra        actions: write  the publish-client dispatch
+//   build.yml:build:generate-token            AnyWear-Service-API  contents: read   the Service OpenAPI spec
+//   build.yml:build:generate-agent-api-token  AnyWear-Agent-API    contents: read   the Agent OpenAPI spec
+//   release.yml:handoff:infra-token           AnyWear-Infra        actions: write  the publish-client dispatch
 //
 // Everything else the workflows read is this public repository, or a public
 // action. The constants below are the allowlist the workflows must request and
-// the only jobs allowed to hold the resulting token. Each site's `with:` key set
-// is closed, because an undeclared key on the pinned action can leave the full
-// installation grant. `validateSourceCiCredentialBoundary` reports every way a
-// workflow departs from them.
+// the only workflow/job/step sites allowed to hold the resulting token. Each
+// site's `with:` key set is closed, because an undeclared key on the pinned
+// action can leave the full installation grant. `validateSourceCiCredentialBoundary`
+// reports every way a workflow departs from them.
 //
 // The `with:` strings are the literal values a workflow must contain, so the
 // strings asserted here are the ones the pinned action receives in CI.
@@ -21,35 +22,59 @@ import { resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /**
- * The two — and only two — jobs that may mint a token, each with its own action
- * pin, repository allowlist and permission. The pins are immutable commits: the
- * credential-bearing step must not change under a workflow, and `build.yml` keeps
- * the v2 line its specification checkout and offline tests are written against.
+ * The three — and only three — workflow/job/step sites that may mint a token,
+ * each with its own action pin, repository allowlist and permission. `step` is
+ * the step's declared `id`, the value a specification checkout's `token:` binds
+ * through `steps.<id>.outputs.token`. The pins are immutable commits: the
+ * credential-bearing step must not change under a workflow, and `build.yml`
+ * keeps the v2 line its specification checkouts and offline tests are written
+ * against.
  */
 export const tokenSites = [
   {
     workflow: 'build.yml',
     job: 'build',
+    step: 'generate-token',
     ref: 'fee1f7d63c2ff003460e3d139729b119787bc349',
     version: 'v2.2.2',
     repository: 'AnyWear-Service-API',
     permissions: { contents: 'read' },
-    // The only site that checks a private repository out, and the only one the
-    // specification-checkout rules govern.
-    readsSpecification: true,
+    // The submodule path this token site checks out. `null` for the release
+    // handoff, which mints a token only to dispatch to AnyWear-Infra.
+    path: 'api',
+  },
+  {
+    workflow: 'build.yml',
+    job: 'build',
+    step: 'generate-agent-api-token',
+    ref: 'fee1f7d63c2ff003460e3d139729b119787bc349',
+    version: 'v2.2.2',
+    repository: 'AnyWear-Agent-API',
+    permissions: { contents: 'read' },
+    path: 'agent-api',
   },
   {
     workflow: 'release.yml',
     job: 'handoff',
+    step: 'infra-token',
     ref: '64ab729a6294000f5aa4a4bc0b73d1f32bc45510',
     version: 'v3.3.0',
     repository: 'AnyWear-Infra',
     permissions: { actions: 'write' },
-    readsSpecification: false,
+    path: null,
   },
 ];
 
-const specificationSite = tokenSites.find((site) => site.readsSpecification);
+const specificationSites = tokenSites.filter((site) => site.path !== null);
+// The Service contract the boundary first governed. The singular named exports
+// below stay for the callers that predate the Agent contract; the validator and
+// new callers use `specificationSites`.
+const specificationSite = specificationSites.find((site) => site.path === 'api');
+
+/** The `workflow:job:step` key of one token site. */
+export function tokenSiteKey(site) {
+  return `${site.workflow}:${site.job}:${site.step}`;
+}
 
 /**
  * #278/#322: the nine signing secrets, each closed to the `workflow:job` sites that
@@ -185,10 +210,20 @@ export const sourceCiCredentialBoundary = {
   // the move to `anywear-ai`; only the repository name is a literal, so the same
   // checkout works on both sides of the transfer.
   ownerExpression: '${{ github.repository_owner }}',
-  // The one repository the source-CI token may check out, as the bare name the
-  // pinned action resolves against `owner`, and where it is checked out.
+  // The durable owner `.gitmodules` URLs name for both contract submodules.
+  submoduleOwner: 'anywear-ai',
+  // Every specification path a source-CI token checks out, keyed by the
+  // submodule path, with the repository, workflow, job and step id that bind it.
+  specificationSites: specificationSites.map((site) => ({
+    path: site.path,
+    repository: site.repository,
+    workflow: site.workflow,
+    job: site.job,
+    step: site.step,
+  })),
+  // The Service contract, kept for the singular exports and callers below.
   specificationRepository: specificationSite.repository,
-  specificationPath: 'api',
+  specificationPath: specificationSite.path,
   // The only secret a Client workflow may carry, and the caller job that maps it
   // into the called workflow that declares it.
   secret: 'APP_PRIVATE_KEY',
@@ -217,6 +252,11 @@ export const sourceCiCredentialBoundaryWith = tokenSiteWith(specificationSite);
  */
 export function specificationRepositorySlug(owner = sourceCiCredentialBoundary.ownerExpression) {
   return `${owner}/${sourceCiCredentialBoundary.specificationRepository}`;
+}
+
+/** The `owner/repo` one specification site's checkout must name. */
+export function siteRepositorySlug(site, owner = sourceCiCredentialBoundary.ownerExpression) {
+  return `${owner}/${site.repository}`;
 }
 
 /**
@@ -323,6 +363,9 @@ const tokenStepPattern = /^actions\/create-github-app-token@(.+)$/;
 const appIdVariablePattern = /\$\{\{\s*vars\.([A-Za-z0-9_]+)\s*\}\}/g;
 const secretReferencePattern = /\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}/g;
 const fullCommitPattern = /^[0-9a-f]{40}$/;
+// `AnyWear-Agent-API` is the published contract repository. The Agent source
+// repository, `AnyWear-Agent` with any other suffix, is never read by Client CI.
+const agentSourceReferencePattern = /\bAnyWear-Agent(?!-API\b)(?![A-Za-z0-9])/;
 
 // The cloud-credential action vendors, matched by the action's repository prefix
 // rather than by exact name: `azure/trusted-signing-action` is exactly the cloud
@@ -681,6 +724,9 @@ export function parseWorkflow(text, file) {
 
   const workflow = {
     file,
+    // The raw lines, comments included, so a reference to the Agent source
+    // repository is found wherever it is written.
+    lines: lines.map(({ number, text }) => ({ number, text })),
     triggers: {},
     permissions: null,
     env: null,
@@ -1314,18 +1360,20 @@ const boundarySecret = `\${{ secrets.${sourceCiCredentialBoundary.secret} }}`;
  *
  * `submoduleRepositories` maps a submodule path to the repository its .gitmodules
  * URL names, so a checkout that fetches a repository the allowlist does not name is
- * a violation; `specificationRevision` is the gitlink the specification checkout must
- * pin.
+ * a violation; `specificationRevisions` maps each specification path to the gitlink
+ * its checkout must pin. Both paths are required: a missing gitlink is reported for
+ * the path, never silently skipped.
  */
-export function validateSourceCiCredentialBoundary({ documents, submoduleRepositories = new Map(), specificationRevision }) {
+export function validateSourceCiCredentialBoundary({ documents, submoduleRepositories = new Map(), specificationRevisions = {} }) {
   const violations = [];
   const steps = documents.flatMap((document) => document.steps);
   const workflowFiles = new Set(documents.map((document) => document.workflow.file));
-  const siteOf = (file, job) => sourceCiCredentialBoundary.tokenSites.find((site) => site.workflow === file && site.job === job);
-  const siteLabels = sourceCiCredentialBoundary.tokenSites.map((site) => `${site.workflow}:${site.job}`).join(', ');
+  const siteOf = (file, job, step) => sourceCiCredentialBoundary.tokenSites
+    .find((site) => site.workflow === file && site.job === job && site.step === step);
+  const siteLabels = sourceCiCredentialBoundary.tokenSites.map(tokenSiteKey).join(', ');
   const credentialWorkflow = `${sourceCiCredentialBoundary.secretCallerJob}.yml`;
-  const declaredSpecification = submoduleRepositories.get(sourceCiCredentialBoundary.specificationPath);
-  const specificationOwner = declaredSpecification ? declaredSpecification.replace(/\/.*$/, '') : undefined;
+  const specificationByPath = new Map(sourceCiCredentialBoundary.specificationSites.map((site) => [site.path, site]));
+  const specificationPaths = sourceCiCredentialBoundary.specificationSites.map((site) => `\`${site.path}\``).join(' and ');
 
   /** A signing secret's only permitted sites: the named jobs of the named workflows. */
   const signingViolation = (file, job, secret, location) => {
@@ -1367,6 +1415,14 @@ export function validateSourceCiCredentialBoundary({ documents, submoduleReposit
   };
 
   for (const { workflow } of documents) {
+    // Client CI reads only the published `AnyWear-Agent-API` contract, never the
+    // Agent source repository. The check reads the raw lines so a comment, an
+    // environment value and a run body are all governed, not only checkout fields.
+    for (const line of workflow.lines ?? []) {
+      if (!agentSourceReferencePattern.test(line.text)) continue;
+      violations.push(violation(workflow.file, line.number, `\`${line.text.trim()}\` references the Agent source repository \`AnyWear-Agent\`; Client CI reads only the published contract from \`AnyWear-Agent-API\` and holds no Agent source access`));
+    }
+
     if (!workflow.permissions) {
       violations.push(violation(workflow.file, 1, 'workflow must declare `permissions: contents: read`'));
     } else if (workflow.permissions.inline !== undefined) {
@@ -1467,7 +1523,8 @@ export function validateSourceCiCredentialBoundary({ documents, submoduleReposit
   if (tokenSteps.length === 0) {
     violations.push(violation('.github/workflows', 1, 'no App-token step was found; the boundary is unverified, so an emptied credential surface must be stated explicitly'));
   }
-  const seenSites = new Set();
+  const seenSites = new Map();
+  const checkoutCounts = new Map();
 
   for (const step of steps) {
     // Tauri reads `APPLE_*` and the Windows certificate through the environment,
@@ -1480,14 +1537,19 @@ export function validateSourceCiCredentialBoundary({ documents, submoduleReposit
     }
     const tokenActionRef = tokenStepPattern.exec(step.uses);
     if (tokenActionRef) {
-      // A token step is legal only in one of the two named jobs. Widening "any
-      // workflow may mint a token" is exactly what this boundary prevents.
-      const site = siteOf(step.file, step.job);
+      // A token step is legal only at one of the three named workflow/job/step
+      // sites. The step id is part of the key, so two tokens in `build.yml:build`
+      // cannot alias each other and a third token step in that job is refused.
+      const site = siteOf(step.file, step.job, step.id);
       if (!site) {
-        violations.push(violation(step.file, step.number, `App-token step is in \`${step.file}:${step.job}\`, which is not one of the two token sites (${siteLabels})`));
+        violations.push(violation(step.file, step.number, `App-token step \`${step.name || step.id || 'unnamed'}\` (id \`${step.id || 'none'}\`) is in \`${step.file}:${step.job}\`, which is not one of the three token sites (${siteLabels})`));
         continue;
       }
-      seenSites.add(`${site.workflow}:${site.job}`);
+      const siteKey = tokenSiteKey(site);
+      seenSites.set(siteKey, (seenSites.get(siteKey) ?? 0) + 1);
+      if (seenSites.get(siteKey) > 1) {
+        violations.push(violation(step.file, step.number, `\`${siteKey}\` declares more than one App-token step; each token site mints exactly one token`));
+      }
       const expectedTokenAction = `${sourceCiCredentialBoundary.tokenAction.repository}@${site.ref}`;
       if (step.uses !== expectedTokenAction) {
         violations.push(violation(step.file, step.number, `App-token step must be pinned to ${expectedTokenAction}, found ${step.uses}`));
@@ -1544,41 +1606,64 @@ export function validateSourceCiCredentialBoundary({ documents, submoduleReposit
       const repository = step.with?.get('repository') ?? '';
       if (repository === '') {
         if (step.with?.has('token')) {
-          violations.push(violation(step.file, step.number, `the Client checkout must use the default credential; the App tokens belong to the two token sites (${siteLabels})`));
+          violations.push(violation(step.file, step.number, `the Client checkout must use the default credential; the App tokens belong to the three token sites (${siteLabels})`));
         }
         if (step.with?.get('path') !== undefined) {
-          violations.push(violation(step.file, step.number, `the Client checkout must not set \`path\`; the specification is checked out at \`${sourceCiCredentialBoundary.specificationPath}\``));
+          violations.push(violation(step.file, step.number, `the Client checkout must not set \`path\`; the specification submodules are checked out at ${specificationPaths}`));
         }
-        if (specificationOwner !== undefined && step.with?.get('submodules') !== undefined && step.with.get('submodules') !== 'false') {
-          violations.push(violation(step.file, step.number, `the Client checkout must not fetch submodules; the specification checkout reads \`${specificationOwner}/${sourceCiCredentialBoundary.specificationRepository}\` with the App token`));
+        if (step.with?.get('submodules') !== undefined && step.with.get('submodules') !== 'false') {
+          violations.push(violation(step.file, step.number, `the Client checkout must not fetch submodules; the specification checkouts read \`${sourceCiCredentialBoundary.specificationSites.map((site) => site.repository).join('`, `')}\` with the App tokens`));
         }
         continue;
       }
+
+      // A checkout of another repository is bound to one specification path. The
+      // path selects the site; the site then fixes the repository, the gitlink
+      // and the token step that must be used, so a swap of paths, repositories,
+      // revisions or tokens cannot satisfy the rule.
+      const path = step.with?.get('path') ?? '';
+      const site = specificationByPath.get(path);
+      if (site === undefined) {
+        violations.push(violation(step.file, step.number, `a checkout of another repository must use one of the specification paths (${specificationPaths}), found \`path: ${path || 'nothing'}\``));
+        for (const value of step.with?.values() ?? []) {
+          for (const name of secretReferences(value)) {
+            violations.push(violation(step.file, step.number, `step reads \`secrets.${name}\`, which is outside the credential boundary`));
+          }
+        }
+        continue;
+      }
+      checkoutCounts.set(site.path, (checkoutCounts.get(site.path) ?? 0) + 1);
+      if (checkoutCounts.get(site.path) > 1) {
+        violations.push(violation(step.file, step.number, `\`${site.path}\` is checked out more than once; each specification path has exactly one pinned checkout`));
+      }
       // The checkout must name the owner-relative form, so the owner the repository
       // leaves behind, or the one it moves to, cannot be reintroduced as a literal.
-      const expectedRepository = specificationRepositorySlug();
+      const expectedRepository = siteRepositorySlug(site);
       if (repository !== expectedRepository) {
         violations.push(violation(step.file, step.number, `checkout fetches \`${repository}\`, which is not \`${expectedRepository}\``));
       }
-      if (!siteOf(step.file, step.job)?.readsSpecification) {
-        violations.push(violation(step.file, step.number, `a checkout of another repository belongs to ${specificationSite.workflow}:${specificationSite.job}, not to \`${step.file}:${step.job}\``));
+      if (step.file !== site.workflow || step.job !== site.job) {
+        violations.push(violation(step.file, step.number, `the \`${site.path}\` checkout belongs to ${site.workflow}:${site.job}, not to \`${step.file}:${step.job}\``));
       }
-      if (step.with?.get('path') !== sourceCiCredentialBoundary.specificationPath) {
-        violations.push(violation(step.file, step.number, `specification checkout must use \`path: ${sourceCiCredentialBoundary.specificationPath}\`, found \`path: ${step.with?.get('path') ?? 'nothing'}\``));
-      }
-      if (specificationRevision !== undefined) {
+      const expectedRevision = specificationRevisions[site.path];
+      if (expectedRevision === undefined) {
+        violations.push(violation(step.file, step.number, `no expected gitlink was supplied for \`${site.path}\`; its specification checkout cannot be verified against the index`));
+      } else {
         const ref = step.with?.get('ref') ?? '';
         if (!fullCommitPattern.test(ref)) {
           violations.push(violation(step.file, step.number, `specification checkout must pin its revision by full commit, found \`ref: ${ref || 'nothing'}\``));
-        } else if (ref !== specificationRevision) {
-          violations.push(violation(step.file, step.number, `specification checkout pins \`${ref}\`, but the \`${sourceCiCredentialBoundary.specificationPath}\` submodule is checked out at \`${specificationRevision}\``));
+        } else if (ref !== expectedRevision) {
+          violations.push(violation(step.file, step.number, `specification checkout pins \`${ref}\`, but the \`${site.path}\` submodule is checked out at \`${expectedRevision}\``));
         }
       }
       const token = step.with?.get('token') ?? '';
-      if (!/^\$\{\{\s*steps\.[A-Za-z0-9_-]+\.outputs\.token\s*\}\}$/.test(token)) {
+      const tokenStepId = /^\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.token\s*\}\}$/.exec(token)?.[1];
+      if (tokenStepId === undefined) {
         violations.push(violation(step.file, step.number, `specification checkout must use a generated App token output, found \`${token || 'nothing'}\``));
-      } else if (!tokenSteps.some((candidate) => candidate.id !== '' && token.includes(`steps.${candidate.id}.outputs.token`))) {
+      } else if (!tokenSteps.some((candidate) => candidate.id === tokenStepId && candidate.file === site.workflow && candidate.job === site.job)) {
         violations.push(violation(step.file, step.number, `specification checkout reads \`${token}\`, but no App-token step declares that id`));
+      } else if (tokenStepId !== site.step) {
+        violations.push(violation(step.file, step.number, `the \`${site.path}\` checkout must read \`steps.${site.step}.outputs.token\`, found \`${token}\``));
       }
       if (step.with?.get('persist-credentials') !== 'false') {
         violations.push(violation(step.file, step.number, `specification checkout must set \`persist-credentials: false\`, found \`${step.with?.get('persist-credentials') ?? 'nothing'}\``));
@@ -1597,13 +1682,10 @@ export function validateSourceCiCredentialBoundary({ documents, submoduleReposit
       continue;
     }
 
-    if (step.uses.startsWith('actions/checkout@') && step.with?.has('submodules') && step.with.get('submodules') !== 'false') {
-      violations.push(violation(step.file, step.number, `only the specification checkout fetches repository content, and it uses \`path\`/\`repository\`; found \`submodules: ${step.with.get('submodules')}\``));
-    }
     for (const value of step.with?.values() ?? []) {
       for (const name of secretReferences(value)) {
         if (name === sourceCiCredentialBoundary.secret) {
-          violations.push(violation(step.file, step.number, `step reads \`secrets.${name}\`; only the two token sites (${siteLabels}) and the specification checkout carry that credential`));
+          violations.push(violation(step.file, step.number, `step reads \`secrets.${name}\`; only the three token sites (${siteLabels}) and the specification checkouts carry that credential`));
         } else {
           violations.push(violation(step.file, step.number, `step reads \`secrets.${name}\`, which is outside the credential boundary`));
         }
@@ -1611,22 +1693,33 @@ export function validateSourceCiCredentialBoundary({ documents, submoduleReposit
     }
   }
 
-  // Both token sites must be present. A site that disappears fails here rather than
-  // silently reducing the credential surface to one entry.
+  // Every token site and every specification checkout must be present. A site that
+  // disappears fails here rather than silently reducing the credential surface.
   for (const site of sourceCiCredentialBoundary.tokenSites) {
-    if (!seenSites.has(`${site.workflow}:${site.job}`)) {
-      violations.push(violation(site.workflow, 1, `no App-token step was found in \`${site.workflow}:${site.job}\`; the ${site.workflow} token site is unverified`));
+    const siteKey = tokenSiteKey(site);
+    if ((seenSites.get(siteKey) ?? 0) === 0) {
+      violations.push(violation(site.workflow, 1, `no App-token step was found at \`${siteKey}\`; the ${site.workflow} token site is unverified`));
+    }
+  }
+  for (const site of sourceCiCredentialBoundary.specificationSites) {
+    if ((checkoutCounts.get(site.path) ?? 0) === 0) {
+      violations.push(violation(site.workflow, 1, `no specification checkout was found for \`${site.path}\`; ${site.workflow}:${site.job} must check \`${site.repository}\` out at the exact gitlink with its own App token`));
     }
   }
 
-  // The allowlist must name exactly what the specification checkout fetches.
-  if (declaredSpecification === undefined) {
-    violations.push(violation('.gitmodules', 1, `\`.gitmodules\` declares no \`${sourceCiCredentialBoundary.specificationPath}\` submodule; the allowlist would name a repository this checkout does not read`));
-  } else if (declaredSpecification !== specificationRepositorySlug(specificationOwner)) {
-    violations.push(violation('.gitmodules', 1, `\`${sourceCiCredentialBoundary.specificationPath}\` points at \`${declaredSpecification}\`, and the allowlist names \`${sourceCiCredentialBoundary.specificationRepository}\``));
+  // The allowlist must name exactly what the specification checkouts fetch:
+  // both contract submodules, each at the durable owner, and nothing else.
+  for (const site of sourceCiCredentialBoundary.specificationSites) {
+    const declared = submoduleRepositories.get(site.path);
+    const expected = `${sourceCiCredentialBoundary.submoduleOwner}/${site.repository}`;
+    if (declared === undefined) {
+      violations.push(violation('.gitmodules', 1, `\`.gitmodules\` declares no \`${site.path}\` submodule; the allowlist would name a repository this checkout does not read`));
+    } else if (declared !== expected) {
+      violations.push(violation('.gitmodules', 1, `\`${site.path}\` points at \`${declared}\`; it must point at \`${expected}\``));
+    }
   }
   for (const [path, repository] of submoduleRepositories) {
-    if (path === sourceCiCredentialBoundary.specificationPath) continue;
+    if (specificationByPath.has(path)) continue;
     violations.push(violation('.gitmodules', 1, `submodule \`${path}\` points at \`${repository}\`, which no checkout in the boundary fetches`));
   }
 

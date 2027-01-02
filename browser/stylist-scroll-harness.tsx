@@ -261,20 +261,21 @@ function fakeFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Re
     seq += 1;
     const userId = `u-${seq}`;
     const assistantId = `a-${seq}`;
+    const replyId = `reply-${seq}`;
     state.messages = [
       ...state.messages,
       view(userId, 'user', '', body.parent_id ?? null, { parts: body.parts ?? [] }),
-      view(assistantId, 'assistant', '', userId, { status: 'pending', reply_id: assistantId }),
+      view(assistantId, 'assistant', '', userId, { status: 'pending', reply_id: replyId }),
     ];
     state.defaultHeadId = assistantId;
-    state.pending = { replyId: assistantId, assistantId, userId };
+    state.pending = { replyId, assistantId, userId };
     bump();
     return Promise.resolve(json({
       conversation_id: THREAD,
       turn_id: `turn-${seq}`,
       user_message_id: userId,
       assistant_message_id: assistantId,
-      reply_id: assistantId,
+      reply_id: replyId,
       duplicate: false,
     }, 201));
   }

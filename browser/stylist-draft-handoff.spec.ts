@@ -8,6 +8,12 @@
 
 import { test, expect, type Page, type TestInfo } from '@playwright/test';
 import { mockAmplifySession } from './auth-session';
+import {
+  continuitySnapshot,
+  installAssistantContinuityProbe,
+  waitForRootAnimations,
+  type AssistantContinuitySnapshot,
+} from './stylist-continuity-probe';
 
 test.use({ video: 'on' });
 
@@ -225,6 +231,7 @@ test('draft first send persists the list-backed thread at the receipt, keeps the
   await installSampler(page);
   await page.setViewportSize({ width: 1280, height: 800 });
   const { composer, draftId } = await openDraft(page);
+  await installAssistantContinuityProbe(page);
   await page.evaluate(() => {
     const controls = window.__draftHandoffHarness;
     (window as unknown as DraftSampleWindow).__draftSamples.length = 0;
@@ -237,6 +244,20 @@ test('draft first send persists the list-backed thread at the receipt, keeps the
   await typeAndSend(page, composer, 'First draft question');
   await expect.poll(async () => (await harness(page)).admissionPending).toBe(1);
   await expect(page.locator('[data-slot="aui_assistant-message-indicator"]')).toBeVisible();
+  const typing = await continuitySnapshot(page);
+  const firstId = typing.firstId;
+  if (firstId === null) throw new Error('the first draft assistant root was not captured');
+  await waitForRootAnimations(page, firstId);
+  const typingProof = await continuitySnapshot(page);
+  expect(typingProof.firstConnected).toBe(true);
+  expect(typingProof.newRootCount).toBe(1);
+  expect(typingProof.insertions).toEqual([firstId]);
+  expect(typingProof.removals).toEqual([]);
+  expect(typingProof.indicatorPresent).toBe(true);
+  expect(typingProof.indicatorAriaLabel).toBe('Assistant is working');
+  expect(typingProof.animationStarts).toBe(1);
+  expect(typingProof.trackedAnimationStarts).toBe(1);
+  expect(typingProof.animationTargets).toEqual([firstId]);
   await screenshot(page, testInfo, '01-draft-typing');
 
   // Admit it: the receipt itself must persist thread identity, before either
@@ -252,6 +273,13 @@ test('draft first send persists the list-backed thread at the receipt, keeps the
   expect(await page.evaluate(() => window.__draftRoot === document.querySelector('[data-slot="stylist-conversation"]'))).toBe(true);
   await expect(page.getByText(/Loading (this chat|chats)/)).toHaveCount(0);
   await expect(page.locator('[data-slot="aui_assistant-message-indicator"]')).toBeVisible();
+  const afterReceipt = await continuitySnapshot(page);
+  expect(afterReceipt.firstConnected).toBe(true);
+  expect(afterReceipt.firstIdStillPresent).toBe(true);
+  expect(afterReceipt.newRootCount).toBe(1);
+  expect(afterReceipt.insertions).toEqual([firstId]);
+  expect(afterReceipt.removals).toEqual([]);
+  expect(afterReceipt.indicatorPresent).toBe(true);
   await screenshot(page, testInfo, '02-receipt-thread-selected-history-and-detail-gated');
 
   // Even after the real detail read resolves, the same conversation instance
@@ -269,8 +297,6 @@ test('draft first send persists the list-backed thread at the receipt, keeps the
     window.__draftHandoffHarness.setHoldHistory(false);
     window.__draftHandoffHarness.releaseHistory();
   });
-  const assistant = page.locator('[data-slot="aui_assistant-message-root"][data-message-id="a-1"]');
-  await expect(assistant).toHaveCount(1);
   await expect(page.getByText(/Here is the new recommendation for your wardrobe/)).toBeVisible({ timeout: 8_000 });
   await expect(page.locator('[data-slot="aui_assistant-message-indicator"]')).toHaveCount(0, { timeout: 8_000 });
   expect(await page.evaluate(() => window.__draftRoot === document.querySelector('[data-slot="stylist-conversation"]'))).toBe(true);
@@ -280,9 +306,87 @@ test('draft first send persists the list-backed thread at the receipt, keeps the
   });
   await screenshot(page, testInfo, '04-accepted-complete');
   await page.waitForTimeout(250);
+  const completed: AssistantContinuitySnapshot = await continuitySnapshot(page);
+  // #580 red baseline: the runtime-owned working placeholder is replaced by
+  // the accepted assistant root (a-1), so this proof fails on the replacement
+  // and the replayed entry animation.
+  expect({
+    firstId: completed.firstId,
+    firstConnected: completed.firstConnected,
+    firstIdStillPresent: completed.firstIdStillPresent,
+    newRootCount: completed.newRootCount,
+    insertions: completed.insertions,
+    removals: completed.removals,
+    currentAssistantIds: completed.currentAssistantIds,
+    animationStarts: completed.animationStarts,
+    trackedAnimationStarts: completed.trackedAnimationStarts,
+    animationTargets: completed.animationTargets,
+  }, `draft assistant root continuity (expected one root ${firstId} with one entry animation)`).toEqual({
+    firstId,
+    firstConnected: true,
+    firstIdStillPresent: true,
+    newRootCount: 1,
+    insertions: [firstId],
+    removals: [],
+    currentAssistantIds: [firstId],
+    animationStarts: 1,
+    trackedAnimationStarts: 1,
+    animationTargets: [firstId],
+  });
+  expect(completed.indicatorPresent).toBe(false);
+  const assistant = page.locator(
+    `[data-slot="aui_assistant-message-root"][data-message-id="${firstId}"]`,
+  );
+  await expect(assistant).toHaveCount(1);
   const samples = await page.evaluate(() => (window as unknown as DraftSampleWindow).__draftSamples);
   assertAssistantStayedVisible(samples, new Set());
   assertUserMessageStayedMounted(samples, new Set());
+});
+
+test('direct-complete first draft reply mounts one answered assistant root', async ({ page }, testInfo) => {
+  await mockAmplifySession(page);
+  await installSampler(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { composer } = await openDraft(page);
+  await installAssistantContinuityProbe(page);
+  await page.evaluate(() => {
+    const controls = window.__draftHandoffHarness;
+    controls.setHoldAdmission(true);
+    controls.setHoldHistory(true);
+    controls.setHoldDetail(false);
+    controls.setDirectComplete(true);
+  });
+  await typeAndSend(page, composer, 'Direct first draft question');
+  await expect.poll(async () => (await harness(page)).admissionPending).toBe(1);
+  await page.evaluate(() => window.__draftHandoffHarness.releaseAdmission());
+  await expect.poll(async () => (await harness(page)).historyPending).toBe(1);
+  await page.evaluate(() => window.__draftHandoffHarness.releaseHistory());
+  await expect(page.getByText(/Here is the new recommendation for your wardrobe/)).toBeVisible({ timeout: 8_000 });
+  await expect(page.locator('[data-slot="aui_assistant-message-indicator"]')).toHaveCount(0, { timeout: 8_000 });
+  const before = await continuitySnapshot(page);
+  const currentId = before.currentAssistantIds[0];
+  if (currentId === undefined) throw new Error('the directly complete draft assistant root was not rendered');
+  await waitForRootAnimations(page, currentId);
+  const final = await continuitySnapshot(page);
+  expect(final.newRootCount).toBe(1);
+  expect(final.insertions).toHaveLength(1);
+  expect(final.insertions).toEqual([currentId]);
+  expect(final.removals).toEqual([]);
+  expect(final.animationStarts).toBeLessThanOrEqual(1);
+  expect(final.trackedAnimationStarts).toBeLessThanOrEqual(1);
+  expect(final.firstId).toBe(currentId);
+  expect(final.firstConnected).toBe(true);
+  expect(final.firstIdStillPresent).toBe(true);
+  expect(final.indicatorPresent).toBe(false);
+  const assistant = page.locator(
+    `[data-slot="aui_assistant-message-root"][data-message-id="${currentId}"]`,
+  );
+  await expect(assistant).toContainText('Here is the new recommendation for your wardrobe');
+  await expect(page.locator('[data-slot="aui_assistant-message-root"]')).toHaveCount(1);
+  const requests = await page.evaluate(() => window.__draftHandoffHarness.state.requests);
+  expect(requests.filter((entry) => entry.startsWith('POST ')).length).toBe(1);
+  expect(requests.some((entry) => entry.includes('/stream'))).toBe(false);
+  await screenshot(page, testInfo, '05-direct-complete');
 });
 
 test('reload during the gated accepted history read lands on the thread and subsequent send uses the same conversation', async ({ page }, testInfo) => {

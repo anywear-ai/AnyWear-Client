@@ -19,7 +19,6 @@ import {
   type AttachmentAdapter,
   type ExternalStoreAdapter,
   type ExternalStoreBranchChange,
-  type ThreadMessageLike,
 } from '@assistant-ui/react';
 
 import {
@@ -42,6 +41,7 @@ import {
   toBranchableItems,
   userMessageTargetForEdit,
   userMessageTargetForReload,
+  type ChatBranchableItem,
   type EphemeralStreamActivity,
   type EphemeralStreamEvent,
   type EphemeralTaskActivity,
@@ -114,9 +114,17 @@ function failedReplyHeadId(state: StylistConversationState, aliases: MessageView
 /** A snapshot reload is retried a bounded number of times before surfacing the honest failure. */
 const MAX_SNAPSHOT_RELOADS = 3;
 
-type HistoryLoadOutcome = 'loaded' | 'superseded' | 'missing' | 'snapshot_changed' | 'failed';
+type HistoryLoadOutcome =
+  | 'loaded'
+  | 'deferred'
+  | 'superseded'
+  | 'missing'
+  | 'snapshot_changed'
+  | 'failed';
 
 const OPTIMISTIC_MESSAGE_PREFIX = 'optimistic:';
+// A distinct prefix keeps existing `optimistic:` user-echo lookups unambiguous.
+const OPTIMISTIC_ASSISTANT_PREFIX = 'optimistic-assistant:';
 
 interface MessageViewAliases {
   readonly acceptedToView: Map<string, string>;
@@ -140,7 +148,9 @@ function rememberMessageViewAlias(
   viewId: string,
 ): void {
   if (acceptedId === '' || acceptedId === viewId) return;
-  if (aliases.acceptedToView.has(acceptedId)) return;
+  // Strict 1:1, first-mapping-wins: an accepted id never steals an existing
+  // view id and an existing accepted row is never renamed backwards.
+  if (aliases.acceptedToView.has(acceptedId) || aliases.viewToAccepted.has(viewId)) return;
   aliases.acceptedToView.set(acceptedId, viewId);
   aliases.viewToAccepted.set(viewId, acceptedId);
 }
@@ -153,19 +163,79 @@ function acceptedIdForViewId(aliases: MessageViewAliases, viewId: string): strin
   return aliases.viewToAccepted.get(viewId) ?? viewId;
 }
 
-/** Project accepted history onto stable view ids and parent links for branchable items. */
-function withMessageViewAliases(
-  messages: readonly ChatMessageView[],
+/**
+ * Project accepted-id items onto stable view ids. The conversion to
+ * `ThreadMessageLike` has already run with accepted ids, so only the item id
+ * and parent link move into view-id space: content, action source ids, SSE
+ * matching and accepted metadata stay accepted-id based.
+ */
+function withBranchableViewAliases(
+  items: readonly ChatBranchableItem[],
   aliases: MessageViewAliases,
-): readonly ChatMessageView[] {
-  return messages.map((message) => {
-    const messageId = viewIdForAcceptedId(aliases, message.message_id);
-    const parentId = message.parent_id === null
+): readonly ChatBranchableItem[] {
+  return items.map((item) => {
+    const acceptedId = item.message.id;
+    if (acceptedId === undefined) return item;
+    const viewId = viewIdForAcceptedId(aliases, acceptedId);
+    const parentId = item.parentId === null
       ? null
-      : viewIdForAcceptedId(aliases, message.parent_id);
-    if (messageId === message.message_id && parentId === message.parent_id) return message;
-    return { ...message, message_id: messageId, parent_id: parentId };
+      : viewIdForAcceptedId(aliases, item.parentId);
+    if (viewId === acceptedId && parentId === item.parentId) return item;
+    return {
+      ...item,
+      message: { ...item.message, id: viewId },
+      parentId,
+    };
   });
+}
+
+/** The optimistic user echo is the only pending-admission marker in state. */
+function pendingOptimisticUserId(messages: readonly ChatMessageView[]): string | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message === undefined || message.role !== 'user') continue;
+    if (message.message_id.startsWith(OPTIMISTIC_MESSAGE_PREFIX)) return message.message_id;
+  }
+  return null;
+}
+
+/** Deterministic assistant view id derived from the same persisted request key. */
+function pendingAssistantViewIdFor(messages: readonly ChatMessageView[]): string | null {
+  const optimisticUserId = pendingOptimisticUserId(messages);
+  if (optimisticUserId === null) return null;
+  return `${OPTIMISTIC_ASSISTANT_PREFIX}${optimisticUserId.slice(OPTIMISTIC_MESSAGE_PREFIX.length)}`;
+}
+
+/**
+ * The working assistant exists only in the external-store projection. Its
+ * flagged metadata makes the pinned runtime treat it like its own optimistic
+ * placeholder for export, Stop/cancel rollback and branch eviction.
+ */
+function optimisticAssistantItem(
+  viewId: string,
+  parentId: string,
+  createdAt: string,
+): ChatBranchableItem {
+  return {
+    message: {
+      id: viewId,
+      role: 'assistant',
+      content: [],
+      createdAt: new Date(createdAt),
+      status: { type: 'running' },
+      metadata: {
+        isOptimistic: true,
+        custom: {
+          anywear: {
+            status: 'pending',
+            errorCode: null,
+            replyId: null,
+          },
+        },
+      },
+    },
+    parentId,
+  };
 }
 
 /**
@@ -343,6 +413,11 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
   const hasConversationRef = useRef(!options.isDraft);
   const viewAliasesRef = useRef<MessageViewAliases>(createMessageViewAliases());
   const loadGeneration = useRef(0);
+  // Pre-receipt history fence: raised when a send is staged, lifted at the
+  // receipt (after alias recording) or on admission failure.
+  const pendingReceiptRef = useRef(false);
+  const receiptEpochRef = useRef(0);
+  const deferredRevalidationRef = useRef(false);
   const pendingStopRef = useRef(false);
   const admittedReplyIdRef = useRef<string | null>(null);
   const stopInFlightRef = useRef(false);
@@ -383,6 +458,9 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
   const loadHistory = useCallback(async (loadOptions: { readonly resetSelection: boolean }): Promise<HistoryLoadOutcome> => {
     const generation = loadGeneration.current + 1;
     loadGeneration.current = generation;
+    const fencedAtStart = pendingReceiptRef.current;
+    const startReceiptEpoch = receiptEpochRef.current;
+    if (fencedAtStart && hasConversationRef.current) deferredRevalidationRef.current = true;
     for (let attempt = 0; attempt <= MAX_SNAPSHOT_RELOADS; attempt += 1) {
       const collected: ChatMessageView[] = [];
       let cursor: string | null = null;
@@ -393,6 +471,17 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
       try {
         for (;;) {
           const page: ChatMessagePage = await clients.messages.listHistoryPage(threadId, { cursor, limit: 100 });
+          const preReceipt = fencedAtStart
+            || pendingReceiptRef.current
+            || receiptEpochRef.current !== startReceiptEpoch;
+          if (preReceipt) {
+            // Except for the explicit existing-conversation 404 below, a read
+            // begun before the receipt must never publish or change state.
+            if (pendingReceiptRef.current && hasConversationRef.current) {
+              deferredRevalidationRef.current = true;
+            }
+            return 'deferred';
+          }
           if (generation !== loadGeneration.current) return 'superseded';
           if (conversationId === null) {
             conversationId = page.conversation_id;
@@ -411,6 +500,31 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
           cursor = page.next_cursor;
         }
       } catch (error) {
+        const preReceipt = fencedAtStart
+          || pendingReceiptRef.current
+          || receiptEpochRef.current !== startReceiptEpoch;
+        const notFound = error instanceof ChatSessionError && error.status === 404;
+        // The one explicit exception: a 404 for an existing conversation stays
+        // terminal (onMissingThread + pending/loading settlement) even when the
+        // read began under the pre-receipt fence. The draft 404 path is
+        // unchanged below.
+        if (notFound && preReceipt && hasConversationRef.current) {
+          pendingReceiptRef.current = false;
+          deferredRevalidationRef.current = false;
+          onMissingThreadRef.current?.();
+          applyState((previous) => settlePendingAdmission({
+            ...previous,
+            loading: false,
+            ephemeral: null,
+          }));
+          return 'missing';
+        }
+        if (preReceipt) {
+          if (pendingReceiptRef.current && hasConversationRef.current) {
+            deferredRevalidationRef.current = true;
+          }
+          return 'deferred';
+        }
         if (generation !== loadGeneration.current) return 'superseded';
         if (error instanceof ChatSessionError && error.status === 409 && error.code === 'snapshot_changed') {
           reload = true;
@@ -548,6 +662,7 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     const identity = intentIdentity('send', parentId, parts);
     const key = requestKeyForIntent(identity);
     const optimisticId = `${OPTIMISTIC_MESSAGE_PREFIX}${key}`;
+    const optimisticAssistantId = `${OPTIMISTIC_ASSISTANT_PREFIX}${key}`;
     const optimistic: ChatMessageView = {
       message_id: optimisticId,
       parent_id: parentId,
@@ -560,8 +675,11 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
       terminal_at: null,
       error_code: null,
     };
-    // Runtime-only optimistic echo; the runtime adds its own local assistant
-    // placeholder because isRunning is true while the admission is in flight.
+    // Stage the pre-receipt fence and invalidate every read that began before
+    // the send. The working assistant itself lives only in the projection.
+    pendingReceiptRef.current = true;
+    deferredRevalidationRef.current = false;
+    loadGeneration.current += 1;
     applyState((previous) => ({
       ...previous,
       messages: [...previous.messages, optimistic],
@@ -574,20 +692,43 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     }));
     try {
       const receipt = await withTransportRetry(() => clients.messages.postMessage(threadId, { parentId, parts }, key));
-      rememberMessageViewAlias(viewAliasesRef.current, receipt.user_message_id, optimisticId);
+      // Bind both view aliases synchronously at the receipt, before draft
+      // promotion, Stop or any accepted-history publication. An accepted id
+      // that is already rendered (duplicate/lost-ACK replay) is never renamed
+      // backwards and never receives an alias; its existing rows stay stable.
+      const alreadyRendered = stateRef.current.messages.some((entry) =>
+        entry.message_id === receipt.user_message_id
+        || entry.message_id === receipt.assistant_message_id);
+      if (!alreadyRendered) {
+        rememberMessageViewAlias(viewAliasesRef.current, receipt.user_message_id, optimisticId);
+        rememberMessageViewAlias(viewAliasesRef.current, receipt.assistant_message_id, optimisticAssistantId);
+      }
+      // Lift the fence and invalidate every read that began before the receipt.
+      pendingReceiptRef.current = false;
+      receiptEpochRef.current += 1;
+      loadGeneration.current += 1;
+      deferredRevalidationRef.current = false;
       admittedReplyIdRef.current = receipt.reply_id;
     } catch (error) {
       pendingStopRef.current = false;
       admittedReplyIdRef.current = null;
+      pendingReceiptRef.current = false;
+      const shouldRevalidate = deferredRevalidationRef.current && hasConversationRef.current;
+      deferredRevalidationRef.current = false;
       if (settlesRequestKey(error)) settleIntent(identity);
       applyState((previous) => ({
         ...previous,
         messages: previous.messages.filter((entry) => entry.message_id !== optimisticId),
         selectedHeadId: previousSelected ?? previous.defaultHeadId,
         pendingAdmission: false,
+        loading: false,
         stopState: 'idle',
         failure: failureFor(error),
       }));
+      // A refresh/reconnect requested while the fence was up was deferred; run
+      // its coalesced revalidation now that the fence is lifted so prior
+      // accepted content and card truth are not stranded.
+      if (shouldRevalidate) void loadHistory({ resetSelection: false });
       throw asNotSent(error);
     }
     settleIntent(identity);
@@ -617,7 +758,8 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     // A newer read owns the state now. Its own terminal handler settles the
     // pending admission; a stale post-send load must not touch selectedHeadId,
     // messages, defaultHeadId, ephemeral or any other newer state.
-    if (outcome === 'superseded' || loadGeneration.current !== requestGeneration) return;
+    if (outcome === 'deferred' || outcome === 'superseded'
+      || loadGeneration.current !== requestGeneration) return;
     applyState((previous) => {
       const messages = previous.messages.filter((entry) => entry.message_id !== optimisticId);
       return {
@@ -915,24 +1057,45 @@ export function useStylistConversation(options: UseStylistConversationOptions): 
     onRunningChangeRef.current?.(isRunning);
   }, [isRunning]);
 
-  const viewMessages = useMemo(
-    () => withMessageViewAliases(state.messages, viewAliasesRef.current),
-    [state.messages],
-  );
-  const items = useMemo<readonly { message: ThreadMessageLike; parentId: string | null }[]>(
-    () => toBranchableItems(viewMessages, state.ephemeral),
-    [viewMessages, state.ephemeral],
-  );
+  const items = useMemo<readonly ChatBranchableItem[]>(() => {
+    // Convert accepted messages with accepted ids first (so action source ids
+    // and SSE matching stay accepted-id based), then move only each item's
+    // message id and parent link into view-id space.
+    const acceptedItems = toBranchableItems(state.messages, state.ephemeral);
+    const aliasedItems = withBranchableViewAliases(acceptedItems, viewAliasesRef.current);
+    if (!state.pendingAdmission) return aliasedItems;
+    const optimisticUserId = pendingOptimisticUserId(state.messages);
+    const assistantViewId = pendingAssistantViewIdFor(state.messages);
+    if (optimisticUserId === null || assistantViewId === null) return aliasedItems;
+    const optimisticUser = state.messages.find((message) => message.message_id === optimisticUserId);
+    if (optimisticUser === undefined) return aliasedItems;
+    // The working assistant is projection-only: it is never added to
+    // state.messages. Its tail position makes the pinned runtime's
+    // hasUpcomingMessage false, so the runtime creates no placeholder of its own.
+    return [
+      ...aliasedItems,
+      optimisticAssistantItem(assistantViewId, optimisticUserId, optimisticUser.created_at),
+    ];
+  }, [state.messages, state.ephemeral, state.pendingAdmission]);
   const selectedViewCandidate = state.selectedHeadId === null
     ? null
     : viewIdForAcceptedId(viewAliasesRef.current, state.selectedHeadId);
   const defaultViewHeadId = state.defaultHeadId === null
     ? null
     : viewIdForAcceptedId(viewAliasesRef.current, state.defaultHeadId);
-  const selectedHeadId = selectedViewCandidate !== null
-    && items.some((item) => item.message.id === selectedViewCandidate)
-    ? selectedViewCandidate
-    : defaultViewHeadId;
+  const pendingAssistantViewId = state.pendingAdmission
+    ? pendingAssistantViewIdFor(state.messages)
+    : null;
+  // While a send is pending the repository head is the deterministic working
+  // assistant view id; otherwise it is the existing selected/default head
+  // projected through the aliases.
+  const selectedHeadId = pendingAssistantViewId !== null
+    && items.some((item) => item.message.id === pendingAssistantViewId)
+    ? pendingAssistantViewId
+    : selectedViewCandidate !== null
+      && items.some((item) => item.message.id === selectedViewCandidate)
+      ? selectedViewCandidate
+      : defaultViewHeadId;
   const messageRepository = useMemo(
     () => ExportedMessageRepository.fromBranchableArray(items, {
       headId: selectedHeadId ?? undefined,

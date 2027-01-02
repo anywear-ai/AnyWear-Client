@@ -178,6 +178,7 @@ let holdHistory = false;
 let historyRelease: (() => void)[] = [];
 let holdAdmission = false;
 let admissionRelease: (() => void)[] = [];
+let directComplete = false;
 
 function bump(): void {
   state.checkpoint += 1;
@@ -256,8 +257,8 @@ function streamReply(replyId: string, signal: AbortSignal | null): Response {
   };
   const deltaTimer = window.setTimeout(() => {
     sendEvent(controller, 'delta', { reply_id: replyId, text: FINAL_TEXT });
-  }, 140);
-  const timer = window.setTimeout(finish, 700);
+  }, 300);
+  const timer = window.setTimeout(finish, 1000);
   signal?.addEventListener('abort', () => {
     window.clearTimeout(deltaTimer);
     window.clearTimeout(timer);
@@ -307,21 +308,38 @@ async function fakeFetch(input: RequestInfo | URL, init: RequestInit = {}): Prom
     seq += 1;
     const userId = `u-${seq}`;
     const assistantId = `a-${seq}`;
+    const replyId = `reply-${seq}`;
     state.messages = [
       ...state.messages,
       view(userId, 'user', '', body.parent_id ?? null, { parts: body.parts ?? [] }),
-      view(assistantId, 'assistant', '', userId, { status: 'pending', reply_id: assistantId, parts: [] }),
+      view(assistantId, 'assistant', '', userId, { status: 'pending', reply_id: replyId, parts: [] }),
     ];
     state.defaultHeadId = assistantId;
-    state.pending = { replyId: assistantId, assistantId, userId };
+    state.pending = { replyId, assistantId, userId };
     bump();
+    if (directComplete) {
+      state.messages = state.messages.map((message) => (
+        message.message_id === assistantId
+          ? {
+              ...message,
+              status: 'complete',
+              parts: text(FINAL_TEXT),
+              terminal_at: '2026-12-22T11:00:05.000Z',
+              version: message.version + 1,
+            }
+          : message
+      ));
+      state.pending = null;
+      bump();
+      saveServerState();
+    }
     if (holdAdmission) await new Promise<void>((resolve) => { admissionRelease.push(resolve); });
     return json({
       conversation_id: THREAD,
       turn_id: `turn-${seq}`,
       user_message_id: userId,
       assistant_message_id: assistantId,
-      reply_id: assistantId,
+      reply_id: replyId,
       duplicate: false,
     }, 201);
   }
@@ -367,6 +385,7 @@ declare global {
       setHoldAdmission: (value: boolean) => void;
       releaseAdmission: () => void;
       admissionPendingCount: () => number;
+      setDirectComplete: (value: boolean) => void;
     };
   }
 }
@@ -386,6 +405,7 @@ window.__flashHarness = {
     for (const release of waiters) release();
   },
   admissionPendingCount: () => admissionRelease.length,
+  setDirectComplete: (value) => { directComplete = value; },
 };
 
 function Harness() {

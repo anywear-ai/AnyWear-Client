@@ -70,13 +70,13 @@ jobs:
           permission-contents: read
 
       # The Agent specification revision is the Client `agent-api` submodule
-      # gitlink. The placeholder below is replaced with that published commit
-      # when the contract is published; the path and token binding do not change.
+      # gitlink, so `pnpm run orval` reads exactly the published revision and
+      # the check below still fails when the generated Agent client is stale.
       - name: Checkout Agent API specification
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/AnyWear-Agent-API
-          ref: 0000000000000000000000000000000000000000
+          ref: 3fcf415a7a6ec639364c083c1c1224c822981dca
           path: agent-api
           token: ${{ steps.generate-agent-api-token.outputs.token }}
           persist-credentials: false

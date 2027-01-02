@@ -1,3 +1,6 @@
 [submodule "api"]
 	path = api
 	url = https://github.com/anywear-ai/AnyWear-Service-API.git
+[submodule "agent-api"]
+	path = agent-api
+	url = https://github.com/anywear-ai/AnyWear-Agent-API.git

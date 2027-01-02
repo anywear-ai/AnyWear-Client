@@ -20,6 +20,8 @@
 // The surviving `image_input` member is parsed by `parseChatCapabilities` in
 // image-service.ts and remains required there.
 
+import type { CapabilityV1, ChatCapabilitiesChatProtocol } from '../../api/agent/model';
+
 /** The only contract versions this Client understands. */
 export const DURABLE_CHECKPOINT_VERSION = 1;
 export const CHECKPOINT_MEMORY_VERSION = 1;
@@ -30,20 +32,20 @@ export const TASK_ACTIVITY_VERSION = 1;
 export const DURABLE_CHECKPOINT_PROTOCOL = 'durable-checkpoint-v1';
 
 export interface DurableCheckpointCapability {
-  readonly version: typeof DURABLE_CHECKPOINT_VERSION;
+  readonly version: CapabilityV1['version'];
   readonly minClientVersion: number;
 }
 
 export interface CheckpointMemoryCapability {
-  readonly version: typeof CHECKPOINT_MEMORY_VERSION;
+  readonly version: CapabilityV1['version'];
   readonly minClientVersion: number;
 }
 export interface StructuredProposalsCapability {
-  readonly version: typeof STRUCTURED_PROPOSALS_VERSION;
+  readonly version: CapabilityV1['version'];
   readonly minClientVersion: number;
 }
 export interface TaskActivityCapability {
-  readonly version: typeof TASK_ACTIVITY_VERSION;
+  readonly version: CapabilityV1['version'];
   readonly minClientVersion: number;
 }
 
@@ -109,7 +111,7 @@ export function taskActivityEnabled(body: unknown, clientVersion: number): boole
 }
 
 export interface AdvertisedProtocol {
-  readonly protocol: typeof DURABLE_CHECKPOINT_PROTOCOL;
+  readonly protocol: ChatCapabilitiesChatProtocol;
   readonly minClientVersion: number;
 }
 

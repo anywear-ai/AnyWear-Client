@@ -40,18 +40,16 @@ const gitmodulesPath = new URL('.gitmodules', repositoryRoot);
 const workflowFiles = ['build.yml', 'test.yml', 'browser.yml', 'check.yml', 'client-beta-apk.yml', 'client-release.yml', 'release.yml', 'tauri-smoke.yml'];
 const tokenActionOf = (site) => `${sourceCiCredentialBoundary.tokenAction.repository}@${site.ref}`;
 
-// The revision each specification checkout must pin. The Service revision is read
-// from the `api` submodule's own checkout rather than from a literal a bump can
-// leave behind. Stage B replaces the Agent placeholder with the `agent-api` gitlink
-// once the published AnyWear-Agent-API commit is added; the closed path, repository
-// and token binding for that site is already checked here.
-const pendingAgentApiRevision = '0'.repeat(40);
+// The revision each specification checkout must pin, read from each submodule's
+// own gitlink rather than from a literal a bump can leave behind.
 let cachedRevisions;
 async function specificationRevisions() {
-  cachedRevisions ??= {
-    api: await readSubmoduleRevision(repositoryRoot, 'api'),
-    'agent-api': pendingAgentApiRevision,
-  };
+  if (cachedRevisions === undefined) {
+    cachedRevisions = {
+      api: await readSubmoduleRevision(repositoryRoot, 'api'),
+      'agent-api': await readSubmoduleRevision(repositoryRoot, 'agent-api'),
+    };
+  }
   return cachedRevisions;
 }
 
@@ -66,10 +64,6 @@ async function repositoryWorkflows() {
     documents.push(parseWorkflow(await readFile(new URL(file, workflowsDirectory), 'utf8'), file));
   }
   const submoduleRepositories = parseGitmodules(await readFile(gitmodulesPath, 'utf8'));
-  // Stage B adds the `agent-api` gitlink and its `.gitmodules` entry. The
-  // validator already requires both contract submodules, so the Stage A fixture
-  // supplies the entry the pinned commit will add.
-  submoduleRepositories.set('agent-api', 'anywear-ai/AnyWear-Agent-API');
   return {
     documents,
     submoduleRepositories,
@@ -729,9 +723,10 @@ test('fails closed when the credential surface is emptied or a call resolves els
 
 test('the boundary names the three token sites, each one repository and one permission', async () => {
   const submoduleRepositories = parseGitmodules(await readFile(gitmodulesPath, 'utf8'));
-  // Stage B adds the `agent-api` entry once the published commit is pinned; the
-  // validator fixture supplies it until then.
-  assert.deepEqual([...submoduleRepositories], [['api', 'anywear-ai/AnyWear-Service-API']]);
+  assert.deepEqual([...submoduleRepositories], [
+    ['api', 'anywear-ai/AnyWear-Service-API'],
+    ['agent-api', 'anywear-ai/AnyWear-Agent-API'],
+  ]);
   assert.equal(sourceCiCredentialBoundary.specificationRepository, 'AnyWear-Service-API');
   assert.equal(sourceCiCredentialBoundary.specificationPath, 'api');
   assert.deepEqual(sourceCiCredentialBoundary.specificationSites.map((site) => `${site.path}:${site.repository}`), [
@@ -1087,9 +1082,14 @@ test('the pinned App-token action accepts every input each token site passes', a
 });
 
 test('the submodule revision comes from the index gitlink, not a literal', async () => {
-  const gitlink = await specificationGitlink();
-  assert.match(gitlink, /^[0-9a-f]{40}$/);
-  assert.equal(await readSubmoduleRevision(repositoryRoot, sourceCiCredentialBoundary.specificationPath), gitlink);
+  const revisions = await specificationRevisions();
+  const index = await readIndexFileForTest();
+  for (const path of ['api', 'agent-api']) {
+    const gitlink = revisions[path];
+    assert.match(gitlink, /^[0-9a-f]{40}$/);
+    assert.equal(await readSubmoduleRevision(repositoryRoot, path), gitlink);
+    assert.equal(parseIndexGitlink(index, path), gitlink);
+  }
 
   // The reader must refuse anything that is not the gitlink it is looking for, rather
   // than answering with something that looks like a revision.
@@ -1097,8 +1097,6 @@ test('the submodule revision comes from the index gitlink, not a literal', async
     () => parseIndexGitlink(Buffer.from('nope'), 'api'),
     /The git index does not start with DIRC/,
   );
-  const index = await readIndexFileForTest();
-  assert.equal(parseIndexGitlink(index, sourceCiCredentialBoundary.specificationPath), gitlink);
   assert.throws(() => parseIndexGitlink(index, 'not-a-path'), /The git index records no `not-a-path` entry/);
   assert.throws(
     () => parseIndexGitlink(index, '.gitmodules'),
